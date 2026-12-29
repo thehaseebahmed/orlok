@@ -30,15 +30,22 @@ priv fn resolve_store_home(user_home: str, sb_home: str) -> str {
     if custom.len() > 0 { "$STORE_HOME_PREFIX$custom" } else { user_home.clone() }
 }
 
-/// Storage root token from `SWITCHBLADE_HOME` (when non-empty) or `$HOME`.
+/// Storage root token from `ORLOK_HOME` (or `SWITCHBLADE_HOME`) or `$HOME`.
 pub fn get_store_home_dir() -> str needs { std.sys.Env } {
-    resolve_store_home(get_home_dir(), std.os.env("SWITCHBLADE_HOME") ?? "")
+    resolve_store_home(get_home_dir(), brand_env("HOME"))
 }
 
-/// Extract custom `$SWITCHBLADE_HOME` directory when `home` uses `STORE_HOME_PREFIX`.
+/// Extract custom `$ORLOK_HOME` / `$SWITCHBLADE_HOME` directory when `home` uses a store-home prefix.
 priv fn store_custom_root(home: str) -> Option<str> {
-    if !std.text.starts_with(home, STORE_HOME_PREFIX) { return .None }
-    let dir = home[STORE_HOME_PREFIX.len()..home.len()].clone()
+    let orlok_prefix = "ORLOK_HOME="
+    let prefix_len = if std.text.starts_with(home, orlok_prefix) {
+        orlok_prefix.len()
+    } else if std.text.starts_with(home, STORE_HOME_PREFIX) {
+        STORE_HOME_PREFIX.len()
+    } else {
+        return .None
+    }
+    let dir = home[prefix_len..home.len()].clone()
     if dir.len() > 0 { .Some(dir) } else { .None }
 }
 
@@ -46,28 +53,28 @@ priv fn now_epoch_s() -> i64 needs { std.sys.Clock } {
     std.sys.Clock.wall().ns / 1000000000
 }
 
-/// Directory for user-editable config files (`$SWITCHBLADE_HOME/config` or `~/.config/switchblade`).
+/// Directory for user-editable config files (`$ORLOK_HOME/config` or `~/.config/orlok`).
 priv fn host_config_dir(home: str) -> str {
     match store_custom_root(home) {
         .Some(root) => "$root/config"
-        .None => "$home/.config/switchblade"
+        .None => "$home/.config/$BRAND_DIR"
     }
 }
 
-/// Directory for private Switchblade data (`$SWITCHBLADE_HOME/share` or `~/.local/share/switchblade`).
+/// Directory for private Orlok data (`$ORLOK_HOME/share` or `~/.local/share/orlok`).
 priv fn host_data_dir(home: str) -> str {
     match store_custom_root(home) {
         .Some(root) => "$root/share"
-        .None => "$home/.local/share/switchblade"
+        .None => "$home/.local/share/$BRAND_DIR"
     }
 }
 
-/// Directory for transient caches (`$SWITCHBLADE_HOME/cache/<sub>` or `~/.cache/switchblade/<sub>`).
+/// Directory for transient caches (`$ORLOK_HOME/cache/<sub>` or `~/.cache/orlok/<sub>`).
 priv fn host_cache_dir(home: str, sub: str) -> str {
     if home.len() == 0 { return "" }
     match store_custom_root(home) {
         .Some(root) => "$root/cache/$sub"
-        .None => "$home/.cache/switchblade/$sub"
+        .None => "$home/.cache/$BRAND_DIR/$sub"
     }
 }
 

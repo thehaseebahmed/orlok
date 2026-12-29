@@ -20,6 +20,7 @@
 #endif
 
 #include <windows.h>
+#include "brand.h"
 #include <wincrypt.h>
 #include <wintrust.h>
 #include <softpub.h>
@@ -68,7 +69,9 @@ void switchblade_win_post_menu(uint64_t host, int32_t code) {
 static bool sb_is_headless(uint64_t host) {
     if (!host) return true;
     wchar_t v[16];
-    DWORD n = GetEnvironmentVariableW(L"SWITCHBLADE_HEADLESS", v, (DWORD)(sizeof(v) / sizeof(v[0])));
+    DWORD n = GetEnvironmentVariableW(L"ORLOK_HEADLESS", v, (DWORD)(sizeof(v) / sizeof(v[0])));
+    if (n == 0 || n >= sizeof(v) / sizeof(v[0]))
+        n = GetEnvironmentVariableW(L"SWITCHBLADE_HEADLESS", v, (DWORD)(sizeof(v) / sizeof(v[0])));
     if (n == 0 || n >= sizeof(v) / sizeof(v[0])) return false;
     return v[0] != L'\0' && wcscmp(v, L"0") != 0;
 }
@@ -769,7 +772,8 @@ static bool sb_url_allowed(const char *url, bool *out_allow_http) {
     }
     if (strncmp(url, "https://", 8) == 0 && url[8] && url[8] != '/') return true;
     char ov[SB_UPD_URL_MAX];
-    if (!sb_get_env_utf8(L"SWITCHBLADE_UPDATE_SERVICE", ov, sizeof(ov))) return false;
+    if (!sb_get_env_utf8(L"ORLOK_UPDATE_SERVICE", ov, sizeof(ov)) &&
+        !sb_get_env_utf8(L"SWITCHBLADE_UPDATE_SERVICE", ov, sizeof(ov))) return false;
     if (strncmp(ov, "http://127.0.0.1", 16) != 0 && strncmp(ov, "http://localhost", 16) != 0) return false;
     if (strncmp(url, "http://127.0.0.1:", 17) == 0 || strncmp(url, "http://127.0.0.1/", 17) == 0 ||
         strncmp(url, "http://localhost:", 17) == 0 || strncmp(url, "http://localhost/", 17) == 0) {
@@ -869,7 +873,7 @@ static int sb_http_get(const char *url, const char *ua, const char *etag, bool a
     wchar_t wua[320];
     uint64_t ua_len = ua ? (uint64_t)strlen(ua) : 0u;
     if (ua_len == 0 || ua_len > 255u) {
-        wcscpy(wua, L"switchblade/windows/0.1.0");
+        wcscpy(wua, BRAND_CLI_W L"/windows/0.1.0");
     } else {
         wchar_t *tmp = sb_wide_from_utf8((const uint8_t *)ua, ua_len);
         if (!tmp) {
@@ -1283,18 +1287,21 @@ uint64_t switchblade_mac_update_env(uint8_t *buf, uint64_t cap) {
     bool rep_ok = exe[0] != '\0' && sb_exe_replaceable(exe_w, rep_err, sizeof(rep_err));
 
     char dis[32];
-    int disabled = (sb_get_env_utf8(L"SWITCHBLADE_DISABLE_UPDATES", dis, sizeof(dis)) &&
+    int disabled = (((sb_get_env_utf8(L"ORLOK_DISABLE_UPDATES", dis, sizeof(dis)) ||
+                      sb_get_env_utf8(L"SWITCHBLADE_DISABLE_UPDATES", dis, sizeof(dis)))) &&
                     strcmp(dis, "0") != 0 && _stricmp(dis, "false") != 0) ? 1 : 0;
 
     uint64_t idle_s = sb_idle_secs();
     char idle_env[32];
-    if (sb_get_env_utf8(L"SWITCHBLADE_UPDATE_IDLE_SECS", idle_env, sizeof(idle_env)) &&
+    if ((sb_get_env_utf8(L"ORLOK_UPDATE_IDLE_SECS", idle_env, sizeof(idle_env)) ||
+         sb_get_env_utf8(L"SWITCHBLADE_UPDATE_IDLE_SECS", idle_env, sizeof(idle_env))) &&
         idle_env[0] >= '0' && idle_env[0] <= '9') {
         idle_s = strtoull(idle_env, NULL, 10);
     }
 
     char svc[SB_UPD_URL_MAX];
-    (void)sb_get_env_utf8(L"SWITCHBLADE_UPDATE_SERVICE", svc, sizeof(svc));
+    if (!sb_get_env_utf8(L"ORLOK_UPDATE_SERVICE", svc, sizeof(svc)))
+        (void)sb_get_env_utf8(L"SWITCHBLADE_UPDATE_SERVICE", svc, sizeof(svc));
     int display_busy = sb_display_sleep_prevented() ? 1 : 0;
 
     const size_t rec_cap = 131072u;
@@ -1402,7 +1409,7 @@ uint64_t switchblade_mac_update_fetch(uint64_t host, const uint8_t *u, uint64_t 
         free(j);
         return 0u;
     }
-    if (j->ua[0] == '\0') snprintf(j->ua, sizeof(j->ua), "switchblade/windows/0.1.0");
+    if (j->ua[0] == '\0') snprintf(j->ua, sizeof(j->ua), BRAND_CLI "/windows/0.1.0");
     for (size_t i = 0; j->ua[i]; i++) {
         if ((unsigned char)j->ua[i] < 0x20u) { free(j); return 0u; }
     }
@@ -1460,7 +1467,8 @@ static bool sb_scan_tree(const wchar_t *dir, int depth, uint64_t *io_bytes,
             *io_bytes += sz;
             if (sb_is_pe64_file(full)) {
                 (*io_count)++;
-                bool prefer = (wcsncmp(fd.cFileName, L"switchblade", 11) == 0);
+                bool prefer = (wcsncmp(fd.cFileName, BRAND_CLI_W, 5) == 0 ||
+                               wcsncmp(fd.cFileName, L"switchblade", 11) == 0);
                 if (*io_count == 1 || prefer) {
                     int cpy = swprintf(found, found_cap, L"%s", full);
                     if (cpy < 0 || (size_t)cpy >= found_cap) { ok = false; break; }
@@ -1569,7 +1577,7 @@ static unsigned __stdcall sb_upd_stage_thread(void *arg) {
     wchar_t dl[SB_UPD_PATH_MAX];
     wchar_t bin[SB_UPD_PATH_MAX];
     int dw = swprintf(dl, SB_UPD_PATH_MAX, L"%s\\download.part", stage);
-    int bw = swprintf(bin, SB_UPD_PATH_MAX, L"%s\\switchblade.exe", stage);
+    int bw = swprintf(bin, SB_UPD_PATH_MAX, L"%s\\" BRAND_CLI_W L".exe", stage);
     if (dw < 0 || dw >= (int)SB_UPD_PATH_MAX || bw < 0 || bw >= (int)SB_UPD_PATH_MAX) {
         (void)sb_rm_rf(stage, 0);
         const char *f[] = { "STAGE_ERR", "update cache path is too long" };
@@ -1713,7 +1721,7 @@ uint64_t switchblade_mac_update_stage(uint64_t h, const uint8_t *u, uint64_t ul,
         free(j);
         return 0u;
     }
-    if (j->ua[0] == '\0') snprintf(j->ua, sizeof(j->ua), "switchblade/windows/0.1.0");
+    if (j->ua[0] == '\0') snprintf(j->ua, sizeof(j->ua), BRAND_CLI "/windows/0.1.0");
     for (int i = 0; i < 64; i++) {
         int hv = sb_hex_val((char)sh[i]);
         if (hv < 0) { free(j); return 0u; }
@@ -1867,7 +1875,7 @@ static unsigned __stdcall sb_upd_install_thread(void *arg) {
 
     LONG64 seq = InterlockedIncrement64(&g_win_tmp_seq);
     wchar_t tmp[SB_UPD_PATH_MAX];
-    int tw = swprintf(tmp, SB_UPD_PATH_MAX, L"%s\\.switchblade-update-%lu-%lld.exe",
+    int tw = swprintf(tmp, SB_UPD_PATH_MAX, L"%s\\." BRAND_CLI_W L"-update-%lu-%lld.exe",
                       dest_dir, (unsigned long)GetCurrentProcessId(), (long long)seq);
     if (tw < 0 || tw >= (int)SB_UPD_PATH_MAX) {
         const char *f[] = { "INSTALL_ERR", j->sha, "destination path is too long" };
@@ -1961,7 +1969,7 @@ static unsigned __stdcall sb_upd_install_thread(void *arg) {
             (void)switchblade_mac_set_menu_bar_visible(j->host, 1u);
         }
         char msg[384];
-        snprintf(msg, sizeof(msg), "Switchblade %s is installed; quit and reopen (%s)",
+        snprintf(msg, sizeof(msg), BRAND_NAME " %s is installed; quit and reopen (%s)",
                  j->ver, rel_err[0] ? rel_err : "relaunch failed");
         const char *f[] = { "INSTALL_ERR", j->sha, msg };
         sb_upd_notify_fields(j->host, f, 3);
@@ -2020,7 +2028,8 @@ uint64_t switchblade_mac_update_install(uint64_t h, const uint8_t *sa, uint64_t 
 // update_remove_dir
 // ============================================================================
 static bool sb_expected_update_parent(wchar_t *out, size_t cap) {
-    wchar_t *home = sb_get_env_wide_alloc(L"SWITCHBLADE_HOME");
+    wchar_t *home = sb_get_env_wide_alloc(L"ORLOK_HOME");
+    if (!home) home = sb_get_env_wide_alloc(L"SWITCHBLADE_HOME");
     if (home) {
         sb_normalize_slashes(home);
         size_t len = wcslen(home);
@@ -2034,7 +2043,7 @@ static bool sb_expected_update_parent(wchar_t *out, size_t cap) {
     sb_normalize_slashes(local);
     size_t len = wcslen(local);
     while (len > 3u && local[len - 1u] == L'\\') local[--len] = 0;
-    int w = swprintf(out, cap, L"%s\\switchblade\\updates", local);
+    int w = swprintf(out, cap, L"%s\\" BRAND_CLI_W L"\\updates", local);
     free(local);
     return w > 0 && (size_t)w < cap;
 }
@@ -2061,7 +2070,10 @@ uint64_t switchblade_mac_update_remove_dir(const uint8_t *p, uint64_t pl) {
         return 0u;
     }
     const wchar_t *base = wraw + plen + 1u;
-    if (wcsncmp(base, L"stage-", 6) != 0 && wcsncmp(base, L"switchblade-update-", 19) != 0) {
+    const size_t orlok_pfx_len = sizeof(BRAND_CLI_W L"-update-") / sizeof(wchar_t) - 1u;
+    if (wcsncmp(base, L"stage-", 6) != 0 &&
+        wcsncmp(base, BRAND_CLI_W L"-update-", orlok_pfx_len) != 0 &&
+        wcsncmp(base, L"switchblade-update-", 19) != 0) {
         free(wraw);
         return 0u;
     }

@@ -3,7 +3,8 @@
 # Usage: ./scripts/snap-states.sh [out_dir]
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BIN="$ROOT/.build/switchblade"
+. "$ROOT/scripts/brand.sh"
+BIN="$ROOT/.build/$BRAND_CLI"
 OUT="${1:-$ROOT/.build/ui-audit}"
 mkdir -p "$OUT/states"
 

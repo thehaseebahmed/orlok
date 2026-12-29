@@ -364,13 +364,13 @@ priv fn run_motion_trace(target: str) -> u8 needs { std.os.Libc } {
                 traces.push(tr)
             }
             .None => {
-                ma_print("switchblade --motion-trace: unknown scenario '$name' (expected all|popover_open|popover_close|mode_switch|scroll_down|pin_reorder|storage_scan)")
+                ma_print("$BRAND_CLI --motion-trace: unknown scenario '$name' (expected all|popover_open|popover_close|mode_switch|scroll_down|pin_reorder|storage_scan)")
                 all_ok = false
             }
         }
     }
     if traces.len() > 0 {
-        ma_print("switchblade 120 Hz motion audit (real render_launcher -> Metal QuadInst/IconRun/TextRun)")
+        ma_print("$BRAND_CLI 120 Hz motion audit (real render_launcher -> Metal QuadInst/IconRun/TextRun)")
         ma_print("  scenario       frames  settle_ms  shear_x  shear_y  drift_x  max_step  rev  clip  exit_a  status")
         ma_print("  -------------  ------  ---------  -------  -------  -------  --------  ---  ----  ------  ------")
         for tr in traces {

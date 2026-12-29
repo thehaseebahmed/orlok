@@ -372,7 +372,7 @@ static uint64_t system_toggle_keep_awake(void) {
         IOReturn err = IOPMAssertionCreateWithName(
             kIOPMAssertionTypePreventUserIdleDisplaySleep,
             kIOPMAssertionLevelOn,
-            CFSTR("Switchblade Keep Awake"),
+            CFSTR(BRAND_NAME " Keep Awake"),
             &id
         );
         if (err == kIOReturnSuccess) {

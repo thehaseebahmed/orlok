@@ -616,8 +616,8 @@ priv fn ctl_dispatch_offline(home: str, raw_json: str) -> str needs { AppService
         ControlOp.Inspect | ControlOp.Screenshot | ControlOp.LogsTail | ControlOp.Quit
             | ControlOp.Show | ControlOp.Hide | ControlOp.Pin | ControlOp.Reload | ControlOp.ReloadShaders | ControlOp.DevSet
             | ControlOp.Mode | ControlOp.Toast | ControlOp.Run | ControlOp.OpenUrl | ControlOp.Unknown => {
-            let app = if std.os.macos() { "Switchblade.app" } else { "Switchblade" }
-            ctl_err_json("Switchblade is not running — launch $app or --headless-daemon to run '$op_str'")
+            let app = if std.os.macos() { BRAND_APP_MAC } else { BRAND_NAME }
+            ctl_err_json("$BRAND_NAME is not running — launch $app or --headless-daemon to run '$op_str'")
         }
     }
 }

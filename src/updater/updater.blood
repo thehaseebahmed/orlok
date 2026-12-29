@@ -53,11 +53,11 @@ pub fn UpdateStatus.summary(s: UpdateStatus) -> str {
         UpdateStatus.Off => UPDATE_OFF_MESSAGE
         UpdateStatus.Idle => "Checks automatically"
         UpdateStatus.Checking => "Checking…"
-        UpdateStatus.UpToDate => "Switchblade is up to date"
-        UpdateStatus.Available { version } => "Switchblade $version is available"
-        UpdateStatus.Downloading { version } => "Downloading Switchblade $version…"
-        UpdateStatus.Ready { version } => "Switchblade $version is ready to install"
-        UpdateStatus.Installing { version } => "Installing Switchblade $version…"
+        UpdateStatus.UpToDate => "$BRAND_NAME is up to date"
+        UpdateStatus.Available { version } => "$BRAND_NAME $version is available"
+        UpdateStatus.Downloading { version } => "Downloading $BRAND_NAME $version…"
+        UpdateStatus.Ready { version } => "$BRAND_NAME $version is ready to install"
+        UpdateStatus.Installing { version } => "Installing $BRAND_NAME $version…"
         UpdateStatus.Failed { message } => "Couldn't update: $message"
     }
 }
@@ -275,15 +275,15 @@ priv fn update_work_root_for_env(env: UpdateEnv, home: str) -> str {
     } else if is_windows {
         if env.local_app_data.len() > 0 {
             let base = update_trim_win_sep(env.local_app_data)
-            "$base\\switchblade\\updates"
+            "$base\\$BRAND_DIR\\updates"
         } else {
             let base = update_trim_win_sep(home)
-            "$base\\AppData\\Local\\switchblade\\updates"
+            "$base\\AppData\\Local\\$BRAND_DIR\\updates"
         }
     } else if env.running_team == SWITCHBLADE_LINUX_TEAM {
-        "$home/.cache/switchblade/updates"
+        "$home/.cache/$BRAND_DIR/updates"
     } else {
-        "$home/Library/Caches/Switchblade/Updates"
+        "$home/Library/Caches/$BRAND_NAME/Updates"
     }
 }
 
@@ -499,7 +499,7 @@ priv fn update_apply_wire_event(mut st: UpdateState, rec: str, now_s: i64) -> Up
                 st.available = Option<AvailableUpdate>.None
                 let discard_dir = update_discard_staged(mut st)
                 st.status = UpdateStatus.UpToDate
-                UpdateEventResult { discard_dir, toast: update_settle(mut st, "Switchblade is up to date") }
+                UpdateEventResult { discard_dir, toast: update_settle(mut st, "$BRAND_NAME is up to date") }
             }
             ReleaseDecision.Install { version, target, .. } => {
                 if st.refused is .Some(rf) {
@@ -510,17 +510,17 @@ priv fn update_apply_wire_event(mut st: UpdateState, rec: str, now_s: i64) -> Up
                 }
                 if st.staged is .Some(s) && s.sha256 == target.sha256 {
                     st.status = UpdateStatus.Ready { version: version.clone() }
-                    return UpdateEventResult { toast: update_settle(mut st, "Switchblade $version is ready to install") }
+                    return UpdateEventResult { toast: update_settle(mut st, "$BRAND_NAME $version is ready to install") }
                 }
                 if !st.replaceable_ok {
-                    let msg = if st.replaceable_err.len() > 0 { st.replaceable_err.clone() } else { "Switchblade cannot update itself here" }
+                    let msg = if st.replaceable_err.len() > 0 { st.replaceable_err.clone() } else { "$BRAND_NAME cannot update itself here" }
                     return update_fail(mut st, msg, now_s)
                 }
                 if !st.automatic {
                     let discard_dir = update_discard_staged(mut st)
                     st.available = Option<AvailableUpdate>.Some(AvailableUpdate { version: version.clone(), target })
                     st.status = UpdateStatus.Available { version: version.clone() }
-                    return UpdateEventResult { discard_dir, toast: update_settle(mut st, "Switchblade $version is available") }
+                    return UpdateEventResult { discard_dir, toast: update_settle(mut st, "$BRAND_NAME $version is available") }
                 }
                 if st.work_root.len() == 0 {
                     return update_fail(mut st, "staging folder unavailable", now_s)
@@ -540,7 +540,7 @@ priv fn update_apply_wire_event(mut st: UpdateState, rec: str, now_s: i64) -> Up
         st.staged = Option<StagedUpdate>.Some(StagedUpdate { version: ver.clone(), sha256: sha, dir, app })
         st.failures = 0
         st.status = UpdateStatus.Ready { version: ver.clone() }
-        UpdateEventResult { discard_dir, toast: update_settle(mut st, "Switchblade $ver is ready to install") }
+        UpdateEventResult { discard_dir, toast: update_settle(mut st, "$BRAND_NAME $ver is ready to install") }
     } else if tag == "FETCH_ERR" || tag == "STAGE_ERR" {
         let msg = if cols.len() >= 2 { tsv_unescape(cols[1]) } else { "update check failed" }
         update_fail(mut st, msg, now_s)

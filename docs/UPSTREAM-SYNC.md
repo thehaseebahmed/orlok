@@ -1,0 +1,54 @@
+# Upstream Sync Guide
+
+Orlok is a fork of [Switchblade](https://github.com/anomalyco/switchblade) (`anomalyco/switchblade`). All user-facing branding is centralized in three boundary files so syncing upstream changes stays small and predictable.
+
+## Brand Boundary Files
+
+1. [`src/brand.blood`](../src/brand.blood) — Blood constants and helpers (`BRAND_NAME`, `BRAND_CLI`, `BRAND_CLI_DEV`, `BRAND_DIR`, `BRAND_SCHEME`, `BRAND_DEV_SCHEME`, `BRAND_BUNDLE_ID`, `brand_env`, `brand_version_line`, `brand_cli_text`, `brand_mcp_tool_name`, `brand_mcp_desc`, `brand_is_dev_binary`, `brand_is_self_*`).
+2. [`libs/switchblade_host/mac/brand.h`](../libs/switchblade_host/mac/brand.h) — Shared C/ObjC branding header included by macOS (`libs/switchblade_host/mac/`), Linux (`libs/gui2/linux/`), and Windows (`libs/switchblade_host/win/`), plus `brand_getenv(primary, fallback)`.
+3. [`scripts/brand.sh`](../scripts/brand.sh) — Shell branding variables sourced by build, dev, run, bootstrap, bench, snapshot, and packaging scripts.
+
+## Intentionally Kept as `switchblade`
+
+To keep `git merge` conflicts minimal and preserve ABI/data compatibility, these remain `switchblade`:
+
+- **Blood packages & namespaces:** `workspace.blood`, `package.blood`, `namespace switchblade`, `libs/switchblade_host/`, `switchblade.main`, `switchblade_hot.hot_abi_entry`, `switchblade.LauncherState`.
+- **Native ABI & FFI:** `libs/switchblade_host/host.blood`, `libs/switchblade_host/mac/switchblade_abi.h`, `switchblade_mac_*`, `switchblade_win_*`, `SWITCHBLADE_MENU_*`, `SWITCHBLADE_TICK_*`, `SWITCHBLADE_EV_*`, `SWITCHBLADE_KNOWN_*`, `switchblade-runas:`.
+- **CLI arg parser & MCP tool table:** `src/cli_args.blood` and the raw `MCP_TOOLS` table in `src/control/mcp.blood` (rewritten at the output boundary via `brand_cli_text`, `brand_mcp_tool_name`, and `brand_mcp_desc`).
+- **On-disk formats & internal identifiers:** TSV/cache headers (`SWITCHBLADE_CLIP_V2`, `SWITCHBLADE_SNIPPETS_V1`, `SWITCHBLADE_TIMERS_V1`, etc.), `ses_switchblade_*` / `"Switchblade Chat"`, `SWITCHBLADE_VERSION` / `SWITCHBLADE_BUILD_CHANNEL` build identifiers, `switchblade.mark`, `src/switchblade.ico`, `assets/Switchblade.entitlements`, `switchblade.bench.v1` / `switchblade.screens.v1`, `libs/switchblade_host/mac/hot_mac.m`, `kReleaseBundleId` / `kCodeSignRequirement` in `update_mac.m`, and internal `LogRing` messages.
+- **Release workflows:** `.github/` (`.github/workflows/release.yml`, `.github/release/*`) is left untouched during Step 1.
+
+## Compatibility Fallbacks
+
+Every user-facing surface prefers Orlok while still accepting legacy Switchblade inputs:
+
+- **Environment variables:** `ORLOK_*` takes precedence and falls back to `SWITCHBLADE_*`.
+- **MCP server:** advertises `serverInfo.name = "orlok"` and `orlok_*` tool names while still dispatching legacy `switchblade_*` tool calls.
+- **Deep links:** emits/registers `orlok://` (`orlok-dev://`) while parsing legacy `switchblade://` (`switchblade-dev://`).
+- **Extensions:** prefers `orlok.toml`, then `switchblade.toml`, then `manifest.toml`.
+- **Scripts:** accepts `@orlok.*` alongside `@switchblade.*`, `@raycast.*`, and `@knife.*`.
+- **Self-app protection & settings search:** matches both Orlok and Switchblade names, bundle IDs, and paths.
+
+## Merging `upstream/dev`
+
+1. Fetch and inspect incoming changes:
+   ```sh
+   git fetch upstream
+   git log --oneline HEAD..upstream/dev
+   ```
+2. Merge `upstream/dev` into a sync branch off `dev`:
+   ```sh
+   git checkout -b sync/upstream-dev dev
+   git merge upstream/dev
+   ```
+3. Resolve any conflicts by keeping upstream logic intact and routing user-facing names, env vars, deep links, and copy through `src/brand.blood`, `libs/switchblade_host/mac/brand.h`, or `scripts/brand.sh`.
+4. Watch for newly added user-facing literals (UI strings, CLI help, `std.os.env("SWITCHBLADE_...")`, `getenv("SWITCHBLADE_...")`, `switchblade://`, or `"Switchblade"` user-agents) and wrap them via the brand helpers while keeping legacy fallbacks where appropriate.
+5. Note `libs/switchblade_host/mac/update_mac.m` verbatim assertions in `src/updater/updater_tests.blood` and the `website/src/data/{install,progress}.ts` checks against `README.md`.
+6. Verify before merging:
+   - `./scripts/style-lint.sh`
+   - `bash -n scripts/*.sh`
+   - `./scripts/build-linux.sh` (or `./scripts/build.sh` on macOS, `./scripts/build-windows.sh` on Windows)
+   - `./scripts/test.sh` (including `src/brand_tests.blood`)
+   - `./scripts/store.sh dead` and `./scripts/store.sh lint`
+   - `./.build/orlok --demo --motion-trace`
+   - Confirm `git diff --stat -- src/cli_args.blood workspace.blood package.blood libs/switchblade_host/host.blood libs/switchblade_host/mac/switchblade_abi.h` stays minimal/upstream-only.

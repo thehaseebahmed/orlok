@@ -93,36 +93,19 @@ priv fn app_primary_action(row: DisplayRow, cmd_mod: bool) -> RowActionKind {
     }
 }
 
-/// True when `path` or `title` names Switchblade itself so Switchblade never quits or hides itself as an external app.
+/// True when `path` or `title` names Orlok or Switchblade itself so the launcher never quits or hides itself.
 priv fn app_path_is_self(path: str, title: str) -> bool {
     let t_low = std.text.lower(std.text.trim(title))
-    if t_low == "switchblade" || t_low == "switchblade dev" || t_low == "switchblade-dev" {
+    if brand_is_self_app_title(t_low) {
         return true
     }
     let p_low = std.text.lower(std.text.trim(path)).replace("\\", "/")
-    if p_low == "switchblade.exe" || p_low == "switchblade.lnk"
-        || p_low == "switchblade-dev.exe" || p_low == "switchblade-dev.lnk"
-        || p_low == "switchblade dev.lnk" {
-        return true
-    }
-    std.text.ends_with(p_low, "/switchblade.app")
-        || std.text.ends_with(p_low, "/switchblade dev.app")
-        || std.text.ends_with(p_low, "/switchblade.desktop")
-        || std.text.ends_with(p_low, "/switchblade.exe")
-        || std.text.ends_with(p_low, "/switchblade.lnk")
-        || std.text.ends_with(p_low, "/switchblade-dev.exe")
-        || std.text.ends_with(p_low, "/switchblade-dev.lnk")
-        || std.text.ends_with(p_low, "/switchblade dev.lnk")
+    brand_is_self_app_path(p_low)
 }
 
 priv fn app_is_switchblade_self(a: AppRecord) -> bool {
     let bid = std.text.lower(a.bundle_id)
-    if bid == "anomaly.switchblade"
-        || std.text.starts_with(bid, "anomaly.switchblade.")
-        || bid == "com.anomaly.switchblade"
-        || std.text.starts_with(bid, "com.anomaly.switchblade.")
-        || bid == "com.kitlangton.switchblade"
-        || std.text.starts_with(bid, "com.kitlangton.switchblade.") {
+    if brand_is_self_bundle_id(bid) {
         return true
     }
     app_path_is_self(a.path, a.title)

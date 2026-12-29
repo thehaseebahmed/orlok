@@ -21,6 +21,7 @@
 
 #include <winsock2.h>
 #include <windows.h>
+#include "brand.h"
 #include <ws2tcpip.h>
 #include <afunix.h>
 #include <aclapi.h>
@@ -736,6 +737,8 @@ static bool wb_env_should_strip(const wchar_t *entry) {
            wb_wkey_suffix(entry, kn, L"_APIKEY") ||
            wb_wkey_suffix(entry, kn, L"_KEY") ||
            wb_wkey_prefix(entry, kn, L"OPENCODE_") ||
+           wb_wkey_eq(entry, kn, L"ORLOK_ARG") ||
+           wb_wkey_eq(entry, kn, L"ORLOK_SELECTION") ||
            wb_wkey_eq(entry, kn, L"SWITCHBLADE_ARG") ||
            wb_wkey_eq(entry, kn, L"SWITCHBLADE_SELECTION");
 }
@@ -750,7 +753,7 @@ static wchar_t *wb_env_pair(const wchar_t *name, const wchar_t *value) {
     return out;
 }
 
-// Sorted, scrubbed CREATE_UNICODE_ENVIRONMENT block with SWITCHBLADE_ARG / SWITCHBLADE_SELECTION replaced.
+// Sorted, scrubbed CREATE_UNICODE_ENVIRONMENT block with ORLOK_* and SWITCHBLADE_* replaced.
 static wchar_t *wb_build_env_from(const wchar_t *base, const wchar_t *arg, const wchar_t *sel) {
     if (!base) return NULL;
     size_t cap = 64u, count = 0u;
@@ -769,25 +772,33 @@ static wchar_t *wb_build_env_from(const wchar_t *base, const wchar_t *arg, const
         }
         items[count++] = p;
     }
+    wchar_t *extra_oarg = (arg && arg[0]) ? wb_env_pair(L"ORLOK_ARG", arg) : NULL;
+    wchar_t *extra_osel = (sel && sel[0]) ? wb_env_pair(L"ORLOK_SELECTION", sel) : NULL;
     wchar_t *extra_arg = (arg && arg[0]) ? wb_env_pair(L"SWITCHBLADE_ARG", arg) : NULL;
     wchar_t *extra_sel = (sel && sel[0]) ? wb_env_pair(L"SWITCHBLADE_SELECTION", sel) : NULL;
-    if ((arg && arg[0] && !extra_arg) || (sel && sel[0] && !extra_sel)) {
+    if ((arg && arg[0] && (!extra_oarg || !extra_arg)) || (sel && sel[0] && (!extra_osel || !extra_sel))) {
+        free(extra_oarg);
+        free(extra_osel);
         free(extra_arg);
         free(extra_sel);
         free(items);
         return NULL;
     }
-    if ((extra_arg || extra_sel) && count + 2u > cap) {
-        const wchar_t **grown = (const wchar_t **)realloc(items, (count + 2u) * sizeof(const wchar_t *));
+    if ((extra_arg || extra_sel) && count + 4u > cap) {
+        const wchar_t **grown = (const wchar_t **)realloc(items, (count + 4u) * sizeof(const wchar_t *));
         if (!grown) {
+            free(extra_oarg);
+            free(extra_osel);
             free(extra_arg);
             free(extra_sel);
             free(items);
             return NULL;
         }
         items = grown;
-        cap = count + 2u;
+        cap = count + 4u;
     }
+    if (extra_oarg) items[count++] = extra_oarg;
+    if (extra_osel) items[count++] = extra_osel;
     if (extra_arg) items[count++] = extra_arg;
     if (extra_sel) items[count++] = extra_sel;
     if (count > 1u) qsort(items, count, sizeof(const wchar_t *), wb_cmp_envptr);
@@ -804,6 +815,8 @@ static wchar_t *wb_build_env_from(const wchar_t *base, const wchar_t *arg, const
         *o++ = 0;
         if (count == 0u) *o = 0;
     }
+    free(extra_oarg);
+    free(extra_osel);
     free(extra_arg);
     free(extra_sel);
     free(items);
@@ -1987,7 +2000,7 @@ static bool wb_color_pick(int32_t *out_rgb) {
             .lpfnWndProc = wb_color_proc,
             .hInstance = inst,
             .hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32515)),
-            .lpszClassName = L"Switchblade.ColorPicker",
+            .lpszClassName = BRAND_NAME_W L".ColorPicker",
         };
         if (RegisterClassW(&cls) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
             POINT pt = { vx + vw / 2, vy + vh / 2 };
@@ -2005,7 +2018,7 @@ static bool wb_color_pick(int32_t *out_rgb) {
 
             HWND w = CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-                cls.lpszClassName, L"Switchblade - Pick color (Esc to cancel)",
+                cls.lpszClassName, BRAND_NAME_W L" - Pick color (Esc to cancel)",
                 WS_POPUP, vx, vy, vw, vh, NULL, NULL, inst, &p);
             if (w) {
                 if (SetTimer(w, 1u, 120000u, NULL)) {
@@ -2582,7 +2595,7 @@ static uint64_t wb_empty_recycle_bin(void) {
 
 #define WB_RUN_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
 #define WB_STARTUP_APPROVED_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run"
-#define WB_RUN_VAL L"Switchblade"
+#define WB_RUN_VAL BRAND_NAME_W
 
 // Windows Settings and Task Manager mark a StartupApproved\Run entry disabled by setting bit 0.
 static bool wb_startup_approved_disabled(const uint8_t *data, size_t len) {

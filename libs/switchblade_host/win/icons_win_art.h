@@ -312,7 +312,7 @@ static inline SbwArtApp sbwart_classify(const char *path, uint32_t len) {
     char name[160];
     sbwart_lower_copy(name, sizeof(name), path, len);
     if (!name[0]) return SBW_ART_GENERIC;
-    if (sbwart_has(name, "switchblade")) return SBW_ART_SWITCHBLADE;
+    if (sbwart_has(name, "orlok") || sbwart_has(name, "switchblade")) return SBW_ART_SWITCHBLADE;
     if (sbwart_has(name, "opencode") || sbwart_has(name, "rune")) return SBW_ART_OPENCODE;
     if (sbwart_has(name, "safari")) return SBW_ART_SAFARI;
     if (sbwart_has(name, "ghostty")) return SBW_ART_GHOSTTY;

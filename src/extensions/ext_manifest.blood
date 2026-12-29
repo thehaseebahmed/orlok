@@ -49,7 +49,7 @@ priv fn ext_warn_if_unknown_icon(mut diags: Vec<ExtDiagnostic>, line: u32, icon:
             line,
             "ext.manifest.unknown_icon",
             ExtDiagSeverity.Warning,
-            "unknown icon '$icon' (run 'switchblade ext icons' for built-in names)",
+            "unknown icon '$icon' (run '$BRAND_CLI ext icons' for built-in names)",
         )
     }
 }
@@ -335,7 +335,7 @@ priv fn ext_apply_caps_kv(mut m: ExtManifest, mut seen: ExtV2Seen, key: str, val
 
 priv fn ext_apply_cmd_kv(mut cmd: ExtCommandSpec, key: str, val: TomlVal, line: u32, strict: bool, mut diags: Vec<ExtDiagnostic>) {
     if key == "shell" || key == "sh" || key == "bash" {
-        ext_push_err(mut diags, line, "ext.manifest.forbidden_shell", "Switchblade forbids shell-interpolated strings; use argv = [...]")
+        ext_push_err(mut diags, line, "ext.manifest.forbidden_shell", "$BRAND_NAME forbids shell-interpolated strings; use argv = [...]")
     } else if key == "name" || key == "id" || key == "slug" {
         if ext_expect_str(val, line, key, mut diags) is .Some(s) { cmd.name = std.text.trim(s) }
     } else if key == "title" {

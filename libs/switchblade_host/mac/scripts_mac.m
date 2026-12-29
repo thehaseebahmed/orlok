@@ -88,6 +88,8 @@ static bool subtask_should_strip_env(NSString *key) {
            [up hasSuffix:@"_APIKEY"] ||
            [up hasSuffix:@"_KEY"] ||
            [up hasPrefix:@"OPENCODE_"] ||
+           [up isEqualToString:@"ORLOK_ARG"] ||
+           [up isEqualToString:@"ORLOK_SELECTION"] ||
            [up isEqualToString:@"SWITCHBLADE_ARG"] ||
            [up isEqualToString:@"SWITCHBLADE_SELECTION"];
 }
@@ -448,9 +450,9 @@ uint64_t gui2_scripts_run_async(
     NSString *cwd_str = cwd_len > 0 ? g2_ns_from_utf8(cwd, cwd_len) : nil;
     if ((mode_code & SCRIPT_DETACHED_BIT) != 0uLL) {
         @autoreleasepool {
-            NSMutableDictionary<NSString *, NSString *> *extra = [NSMutableDictionary dictionaryWithCapacity:2];
-            if (arg_str.length > 0) extra[@"SWITCHBLADE_ARG"] = arg_str;
-            if (sel_str.length > 0) extra[@"SWITCHBLADE_SELECTION"] = sel_str;
+            NSMutableDictionary<NSString *, NSString *> *extra = [NSMutableDictionary dictionaryWithCapacity:4];
+            if (arg_str.length > 0) { extra[@"ORLOK_ARG"] = arg_str; extra[@"SWITCHBLADE_ARG"] = arg_str; }
+            if (sel_str.length > 0) { extra[@"ORLOK_SELECTION"] = sel_str; extra[@"SWITCHBLADE_SELECTION"] = sel_str; }
             NSArray<NSString *> *args = arg_str.length > 0 ? @[ arg_str ] : @[];
             NSString *home = NSHomeDirectory();
             NSString *fallback = (home && home.length > 0) ? home : [p stringByDeletingLastPathComponent];
@@ -467,9 +469,9 @@ uint64_t gui2_scripts_run_async(
     });
     dispatch_async(queue, ^{
         @autoreleasepool {
-            NSMutableDictionary<NSString *, NSString *> *extra = [NSMutableDictionary dictionaryWithCapacity:2];
-            if (arg_str.length > 0) extra[@"SWITCHBLADE_ARG"] = arg_str;
-            if (sel_str.length > 0) extra[@"SWITCHBLADE_SELECTION"] = sel_str;
+            NSMutableDictionary<NSString *, NSString *> *extra = [NSMutableDictionary dictionaryWithCapacity:4];
+            if (arg_str.length > 0) { extra[@"ORLOK_ARG"] = arg_str; extra[@"SWITCHBLADE_ARG"] = arg_str; }
+            if (sel_str.length > 0) { extra[@"ORLOK_SELECTION"] = sel_str; extra[@"SWITCHBLADE_SELECTION"] = sel_str; }
             NSArray<NSString *> *args = arg_str.length > 0 ? @[ arg_str ] : @[];
             int code = 0;
             NSString *text = gui2_subtask_run_blocking(p, args, in_data, cwd_str, [p stringByDeletingLastPathComponent], extra, SCRIPT_TIMEOUT_S, &code);

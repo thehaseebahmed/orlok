@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "wgpu_linux_internal.h"
 #include "shaders_wgsl.h"
+#include "brand.h"
 #include <math.h>
 #include <png.h>
 #include <stdio.h>
@@ -258,7 +259,7 @@ Gui2LinuxGpu *gui2_linux_gpu_create(const Gui2LinuxSurfaceDesc *surf, uint32_t w
         wgpuInstanceRequestAdapter(g->instance, &aopts, aci);
     }
     if (!aw.adapter) {
-        fprintf(stderr, "switchblade: no Vulkan or OpenGL adapter found; install a Vulkan driver (e.g. mesa-vulkan-drivers)\n");
+        fprintf(stderr, BRAND_CLI ": no Vulkan or OpenGL adapter found; install a Vulkan driver (e.g. mesa-vulkan-drivers)\n");
         gui2_linux_gpu_destroy(g);
         return NULL;
     }

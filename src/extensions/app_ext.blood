@@ -248,9 +248,10 @@ priv fn ext_cli_resolve_manifest_path(input_path: str) -> str needs { std.sys.Fs
     let st_opt: Option<std.sys.Stat> = (try std.sys.Fs.stat(trimmed)).ok()
     if st_opt is .Some(st) {
         if st.kind is std.sys.FileKind.Dir {
+            let orlok = "$trimmed/orlok.toml"
+            if (try std.sys.Fs.stat(orlok)).ok() is .Some { return orlok }
             let sb = "$trimmed/switchblade.toml"
-            let sb_opt: Option<std.sys.Stat> = (try std.sys.Fs.stat(sb)).ok()
-            if sb_opt is .Some { return sb }
+            if (try std.sys.Fs.stat(sb)).ok() is .Some { return sb }
             return "$trimmed/manifest.toml"
         }
     }
@@ -321,7 +322,7 @@ priv fn ext_validate_format(parsed: ExtParseResult, path: str, want_json: bool) 
 priv fn cli_run_ext_subcommand(sub_args: Vec<str>, home: str) -> u8 needs { AppServices, std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let verb = if sub_args.len() >= 2 { sub_args[1].clone() } else { "list" }
     if verb == "--help" || verb == "-h" || verb == "help" {
-        let _ = std.os.print(EXT_CLI_USAGE) ?? ()
+        let _ = std.os.print(brand_cli_text(EXT_CLI_USAGE)) ?? ()
         return 0
     }
     if verb == "new" { return ext_cli_new(sub_args) }
@@ -335,7 +336,7 @@ priv fn cli_run_ext_subcommand(sub_args: Vec<str>, home: str) -> u8 needs { AppS
             ""
         }
         if target.len() == 0 {
-            let _ = std.os.eprint("usage: switchblade ext validate <path> [--json]\n") ?? ()
+            let _ = std.os.eprint("usage: $BRAND_CLI ext validate <path> [--json]\n") ?? ()
             return 2
         }
         let path = ext_cli_resolve_manifest_path(target)
@@ -356,7 +357,7 @@ priv fn cli_run_ext_subcommand(sub_args: Vec<str>, home: str) -> u8 needs { AppS
     } else if verb == "logs" {
         let slug = if sub_args.len() >= 3 { std.text.trim(sub_args[2]) } else { "" }
         if !ext_slug_valid(slug) {
-            let _ = std.os.eprint("usage: switchblade ext logs <slug>\n") ?? ()
+            let _ = std.os.eprint("usage: $BRAND_CLI ext logs <slug>\n") ?? ()
             return 2
         }
         let text = Store.read_private(plugin_log_path(home, slug))
@@ -413,7 +414,7 @@ priv fn cli_run_ext_subcommand(sub_args: Vec<str>, home: str) -> u8 needs { AppS
         }
         0
     } else {
-        let _ = std.os.eprint(EXT_CLI_USAGE) ?? ()
+        let _ = std.os.eprint(brand_cli_text(EXT_CLI_USAGE)) ?? ()
         2
     }
 }

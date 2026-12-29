@@ -448,7 +448,7 @@ static void *upd_install_thread(void *arg) {
     char rel_err[256] = {0};
     if (!upd_relaunch_linux_and_exit(j->host, j->dest_exe, rel_err, sizeof(rel_err))) {
         char msg[384];
-        snprintf(msg, sizeof(msg), "Switchblade %s is installed; quit and reopen (%s)",
+        snprintf(msg, sizeof(msg), BRAND_NAME " %s is installed; quit and reopen (%s)",
                  j->ver, rel_err[0] ? rel_err : "relaunch failed");
         const char *f[] = { "INSTALL_ERR", j->sha_lower, msg };
         upd_notify_fields(j->host, f, 3);
@@ -464,16 +464,16 @@ uint64_t switchblade_mac_update_env(uint8_t *buf, uint64_t cap) {
     char rep_err[256] = {0};
     bool rep_ok = have_exe && sb_upd_check_exe_replaceable(exe, rep_err, sizeof(rep_err));
 
-    const char *dis_env = getenv("SWITCHBLADE_DISABLE_UPDATES");
+    const char *dis_env = brand_getenv("ORLOK_DISABLE_UPDATES", "SWITCHBLADE_DISABLE_UPDATES");
     int disabled = (dis_env && dis_env[0] && strcmp(dis_env, "0") != 0 && strcasecmp(dis_env, "false") != 0) ? 1 : 0;
 
     uint64_t idle_s = gui2_linux_shell_idle_secs();
-    const char *idle_env = getenv("SWITCHBLADE_UPDATE_IDLE_SECS");
+    const char *idle_env = brand_getenv("ORLOK_UPDATE_IDLE_SECS", "SWITCHBLADE_UPDATE_IDLE_SECS");
     if (idle_env && idle_env[0] >= '0' && idle_env[0] <= '9') {
         idle_s = gui2_parse_u64(idle_env, NULL);
     }
 
-    const char *svc_env = getenv("SWITCHBLADE_UPDATE_SERVICE");
+    const char *svc_env = brand_getenv("ORLOK_UPDATE_SERVICE", "SWITCHBLADE_UPDATE_SERVICE");
     const char *svc = (svc_env && svc_env[0]) ? svc_env : "";
 
     size_t off = (size_t)snprintf((char *)buf, (size_t)cap, "linux\t");
@@ -500,7 +500,7 @@ uint64_t switchblade_mac_update_fetch(
     j->host = h;
     os_lin_cstr_from_slice(j->url, sizeof(j->url), u, ul);
     if (ua && ual > 0) os_lin_cstr_from_slice(j->ua, sizeof(j->ua), ua, ual);
-    else snprintf(j->ua, sizeof(j->ua), "switchblade/local/0.1.0");
+    else snprintf(j->ua, sizeof(j->ua), BRAND_CLI "/local/0.1.0");
     if (e && el > 0) os_lin_cstr_from_slice(j->etag, sizeof(j->etag), e, el);
 
     if (!sb_upd_url_allowed(j->url, &j->allow_http) || !sb_upd_no_crlf(j->ua) || !sb_upd_no_crlf(j->etag)) {
@@ -529,7 +529,7 @@ uint64_t switchblade_mac_update_stage(
     j->expected_size = es;
     os_lin_cstr_from_slice(j->url, sizeof(j->url), u, ul);
     if (ua && ual > 0) os_lin_cstr_from_slice(j->ua, sizeof(j->ua), ua, ual);
-    else snprintf(j->ua, sizeof(j->ua), "switchblade/local/0.1.0");
+    else snprintf(j->ua, sizeof(j->ua), BRAND_CLI "/local/0.1.0");
     for (int i = 0; i < 64; i++) {
         int hv = os_lin_hex_val((char)sh[i]);
         if (hv < 0) { free(j); return 0; }
@@ -596,7 +596,7 @@ uint64_t switchblade_mac_update_remove_dir(const uint8_t *p, uint64_t pl) {
     if (strstr(raw, "..") != NULL) return 0;
 
     char expected_parent[LINUX_UPD_PATH_MAX];
-    int ew = snprintf(expected_parent, sizeof(expected_parent), "%s/.cache/switchblade/updates", home);
+    int ew = snprintf(expected_parent, sizeof(expected_parent), "%s/.cache/" BRAND_DIR "/updates", home);
     if (ew <= 0 || (size_t)ew >= sizeof(expected_parent)) return 0;
 
     const char *slash = strrchr(raw, '/');
@@ -604,7 +604,7 @@ uint64_t switchblade_mac_update_remove_dir(const uint8_t *p, uint64_t pl) {
     size_t plen = (size_t)(slash - raw);
     if (plen != (size_t)ew || strncmp(raw, expected_parent, plen) != 0) return 0;
     const char *base = slash + 1;
-    if (strncmp(base, "stage-", 6) != 0 && strncmp(base, "switchblade-update-", 19) != 0) return 0;
+    if (strncmp(base, "stage-", 6) != 0 && strncmp(base, BRAND_CLI "-update-", sizeof(BRAND_CLI "-update-") - 1u) != 0 && strncmp(base, "switchblade-update-", 19) != 0) return 0;
     return sb_upd_rm_rf_nofollow(raw, 0) ? 1u : 0u;
 }
 

@@ -100,14 +100,16 @@ priv fn mcp_shape_schema(shape: McpArgShape) -> str {
     }
 }
 
-/// Complete MCP tool catalog for controlling Switchblade from an OpenCode session.
+/// Complete MCP tool catalog for controlling Orlok from an OpenCode session.
 priv fn mcp_tools_list_json() -> str {
     let buf = std.bytes.Bytes.with_capacity(2560)
     buf.push_str("{\"tools\":[")
     for i in 0..MCP_TOOLS.len() {
         if i > 0 { buf.push_str(",") }
         let t = MCP_TOOLS[i]
-        buf.push_str("{\"name\":${jstr(t.name)},\"description\":${jstr(t.desc)},\"inputSchema\":${mcp_shape_schema(t.shape)}}")
+        let name = brand_mcp_tool_name(t.name)
+        let desc = brand_mcp_desc(t.desc)
+        buf.push_str("{\"name\":${jstr(name)},\"description\":${jstr(desc)},\"inputSchema\":${mcp_shape_schema(t.shape)}}")
     }
     buf.push_str("]}")
     bytes_into_str(buf)
@@ -115,7 +117,7 @@ priv fn mcp_tools_list_json() -> str {
 
 priv fn mcp_find_tool_idx(name: str) -> Option<u64> {
     for i in 0..MCP_TOOLS.len() {
-        if MCP_TOOLS[i].name == name { return .Some(i) }
+        if MCP_TOOLS[i].name == name || brand_mcp_tool_name(MCP_TOOLS[i].name) == name { return .Some(i) }
     }
     .None
 }
@@ -279,7 +281,7 @@ priv fn mcp_handle_line(home: str, explicit_sock: str, line: str) -> Option<str>
     let id_json = mcp_id_json(msg)
     let method = json_str(msg, "method")
     if method == "initialize" {
-        let res = "{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"switchblade\",\"version\":${jstr(SWITCHBLADE_VERSION)}}}"
+        let res = "{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":${jstr(BRAND_CLI)},\"version\":${jstr(SWITCHBLADE_VERSION)}}}"
         return .Some(mcp_result_envelope(id_json, res))
     }
     if method == "ping" { return .Some(mcp_result_envelope(id_json, "{}")) }

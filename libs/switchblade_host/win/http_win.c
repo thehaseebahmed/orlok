@@ -308,9 +308,9 @@ static DWORD WINAPI http_worker(LPVOID param) {
     bool want_metrics = pub_only || (j->flags & SWITCHBLADE_HTTP_RETAIN_METRICS) != 0u;
 
     DWORD access = pub_only ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
-    HINTERNET hsess = WinHttpOpen(L"Switchblade/1.0", access, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0u);
+    HINTERNET hsess = WinHttpOpen(L"Orlok/1.0", access, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0u);
     if (!hsess && !pub_only) {
-        hsess = WinHttpOpen(L"Switchblade/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+        hsess = WinHttpOpen(L"Orlok/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                             WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0u);
     }
     if (!hsess) { http_push_err(j, "internal"); goto done; }

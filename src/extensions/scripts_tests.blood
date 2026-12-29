@@ -297,7 +297,7 @@ test "Tab argument staging, Return execution, and Cmd+K selection/clipboard acti
 }
 
 test "script_path_dirs indexes all absolute PATH dirs, expands ~, skips relative/dot entries and scripts dir" {
-    let raw_path = "~/bin:/home/alex/.local/bin/::.:./scripts:../bin:rel/bin:/usr/bin/.:/usr/bin/../local/bin:/usr/local/bin:/usr/bin:/bin:~/bin:/home/alex/.config/switchblade/scripts"
+    let raw_path = "~/bin:/home/alex/.local/bin/::.:./scripts:../bin:rel/bin:/usr/bin/.:/usr/bin/../local/bin:/usr/local/bin:/usr/bin:/bin:~/bin:/home/alex/.config/$BRAND_DIR/scripts"
     let dirs = script_path_dirs(raw_path, "/home/alex/")
     assert dirs.len() == 5
     assert dirs[0] == "/home/alex/bin"

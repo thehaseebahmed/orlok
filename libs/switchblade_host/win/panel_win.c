@@ -335,7 +335,7 @@ uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_q4, 
     (void)corner_radius_q4;
     if (!g_aumid_set) {
         g_aumid_set = true;
-        (void)SetCurrentProcessExplicitAppUserModelID(L"Anomaly.Switchblade");
+        (void)SetCurrentProcessExplicitAppUserModelID(L"TheHaseebAhmed.Orlok");
     }
     if (host != 0u) {
         g_active_host = host;

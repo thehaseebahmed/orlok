@@ -24,6 +24,7 @@
 #ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0A00
 #endif
+#include "brand.h"
 #ifndef UNICODE
 #define UNICODE
 #endif
@@ -2262,6 +2263,7 @@ static bool sb_scheme_denied(const wchar_t *url) {
         L"ssh", L"sftp", L"ftp", L"telnet", L"smb", L"afp", L"nfs", L"vnc", L"rdp",
         L"shell", L"ms-msdt", L"search-ms", L"search", L"ms-appinstaller",
         L"ms-officecmd", L"ms-cxh", L"ms-its", L"its", L"mk", L"mhtml", L"res", L"jnlp",
+        L"orlok", L"orlok-runas",
         L"switchblade", L"switchblade-runas",
     };
     if (!url || !url[0]) return true;
@@ -3654,7 +3656,7 @@ uint64_t switchblade_mac_uninstall_scan(uint64_t host, const uint8_t *app_path, 
     wchar_t *w = sb_wide_alloc(app_path, app_path_len);
     if (!w) return 0u;
     sb_normalize_slashes(w);
-    if (sb_contains_i(w, L"switchblade")) { free(w); return 0u; }
+    if (sb_contains_i(w, BRAND_CLI_W) || sb_contains_i(w, L"switchblade")) { free(w); return 0u; }
     SbUninstScanJob *job = (SbUninstScanJob *)calloc(1, sizeof(SbUninstScanJob));
     if (!job) { free(w); return 0u; }
     job->host = host;

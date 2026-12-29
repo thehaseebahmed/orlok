@@ -165,12 +165,12 @@ size_t gui2_linux_run_child(
             script_chdir_target(o->chdir_script, o->cwd);
         }
         if (o->env_arg) {
-            if (o->env_arg[0]) setenv("SWITCHBLADE_ARG", o->env_arg, 1);
-            else unsetenv("SWITCHBLADE_ARG");
+            if (o->env_arg[0]) { setenv("ORLOK_ARG", o->env_arg, 1); setenv("SWITCHBLADE_ARG", o->env_arg, 1); }
+            else { unsetenv("ORLOK_ARG"); unsetenv("SWITCHBLADE_ARG"); }
         }
         if (o->env_sel) {
-            if (o->env_sel[0]) setenv("SWITCHBLADE_SELECTION", o->env_sel, 1);
-            else unsetenv("SWITCHBLADE_SELECTION");
+            if (o->env_sel[0]) { setenv("ORLOK_SELECTION", o->env_sel, 1); setenv("SWITCHBLADE_SELECTION", o->env_sel, 1); }
+            else { unsetenv("ORLOK_SELECTION"); unsetenv("SWITCHBLADE_SELECTION"); }
         }
         if (o->force_c_locale) setenv("LC_ALL", "C", 1);
         execvp(argv[0], argv);

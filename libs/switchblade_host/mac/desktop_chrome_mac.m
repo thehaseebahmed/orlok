@@ -183,7 +183,7 @@ static NSImage *switchblade_status_bar_image(void) {
         return;
     }
     if (!d->status_item || !d->status_item.button) return;
-    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Switchblade"];
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"" BRAND_NAME];
 
     if (d->status_meeting[0] != '\0') {
         NSMenuItem *meetingItem = [[NSMenuItem alloc] initWithTitle:[NSString stringWithUTF8String:d->status_meeting] action:@selector(onJoinNextMeeting:) keyEquivalent:@""];
@@ -192,7 +192,7 @@ static NSImage *switchblade_status_bar_image(void) {
         [menu addItem:[NSMenuItem separatorItem]];
     }
 
-    NSMenuItem *openItem = [[NSMenuItem alloc] initWithTitle:@"Open Switchblade" action:@selector(onOpenSwitchblade:) keyEquivalent:@""];
+    NSMenuItem *openItem = [[NSMenuItem alloc] initWithTitle:@"Open " BRAND_NAME action:@selector(onOpenSwitchblade:) keyEquivalent:@""];
     openItem.target = self;
     [menu addItem:openItem];
 
@@ -207,7 +207,7 @@ static NSImage *switchblade_status_bar_image(void) {
 
     [menu addItem:[NSMenuItem separatorItem]];
 
-    NSMenuItem *quitItem = [[NSMenuItem alloc] initWithTitle:@"Quit Switchblade" action:@selector(onQuitSwitchblade:) keyEquivalent:@"q"];
+    NSMenuItem *quitItem = [[NSMenuItem alloc] initWithTitle:@"Quit " BRAND_NAME action:@selector(onQuitSwitchblade:) keyEquivalent:@"q"];
     quitItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
     quitItem.target = self;
     [menu addItem:quitItem];
@@ -300,11 +300,11 @@ uint64_t switchblade_mac_set_menu_bar_visible(uint64_t host, uint64_t visible) {
             NSStatusBarButton *btn = item.button;
             if (btn) {
                 NSImage *img = switchblade_status_bar_image();
-                img.accessibilityDescription = @"Switchblade";
+                img.accessibilityDescription = @"" BRAND_NAME;
                 btn.image = img;
                 btn.imagePosition = NSImageOnly;
                 btn.imageScaling = NSImageScaleProportionallyDown;
-                btn.toolTip = @"Switchblade";
+                btn.toolTip = @"" BRAND_NAME;
                 btn.target = target;
                 btn.action = @selector(onStatusItemClick:);
                 [btn sendActionOn:(NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp)];

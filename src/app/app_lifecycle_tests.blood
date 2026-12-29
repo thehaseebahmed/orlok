@@ -123,7 +123,7 @@ test "Root ranking places Quit Safari at row 0 for quit saf while quit switchbla
     assert q_sb.len() >= 1
     assert q_sb[0].kind is DisplayRowKind.Command
     assert q_sb[0].uri_key == "cmd:quit"
-    assert q_sb[0].title == "Quit Switchblade"
+    assert q_sb[0].title == "Quit $BRAND_NAME"
 }
 
 test "direct Root shortcuts (⌘⌫, ⌥⌘⌫, ⌘H, ⌘R) and Return on inline lifecycle rows execute cleanly in demo mode" {

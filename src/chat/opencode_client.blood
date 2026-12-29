@@ -130,7 +130,7 @@ priv fn oc_read_env() -> OcEnv needs { std.sys.Env } {
     let url1 = std.os.env("OPENCODE_URL") ?? ""
     let opencode_url = if url1.len() > 0 { url1 } else { std.os.env("OPENCODE_SERVER_URL") ?? "" }
     OcEnv {
-        switchblade_home: std.os.env("SWITCHBLADE_HOME") ?? "",
+        switchblade_home: brand_env("HOME"),
         home,
         xdg_state_home: std.os.env("XDG_STATE_HOME") ?? "",
         opencode_config_dir: std.os.env("OPENCODE_CONFIG_DIR") ?? "",

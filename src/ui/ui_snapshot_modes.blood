@@ -40,7 +40,7 @@ priv fn ui_setting_row_state(snap: SettingsSnapshot, row: SettingRow) -> (UiRole
         SettingRow.ExtensionsFolder => (UiRole.Row, EXTENSIONS_FOLDER_LABEL, Option<bool>.None),
         SettingRow.OpenCodeUrl => (UiRole.Row, snap.opencode_url_label.clone(), Option<bool>.None),
         SettingRow.OpenCodePassword => (UiRole.Row, oc_password_state_label(snap.opencode_password_set), Option<bool>.None),
-        SettingRow.OpenCodeCliHint => (UiRole.Row, "switchblade ctl opencode-url <url>", Option<bool>.None),
+        SettingRow.OpenCodeCliHint => (UiRole.Row, "$BRAND_CLI ctl opencode-url <url>", Option<bool>.None),
         SettingRow.AiCommandsModel => (UiRole.Row, snap.ai_model_label.clone(), Option<bool>.None),
         SettingRow.ScreenShare => (UiRole.Switch, "", Option<bool>.Some(snap.screen_share_private)),
         SettingRow.AutoUpdates => (UiRole.Switch, "", Option<bool>.Some(snap.auto_updates)),

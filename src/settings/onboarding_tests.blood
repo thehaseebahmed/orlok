@@ -17,7 +17,7 @@ test "macOS walks four steps, Linux skips Permissions, and the footer names each
     assert onb_primary_label(OnbStep.Deploy, OnbPagePos.Step, false) == "Continue"
     assert onb_primary_label(OnbStep.Permissions, OnbPagePos.Step, false) == "Skip for Now"
     assert onb_primary_label(OnbStep.Permissions, OnbPagePos.Step, true) == "Continue"
-    assert onb_primary_label(OnbStep.Personalize, OnbPagePos.Final, false) == "Open Switchblade"
+    assert onb_primary_label(OnbStep.Personalize, OnbPagePos.Final, false) == "Open $BRAND_NAME"
 }
 
 test "only a brand-new interactive install opens the walkthrough by itself" {

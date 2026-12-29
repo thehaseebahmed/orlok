@@ -2,9 +2,9 @@
 /// Now Playing strip and Root commands send. Demo and headless runs never touch a player.
 namespace switchblade
 
-/// Where the host saves now-playing artwork: `~/.cache/switchblade/media-art`.
+/// Where the host saves now-playing artwork: `~/.cache/orlok/media-art`.
 priv fn media_art_cache_dir(home: str) -> str {
-    if home.len() == 0 { ".cache/switchblade/media-art" } else { host_cache_dir(home, "media-art") }
+    if home.len() == 0 { ".cache/$BRAND_DIR/media-art" } else { host_cache_dir(home, "media-art") }
 }
 
 /// Queue a Now Playing read into the artwork cache; the result arrives as `MENU_MEDIA_READY`.

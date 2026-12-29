@@ -2468,7 +2468,7 @@ static bool sbw_icon_cache_dir(wchar_t *out, size_t cap) {
         size_t n = wcslen(base);
         if (n + 32u < cap) {
             memcpy(out, base, (n + 1u) * sizeof(wchar_t));
-            have = sbw_wcat(out, cap, L"\\Switchblade\\iconcache");
+            have = sbw_wcat(out, cap, L"\\Orlok\\iconcache");
         }
         CoTaskMemFree(base);
     }
@@ -2478,7 +2478,7 @@ static bool sbw_icon_cache_dir(wchar_t *out, size_t cap) {
         if (n == 0u || n >= MAX_PATH) return false;
         tmp[MAX_PATH - 1u] = 0;
         if (!sbw_wcat(out, cap, tmp)) return false;
-        if (!sbw_wcat(out, cap, L"Switchblade-iconcache")) return false;
+        if (!sbw_wcat(out, cap, L"Orlok-iconcache")) return false;
     }
     (void)SHCreateDirectoryExW(NULL, out, NULL);
     return true;
@@ -2623,7 +2623,7 @@ static bool sbw_find_bundled_icon(const wchar_t *stem, uint8_t *out, uint64_t ou
         wchar_t dir[1024];
         dir[0] = 0;
         bool ok = sbw_wcat(dir, sizeof(dir) / sizeof(dir[0]), appdata) &&
-                  sbw_wcat(dir, sizeof(dir) / sizeof(dir[0]), L"\\Switchblade");
+                  sbw_wcat(dir, sizeof(dir) / sizeof(dir[0]), L"\\Orlok");
         CoTaskMemFree(appdata);
         if (ok && sbw_try_icon_in(dir, L"\\icons\\", stem, out, out_cap)) return true;
     }

@@ -211,7 +211,7 @@ priv fn render_settings_oc_url_page(mut vs: LauncherViewState, ed: OcUrlEditor, 
     let line = ui.Rect { x: SETTINGS_PAGE_X, y: 164.0, w: SETTINGS_PAGE_W, h: 20.0 }
     view_text(mut vs, line, clip, "Remote servers", size: TYPE_LABEL, weight: 1, ink: Ink.Title)
     view_text(mut vs, line.offset(0.0, 26.0), clip, "Enter an http:// or https:// base URL. Put credentials in Server Password.", size: TYPE_LABEL)
-    view_text(mut vs, line.offset(0.0, 64.0), clip, "CLI: switchblade ctl opencode-url <url>", size: TYPE_UI, ink: Ink.Faint)
+    view_text(mut vs, line.offset(0.0, 64.0), clip, "CLI: $BRAND_CLI ctl opencode-url <url>", size: TYPE_UI, ink: Ink.Faint)
     let hints: Vec<FooterHint> = []
     if configured { hints.push(FooterHint { label: "Reset", keys: ["⌘", "R"] }) }
     hints.push(FooterHint { label: "Cancel", keys: ["⎋"] })
@@ -245,11 +245,11 @@ priv fn render_settings_ai_model_page(mut vs: LauncherViewState, ed: AiModelEdit
         }
     } else {
         let line = ui.Rect { x: SETTINGS_PAGE_X, y: 164.0, w: SETTINGS_PAGE_W, h: 20.0 }
-        view_text(mut vs, line, clip, "How Switchblade chooses a model", size: TYPE_LABEL, weight: 1, ink: Ink.Title)
+        view_text(mut vs, line, clip, "How $BRAND_NAME chooses a model", size: TYPE_LABEL, weight: 1, ink: Ink.Title)
         view_text(mut vs, line.offset(0.0, 26.0), clip, "A command’s own model takes priority. Otherwise it uses this default.", size: TYPE_LABEL)
         view_text(mut vs, line.offset(0.0, 58.0), clip, "Without a default", size: TYPE_UI, weight: 1, ink: Ink.Quiet)
         view_text(mut vs, line.offset(0.0, 82.0), clip, "Ask AI and AI commands use the OpenCode server’s default model.", size: TYPE_LABEL)
-        view_text(mut vs, line.offset(0.0, 148.0), clip, "CLI: switchblade ai-model --help", size: TYPE_UI, ink: Ink.Faint)
+        view_text(mut vs, line.offset(0.0, 148.0), clip, "CLI: $BRAND_CLI ai-model --help", size: TYPE_UI, ink: Ink.Faint)
     }
     let hints: Vec<FooterHint> = []
     if configured { hints.push(FooterHint { label: "Reset", keys: ["⌘", "R"] }) }

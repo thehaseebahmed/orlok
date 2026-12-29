@@ -122,12 +122,12 @@ test "updater state machine: check -> stage -> ready -> 304 -> install -> refuse
         sha256: UPD_TEST_SHA1,
         size: 2600000,
         version: "0.9.0-dev.1",
-        work_root: "/Users/test/Library/Caches/Switchblade/Updates",
+        work_root: "/Users/test/Library/Caches/$BRAND_NAME/Updates",
     }
 
     let r2 = update_apply_wire_event(mut st, "STAGED\t0.9.0-dev.1\t$UPD_TEST_SHA1\t/tmp/switchblade-update-1\t/tmp/switchblade-update-1/unpacked/Switchblade.app", 1020)
     assert st.status == UpdateStatus.Ready { version: "0.9.0-dev.1" }
-    assert r2.toast == "Switchblade 0.9.0-dev.1 is ready to install" && st.busy_since_s == 0
+    assert r2.toast == "$BRAND_NAME 0.9.0-dev.1 is ready to install" && st.busy_since_s == 0
 
     let a2 = update_begin_check(mut st, false, 1620)
     assert a2 == UpdateAction.Fetch {
@@ -237,7 +237,7 @@ test "Linux UpdateEnv parsing, replaceable_ok and build_channel gating, rollout,
 
     let st = update_init_state_with_build(env_ok, "/home/alex", true, "dev", "dev", 10, 1000, .Live)
     st.version = "0.1.0-dev.8"
-    assert st.enabled && st.target == "linux-x64" && st.work_root == "/home/alex/.cache/switchblade/updates"
+    assert st.enabled && st.target == "linux-x64" && st.work_root == "/home/alex/.cache/$BRAND_DIR/updates"
     let a1 = update_begin_check(mut st, true, 1000)
     assert a1 == UpdateAction.Fetch {
         url: "https://anoma.ly/release/switchblade/desktop/dev.json",
@@ -252,17 +252,17 @@ test "Linux UpdateEnv parsing, replaceable_ok and build_channel gating, rollout,
         sha256: UPD_TEST_LIN_SHA,
         size: 19500000,
         version: "0.1.0-dev.9",
-        work_root: "/home/alex/.cache/switchblade/updates",
+        work_root: "/home/alex/.cache/$BRAND_DIR/updates",
     }
 
-    let r2 = update_apply_wire_event(mut st, "STAGED\t0.1.0-dev.9\t$UPD_TEST_LIN_SHA\t/home/alex/.cache/switchblade/updates/stage-0.1.0-dev.9-abc123\t/home/alex/.cache/switchblade/updates/stage-0.1.0-dev.9-abc123/switchblade", 1015)
+    let r2 = update_apply_wire_event(mut st, "STAGED\t0.1.0-dev.9\t$UPD_TEST_LIN_SHA\t/home/alex/.cache/$BRAND_DIR/updates/stage-0.1.0-dev.9-abc123\t/home/alex/.cache/$BRAND_DIR/updates/stage-0.1.0-dev.9-abc123/switchblade", 1015)
     assert st.status == UpdateStatus.Ready { version: "0.1.0-dev.9" }
-    assert r2.toast == "Switchblade 0.1.0-dev.9 is ready to install"
+    assert r2.toast == "$BRAND_NAME 0.1.0-dev.9 is ready to install"
 
     let a2 = update_begin_install(mut st, 1020)
     assert a2 == UpdateAction.Install {
-        staged_app: "/home/alex/.cache/switchblade/updates/stage-0.1.0-dev.9-abc123/switchblade",
-        staged_dir: "/home/alex/.cache/switchblade/updates/stage-0.1.0-dev.9-abc123",
+        staged_app: "/home/alex/.cache/$BRAND_DIR/updates/stage-0.1.0-dev.9-abc123/switchblade",
+        staged_dir: "/home/alex/.cache/$BRAND_DIR/updates/stage-0.1.0-dev.9-abc123",
         dest_app: "/home/alex/.local/bin/switchblade",
         version: "0.1.0-dev.9",
         sha256: UPD_TEST_LIN_SHA,
@@ -372,9 +372,9 @@ test "Windows UpdateEnv parsing, work root, eligibility gating, and windows-x64 
     assert update_work_root_for_env(env_ok, "") == ""
     assert update_work_root_for_env(env_ok, "SWITCHBLADE_HOME=C:\\sb-iso") == "C:\\sb-iso\\cache\\updates"
     assert update_work_root_for_env(env_ok, "SWITCHBLADE_HOME=C:\\sb-iso\\") == "C:\\sb-iso\\cache\\updates"
-    assert update_work_root_for_env(env_ok, "C:\\Users\\alex") == "C:\\Users\\alex\\AppData\\Local\\switchblade\\updates"
+    assert update_work_root_for_env(env_ok, "C:\\Users\\alex") == "C:\\Users\\alex\\AppData\\Local\\$BRAND_DIR\\updates"
     env_ok.local_app_data = "D:\\LocalData\\"
-    assert update_work_root_for_env(env_ok, "C:\\Users\\alex") == "D:\\LocalData\\switchblade\\updates"
+    assert update_work_root_for_env(env_ok, "C:\\Users\\alex") == "D:\\LocalData\\$BRAND_DIR\\updates"
     assert update_work_root_for_env(env_ok, "SWITCHBLADE_HOME=C:\\sb-iso") == "C:\\sb-iso\\cache\\updates"
 
     // Eligibility: local builds stay off unless SWITCHBLADE_UPDATE_SERVICE is set; dev/stable are on when replaceable.
@@ -399,7 +399,7 @@ test "Windows UpdateEnv parsing, work root, eligibility gating, and windows-x64 
     // Full check -> stage -> ready -> install flow for windows-x64.
     let st = update_init_state_with_build(env_ok, "C:\\Users\\alex", true, "dev", "dev", 10, 1000, .Live)
     st.version = "0.1.0-dev.8"
-    assert st.enabled && st.target == "windows-x64" && st.work_root == "D:\\LocalData\\switchblade\\updates"
+    assert st.enabled && st.target == "windows-x64" && st.work_root == "D:\\LocalData\\$BRAND_DIR\\updates"
     let a1 = update_begin_check(mut st, true, 1000)
     assert a1 == UpdateAction.Fetch {
         url: "https://anoma.ly/release/switchblade/desktop/dev.json",
@@ -415,15 +415,15 @@ test "Windows UpdateEnv parsing, work root, eligibility gating, and windows-x64 
         sha256: UPD_TEST_WIN_SHA,
         size: 12000000,
         version: "0.1.0-dev.9",
-        work_root: "D:\\LocalData\\switchblade\\updates",
+        work_root: "D:\\LocalData\\$BRAND_DIR\\updates",
     }
-    let r2 = update_apply_wire_event(mut st, "STAGED\t0.1.0-dev.9\t$UPD_TEST_WIN_SHA\tD:\\\\LocalData\\\\switchblade\\\\updates\\\\stage-0.1.0-dev.9-1-1\tD:\\\\LocalData\\\\switchblade\\\\updates\\\\stage-0.1.0-dev.9-1-1\\\\switchblade.exe", 1015)
+    let r2 = update_apply_wire_event(mut st, "STAGED\t0.1.0-dev.9\t$UPD_TEST_WIN_SHA\tD:\\\\LocalData\\\\$BRAND_DIR\\\\updates\\\\stage-0.1.0-dev.9-1-1\tD:\\\\LocalData\\\\$BRAND_DIR\\\\updates\\\\stage-0.1.0-dev.9-1-1\\\\switchblade.exe", 1015)
     assert st.status == UpdateStatus.Ready { version: "0.1.0-dev.9" }
-    assert r2.toast == "Switchblade 0.1.0-dev.9 is ready to install"
+    assert r2.toast == "$BRAND_NAME 0.1.0-dev.9 is ready to install"
     let a2 = update_begin_install(mut st, 1020)
     assert a2 == UpdateAction.Install {
-        staged_app: "D:\\LocalData\\switchblade\\updates\\stage-0.1.0-dev.9-1-1\\switchblade.exe",
-        staged_dir: "D:\\LocalData\\switchblade\\updates\\stage-0.1.0-dev.9-1-1",
+        staged_app: "D:\\LocalData\\$BRAND_DIR\\updates\\stage-0.1.0-dev.9-1-1\\switchblade.exe",
+        staged_dir: "D:\\LocalData\\$BRAND_DIR\\updates\\stage-0.1.0-dev.9-1-1",
         dest_app: "C:\\Users\\alex\\AppData\\Local\\Programs\\Switchblade\\switchblade.exe",
         version: "0.1.0-dev.9",
         sha256: UPD_TEST_WIN_SHA,

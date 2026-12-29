@@ -245,8 +245,8 @@ static bool wayland_create_window(LinuxShell *s) {
     s->xdg_top = xdg_surface_get_toplevel(s->xdg_surf);
     if (!s->xdg_top) { wayland_destroy_window(s); return false; }
     xdg_toplevel_add_listener(s->xdg_top, &xdg_top_l, s);
-    xdg_toplevel_set_title(s->xdg_top, "Switchblade");
-    xdg_toplevel_set_app_id(s->xdg_top, "switchblade");
+    xdg_toplevel_set_title(s->xdg_top, BRAND_NAME);
+    xdg_toplevel_set_app_id(s->xdg_top, BRAND_CLI);
     xdg_toplevel_set_min_size(s->xdg_top, phys_w, phys_h);
     xdg_toplevel_set_max_size(s->xdg_top, phys_w, phys_h);
     wl_surface_commit(s->wl_surf);
@@ -304,7 +304,7 @@ bool sb_sh_try_wayland(LinuxShell *s) {
         return false;
     }
 
-    const char *env_sc = getenv("SWITCHBLADE_SCALE");
+    const char *env_sc = brand_getenv("ORLOK_SCALE", "SWITCHBLADE_SCALE");
     int sc_i = env_sc ? (int)gui2_parse_i64(env_sc, NULL) : s->wl_out_scale;
     if (sc_i < 1) sc_i = 1;
     if (sc_i > 4) sc_i = 4;
@@ -360,7 +360,7 @@ bool sb_sh_try_xcb(LinuxShell *s) {
         if (s->xcb_conn) { xcb_disconnect(s->xcb_conn); s->xcb_conn = NULL; }
         return false;
     }
-    const char *env_sc = getenv("SWITCHBLADE_SCALE");
+    const char *env_sc = brand_getenv("ORLOK_SCALE", "SWITCHBLADE_SCALE");
     int sc_i = env_sc ? (int)gui2_parse_i64(env_sc, NULL) : 1;
     if (sc_i < 1) sc_i = 1;
     if (sc_i > 4) sc_i = 4;
@@ -414,15 +414,15 @@ bool sb_sh_try_xcb(LinuxShell *s) {
     xcb_create_window(s->xcb_conn, depth, s->xcb_win, scr->root,
                       cx, cy, pw, ph, 0, XCB_WINDOW_CLASS_INPUT_OUTPUT, visual, mask, vals);
     xcb_change_property(s->xcb_conn, XCB_PROP_MODE_REPLACE, s->xcb_win, XCB_ATOM_WM_NAME,
-                        XCB_ATOM_STRING, 8, 11, "Switchblade");
-    static const char wm_class[] = "switchblade\0Switchblade\0";
+                        XCB_ATOM_STRING, 8, (uint32_t)strlen(BRAND_NAME), BRAND_NAME);
+    static const char wm_class[] = BRAND_CLI "\0" BRAND_NAME "\0";
     xcb_change_property(s->xcb_conn, XCB_PROP_MODE_REPLACE, s->xcb_win, XCB_ATOM_WM_CLASS,
                         XCB_ATOM_STRING, 8, (uint32_t)(sizeof(wm_class) - 1u), wm_class);
     xcb_atom_t net_wm_name = xcb_intern(s->xcb_conn, "_NET_WM_NAME");
     xcb_atom_t utf8_string = xcb_intern(s->xcb_conn, "UTF8_STRING");
     if (net_wm_name != XCB_ATOM_NONE && utf8_string != XCB_ATOM_NONE) {
         xcb_change_property(s->xcb_conn, XCB_PROP_MODE_REPLACE, s->xcb_win, net_wm_name,
-                            utf8_string, 8, 11, "Switchblade");
+                            utf8_string, 8, (uint32_t)strlen(BRAND_NAME), BRAND_NAME);
     }
     // EWMH §5.13 pairs _NET_WM_PID with WM_CLIENT_MACHINE (no trailing NUL) so
     // X11 window discovery tools (Haunt, xdotool) can identify the process.

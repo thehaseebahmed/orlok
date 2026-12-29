@@ -30,11 +30,11 @@ bool sb_sh_resolve_daemon_sock_path(char *out, size_t out_sz, bool create_dir) {
     if (xdg && xdg[0] == '/' && lstat(xdg, &st) == 0 &&
         S_ISDIR(st.st_mode) && !S_ISLNK(st.st_mode) &&
         st.st_uid == uid && (st.st_mode & 0077) == 0) {
-        int w = snprintf(out, out_sz, "%s/switchblade.sock", xdg);
+        int w = snprintf(out, out_sz, "%s/" BRAND_CLI ".sock", xdg);
         if (w > 0 && (size_t)w < out_sz && (size_t)w < sun_cap) return true;
     }
     char dir[128];
-    snprintf(dir, sizeof(dir), "/tmp/switchblade-%u", (unsigned)uid);
+    snprintf(dir, sizeof(dir), "/tmp/" BRAND_CLI "-%u", (unsigned)uid);
     if (create_dir) (void)mkdir(dir, 0700);
     if (lstat(dir, &st) != 0 || !S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode) || st.st_uid != uid) {
         out[0] = '\0';
@@ -152,7 +152,7 @@ static void switchblade_linux_early_daemon_client(void) {
         while (i < n && buf[i] != 0) i++;
         i++;
     }
-    const char *env_ctl = getenv("SWITCHBLADE_CONTROL_SOCK");
+    const char *env_ctl = brand_getenv("ORLOK_CONTROL_SOCK", "SWITCHBLADE_CONTROL_SOCK");
     bool want_quit = false, want_show = false, want_hide = false, want_doctor = false, start_hidden = false;
     bool bypass = (env_ctl != NULL && env_ctl[0] != '\0');
     for (int a = 1; a < argc; a++) {
@@ -263,7 +263,7 @@ void sb_sh_parse_argv(LinuxShell *s, int argc, const char *const *argv, const ch
 }
 
 void sb_sh_parse_cmdline(LinuxShell *s, bool *want_quit) {
-    const char *env_ctl = getenv("SWITCHBLADE_CONTROL_SOCK");
+    const char *env_ctl = brand_getenv("ORLOK_CONTROL_SOCK", "SWITCHBLADE_CONTROL_SOCK");
     FILE *f = fopen("/proc/self/cmdline", "rb");
     if (!f) {
         sb_sh_parse_argv(s, 0, NULL, env_ctl, want_quit);

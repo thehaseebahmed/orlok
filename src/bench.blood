@@ -90,7 +90,7 @@ priv fn run_explain(home: str, custom_root: str, query: str) -> u8 needs { AppSe
     let t0 = std.perf.now_ns()
     let rows = build_root_rows(cat, idx, cmds, emojis, qls, [], [], [], usage, overrides, query, SearchScope.Root, ctx)
     let dt_us = (std.perf.now_ns() - t0) / 1000
-    bench_print("switchblade --explain \"$query\"  (${cat.apps.len()} apps, ${idx.entries.len()} files, ${dt_us} us)")
+    bench_print("$BRAND_CLI --explain \"$query\"  (${cat.apps.len()} apps, ${idx.entries.len()} files, ${dt_us} us)")
     let n = std.num.min(rows.len(), 10)
     for i: u64 in 0..n {
         let r = rows[i]
@@ -245,7 +245,7 @@ priv fn bench_frame_pipeline(now_s: i64) needs { AppServices, ui.WindowHost, swi
 
 /// Run catalog scan, two-phase file search, and full Root ranking benchmarks on local data.
 priv fn run_benchmarks(home: str, custom_root: str) -> u8 needs { AppServices, ui.WindowHost, switchblade_host.DesktopHost, std.os.Libc, std.sys.Fs, std.sys.Clock } {
-    bench_print("switchblade v2 benchmark (Blood arm64 native — Stratified Centibit Engine)")
+    bench_print("$BRAND_CLI v2 benchmark (Blood native — Stratified Centibit Engine)")
     let tc0 = std.perf.now_ns()
     let cat = host_scan_apps_catalog(home)
     let cat_us = (std.perf.now_ns() - tc0) / 1000

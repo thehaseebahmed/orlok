@@ -97,10 +97,10 @@ priv fn view_emit_settings_value(mut vs: LauncherViewState, cy: f32, lbl: str, i
 }
 
 /// Where user extension packs live, as the Extensions Folder row shows it.
-priv const EXTENSIONS_FOLDER_LABEL: str = "~/.config/switchblade/extensions"
+priv const EXTENSIONS_FOLDER_LABEL: str = "~/.config/orlok/extensions"
 
 priv fn extensions_folder_label(platform: Platform) -> str {
-    if platform.is_windows() { "%USERPROFILE%\\.config\\switchblade\\extensions" } else { EXTENSIONS_FOLDER_LABEL }
+    if platform.is_windows() { "%USERPROFILE%\\.config\\$BRAND_DIR\\extensions" } else { EXTENSIONS_FOLDER_LABEL }
 }
 
 /// How many apps the ignore list holds, for the Settings row.
@@ -218,7 +218,7 @@ priv fn view_emit_settings_row(mut vs: LauncherViewState, s: SettingsSnapshot, r
             }
         }
         SettingRow.OpenCodePassword => view_emit_settings_drill(mut vs, cy, oc_password_state_label(s.opencode_password_set), is_sel, clip)
-        SettingRow.OpenCodeCliHint => view_emit_settings_value(mut vs, cy, "switchblade ctl opencode-url <url>", is_sel, clip)
+        SettingRow.OpenCodeCliHint => view_emit_settings_value(mut vs, cy, "$BRAND_CLI ctl opencode-url <url>", is_sel, clip)
         SettingRow.AiCommandsModel => view_emit_settings_drill(mut vs, cy, view_fit_text(s.ai_model_label, 280.0, TYPE_LABEL, 0), is_sel, clip)
         SettingRow.ScreenShare => view_emit_widget_switch(mut vs, cy, s.screen_share_private, clip)
         SettingRow.AutoUpdates => view_emit_widget_switch(mut vs, cy, s.auto_updates, clip)

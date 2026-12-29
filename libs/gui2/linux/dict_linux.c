@@ -3,6 +3,7 @@
 // (dictionaryapi.dev + Datamuse ml + en.wiktionary.org extracts for etymology) -> DICT_V1 TSV.
 #define _GNU_SOURCE
 #include "gui2_linux.h"
+#include "brand.h"
 #include <ctype.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -173,7 +174,7 @@ static bool ldict_sanitize_word(const uint8_t *q, uint64_t len, char *out, size_
 static bool ldict_cache_path(const char *slug, char *out, size_t cap) {
     const char *home = getenv("HOME");
     if (!home || !home[0] || !slug || !slug[0]) return false;
-    int w = snprintf(out, cap, "%s/.cache/switchblade/dict/%s.tsv", home, slug);
+    int w = snprintf(out, cap, "%s/.cache/" BRAND_DIR "/dict/%s.tsv", home, slug);
     return w > 0 && (size_t)w < cap;
 }
 
@@ -212,7 +213,7 @@ static char *ldict_curl_get(const char *url, size_t max_b) {
         (char *)"--proto", (char *)"=https",
         (char *)"--connect-timeout", (char *)"2",
         (char *)"--max-time", (char *)"3",
-        (char *)"-A", (char *)"Switchblade/0.2 (+https://github.com/anomalyco/switchblade)",
+        (char *)"-A", (char *)BRAND_NAME "/0.2 (+" BRAND_REPO_URL ")",
         (char *)"--", (char *)url, NULL
     };
     Gui2LinuxChildOpts opts = { .timeout_ms = 4000, .merge_stderr = false, .drain_to_eof = true };

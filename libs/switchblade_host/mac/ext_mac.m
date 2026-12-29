@@ -252,7 +252,7 @@ uint64_t switchblade_mac_ext_run_argv(
                 return;
             }
             NSMutableDictionary<NSString *, NSString *> *extra = [NSMutableDictionary dictionaryWithCapacity:8];
-            if (sel_str.length > 0) extra[@"SWITCHBLADE_SELECTION"] = sel_str;
+            if (sel_str.length > 0) { extra[@"ORLOK_SELECTION"] = sel_str; extra[@"SWITCHBLADE_SELECTION"] = sel_str; }
             NSArray<NSString *> *tail = argv.count > 1 ? [argv subarrayWithRange:NSMakeRange(1, argv.count - 1)] : @[];
             Gui2Progress progress = nil;
             if ([tag_str hasPrefix:@"speedtest:"]) {

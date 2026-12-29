@@ -26,6 +26,7 @@
 #endif
 
 #include <windows.h>
+#include "brand.h"
 #include <aclapi.h>
 #include <mfapi.h>
 #include <mferror.h>
@@ -146,7 +147,9 @@ static void camera_com_leave(CameraCom c) {
 
 static bool camera_headless(uint64_t host) {
     wchar_t v[16];
-    DWORD n = GetEnvironmentVariableW(L"SWITCHBLADE_HEADLESS", v, (DWORD)(sizeof(v) / sizeof(v[0])));
+    DWORD n = GetEnvironmentVariableW(L"ORLOK_HEADLESS", v, (DWORD)(sizeof(v) / sizeof(v[0])));
+    if (n == 0u || n >= (DWORD)(sizeof(v) / sizeof(v[0])))
+        n = GetEnvironmentVariableW(L"SWITCHBLADE_HEADLESS", v, (DWORD)(sizeof(v) / sizeof(v[0])));
     if (n > 0u && n < (DWORD)(sizeof(v) / sizeof(v[0])) && v[0] != 0 && wcscmp(v, L"0") != 0) return true;
     if (host == 0u) return true;
     return ui_win_hwnd_for_host(host) == NULL;
@@ -936,7 +939,7 @@ static bool camera_photo_path(const wchar_t *dir, wchar_t *out, size_t cap) {
     SYSTEMTIME t;
     GetLocalTime(&t);
     wchar_t base[80];
-    if (swprintf(base, 80u, L"Switchblade-%04u-%02u-%02u-%02u%02u%02u",
+    if (swprintf(base, 80u, BRAND_NAME_W L"-%04u-%02u-%02u-%02u%02u%02u",
                  (unsigned)t.wYear, (unsigned)t.wMonth, (unsigned)t.wDay,
                  (unsigned)t.wHour, (unsigned)t.wMinute, (unsigned)t.wSecond) < 0) {
         return false;
@@ -957,9 +960,9 @@ static bool camera_temp_path(wchar_t *out, size_t cap) {
     if (n == 0u || n >= (DWORD)(sizeof(dir) / sizeof(dir[0]))) return false;
     for (unsigned suffix = 0u; suffix < 1000u; suffix++) {
         int wrote = (suffix == 0u)
-            ? swprintf(out, cap, L"%lsSwitchblade-camera-%lu-%llu.png",
+            ? swprintf(out, cap, L"%ls" BRAND_NAME_W L"-camera-%lu-%llu.png",
                        dir, (unsigned long)GetCurrentProcessId(), (unsigned long long)GetTickCount64())
-            : swprintf(out, cap, L"%lsSwitchblade-camera-%lu-%llu-%u.png",
+            : swprintf(out, cap, L"%ls" BRAND_NAME_W L"-camera-%lu-%llu-%u.png",
                        dir, (unsigned long)GetCurrentProcessId(), (unsigned long long)GetTickCount64(), suffix);
         if (wrote < 0) return false;
         if (GetFileAttributesW(out) == INVALID_FILE_ATTRIBUTES) return true;

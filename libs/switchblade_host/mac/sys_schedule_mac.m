@@ -191,7 +191,7 @@ static void switchblade_calendar_with_access(uint64_t h, bool ask, void (^work)(
                     atomic_store(&g_sched_perm_prompt_active, false);
                     atomic_store(&g_sched_perm_refocus, true);
                     if (error) {
-                        fprintf(stderr, "switchblade: calendar access error: %s\n", error.localizedDescription.UTF8String);
+                        fprintf(stderr, BRAND_CLI ": calendar access error: %s\n", error.localizedDescription.UTF8String);
                     }
                     dispatch_async(switchblade_calendar_queue(), ^{
                         @autoreleasepool {

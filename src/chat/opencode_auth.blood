@@ -381,7 +381,7 @@ priv fn oc_validate_custom_url(url: str) -> Option<(str, str, bool)> {
 
 priv fn oca_password_dir_path(switchblade_home: str, home: str) -> str {
     if switchblade_home.len() > 0 { oca_join_path(switchblade_home, "config") }
-    else if home.len() > 0 { oca_join_path(home, ".config/switchblade") }
+    else if home.len() > 0 { oca_join_path(home, ".config/$BRAND_DIR") }
     else { "" }
 }
 

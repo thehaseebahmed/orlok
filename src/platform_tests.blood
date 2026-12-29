@@ -93,7 +93,7 @@ test "anti-macOS-leak detector catches substrings and standalone Mac/Dock words 
     for clean in [
         "emacs", "machine", "macro", "docker", "paddock", "hmac",
         "Lock your session", "Rescan desktop application entries",
-        "Open ~/.config/switchblade/scripts", "Ctrl+Space", "Alt+Enter",
+        "Open ~/.config/$BRAND_DIR/scripts", "Ctrl+Space", "Alt+Enter",
     ] {
         assert !has_macos_leak(clean)
     }
@@ -128,7 +128,7 @@ test "Linux builtin commands, programs, and fallback toasts have zero macOS leak
         assert false
     }
     if find_cmd_action(cmds, SystemAction.OpenScriptsFolder) is .Some(scripts_cmd) {
-        assert scripts_cmd.subtitle == "Open ~/.config/switchblade/scripts"
+        assert scripts_cmd.subtitle == "Open ~/.config/$BRAND_DIR/scripts"
     } else {
         assert false
     }
@@ -565,8 +565,8 @@ test "Windows offers native session, app and window commands while omitting unsu
     assert SettingRow.ClipEnterAction.title_for(p) == "Enter Key"
     assert SettingRow.LoginItem.title_for(Platform.MacOS) == "Launch at Login"
     assert SettingRow.ClipEnterAction.title_for(Platform.MacOS) == "Return Key"
-    assert extensions_folder_label(p) == "%USERPROFILE%\\.config\\switchblade\\extensions"
-    assert extensions_folder_label(Platform.MacOS) == "~/.config/switchblade/extensions"
+    assert extensions_folder_label(p) == "%USERPROFILE%\\.config\\$BRAND_DIR\\extensions"
+    assert extensions_folder_label(Platform.MacOS) == "~/.config/$BRAND_DIR/extensions"
     assert oc_path_basename("C:\\Users\\Ada\\repo\\") == "repo"
     assert oc_path_basename("C:\\Users\\Ada\\repo") == "repo"
     assert oc_path_basename("/home/ada/repo/") == "repo"

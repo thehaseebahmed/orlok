@@ -609,11 +609,11 @@ bool desktop_prepare_paste_target(
     bool *out_panel_visible
 ) {
     if (IsSecureEventInputEnabled()) {
-        fprintf(stderr, "switchblade: paste_back skipped (secure_event_input=1)\n");
+        fprintf(stderr, BRAND_CLI ": paste_back skipped (secure_event_input=1)\n");
         return false;
     }
     if (!AXIsProcessTrusted() || !CGPreflightPostEventAccess()) {
-        fprintf(stderr, "switchblade: paste_back skipped (ax=%d post_event=%d)\n",
+        fprintf(stderr, BRAND_CLI ": paste_back skipped (ax=%d post_event=%d)\n",
                 AXIsProcessTrusted() ? 1 : 0, CGPreflightPostEventAccess() ? 1 : 0);
         return false;
     }
@@ -635,13 +635,13 @@ bool desktop_prepare_paste_target(
         if (fallback > 0 && fallback != self_pid) prev_pid = fallback;
     }
     if (prev_pid <= 0 || prev_pid == self_pid) {
-        fprintf(stderr, "switchblade: paste_back skipped (no external prev_pid)\n");
+        fprintf(stderr, BRAND_CLI ": paste_back skipped (no external prev_pid)\n");
         return false;
     }
 
     NSRunningApplication *prev = [NSRunningApplication runningApplicationWithProcessIdentifier:prev_pid];
     if (!prev || prev.terminated) {
-        fprintf(stderr, "switchblade: paste_back skipped (prev_pid %d gone)\n", (int)prev_pid);
+        fprintf(stderr, BRAND_CLI ": paste_back skipped (prev_pid %d gone)\n", (int)prev_pid);
         return false;
     }
 

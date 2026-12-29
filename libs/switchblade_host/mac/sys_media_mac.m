@@ -503,7 +503,8 @@ static NSString *vision_ocr_file_isolated(NSString *path, BOOL join_newline) {
     }
     NSString *exe = ocr_worker_executable_path();
     NSString *base = exe.lastPathComponent;
-    if (!([base isEqualToString:@"switchblade"] || [base isEqualToString:@"switchblade-dev"])) {
+    if (!([base isEqualToString:@"" BRAND_CLI] || [base isEqualToString:@"" BRAND_CLI_DEV]
+        || [base isEqualToString:@"switchblade"] || [base isEqualToString:@"switchblade-dev"])) {
         return vision_ocr_file(path, join_newline ? @"\n" : @" ");
     }
     const char *exe_fs = exe.fileSystemRepresentation;

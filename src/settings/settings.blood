@@ -599,7 +599,7 @@ priv fn app_commit_opencode_url(mut st: LauncherState, host: HostHandle, move ne
 
 priv fn app_activate_opencode_cli_hint(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Clipboard } {
     let url = opencode_effective_url(st.overrides.opencode_url)
-    app_copy_to_clipboard(mut st, host, "switchblade ctl opencode-url $url", "Copied CLI command", now_ns)
+    app_copy_to_clipboard(mut st, host, "$BRAND_CLI ctl opencode-url $url", "Copied CLI command", now_ns)
 }
 
 priv fn app_step_labs_expand_motion(mut st: LauncherState, host: HostHandle) needs { AppServices } {

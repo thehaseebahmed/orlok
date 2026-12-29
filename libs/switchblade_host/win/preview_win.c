@@ -46,7 +46,7 @@ uint64_t switchblade_win_preview_visible(void);
 #endif
 #define SBP_DWMWCP_ROUND 2
 
-#define SBP_CLASS L"SwitchbladeFilePreview"
+#define SBP_CLASS L"OrlokFilePreview"
 #define SBP_TEXT_BYTES (256u * 1024u)
 #define SBP_MAX_IMAGE_DIM 16384u
 #define SBP_MAX_IMAGE_PIXELS (64u * 1024u * 1024u)
@@ -177,7 +177,9 @@ static wchar_t *preview_utf8_to_wide(const uint8_t *s, uint64_t n) {
 
 static bool preview_headless(void) {
     wchar_t v[16];
-    DWORD n = GetEnvironmentVariableW(L"SWITCHBLADE_HEADLESS", v, (DWORD)(sizeof(v) / sizeof(v[0])));
+    DWORD n = GetEnvironmentVariableW(L"ORLOK_HEADLESS", v, (DWORD)(sizeof(v) / sizeof(v[0])));
+    if (n == 0u || n >= (DWORD)(sizeof(v) / sizeof(v[0])))
+        n = GetEnvironmentVariableW(L"SWITCHBLADE_HEADLESS", v, (DWORD)(sizeof(v) / sizeof(v[0])));
     if (n == 0u || n >= (DWORD)(sizeof(v) / sizeof(v[0]))) return false;
     return v[0] != 0 && wcscmp(v, L"0") != 0;
 }
@@ -525,7 +527,7 @@ static wchar_t *preview_meta_text(SbPreviewKind kind, const wchar_t *note, const
     if (!wbuf_append(&b, L"\n")) goto fail;
     if (note && !wbuf_append(&b, note)) goto fail;
     if (note && !wbuf_append(&b, L"\n")) goto fail;
-    if (!wbuf_append(&b, L"\nSwitchblade previews this file read-only and never runs it.\n")) goto fail;
+    if (!wbuf_append(&b, L"\nOrlok previews this file read-only and never runs it.\n")) goto fail;
     return b.p;
 fail:
     wbuf_free(&b);
@@ -1248,7 +1250,7 @@ static bool preview_window_create(void) {
     if (!preview_bounds_for_panel(&b)) return false;
     HWND owner = g_preview.panel;
     HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-                                SBP_CLASS, L"Switchblade Preview", WS_POPUP,
+                                SBP_CLASS, L"Orlok Preview", WS_POPUP,
                                 b.x, b.y, b.w, b.h, owner, NULL, GetModuleHandleW(NULL), NULL);
     if (!hwnd) return false;
     BOOL dark = g_preview.light_theme ? FALSE : TRUE;

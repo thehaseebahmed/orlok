@@ -482,7 +482,7 @@ priv fn plugin_demo_state() -> PluginState {
             tint: "amber",
             keywords: ["wasm", "sandbox"],
             accessory: "38",
-            detail_md: "Fuel-metered, zero-FFI WebAssembly plugins running natively inside Switchblade.\n\nEach command declares its exact capabilities in switchblade.toml.",
+            detail_md: "Fuel-metered, zero-FFI WebAssembly plugins running natively inside $BRAND_NAME.\n\nEach command declares its exact capabilities in $BRAND_DIR.toml.",
             actions: [
                 plugin.Action { id: "open", title: "Open Story", icon: "globe" },
                 plugin.Action { id: "copy", title: "Copy Link", icon: "doc.on.doc" },
@@ -496,7 +496,7 @@ priv fn plugin_demo_state() -> PluginState {
             tint: "blue",
             keywords: ["ui", "testing"],
             accessory: "19",
-            detail_md: "Every plugin view renders through native Switchblade chrome with zero custom webviews.",
+            detail_md: "Every plugin view renders through native $BRAND_NAME chrome with zero custom webviews.",
             actions: [
                 plugin.Action { id: "open", title: "Open Story", icon: "globe" },
             ],
