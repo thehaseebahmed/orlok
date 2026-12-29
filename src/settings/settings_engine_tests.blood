@@ -73,11 +73,11 @@ test "switching the engine over ctl moves the selection off a row it hides and l
         assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, to_opencode, 100))
         assert st.overrides.ai_engine == AiEngine.OpenCode && st.selected == 0
 
-        let root = engine_state(AiEngine.Pi)
-        root.mode = ViewMode.Root
-        root.selected = 3
-        assert ctl_response_is_ok(ctl_dispatch_live(mut root, mut vs, host, to_opencode, 100))
-        assert root.overrides.ai_engine == AiEngine.OpenCode && root.selected == 3
+        let clips = engine_state(AiEngine.Pi)
+        clips.mode = ViewMode.Clipboard
+        clips.selected = 3
+        assert ctl_response_is_ok(ctl_dispatch_live(mut clips, mut vs, host, to_opencode, 100))
+        assert clips.overrides.ai_engine == AiEngine.OpenCode && clips.selected == 3
     }
 }
 
@@ -93,6 +93,21 @@ test "switching the engine over ctl keeps a hotkey row selected when the setting
         assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"ai-engine\",\"action\":\"set\",\"engine\":\"opencode\"}", 100))
         assert settings_state_rows(st).len() > before
         assert st.selected == settings_state_rows(st).len() + settings_ext_rows(st).len()
+    }
+}
+
+test "switching the engine over ctl refreshes open Root results" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = ss_test_launcher(Platform.MacOS)
+        st.overrides.ai_engine = AiEngine.OpenCode
+        app_set_query_plain(mut st, "settings server url")
+        app_rebuild_rows(mut st, host)
+        assert ss_test_find(st.rows, SettingRow.OpenCodeUrl) is .Some
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"ai-engine\",\"action\":\"set\",\"engine\":\"pi\"}", 100))
+        assert ss_test_find(st.rows, SettingRow.OpenCodeUrl) is .None
+        assert st.selected == 0
     }
 }
 

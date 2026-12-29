@@ -192,8 +192,8 @@ priv fn settings_visible_rows_for(query: str, platform: Platform) -> Vec<Setting
     out
 }
 
-/// The rows Settings lists: the active tab's rows at rest, and every matching row on `platform` (whatever
-/// its tab) while `query` filters.
+/// The rows for every AI engine: the active tab's rows at rest, and every matching row on `platform`
+/// (whatever its tab) while `query` filters. `settings_state_rows` keeps the selected engine's.
 priv fn settings_active_rows(tab: SettingsSection, query: str, platform: Platform) -> Vec<SettingRow> {
     let all = settings_visible_rows_for(query, platform)
     if !settings_query_is_blank(query) { return all }
