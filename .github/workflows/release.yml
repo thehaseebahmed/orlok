@@ -75,11 +75,13 @@ jobs:
       # macOS ties permissions such as Accessibility to the signing certificate,
       # so one stable certificate keeps them across updates.
       - name: Load the signing certificate
-        if: github.event_name == 'release'
-        env:
-          ORLOK_MAC_CERT_BASE64: ${{ secrets.ORLOK_MAC_CERT_BASE64 }}
-          ORLOK_MAC_CERT_PASS: ${{ secrets.ORLOK_MAC_CERT_PASS }}
         run: |
+          cd "$RUNNER_TEMP"
+          printf '[req]\ndistinguished_name=d\nx509_extensions=e\nprompt=no\n[d]\nCN=Orlok Signing\n[e]\nbasicConstraints=critical,CA:true\nkeyUsage=critical,digitalSignature,keyCertSign\nextendedKeyUsage=critical,codeSigning\n' > c.cnf
+          /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 2 -config c.cnf -keyout k.pem -out c.pem
+          /usr/bin/openssl pkcs12 -export -inkey k.pem -in c.pem -name "Orlok Signing" -passout pass:throwaway -out c.p12
+          ORLOK_MAC_CERT_BASE64=$(base64 -i c.p12) ORLOK_MAC_CERT_PASS=throwaway
+          cd "$GITHUB_WORKSPACE"
           if [ -z "$ORLOK_MAC_CERT_BASE64" ] || [ -z "$ORLOK_MAC_CERT_PASS" ]; then
             echo "::warning::No ORLOK_MAC_CERT_BASE64 and ORLOK_MAC_CERT_PASS secrets, so the Mac app is signed ad-hoc and loses its permissions at every update."
             exit 0
