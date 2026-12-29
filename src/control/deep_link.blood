@@ -11,15 +11,15 @@ pub const DEEP_LINK_MAX_BYTES: u64 = 4096
 /// Maximum decoded UTF-8 byte length accepted for a `?q=` query parameter.
 pub const DEEP_LINK_MAX_QUERY_BYTES: u64 = 1024
 
-priv const DEEP_LINK_SCHEME: str = "switchblade"
-priv const DEEP_LINK_DEV_SCHEME: str = "switchblade-dev"
+priv const DEEP_LINK_SCHEME: str = BRAND_SCHEME
+priv const DEEP_LINK_DEV_SCHEME: str = BRAND_DEV_SCHEME
 priv const ASCII_DEL: u8 = 0x7f
 priv const C1_CTRL_END: u32 = 0x9f
 
 /// Options controlling `deep_link_parse`.
 @derive(Eq, Copy)
 pub struct DeepLinkParseOptions {
-    /// Allow `switchblade-dev://` in addition to `switchblade://` (enabled only in dev mode).
+    /// Allow `orlok-dev://` / `switchblade-dev://` in addition to `orlok://` / `switchblade://`.
     pub allow_dev_scheme: bool = false
 }
 
@@ -137,19 +137,21 @@ pub fn deep_link_error_text(err: DeepLinkError) -> str {
         .DuplicateParam { key } => "duplicate query parameter '$key'"
         .InvalidTab { tab } => "unknown settings tab '$tab'"
         .QueryTooLong => "query parameter 'q' exceeds $DEEP_LINK_MAX_QUERY_BYTES bytes"
-        .Blocked { target } => "'$target' cannot be opened from a URL (use `switchblade ctl` instead)"
+        .Blocked { target } => "'$target' cannot be opened from a URL (use `$BRAND_CLI ctl` instead)"
         .UnsupportedPlatform { target, reason } => "'$target': $reason"
         .Unavailable { reason } => reason.clone()
     }
 }
 
-/// True when `raw` begins with `switchblade:` or `switchblade-dev:` (ASCII case-insensitive),
-/// so CLI parsing catches both valid deep links and malformed ones missing `//`.
+/// True when `raw` begins with `orlok:`, `orlok-dev:`, `switchblade:`, or `switchblade-dev:`
+/// (ASCII case-insensitive), so CLI parsing catches both valid deep links and malformed ones.
 pub fn deep_link_has_scheme(raw: str) -> bool {
     let colon = find_sub_from(raw, ":", 0) ?? return false
     let scheme = raw[0..colon]
     std.text.eq_ignore_ascii_case(scheme, DEEP_LINK_SCHEME)
         || std.text.eq_ignore_ascii_case(scheme, DEEP_LINK_DEV_SCHEME)
+        || std.text.eq_ignore_ascii_case(scheme, BRAND_LEGACY_CLI)
+        || std.text.eq_ignore_ascii_case(scheme, BRAND_LEGACY_CLI_DEV)
 }
 
 /// All `ViewMode` variants in canonical discovery order (exhaustive check enforced by `deep_link_view_policy`).
@@ -434,13 +436,14 @@ pub fn deep_link_parse(raw: str, options: DeepLinkParseOptions) -> Result<DeepLi
     if find_sub_from(raw, "#", 0) is .Some {
         return .Err(DeepLinkError.Malformed { detail: "URL fragments are not supported (encode '#' as %23)" })
     }
-    let sep = find_sub_from(raw, "://", 0) ?? return .Err(DeepLinkError.Malformed { detail: "expected 'switchblade://'" })
+    let sep = find_sub_from(raw, "://", 0) ?? return .Err(DeepLinkError.Malformed { detail: "expected '$BRAND_SCHEME://'" })
     let scheme = raw[0..sep]
     if scheme.len() == 0 {
         return .Err(DeepLinkError.Malformed { detail: "missing URL scheme" })
     }
     let scheme_ok = std.text.eq_ignore_ascii_case(scheme, DEEP_LINK_SCHEME)
-        || (options.allow_dev_scheme && std.text.eq_ignore_ascii_case(scheme, DEEP_LINK_DEV_SCHEME))
+        || std.text.eq_ignore_ascii_case(scheme, BRAND_LEGACY_CLI)
+        || (options.allow_dev_scheme && (std.text.eq_ignore_ascii_case(scheme, DEEP_LINK_DEV_SCHEME) || std.text.eq_ignore_ascii_case(scheme, BRAND_LEGACY_CLI_DEV)))
     if !scheme_ok {
         return .Err(DeepLinkError.UnsupportedScheme { scheme: std.text.lower(scheme) })
     }
@@ -535,7 +538,7 @@ pub fn deep_link_catalog_json(platform: Platform) -> str {
         if !deep_link_view_support(mode).supports(platform) { continue }
         if deep_link_view_policy(mode) is DeepLinkViewPolicy.Open { accepts_query, accepts_tab } {
             let id = ctl_mode_name(mode)
-            views.push(DeepLinkViewWire { id: id.clone(), url: "switchblade://mode/$id", accepts_query, accepts_tab })
+            views.push(DeepLinkViewWire { id: id.clone(), url: "$BRAND_SCHEME://mode/$id", accepts_query, accepts_tab })
         }
     }
     let builtins = builtin_commands_for(platform)
@@ -544,7 +547,7 @@ pub fn deep_link_catalog_json(platform: Platform) -> str {
         if c.bt_target is .Some { continue }
         let id = if c.slug.starts_with("cmd:") { c.slug[4..c.slug.len()].clone() } else { c.slug.clone() }
         let policy = if c.quit_scope is .Some { DeepLinkPolicy.Deny } else { deep_link_action_policy(c.action) }
-        let url = if policy is DeepLinkPolicy.Deny { "" } else { "switchblade://command/$id" }
+        let url = if policy is DeepLinkPolicy.Deny { "" } else { "$BRAND_SCHEME://command/$id" }
         commands.push(DeepLinkCmdWire {
             id,
             slug: c.slug.clone(),

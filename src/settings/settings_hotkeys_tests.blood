@@ -124,12 +124,12 @@ test "conflicting chords show on both rows, on the Summon Hotkey row, in the not
             let snap = hk_snapshot(mut vs, st)
             assert snap.audit_warnings.len() == 0
             assert hk_find(snap, "tab:hotkeys") is .Some(UiElement { selected: true, .. })
-            assert hk_find(snap, "hotkey:cmd:emoji") is .Some(UiElement { subtitle: "Same keys as Summon Switchblade", value: "⌥Space", selected: true, .. })
+            assert hk_find(snap, "hotkey:cmd:emoji") is .Some(UiElement { subtitle, value: "⌥Space", selected: true, .. }) && subtitle == "Same keys as Summon $BRAND_NAME"
             assert hk_find(snap, "hotkey:cmd:clipboard") is .Some(UiElement { subtitle: "Same keys as Switch Window", .. })
             assert hk_find(snap, "hotkey:app:/Applications/Ghostty.app") is .Some(UiElement { subtitle: "App", .. })
             assert hk_find(snap, "hotkey:remove:1") is .Some(UiElement { role: UiRole.Button, shortcut: "⌘⌫", .. })
             let text = bytes_into_str(vs.text)
-            assert std.text.contains(text, "Same keys as Emoji") && std.text.contains(text, "Same keys as Summon Switchblade")
+            assert std.text.contains(text, "Same keys as Emoji") && std.text.contains(text, "Same keys as Summon $BRAND_NAME")
             assert std.text.contains(text, "4 hotkeys share their keys with another") && std.text.contains(text, "Change Hotkey") && std.text.contains(text, "Delete Hotkey")
         }
     }

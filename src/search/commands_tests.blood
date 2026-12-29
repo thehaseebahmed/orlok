@@ -413,7 +413,7 @@ test "Windows built-in commands use native copy and avoid bare explorer.exe for 
             assert !c.subtitle.contains("~/Downloads") && c.subtitle.contains("Downloads")
             saw_dl = true
         } else if c.action is SystemAction.OpenScriptsFolder || c.action is SystemAction.ReloadScripts {
-            assert !c.subtitle.contains("~/.config/switchblade/scripts")
+            assert !c.subtitle.contains("~/.config/$BRAND_DIR/scripts")
             saw_scripts = true
         }
     }

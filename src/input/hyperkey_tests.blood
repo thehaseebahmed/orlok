@@ -340,10 +340,10 @@ test "Settings › General opens the Hyperkey editor, whose keys and clicks chan
             // Without Accessibility the editor says what is missing, in the warning line.
             st.panel.ax_trusted = false
             app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 240)
-            assert st.panel.settings.page is SettingsPage.Hyperkey { note: "Needs Accessibility: allow Switchblade in Settings › Permissions", .. }
+            assert st.panel.settings.page is SettingsPage.Hyperkey { note, .. } && note == "Needs Accessibility: allow $BRAND_NAME in Settings › Permissions"
             let ax_snap = hk_snapshot(mut vs, st)
             assert ax_snap.audit_warnings.len() == 0
-            assert hk_find(ax_snap, "settings:hyperkey:note") is .Some(UiElement { label: "Needs Accessibility: allow Switchblade in Settings › Permissions", .. })
+            assert hk_find(ax_snap, "settings:hyperkey:note") is .Some(UiElement { label, .. }) && label == "Needs Accessibility: allow $BRAND_NAME in Settings › Permissions"
             hk_back_click(mut st, mut vs, host, 250)
             assert st.panel.settings.page is SettingsPage.None && st.selected == at
         }

@@ -131,7 +131,7 @@ bool sb_upd_no_crlf(const char *s) {
 }
 
 static bool upd_loopback_override_active(void) {
-    const char *ov = getenv("SWITCHBLADE_UPDATE_SERVICE");
+    const char *ov = brand_getenv("ORLOK_UPDATE_SERVICE", "SWITCHBLADE_UPDATE_SERVICE");
     if (!ov || !ov[0]) return false;
     return strncmp(ov, "http://127.0.0.1", 16) == 0 || strncmp(ov, "http://localhost", 16) == 0;
 }
@@ -327,7 +327,7 @@ int sb_upd_run_curl(
         argv[ac++] = (char *)"--connect-timeout"; argv[ac++] = (char *)"10";
         argv[ac++] = (char *)"--max-time";   argv[ac++] = max_time_s_buf;
         argv[ac++] = (char *)"--max-filesize"; argv[ac++] = max_bytes_buf;
-        argv[ac++] = (char *)"-A";           argv[ac++] = (char *)(ua && ua[0] ? ua : "switchblade/local/0.1.0");
+        argv[ac++] = (char *)"-A";           argv[ac++] = (char *)(ua && ua[0] ? ua : BRAND_CLI "/local/0.1.0");
         if (has_etag) { argv[ac++] = (char *)"-H"; argv[ac++] = inm_hdr; }
         argv[ac++] = (char *)"-D";           argv[ac++] = (char *)hdr_path;
         argv[ac++] = (char *)"-o";           argv[ac++] = (char *)body_path;
@@ -456,7 +456,7 @@ bool sb_upd_scan_unpacked_tree(
             *io_bytes += (uint64_t)st.st_size;
             if (sb_upd_is_elf64_bin(full)) {
                 (*io_elf_count)++;
-                if (*io_elf_count == 1 || strcmp(de->d_name, "switchblade") == 0 || strncmp(de->d_name, "switchblade-", 12) == 0) {
+                if (*io_elf_count == 1 || strcmp(de->d_name, BRAND_CLI) == 0 || strncmp(de->d_name, BRAND_CLI "-", 6) == 0 || strcmp(de->d_name, "switchblade") == 0 || strncmp(de->d_name, "switchblade-", 12) == 0) {
                     snprintf(elf_out, elf_sz, "%s", full);
                 }
             }

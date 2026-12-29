@@ -8,6 +8,7 @@
 
 #include "gui2_linux.h"
 #include "os_linux_internal.h"
+#include "brand.h"
 #include <pthread.h>
 #include <stdbool.h>
 #include <stddef.h>

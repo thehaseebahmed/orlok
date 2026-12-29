@@ -6,7 +6,7 @@ A native launcher for macOS arm64, Linux x86_64 and Windows 11 x64, written in *
 
 ```sh
 ./scripts/bootstrap.sh                   # macOS, once: pinned compiler, std-store and signing certificate
-./scripts/build.sh                       # lint, build and sign .build/Switchblade.app
+./scripts/build.sh                       # lint, build and sign .build/Orlok.app
 ./scripts/run.sh                         # launch it
 ./scripts/dev.sh                         # isolated dev app that restarts on edits (docs/hot-reload.md)
 ./scripts/test.sh [file]                 # Blood tests: src, libs/ui* and libs/plugin*
@@ -27,25 +27,25 @@ A native launcher for macOS arm64, Linux x86_64 and Windows 11 x64, written in *
 **Never** use screen automation (`screencapture`, `cliclick`, `osascript` keystrokes, `xdotool`) or summon a real window to check the UI. Run a headless daemon, which opens no window and takes no focus:
 
 ```sh
-SOCK="/tmp/sb-$$.sock"
-./.build/switchblade --demo --headless-daemon --socket "$SOCK" &
-./.build/switchblade ctl --socket "$SOCK" inspect                 # UI tree, exact rects and layout audit
-./.build/switchblade ctl --socket "$SOCK" mode timers             # switch view
-./.build/switchblade ctl --socket "$SOCK" search "safari"         # ranked results as JSON
-./.build/switchblade ctl --socket "$SOCK" run "Toggle Dock Icon"  # run a command
-./.build/switchblade ctl --socket "$SOCK" screenshot /tmp/sb.png  # 1500x920 PNG
-./.build/switchblade ctl --socket "$SOCK" reload-shaders
-./.build/switchblade ctl --socket "$SOCK" logs --limit 20
-./.build/switchblade ctl --socket "$SOCK" quit
+SOCK="/tmp/orlok-$$.sock"
+./.build/orlok --demo --headless-daemon --socket "$SOCK" &
+./.build/orlok ctl --socket "$SOCK" inspect                 # UI tree, exact rects and layout audit
+./.build/orlok ctl --socket "$SOCK" mode timers             # switch view
+./.build/orlok ctl --socket "$SOCK" search "safari"         # ranked results as JSON
+./.build/orlok ctl --socket "$SOCK" run "Toggle Dock Icon"  # run a command
+./.build/orlok ctl --socket "$SOCK" screenshot /tmp/orlok.png  # 1500x920 PNG
+./.build/orlok ctl --socket "$SOCK" reload-shaders
+./.build/orlok ctl --socket "$SOCK" logs --limit 20
+./.build/orlok ctl --socket "$SOCK" quit
 ```
 
 One-shot checks:
 
 ```sh
-./.build/switchblade --demo --headless-mode timers --headless-render /tmp/timers.png
-./.build/switchblade --demo --headless-mode settings --settings-tab clipboard --headless-render /tmp/settings.png
-./.build/switchblade --demo --motion-trace   # 120 Hz spring and scroll audit
-./.build/switchblade --doctor                # Linux: platform, icon and catalog diagnostics
+./.build/orlok --demo --headless-mode timers --headless-render /tmp/timers.png
+./.build/orlok --demo --headless-mode settings --settings-tab clipboard --headless-render /tmp/settings.png
+./.build/orlok --demo --motion-trace   # 120 Hz spring and scroll audit
+./.build/orlok --doctor                # Linux: platform, icon and catalog diagnostics
 ```
 
 `--settings-page` opens a Settings sub-view: `ignored-apps`, `ignored-patterns`, `opencode-password` or `hyperkey`, or `hotkeys-conflict` with `--settings-tab hotkeys`.
@@ -94,5 +94,5 @@ Open PRs against `dev`. Never push to `dev` or `production`, and never merge wit
 1. `./scripts/test.sh` passes.
 2. `./scripts/build.sh` finishes with no lint, Clang or Metal warnings.
 3. `./scripts/store.sh dead` and `./scripts/store.sh lint` report nothing.
-4. `./.build/switchblade --demo --motion-trace` passes.
+4. `./.build/orlok --demo --motion-trace` passes.
 5. Changes to `libs/plugin/`, `plugins/wasm/` or an example plugin: rebuild the affected plugins with `./scripts/build-plugin.sh`.

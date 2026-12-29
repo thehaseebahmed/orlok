@@ -298,7 +298,7 @@ static int launch_detached(const wchar_t *exe_path, wchar_t *cmdline) {
     PROCESS_INFORMATION pi = {0};
     si.cb = sizeof(si);
     if (!CreateProcessW(exe_path, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
-        fwprintf(stderr, L"switchblade: failed to start '%ls' (err=%lu)\n", exe_path, GetLastError());
+        fwprintf(stderr, L"orlok: failed to start '%ls' (err=%lu)\n", exe_path, GetLastError());
         return 1;
     }
     CloseHandle(pi.hThread);
@@ -333,7 +333,7 @@ static int launch_and_wait(const wchar_t *exe_path, wchar_t *cmdline) {
             free(attrs);
             close_pump_writes(pumps, npumps);
             finish_pumps(pumps, npumps);
-            fwprintf(stderr, L"switchblade: failed to configure handle list (err=%lu)\n", err);
+            fwprintf(stderr, L"orlok: failed to configure handle list (err=%lu)\n", err);
             return 1;
         }
         si.StartupInfo.cb = sizeof(si);
@@ -356,7 +356,7 @@ static int launch_and_wait(const wchar_t *exe_path, wchar_t *cmdline) {
         SetConsoleCtrlHandler(on_console_ctrl, FALSE);
         finish_pumps(pumps, npumps);
         if (job) CloseHandle(job);
-        fwprintf(stderr, L"switchblade: failed to start '%ls' (err=%lu)\n", exe_path, create_err);
+        fwprintf(stderr, L"orlok: failed to start '%ls' (err=%lu)\n", exe_path, create_err);
         return 1;
     }
 
@@ -380,7 +380,7 @@ static int launch_and_wait(const wchar_t *exe_path, wchar_t *cmdline) {
         CloseHandle(pi.hProcess);
         if (job) CloseHandle(job);
         finish_pumps(pumps, npumps);
-        fwprintf(stderr, L"switchblade: failed to resume '%ls' (err=%lu)\n", exe_path, err);
+        fwprintf(stderr, L"orlok: failed to resume '%ls' (err=%lu)\n", exe_path, err);
         return 1;
     }
     CloseHandle(pi.hThread);
@@ -404,23 +404,23 @@ int wmain(void) {
     wchar_t *exe_path = self_path ? sibling_exe_path(self_path) : NULL;
     wchar_t *cmdline = NULL;
     if (!self_path || !exe_path) {
-        fwprintf(stderr, L"switchblade: failed to resolve executable path\n");
+        fwprintf(stderr, L"orlok: failed to resolve executable path\n");
         goto done;
     }
     if (_wcsicmp(self_path, exe_path) == 0) {
-        fwprintf(stderr, L"switchblade: shim must be named .com beside its .exe ('%ls')\n", self_path);
+        fwprintf(stderr, L"orlok: shim must be named .com beside its .exe ('%ls')\n", self_path);
         rc = 2;
         goto done;
     }
     DWORD attr = GetFileAttributesW(exe_path);
     if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) {
-        fwprintf(stderr, L"switchblade: could not find '%ls'\n", exe_path);
+        fwprintf(stderr, L"orlok: could not find '%ls'\n", exe_path);
         goto done;
     }
     const wchar_t *tail = skip_argv0(GetCommandLineW());
     cmdline = build_cmdline(exe_path, tail);
     if (!cmdline) {
-        fwprintf(stderr, L"switchblade: command line too long\n");
+        fwprintf(stderr, L"orlok: command line too long\n");
         goto done;
     }
     rc = (*tail == L'\0') ? launch_detached(exe_path, cmdline)

@@ -3,8 +3,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+. "$ROOT/scripts/brand.sh"
 RELEASE_MODE=0
-OUT="$ROOT/.build/switchblade"
+OUT="$ROOT/.build/$BRAND_CLI"
 while [ $# -gt 0 ]; do
   case "$1" in
     --release) RELEASE_MODE=1; shift ;;
@@ -33,8 +34,8 @@ DEFAULT_VER="0.1.0"
 if [ -f "$ROOT/VERSION" ]; then
   DEFAULT_VER="$(tr -d '[:space:]' < "$ROOT/VERSION")"
 fi
-BUNDLE_VER="${SWITCHBLADE_VERSION:-$DEFAULT_VER}"
-BUNDLE_CHANNEL="${SWITCHBLADE_BUILD_CHANNEL:-local}"
+BUNDLE_VER="${ORLOK_VERSION:-${SWITCHBLADE_VERSION:-$DEFAULT_VER}}"
+BUNDLE_CHANNEL="${ORLOK_BUILD_CHANNEL:-${SWITCHBLADE_BUILD_CHANNEL:-local}}"
 
 # Keep src/build_info.blood stamped from the same single source of truth as the macOS build.
 "$ROOT/scripts/write-build-info.sh" "$BUNDLE_VER" "$BUNDLE_CHANNEL"
@@ -56,13 +57,14 @@ ln -sfn "$(realpath "$WGPU_PREFIX/lib/libwgpu_native.a")" "$host_libs/libwgpu_na
 DB="$ROOT/.blood/store"
 
 # GitHub Actions exports CI=true; gate CI packages on the full suite after libgui2linux.a is built.
-if [ -z "${SWITCHBLADE_RUN_TESTS:-}" ]; then
+RUN_TESTS="${ORLOK_RUN_TESTS:-${SWITCHBLADE_RUN_TESTS:-}}"
+if [ -z "$RUN_TESTS" ]; then
   case "${CI:-}:${GITHUB_ACTIONS:-}" in
-    *true*) SWITCHBLADE_RUN_TESTS=1 ;;
-    *) SWITCHBLADE_RUN_TESTS=0 ;;
+    *true*) RUN_TESTS=1 ;;
+    *) RUN_TESTS=0 ;;
   esac
 fi
-if [ "$SWITCHBLADE_RUN_TESTS" = "1" ]; then
+if [ "$RUN_TESTS" = "1" ]; then
   # Bare GitHub Actions ubuntu-24.04 runners only pull mesa-vulkan-drivers later via the .deb
   # Recommends check; ensure a software Vulkan ICD (lavapipe) is present for headless wgpu tests.
   if [ "${GITHUB_ACTIONS:-}" = "true" ] && [ -z "${VK_ICD_FILENAMES:-}${VK_DRIVER_FILES:-}" ] && \
@@ -87,8 +89,8 @@ fi
 chmod 0755 "$OUT"
 
 BUILT_VER="$("$OUT" --version)"
-if [ "$BUILT_VER" != "switchblade $BUNDLE_VER ($BUNDLE_CHANNEL)" ]; then
-  echo "build-linux.sh: version mismatch: binary reports '$BUILT_VER', expected 'switchblade $BUNDLE_VER ($BUNDLE_CHANNEL)'" >&2
+if [ "$BUILT_VER" != "$BRAND_CLI $BUNDLE_VER ($BUNDLE_CHANNEL)" ]; then
+  echo "build-linux.sh: version mismatch: binary reports '$BUILT_VER', expected '$BRAND_CLI $BUNDLE_VER ($BUNDLE_CHANNEL)'" >&2
   exit 1
 fi
 "$OUT" --help >/dev/null

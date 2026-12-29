@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "gui2_linux.h"
+#include "brand.h"
 
 #define NOTIFY_TITLE_CAP 128u
 #define NOTIFY_BODY_CAP  544u
@@ -40,7 +41,7 @@ uint64_t switchblade_mac_notify(uint64_t host, const uint8_t *title, uint64_t ti
     if (title_buf[0] == '\0') return 0u;
     char *argv[8];
     argv[0] = (char *)"notify-send";
-    argv[1] = (char *)"--app-name=Switchblade";
+    argv[1] = (char *)"--app-name=" BRAND_NAME;
     argv[2] = (char *)"-h";
     argv[3] = (char *)"string:sound-name:complete";
     argv[4] = (char *)"--";

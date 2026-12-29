@@ -88,7 +88,7 @@ pub fn ScheduleState.new() -> ScheduleState {
 /// Honest copy for a missing local calendar provider (headline, detail).
 priv fn sched_unavailable_copy(p: Platform) -> (str, str) {
     if p is Platform.Windows {
-        ("Calendar unavailable", "Switchblade couldn't read classic Outlook's local calendar on this PC. Install or repair classic Outlook for Windows to see events, join meetings and create events.")
+        ("Calendar unavailable", "$BRAND_NAME couldn't read classic Outlook's local calendar on this PC. Install or repair classic Outlook for Windows to see events, join meetings and create events.")
     } else {
         ("Calendar unavailable", "No local calendar provider is available on this PC.")
     }

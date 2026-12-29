@@ -7,6 +7,7 @@
 #endif
 
 #include "gui2_linux.h"
+#include "brand.h"
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -74,7 +75,7 @@ static inline bool os_lin_has_cmd(const char *cmd) {
 }
 
 static inline bool os_lin_debug_on(void) {
-    const char *v = getenv("SWITCHBLADE_DEBUG");
+    const char *v = brand_getenv("ORLOK_DEBUG", "SWITCHBLADE_DEBUG");
     return v && v[0] && v[0] != '0';
 }
 

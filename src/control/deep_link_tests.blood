@@ -399,9 +399,9 @@ test "ctl open_url, ctl commands, and CLI startup URL parsing/forwarding work cl
         assert json_get(data, "views") is .Some(std.json.Value.List { items }) && items.len() > 0
         assert json_get(data, "commands") is .Some(std.json.Value.List { items }) && items.len() > 0
         assert json_get(data, "settings_tabs") is .Some(std.json.Value.List { items }) && items.len() > 0
-        assert std.text.contains(r_cmds, "\"url\":\"switchblade://command/window_maximize\"")
-        assert std.text.contains(r_cmds, "\"url\":\"switchblade://mode/emoji\"")
-        assert !std.text.contains(r_cmds, "\"url\":\"switchblade://mode/plugin\"")
+        assert std.text.contains(r_cmds, "\"url\":\"$BRAND_SCHEME://command/window_maximize\"")
+        assert std.text.contains(r_cmds, "\"url\":\"$BRAND_SCHEME://mode/emoji\"")
+        assert !std.text.contains(r_cmds, "\"url\":\"$BRAND_SCHEME://mode/plugin\"")
 
         let r_off_cmds = ctl_dispatch_offline("", ctl_op_req_json("commands"))
         assert ctl_response_is_ok(r_off_cmds)

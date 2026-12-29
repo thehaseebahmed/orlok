@@ -458,7 +458,7 @@ static void cf_free_live(CfLive *l) {
 static DWORD WINAPI cf_live_thread(LPVOID arg) {
     CfLive *l = (CfLive *)arg;
     HostEvent ev[8];
-    const char *title = "Switchblade Confetti";
+    const char *title = "Orlok Confetti";
     uint64_t overlay = blood_ui_open(
         l->w_pt, l->h_pt, (const uint8_t *)title, (uint64_t)strlen(title),
         UI_WINDOW_OVERLAY_HUD | UI_WINDOW_IGNORES_MOUSE

@@ -1,17 +1,17 @@
-; Per-user Windows 11 x64 installer for Switchblade.
+; Per-user Windows 11 x64 installer for Orlok.
 ;
-; Installs into %LOCALAPPDATA%\Programs\Switchblade (writable without elevation
-; so the in-app updater can replace switchblade.exe in place):
+; Installs into %LOCALAPPDATA%\Programs\Orlok (writable without elevation
+; so the in-app updater can replace orlok.exe in place):
 ;
-;   {app}\switchblade.exe         GUI-subsystem application
-;   {app}\switchblade.com         Console-subsystem CLI shim (must sit beside .exe)
+;   {app}\orlok.exe               GUI-subsystem application
+;   {app}\orlok.com               Console-subsystem CLI shim (must sit beside .exe)
 ;   {app}\icons\*.png             Bundled icons for App Icon Studio and the tray
 ;   {app}\vcruntime140.dll        App-local MSVC runtime (when staged in SourceDir)
-;   {app}\LICENSE                 Switchblade MIT license
+;   {app}\LICENSE                 Orlok MIT license
 ;   {app}\LICENSE.bwasm           Vendored WebAssembly runtime MIT license
 ;   {app}\uninstall\unins000.exe  Uninstaller (signed via SignedUninstaller)
 ;
-; User data in %LOCALAPPDATA%\Switchblade and %APPDATA%\Switchblade is kept on
+; User data in %LOCALAPPDATA%\Orlok and %APPDATA%\Orlok is kept on
 ; uninstall.
 ;
 ; Compile with scripts/build-windows-installer.ps1, which passes:
@@ -38,39 +38,39 @@
 #endif
 
 [Setup]
-; Keep this AppId forever: it uniquely identifies Switchblade in Apps & Features
+; Keep this AppId forever: it uniquely identifies Orlok in Apps & Features
 ; and allows in-place upgrades and reinstalls.
-AppId={{ED225D52-2EE4-4894-BD77-660D50F641D0}
-AppName=Switchblade
+AppId={{5A6D1D8C-306C-4F8F-A935-13621731B906}
+AppName=Orlok
 AppVersion={#AppVersion}
-AppVerName=Switchblade {#AppVersion}
-AppPublisher=Anomaly Innovations, Inc.
-AppPublisherURL=https://anoma.ly/switchblade/
-AppSupportURL=https://github.com/anomalyco/switchblade/issues
-AppUpdatesURL=https://anoma.ly/switchblade/
+AppVerName=Orlok {#AppVersion}
+AppPublisher=Haseeb Ahmed
+AppPublisherURL=https://orlok.thehaseebahmed.com
+AppSupportURL=https://github.com/thehaseebahmed/orlok/issues
+AppUpdatesURL=https://orlok.thehaseebahmed.com
 VersionInfoVersion={#VersionInfoVersion}
 VersionInfoProductVersion={#VersionInfoVersion}
 VersionInfoTextVersion={#AppVersion}
 VersionInfoProductTextVersion={#AppVersion}
-VersionInfoCompany=Anomaly Innovations, Inc.
-VersionInfoDescription=Switchblade Setup
-VersionInfoProductName=Switchblade
+VersionInfoCompany=Haseeb Ahmed
+VersionInfoDescription=Orlok Setup
+VersionInfoProductName=Orlok
 PrivilegesRequired=lowest
-DefaultDirName={localappdata}\Programs\Switchblade
+DefaultDirName={localappdata}\Programs\Orlok
 DisableProgramGroupPage=yes
 DisableWelcomePage=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.22000
 SetupIconFile=switchblade.ico
-UninstallDisplayName=Switchblade
-UninstallDisplayIcon={app}\switchblade.exe
+UninstallDisplayName=Orlok
+UninstallDisplayIcon={app}\orlok.exe
 UninstallFilesDir={app}\uninstall
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
 OutputDir={#OutputDir}
-OutputBaseFilename=Switchblade-{#AppVersion}-windows-x64-setup
+OutputBaseFilename=Orlok-{#AppVersion}-windows-x64-setup
 CloseApplications=yes
 CloseApplicationsFilter=*.exe,*.com
 RestartApplications=no
@@ -90,45 +90,45 @@ SignedUninstallerDir="{#SignedEngineDir}"
 #endif
 
 [Tasks]
-Name: "addtopath"; Description: "Add Switchblade to your user PATH (for switchblade ctl and switchblade mcp)"
-Name: "autostart"; Description: "Start Switchblade when you sign in to Windows"
+Name: "addtopath"; Description: "Add Orlok to your user PATH (for orlok ctl and orlok mcp)"
+Name: "autostart"; Description: "Start Orlok when you sign in to Windows"
 
 [Files]
-Source: "{#SourceDir}\switchblade.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#SourceDir}\switchblade.com"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\orlok.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\orlok.com"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\icons\*.png"; DestDir: "{app}\icons"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#SourceDir}\vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#SourceDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\libs\bwasm\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.bwasm"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\Switchblade"; Filename: "{app}\switchblade.exe"; WorkingDir: "{app}"; AppUserModelID: "Anomaly.Switchblade"; Comment: "Switchblade"
+Name: "{autoprograms}\Orlok"; Filename: "{app}\orlok.exe"; WorkingDir: "{app}"; AppUserModelID: "TheHaseebAhmed.Orlok"; Comment: "Orlok"
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Switchblade"; ValueData: """{app}\switchblade.exe"" --background"; Flags: uninsdeletevalue; Tasks: autostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Orlok"; ValueData: """{app}\orlok.exe"" --background"; Flags: uninsdeletevalue; Tasks: autostart
 ; Also clear startup entries created or toggled in-app or via Task Manager on uninstall.
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Switchblade"; Flags: dontcreatekey uninsdeletevalue
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"; ValueType: none; ValueName: "Switchblade"; Flags: dontcreatekey uninsdeletevalue
-; Register the per-user switchblade:// deep-link URL protocol (removed on uninstall).
-Root: HKCU; Subkey: "Software\Classes\switchblade"; ValueType: string; ValueName: ""; ValueData: "URL:Switchblade Protocol"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\switchblade"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
-Root: HKCU; Subkey: "Software\Classes\switchblade\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\switchblade.exe,0"
-Root: HKCU; Subkey: "Software\Classes\switchblade\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\switchblade.exe"" ""%1"""
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Orlok"; Flags: dontcreatekey uninsdeletevalue
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"; ValueType: none; ValueName: "Orlok"; Flags: dontcreatekey uninsdeletevalue
+; Register the per-user orlok:// deep-link URL protocol (removed on uninstall).
+Root: HKCU; Subkey: "Software\Classes\orlok"; ValueType: string; ValueName: ""; ValueData: "URL:Orlok Protocol"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\orlok"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\orlok\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\orlok.exe,0"
+Root: HKCU; Subkey: "Software\Classes\orlok\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\orlok.exe"" ""%1"""
 
 [Run]
-Filename: "{app}\switchblade.exe"; Description: "Launch Switchblade"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\orlok.exe"; Description: "Launch Orlok"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
-Type: files; Name: "{app}\switchblade.exe.old"
-Type: files; Name: "{app}\switchblade.exe.new"
-Type: files; Name: "{app}\switchblade.com.old"
-Type: files; Name: "{app}\switchblade.com.new"
-Type: files; Name: "{app}\.switchblade-update-*.exe"
+Type: files; Name: "{app}\orlok.exe.old"
+Type: files; Name: "{app}\orlok.exe.new"
+Type: files; Name: "{app}\orlok.com.old"
+Type: files; Name: "{app}\orlok.com.new"
+Type: files; Name: "{app}\.orlok-update-*.exe"
 
 [Code]
-{ Stops only switchblade processes launched from this install directory so
+{ Stops only orlok processes launched from this install directory so
   unrelated dev builds or isolated installs are never disturbed. }
-procedure StopInstalledSwitchblade();
+procedure StopInstalledOrlok();
 var
   ResultCode: Integer;
   AppPrefix: String;
@@ -136,7 +136,7 @@ begin
   AppPrefix := AddBackslash(ExpandConstant('{app}'));
   StringChangeEx(AppPrefix, '''', '''''', True);
   Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
-    '-NoProfile -NonInteractive -WindowStyle Hidden -Command "Get-Process switchblade -ErrorAction SilentlyContinue | ' +
+    '-NoProfile -NonInteractive -WindowStyle Hidden -Command "Get-Process orlok -ErrorAction SilentlyContinue | ' +
     'Where-Object { $_.Path -and $_.Path.StartsWith(''' + AppPrefix + ''', [StringComparison]::OrdinalIgnoreCase) } | ' +
     'Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 300"',
     '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
@@ -144,7 +144,7 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  StopInstalledSwitchblade();
+  StopInstalledOrlok();
   Result := '';
 end;
 
@@ -160,7 +160,7 @@ begin
   Result := Pos(';' + AnsiLowercase(RemoveBackslashUnlessRoot(Folder)) + ';', NormalPath(Path)) > 0;
 end;
 
-// Adds {app} (where switchblade.com sits beside switchblade.exe) to the user's
+// Adds {app} (where orlok.com sits beside orlok.exe) to the user's
 // PATH while preserving REG_EXPAND_SZ and unexpanded %VAR% entries.
 procedure AddAppToPath();
 var

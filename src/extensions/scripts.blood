@@ -226,7 +226,7 @@ priv fn script_header_kv(line: str) -> Option<ScriptHeaderKv> {
     let t: str = std.text.trim(line)
     let skip: u64 = if t.starts_with("//") { 2 } else if t.starts_with("#") { 1 } else { t.len() }
     let b: str = std.text.trim(t[skip..t.len()])
-    let tag: u64 = if b.starts_with("@switchblade.") { 13 } else if b.starts_with("@raycast.") { 9 } else if b.starts_with("@knife.") { 7 } else { b.len() }
+    let tag: u64 = if b.starts_with("@orlok.") { 7 } else if b.starts_with("@switchblade.") { 13 } else if b.starts_with("@raycast.") { 9 } else if b.starts_with("@knife.") { 7 } else { b.len() }
     let rest: str = b[tag..b.len()].clone()
     let k_end: u64 = 0
     while k_end < rest.len() && rest.byte(k_end) != ' ' && rest.byte(k_end) != '\t' { k_end = k_end + 1 }
@@ -359,7 +359,7 @@ priv fn script_path_dirs(path_env: str, home: str) -> Vec<str> {
     if path_env.len() == 0 { return [] }
     let clean_home = trim_trailing_slash(home)
     let has_home = clean_home.len() > 1 && clean_home.byte(0) == '/'
-    let scripts_dir = if has_home { "$clean_home/.config/switchblade/scripts" } else { "" }
+    let scripts_dir = if has_home { "$clean_home/.config/$BRAND_DIR/scripts" } else { "" }
     let seen: Map<str, bool> = Map.new()
     let out: Vec<str> = []
     for raw_seg in std.text.split(path_env, ":") {

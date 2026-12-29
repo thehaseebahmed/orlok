@@ -278,7 +278,7 @@ test "opencode auth precedence, service.json discovery, and password file persis
             std.sys.Fs.make_dir_all("$home/.config/opencode")?
 
             assert oc_password_file_path(sb_home, home) == "$sb_home/config/opencode.password"
-            assert oc_password_file_path("", home) == "$home/.config/switchblade/opencode.password"
+            assert oc_password_file_path("", home) == "$home/.config/$BRAND_DIR/opencode.password"
             assert oc_password_file_path("", "") == ""
             assert !oc_has_password_at(sb_home, home)
             assert oc_set_password_at(sb_home, home, "")

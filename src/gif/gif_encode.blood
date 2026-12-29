@@ -169,7 +169,7 @@ priv fn GifJob.step(mut j: GifJob, tool: GifTool, argv: Vec<str>) -> Option<GifS
 priv fn GifJob.download(mut j: GifJob, url: str) -> Option<GifStep> {
     j.stage = .Downloading
     j.input = "${j.work_dir}/source.media"
-    GifJob.step(mut j, GifTool.Curl, ["curl", "-fsSL", "--max-time", "240", "--max-filesize", "209715200", "-A", "Switchblade", "-o", j.input.clone(), url.clone()])
+    GifJob.step(mut j, GifTool.Curl, ["curl", "-fsSL", "--max-time", "240", "--max-filesize", "209715200", "-A", BRAND_NAME, "-o", j.input.clone(), url.clone()])
 }
 
 priv fn GifJob.encode(mut j: GifJob) -> Option<GifStep> {
@@ -197,7 +197,7 @@ pub fn GifJob.begin(mut j: GifJob, req: GifRequest, work_dir: str, target: u64, 
     match req.source {
         GifSource.XPost { user, id, .. } => {
             j.stage = .Fetching
-            GifJob.step(mut j, GifTool.Curl, ["curl", "-sSL", "--max-time", "30", "-A", "Switchblade", "-o", j.post_json(), gif_fxtwitter_url(user, id)])
+            GifJob.step(mut j, GifTool.Curl, ["curl", "-sSL", "--max-time", "30", "-A", BRAND_NAME, "-o", j.post_json(), gif_fxtwitter_url(user, id)])
         }
         GifSource.Direct { url } => GifJob.download(mut j, url)
         GifSource.Site { url } => {

@@ -448,7 +448,7 @@ priv fn app_oc_set_url(mut st: LauncherState, host: HostHandle, url: str, now_ns
 
 /// Seed OpenCode environment, cached credentials, custom URL, and initial SSE visibility on boot.
 priv fn app_oc_init(mut st: LauncherState, host: HostHandle) needs { Http, std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    let gh_env = std.os.env("SWITCHBLADE_GITHUB_TOKEN") ?? ""
+    let gh_env = brand_env("GITHUB_TOKEN")
     st.live.http.gh_token_disabled = gh_env == "0"
     let env = oc_read_env()
     if env.switchblade_home.len() == 0 && env.home.len() == 0 {

@@ -58,15 +58,15 @@ priv fn ext_scaffold_manifest(slug: str) -> str {
 priv fn ext_scaffold_package(slug: str) -> str {
     let title = ext_slug_to_title(slug)
     let pkg = ext_slug_to_package_name(slug)
-    "/// $title plugin for Switchblade.\nPackage {\n    name: \"$pkg\"\n    caps: []\n    deps: [Dep { name: \"plugin\" }]\n}\n"
+    "/// $title plugin for $BRAND_NAME.\nPackage {\n    name: \"$pkg\"\n    caps: []\n    deps: [Dep { name: \"plugin\" }]\n}\n"
 }
 
-/// Render the starter `plugin.blood` for `switchblade ext new <slug>`.
+/// Render the starter `plugin.blood` for `orlok ext new <slug>`.
 priv fn ext_scaffold_plugin(slug: str) -> str {
     let title = ext_slug_to_title(slug)
     let ns = ext_slug_to_namespace(slug)
     let buf = std.bytes.Bytes.with_capacity(1400)
-    buf.push_str("/// $title plugin for Switchblade.\n")
+    buf.push_str("/// $title plugin for $BRAND_NAME.\n")
     buf.push_str("namespace $ns\n\n")
     buf.push_str("pub struct State {\n")
     buf.push_str("    pub error: str = \"\"\n")
@@ -74,7 +74,7 @@ priv fn ext_scaffold_plugin(slug: str) -> str {
     buf.push_str("pub fn on(mut s: State, ev: plugin.Event) needs { plugin.Clipboard, plugin.Notify } {\n")
     buf.push_str("    match ev {\n")
     buf.push_str("        .Action { id, item_id } if id == \"copy\" => {\n")
-    buf.push_str("            let text = if item_id == \"second\" { \"Built with Switchblade\" } else { \"Hello from $title\" }\n")
+    buf.push_str("            let text = if item_id == \"second\" { \"Built with $BRAND_NAME\" } else { \"Hello from $title\" }\n")
     buf.push_str("            match try plugin.Clipboard.copy(text) {\n")
     buf.push_str("                .Ok(_) => { plugin.Notify.toast(\"Copied\"); s.error = \"\" }\n")
     buf.push_str("                .Err(err) => s.error = err.message(\"Failed to copy text\"),\n")
@@ -275,7 +275,7 @@ priv fn ext_cli_download(url: str, dst: str) -> bool needs { Shell } {
     ], 35_000)
 }
 
-/// Handle `switchblade ext new <slug> [--dir <parent>]`.
+/// Handle `orlok ext new <slug> [--dir <parent>]`.
 priv fn ext_cli_new(sub_args: Vec<str>) -> u8 needs { std.os.Libc, std.sys.Fs } {
     let slug: str = ""
     let parent_raw: str = "."
@@ -284,13 +284,13 @@ priv fn ext_cli_new(sub_args: Vec<str>) -> u8 needs { std.os.Libc, std.sys.Fs } 
         let a = sub_args[i]
         if a == "--dir" {
             if i + 1 >= sub_args.len() {
-                let _ = std.os.eprint("usage: switchblade ext new <slug> [--dir <parent>]\n") ?? ()
+                let _ = std.os.eprint("usage: $BRAND_CLI ext new <slug> [--dir <parent>]\n") ?? ()
                 return 2
             }
             parent_raw = sub_args[i + 1].clone()
             i += 2
         } else if a.starts_with("-") || slug.len() > 0 {
-            let _ = std.os.eprint("usage: switchblade ext new <slug> [--dir <parent>]\n") ?? ()
+            let _ = std.os.eprint("usage: $BRAND_CLI ext new <slug> [--dir <parent>]\n") ?? ()
             return 2
         } else {
             slug = std.text.trim(a)
@@ -312,14 +312,14 @@ priv fn ext_cli_new(sub_args: Vec<str>) -> u8 needs { std.os.Libc, std.sys.Fs } 
         let _ = std.os.eprint("error: could not create directory '$target'\n") ?? ()
         return 1
     }
-    let ok = ext_cli_write_text("$target/switchblade.toml", ext_scaffold_manifest(slug))
+    let ok = ext_cli_write_text("$target/orlok.toml", ext_scaffold_manifest(slug))
         && ext_cli_write_text("$target/package.blood", ext_scaffold_package(slug))
         && ext_cli_write_text("$target/plugin.blood", ext_scaffold_plugin(slug))
     if !ok {
         let _ = std.os.eprint("error: failed to write scaffold files in '$target'\n") ?? ()
         return 1
     }
-    let _ = std.os.print("Created plugin '$slug' in $target\nNext steps:\n  bash scripts/build-plugin.sh $target\n  switchblade ext install $target\n") ?? ()
+    let _ = std.os.print("Created plugin '$slug' in $target\nNext steps:\n  bash scripts/build-plugin.sh $target\n  $BRAND_CLI ext install $target\n") ?? ()
     0
 }
 
@@ -392,9 +392,9 @@ priv fn ext_cli_finish_install(
             return 1
         }
     }
-    if !ext_cli_write_text("$dest/switchblade.toml", manifest_text) {
+    if !ext_cli_write_text("$dest/orlok.toml", manifest_text) {
         if !existed { let _ = std.sys.Fs.remove_tree(dest) ?? () }
-        let _ = std.os.eprint("error: failed to write '$dest/switchblade.toml'\n") ?? ()
+        let _ = std.os.eprint("error: failed to write '$dest/orlok.toml'\n") ?? ()
         return 1
     }
     let title = if manifest.title.len() > 0 { manifest.title.clone() } else { slug.clone() }
@@ -423,15 +423,18 @@ priv fn ext_cli_install_github(source: str, home: str, assume_yes: bool) -> u8 n
     defer { let _ = std.sys.Fs.remove_tree(stage) ?? () }
 
     let release = ExtGithubRelease { owner, repo, tag }
-    let stage_manifest = "$stage/switchblade.toml"
-    let manifest_url = ext_github_asset_url(release, "switchblade.toml")
+    let stage_manifest = "$stage/orlok.toml"
+    let manifest_url = ext_github_asset_url(release, "orlok.toml")
     if !ext_cli_download(manifest_url, stage_manifest) {
-        let _ = std.os.eprint("error: failed to download $manifest_url\n") ?? ()
-        return 1
+        let legacy_url = ext_github_asset_url(release, "switchblade.toml")
+        if !ext_cli_download(legacy_url, stage_manifest) {
+            let _ = std.os.eprint("error: failed to download $manifest_url (or $legacy_url)\n") ?? ()
+            return 1
+        }
     }
     let text = host_ext_read_manifest(stage_manifest)
     if text.len() == 0 {
-        let _ = std.os.eprint("error: downloaded switchblade.toml is unreadable or invalid\n") ?? ()
+        let _ = std.os.eprint("error: downloaded extension manifest is unreadable or invalid\n") ?? ()
         return 1
     }
     let parsed = parse_ext_manifest(text, true)
@@ -458,7 +461,7 @@ priv fn ext_cli_install_github(source: str, home: str, assume_yes: bool) -> u8 n
     ext_cli_finish_install(home, text, parsed.manifest, wasm_bytes, assume_yes)
 }
 
-/// Handle `switchblade ext install <source> [--yes]`.
+/// Handle `orlok ext install <source> [--yes]`.
 priv fn ext_cli_install(sub_args: Vec<str>, home: str) -> u8 needs { AppServices, std.os.Libc, std.sys.Fs, std.sys.Stdio } {
     let source: str = ""
     let assume_yes = false
@@ -467,18 +470,18 @@ priv fn ext_cli_install(sub_args: Vec<str>, home: str) -> u8 needs { AppServices
         if a == "--yes" || a == "-y" {
             assume_yes = true
         } else if a.starts_with("-") || source.len() > 0 {
-            let _ = std.os.eprint("usage: switchblade ext install <source> [--yes]\n") ?? ()
+            let _ = std.os.eprint("usage: $BRAND_CLI ext install <source> [--yes]\n") ?? ()
             return 2
         } else {
             source = a.clone()
         }
     }
     if source.len() == 0 {
-        let _ = std.os.eprint("usage: switchblade ext install <source> [--yes]\n") ?? ()
+        let _ = std.os.eprint("usage: $BRAND_CLI ext install <source> [--yes]\n") ?? ()
         return 2
     }
     if home.len() == 0 {
-        let _ = std.os.eprint("error: could not determine Switchblade home directory\n") ?? ()
+        let _ = std.os.eprint("error: could not determine $BRAND_NAME home directory\n") ?? ()
         return 1
     }
     if source.starts_with("github:") {
@@ -509,7 +512,7 @@ priv fn ext_cli_install(sub_args: Vec<str>, home: str) -> u8 needs { AppServices
     ext_cli_finish_install(home, text, parsed.manifest, wasm_bytes, assume_yes)
 }
 
-/// Handle `switchblade ext remove <slug> [--purge]`.
+/// Handle `orlok ext remove <slug> [--purge]`.
 priv fn ext_cli_remove(sub_args: Vec<str>, home: str) -> u8 needs { AppServices, std.os.Libc, std.sys.Fs } {
     let slug: str = ""
     let purge = false
@@ -518,18 +521,18 @@ priv fn ext_cli_remove(sub_args: Vec<str>, home: str) -> u8 needs { AppServices,
         if a == "--purge" {
             purge = true
         } else if a.starts_with("-") || slug.len() > 0 {
-            let _ = std.os.eprint("usage: switchblade ext remove <slug> [--purge]\n") ?? ()
+            let _ = std.os.eprint("usage: $BRAND_CLI ext remove <slug> [--purge]\n") ?? ()
             return 2
         } else {
             slug = std.text.trim(a)
         }
     }
     if !ext_slug_valid(slug) {
-        let _ = std.os.eprint("usage: switchblade ext remove <slug> [--purge]\n") ?? ()
+        let _ = std.os.eprint("usage: $BRAND_CLI ext remove <slug> [--purge]\n") ?? ()
         return 2
     }
     if home.len() == 0 {
-        let _ = std.os.eprint("error: could not determine Switchblade home directory\n") ?? ()
+        let _ = std.os.eprint("error: could not determine $BRAND_NAME home directory\n") ?? ()
         return 1
     }
     let dest = "${host_extensions_dir(home)}/$slug"

@@ -192,7 +192,9 @@ static void snip_stop(void);
 
 static bool snip_headless(void) {
     wchar_t v[16];
-    DWORD n = GetEnvironmentVariableW(L"SWITCHBLADE_HEADLESS", v, (DWORD)(sizeof(v) / sizeof(v[0])));
+    DWORD n = GetEnvironmentVariableW(L"ORLOK_HEADLESS", v, (DWORD)(sizeof(v) / sizeof(v[0])));
+    if (n == 0u || n >= (DWORD)(sizeof(v) / sizeof(v[0])))
+        n = GetEnvironmentVariableW(L"SWITCHBLADE_HEADLESS", v, (DWORD)(sizeof(v) / sizeof(v[0])));
     if (n == 0u || n >= (DWORD)(sizeof(v) / sizeof(v[0]))) return false;
     return v[0] != L'\0' && wcscmp(v, L"0") != 0;
 }

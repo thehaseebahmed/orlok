@@ -677,11 +677,11 @@ static LRESULT CALLBACK screen_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
 static bool screen_pick(RECT *out) {
     HINSTANCE inst = GetModuleHandleW(NULL);
     WNDCLASSW cls = { .lpfnWndProc = screen_proc, .hInstance = inst,
-        .hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32515)), .lpszClassName = L"Switchblade.ScreenOCR" };
+        .hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32515)), .lpszClassName = L"Orlok.ScreenOCR" };
     if (!RegisterClassW(&cls) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
     ScreenPick p = {0};
     HWND w = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-        cls.lpszClassName, L"Switchblade - Select text (Esc to cancel)", WS_POPUP,
+        cls.lpszClassName, L"Orlok - Select text (Esc to cancel)", WS_POPUP,
         GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN),
         GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN),
         NULL, NULL, inst, &p);

@@ -84,6 +84,8 @@ static bool uninstall_is_self_bundle(NSString *path, NSString *bundleId) {
     NSString *bid = bundleId.lowercaseString;
     if (bid.length > 0) {
         if ((selfBid.length > 0 && [bid isEqualToString:selfBid])
+            || [bid isEqualToString:@"" BRAND_BUNDLE_ID]
+            || [bid hasPrefix:@"" BRAND_BUNDLE_ID "."]
             || [bid isEqualToString:@"anomaly.switchblade"]
             || [bid hasPrefix:@"anomaly.switchblade."]
             || [bid isEqualToString:@"com.anomaly.switchblade"]
@@ -94,7 +96,8 @@ static bool uninstall_is_self_bundle(NSString *path, NSString *bundleId) {
         }
     }
     NSString *lowPath = path.lowercaseString;
-    return [lowPath hasSuffix:@"/switchblade.app"] || [lowPath hasSuffix:@"/switchblade dev.app"];
+    return [lowPath hasSuffix:@"/" BRAND_CLI ".app"] || [lowPath hasSuffix:@"/" BRAND_CLI " dev.app"]
+        || [lowPath hasSuffix:@"/switchblade.app"] || [lowPath hasSuffix:@"/switchblade dev.app"];
 }
 
 static bool uninstall_path_has_traversal(NSString *path) {

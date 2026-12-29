@@ -173,9 +173,9 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
         }
         if (!s->png_path[0]) {
             if (getenv("WAYLAND_DISPLAY") || getenv("DISPLAY")) {
-                fprintf(stderr, "switchblade: failed to open a Wayland/X11 window or initialize the GPU renderer (check Vulkan/OpenGL drivers)\n");
+                fprintf(stderr, BRAND_CLI ": failed to open a Wayland/X11 window or initialize the GPU renderer (check Vulkan/OpenGL drivers)\n");
             } else {
-                fprintf(stderr, "switchblade: no Wayland (WAYLAND_DISPLAY) or X11 (DISPLAY) server found; pass --headless-render <out.png> for offscreen capture\n");
+                fprintf(stderr, BRAND_CLI ": no Wayland (WAYLAND_DISPLAY) or X11 (DISPLAY) server found; pass --headless-render <out.png> for offscreen capture\n");
             }
             if (s->daemon_fd >= 0) {
                 close(s->daemon_fd);

@@ -2,7 +2,7 @@
 namespace switchblade
 
 priv fn register_preferred_hotkey(host: HostHandle, platform: Platform, opts: CliOptions, pref: SummonHotkey, spotlight_active: bool) -> (bool, str) needs { Input } {
-    if platform.is_linux() { return (false, "Compositor (bind switchblade --show)") }
+    if platform.is_linux() { return (false, "Compositor (bind $BRAND_CLI --show)") }
     let windows = platform.is_windows()
     let preferred = startup_summon_pref(platform, pref)
     let want_cmd = startup_wants_cmd_space(opts.cli_hotkey, preferred, spotlight_active)
@@ -34,8 +34,8 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
     let offscreen = options.demo || options.headless
     let user_home = get_home_dir()
     let home = get_store_home_dir()
-    let is_dev_bin = args.len() > 0 && (args[0].ends_with("switchblade-dev") || args[0].ends_with("switchblade-dev.exe"))
-    let shader_dir = if options.shader_dir.len() > 0 { options.shader_dir.clone() } else { std.os.env("SWITCHBLADE_SHADER_SRC_DIR") ?? "" }
+    let is_dev_bin = args.len() > 0 && brand_is_dev_binary(args[0])
+    let shader_dir = if options.shader_dir.len() > 0 { options.shader_dir.clone() } else { brand_env("SHADER_SRC_DIR") }
     let dev_mode = options.dev || options.pin_dev || is_dev_bin || (store_custom_root(home) is .Some) || shader_dir.len() > 0
     let boot_logs = LogRing.new()
     let t_idx0 = std.sys.Clock.now()
@@ -221,7 +221,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         st.panel.pending_show = true
     } else if st.visible { FocusRetry.arm(mut st.panel.focus_retry, st.is_live() && focus_retry_supported(st.platform), std.sys.Clock.now()) }
     if !offscreen {
-        st.live.http.wx.env_location = std.os.env("SWITCHBLADE_WEATHER_LOCATION") ?? ""
+        st.live.http.wx.env_location = brand_env("WEATHER_LOCATION")
         if widgets_follow_stock(st.live.widgets_cfg) { st.live.price = load_price_cache(home, st.live.widgets_cfg.price_symbol) }
         host_clipboard_sync(host)
         app_clip_apply_limits(mut st, host, now_epoch_s())
@@ -467,7 +467,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
             st.panel.cmd_held = true
             st.panel.cmd_held_since_ns = 1
         }
-        let demo_sel = std.os.env("SWITCHBLADE_DEMO_SEL") ?? ""
+        let demo_sel = brand_env("DEMO_SEL")
         if demo_sel.len() > 0 {
             st.input.context_sel = demo_sel.clone()
             st.chat.ctx = ContextAttachment { status: AxStatus.Ready, app_name: "Demo", selected_text: demo_sel, attached: true }

@@ -4,7 +4,7 @@
 namespace switchblade
 
 /// The Summon Hotkey's name when a custom hotkey shares its chord.
-priv const SUMMON_HOTKEY_TITLE: str = "Summon Switchblade"
+priv const SUMMON_HOTKEY_TITLE: str = "Summon Orlok"
 
 /// One custom hotkey row on the Hotkeys tab.
 pub struct HotkeyListRow {

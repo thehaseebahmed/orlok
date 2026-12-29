@@ -348,7 +348,7 @@ test "Root search placeholder, rich empty state, Quicklinks search and 30 pt for
             provide { TextMeasure.Fixed } {
                 render_launcher(mut vs_ed, st, FrameOptions { mode: ViewMode.Quicklinks, headless: true }, 1700000000, 6000)
             }
-            assert vt_find_run(vs_ed, "Switchblade docs") is Option.Some
+            assert vt_find_run(vs_ed, "$BRAND_NAME docs") is Option.Some
             assert vt_find_run(vs_ed, "docs <query>  →  blood-lang.dev") is .Some
 
             let h = ClipboardHistory.new()

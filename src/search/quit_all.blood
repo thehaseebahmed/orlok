@@ -94,6 +94,7 @@ priv fn app_is_protected_from_quit_all(a: AppRecord) -> bool {
             "shellexperiencehost", "shellhost", "textinputhost", "applicationframehost",
             "widgets", "widgetservicehost", "lockapp", "winlogon", "csrss",
             "services", "lsass", "smss", "wininit", "fontdrvhost",
+            "orlok", "orlok-dev", "orlok dev",
             "switchblade", "switchblade-dev", "switchblade dev",
         ] {
             if t_low == sys_name || stem == sys_name || canon_stem == sys_name || bid_stem == sys_name {
@@ -106,12 +107,7 @@ priv fn app_is_protected_from_quit_all(a: AppRecord) -> bool {
 
 priv fn quit_front_is_self(front_bid: str, front_name: str) -> bool {
     let bid = std.text.lower(std.text.trim(front_bid))
-    if bid == "anomaly.switchblade"
-        || std.text.starts_with(bid, "anomaly.switchblade.")
-        || bid == "com.anomaly.switchblade"
-        || std.text.starts_with(bid, "com.anomaly.switchblade.")
-        || bid == "com.kitlangton.switchblade"
-        || std.text.starts_with(bid, "com.kitlangton.switchblade.") {
+    if brand_is_self_bundle_id(bid) {
         return true
     }
     app_path_is_self(front_bid, front_name)

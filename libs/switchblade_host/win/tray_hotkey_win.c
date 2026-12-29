@@ -21,6 +21,7 @@
 #endif
 #define COBJMACROS
 #include <windows.h>
+#include "brand.h"
 #include <windowsx.h>
 #include <shellapi.h>
 #include <objbase.h>
@@ -51,7 +52,7 @@ extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods,
 
 #define SB_WEAK __attribute__((weak))
 
-#define SB_TRAY_CLASS     L"SwitchbladeHiddenTray"
+#define SB_TRAY_CLASS     BRAND_NAME_W L"HiddenTray"
 #define SBWM_TRAY          (WM_APP + 1u)
 #define SBWM_TRAY_REFRESH  (WM_APP + 2u)
 #define SBWM_TRAY_NOTIFY   (WM_APP + 3u)
@@ -84,7 +85,7 @@ static bool    g_tray_added;
 static bool    g_tray_v4;
 static uint64_t g_tray_host;
 static bool    g_tray_visible;
-static wchar_t g_tray_tip[SB_TIP_MAX + 1u] = L"Switchblade";
+static wchar_t g_tray_tip[SB_TIP_MAX + 1u] = BRAND_NAME_W;
 static wchar_t g_tray_meeting[SB_TIP_MAX + 1u];
 static HICON   g_default_icon;
 static UINT    g_default_icon_dpi;
@@ -128,11 +129,11 @@ static void tray_context_menu(HWND hwnd, POINT anchor, bool has_anchor) {
     if (!valid && !GetCursorPos(&pt)) { pt.x = 0; pt.y = 0; }
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
-    (void)AppendMenuW(menu, MF_STRING, 1u, L"Open Switchblade");
+    (void)AppendMenuW(menu, MF_STRING, 1u, L"Open " BRAND_NAME_W);
     (void)AppendMenuW(menu, MF_STRING, 2u, L"Settings");
     (void)AppendMenuW(menu, MF_STRING, 3u, L"Hide Tray Icon");
     (void)AppendMenuW(menu, MF_SEPARATOR, 0u, NULL);
-    (void)AppendMenuW(menu, MF_STRING, 4u, L"Quit Switchblade");
+    (void)AppendMenuW(menu, MF_STRING, 4u, L"Quit " BRAND_NAME_W);
     (void)SetForegroundWindow(hwnd);
     int cmd = (int)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, NULL);
     (void)DestroyMenu(menu);
@@ -186,8 +187,8 @@ static void tray_apply(void) {
     }
     if (meeting[0] == L'\0') {
         memcpy(tip, base, sizeof(tip));
-    } else if (base[0] == L'\0' || wcscmp(base, L"Switchblade") == 0) {
-        (void)_snwprintf_s(tip, SB_TIP_MAX + 1u, _TRUNCATE, L"Switchblade · %ls", meeting);
+    } else if (base[0] == L'\0' || wcscmp(base, BRAND_NAME_W) == 0) {
+        (void)_snwprintf_s(tip, SB_TIP_MAX + 1u, _TRUNCATE, BRAND_NAME_W L" · %ls", meeting);
     } else {
         (void)_snwprintf_s(tip, SB_TIP_MAX + 1u, _TRUNCATE, L"%ls · %ls", base, meeting);
     }
@@ -349,7 +350,7 @@ static DWORD WINAPI tray_thread_proc(LPVOID param) {
     }
     // A hidden top-level window (never shown) receives tray callbacks and the TaskbarCreated
     // broadcast; a HWND_MESSAGE window would miss the latter.
-    HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, SB_TRAY_CLASS, L"Switchblade", WS_POPUP,
+    HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, SB_TRAY_CLASS, BRAND_NAME_W, WS_POPUP,
                                 0, 0, 0, 0, NULL, NULL, inst, NULL);
     if (!hwnd) {
         if (ready) (void)SetEvent(ready);
@@ -750,7 +751,7 @@ uint64_t switchblade_mac_set_menu_bar_title(uint64_t host, const uint8_t *title,
             }
         }
     }
-    if (tip[0] == L'\0') wcscpy_s(tip, ARRAYSIZE(tip), L"Switchblade");
+    if (tip[0] == L'\0') wcscpy_s(tip, ARRAYSIZE(tip), BRAND_NAME_W);
     HWND hwnd;
     AcquireSRWLockExclusive(&g_tray_mu);
     memcpy(g_tray_tip, tip, sizeof(g_tray_tip));
@@ -1025,5 +1026,5 @@ uint64_t switchblade_mac_ai_toast(uint64_t host, const uint8_t *text, uint64_t l
     wchar_t body[161] = {0};
     if (len && !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)text, (int)len,
                                     body, ARRAYSIZE(body)-1)) return 0;
-    return switchblade_win_tray_balloon(L"Switchblade", body, NULL, false);
+    return switchblade_win_tray_balloon(BRAND_NAME_W, body, NULL, false);
 }

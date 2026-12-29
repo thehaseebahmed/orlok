@@ -231,7 +231,7 @@ static bool linux_spawn_detached_watched(char *const argv[], const char *work_di
 uint64_t switchblade_mac_open_url(const uint8_t *url, uint64_t url_len) {
     char u[1024]; os_lin_cstr_from_slice(u, sizeof(u), url, url_len);
     if (!u[0]) return 0u;
-    if (os_lin_debug_on()) fprintf(stderr, "[switchblade] open_url: %s\n", u);
+    if (os_lin_debug_on()) fprintf(stderr, "[" BRAND_CLI "] open_url: %s\n", u);
     if (os_lin_has_cmd("xdg-open")) {
         char *argv[] = { (char *)"xdg-open", u, NULL };
         return gui2_linux_spawn_detached(argv) ? 1u : 0u;
@@ -273,7 +273,7 @@ uint64_t switchblade_mac_open_app_url(const uint8_t *path, uint64_t path_len) {
         }
         fclose(f);
         if (os_lin_debug_on()) {
-            fprintf(stderr, "[switchblade] open_app: path=%s terminal=%d exec=%s\n", p, in_terminal ? 1 : 0, exec_line);
+            fprintf(stderr, "[" BRAND_CLI "] open_app: path=%s terminal=%d exec=%s\n", p, in_terminal ? 1 : 0, exec_line);
         }
         if (try_exec[0] && !os_lin_has_cmd(try_exec)) return 0u;
         if (work_dir[0]) {
@@ -294,7 +294,7 @@ uint64_t switchblade_mac_open_app_url(const uint8_t *path, uint64_t path_len) {
     }
 
     if (os_lin_debug_on()) {
-        fprintf(stderr, "[switchblade] open_app: path=%s\n", p);
+        fprintf(stderr, "[" BRAND_CLI "] open_app: path=%s\n", p);
     }
     if (strstr(p, "://") == NULL) {
         struct stat st;
@@ -492,7 +492,7 @@ uint64_t gui2_linux_scan_apps_buf(uint8_t *buf, uint64_t cap) {
         }
         closedir(d);
     }
-    if (os_lin_debug_on()) fprintf(stderr, "[switchblade] scan_apps: dirs=%d apps=%u bytes=%zu\n", nd, found, off);
+    if (os_lin_debug_on()) fprintf(stderr, "[" BRAND_CLI "] scan_apps: dirs=%d apps=%u bytes=%zu\n", nd, found, off);
     return (uint64_t)off;
 }
 
@@ -502,7 +502,7 @@ void gui2_linux_run_doctor(void) {
     const char *xdg = getenv("XDG_DATA_DIRS");
     const char *term = getenv("TERMINAL");
     const char *rt = getenv("XDG_RUNTIME_DIR");
-    printf("switchblade linux doctor\n");
+    printf(BRAND_CLI " linux doctor\n");
     printf("  WAYLAND_DISPLAY : %s\n", (wl && wl[0]) ? wl : "(unset)");
     printf("  DISPLAY         : %s\n", (x11 && x11[0]) ? x11 : "(unset)");
     printf("  XDG_RUNTIME_DIR : %s\n", (rt && rt[0]) ? rt : "(unset)");
@@ -642,7 +642,7 @@ int64_t switchblade_mac_app_lifecycle(const uint8_t *path_or_bid, uint64_t len, 
     }
     char target_bin[256];
     linux_extract_exec_basename(spec, target_bin, sizeof(target_bin));
-    if (!target_bin[0] || strcmp(target_bin, "switchblade") == 0 || strcmp(target_bin, "switchblade-dev") == 0) {
+    if (!target_bin[0] || strcmp(target_bin, BRAND_CLI) == 0 || strcmp(target_bin, BRAND_CLI_DEV) == 0 || strcmp(target_bin, "switchblade") == 0 || strcmp(target_bin, "switchblade-dev") == 0) {
         return 0;
     }
 

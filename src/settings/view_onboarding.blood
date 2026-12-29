@@ -276,12 +276,12 @@ priv fn onb_emit_chrome(mut vs: LauncherViewState, ix: u64, n: u64, clip: ui.Rec
 
 /// Page one: the brand, one line of what it is, and how to summon it.
 priv fn onb_emit_deploy(mut vs: LauncherViewState, st: LauncherState, glass: GlassConfig, clip: ui.Rect) needs { TextMeasure } {
-    let _ = onb_emit_heading(mut vs, "Switchblade", ONB_BRAND_SIZE, "A fast, native launcher built in Blood.", clip)
+    let _ = onb_emit_heading(mut vs, BRAND_NAME, ONB_BRAND_SIZE, "A fast, native launcher built in Blood.", clip)
     if st.platform.is_linux() {
         onb_emit_eyebrow(mut vs, 196.0, "Summon", clip)
         dict_text(mut vs, ONB_COL_X, 222.0, ONB_COL_W, clip, "Bind this command to a shortcut", size: TYPE_LABEL, ink: Ink.Text)
         dict_text(mut vs, ONB_COL_X, 241.0, ONB_COL_W, clip, "in your compositor settings:", size: TYPE_LABEL, ink: Ink.Text)
-        let code = "switchblade --show"
+        let code = "$BRAND_CLI --show"
         let cr = ui.Rect { x: ONB_COL_X, y: 256.0, w: (view_text_w(code, TYPE_UI, 4) + 24.0).ceil(), h: 30.0 }
         view_fill(mut vs, cr, clip, RADIUS_INNER, view_glass_themed(vs.th, GlassTone.Control))
         view_text(mut vs, cr.offset(0.0, 5.0).with_h(20.0), clip, code, size: TYPE_UI, weight: 4, align: 1, ink: Ink.Title, state: State.Selected)
@@ -373,7 +373,7 @@ priv fn onb_emit_try(mut vs: LauncherViewState, onb: OnboardingState, clip: ui.R
 
 /// Page three (macOS): why Accessibility, whether it is on, and the one button that opens it.
 priv fn onb_emit_permissions(mut vs: LauncherViewState, ax_trusted: bool, clip: ui.Rect) needs { TextMeasure } {
-    let last = onb_emit_heading(mut vs, "Paste & expand anywhere.", ONB_HEAD_SIZE, "Accessibility lets Switchblade paste clipboard items and auto-expand snippets in other apps.", clip)
+    let last = onb_emit_heading(mut vs, "Paste & expand anywhere.", ONB_HEAD_SIZE, "Accessibility lets $BRAND_NAME paste clipboard items and auto-expand snippets in other apps.", clip)
     let sy = last + 36.0
     let dot_r = ui.Rect { x: ONB_COL_X, y: sy - 8.5, w: 8.0, h: 8.0 }
     if ax_trusted {
@@ -388,7 +388,7 @@ priv fn onb_emit_permissions(mut vs: LauncherViewState, ax_trusted: bool, clip: 
         view_control_pill(mut vs, br, clip, RADIUS_INNER, 0, w)
         view_text(mut vs, br.offset(0.0, (br.h - 20.0) * 0.5).with_h(20.0), clip, "Open Accessibility Settings", size: TYPE_LABEL, weight: 2, align: 1, ink: w.ink())
     }
-    let note = if ax_trusted { "Switchblade can paste and expand snippets now." } else { "Optional. You can grant it later in Settings." }
+    let note = if ax_trusted { "$BRAND_NAME can paste and expand snippets now." } else { "Optional. You can grant it later in Settings." }
     dict_text(mut vs, ONB_COL_X, if ax_trusted { sy + 30.0 } else { ONB_AX_BTN_Y + ONB_AX_BTN_H + 26.0 }, ONB_COL_W, clip, note, size: TYPE_UI, ink: Ink.Faint)
 }
 

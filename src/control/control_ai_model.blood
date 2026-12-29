@@ -81,7 +81,7 @@ priv fn ctl_apply_ai_model(mut ov: OverrideStore, req: std.json.Value, home: str
         let err = ai_model_commit(mut ov, .Some(json_str(req, "model")), home)
         if err.len() > 0 { return ctl_err_json(err) }
     } else if json_has(req, "model") || (action != "get" && action != "reset") {
-        return ctl_err_json(AI_MODEL_USAGE)
+        return ctl_err_json(brand_cli_text(AI_MODEL_USAGE))
     } else if action == "reset" {
         let err = ai_model_commit(mut ov, .None, home)
         if err.len() > 0 { return ctl_err_json(err) }

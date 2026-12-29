@@ -307,7 +307,7 @@ priv fn win_linux_parse(raw: str) -> WinLinuxSnapshot {
 /// Whether w is Switchblade's own panel (by pid, or by its "switchblade" class/app id).
 @budget(max_heap_allocs: 0)
 priv fn win_linux_is_self(w: WinLinuxWindow, self_pid: u64) -> bool {
-    (self_pid > 0 && w.pid == self_pid) || std.text.eq_ignore_ascii_case(w.app, "switchblade")
+    (self_pid > 0 && w.pid == self_pid) || std.text.eq_ignore_ascii_case(w.app, BRAND_CLI) || std.text.eq_ignore_ascii_case(w.app, BRAND_LEGACY_CLI)
 }
 
 /// The geometry the frame math plans against: every display, and as the target the most recently

@@ -1525,7 +1525,7 @@ static size_t clip_build_paste_inputs(uint32_t held_mask, bool use_shift_insert,
 
 static bool clip_send_paste(HWND target) {
     if (clip_target_blocked_by_uipi(target)) {
-        OutputDebugStringA("switchblade: paste-back skipped (target has higher integrity level)\n");
+        OutputDebugStringA("orlok: paste-back skipped (target has higher integrity level)\n");
         return false;
     }
     INPUT in[16];
@@ -1535,7 +1535,7 @@ static bool clip_send_paste(HWND target) {
     SetLastError(0u);
     UINT sent = SendInput((UINT)n, in, (int)sizeof(INPUT));
     if (sent != (UINT)n) {
-        OutputDebugStringA("switchblade: paste-back SendInput blocked or incomplete\n");
+        OutputDebugStringA("orlok: paste-back SendInput blocked or incomplete\n");
         return false;
     }
     return true;
@@ -1630,7 +1630,7 @@ static uint64_t clip_start_paste_back(uint64_t cursor_back) {
         if (clip_window_is_foreign(prev)) target = prev;
     }
     if (target && clip_target_blocked_by_uipi(target)) {
-        OutputDebugStringA("switchblade: paste-back skipped (target has higher integrity level)\n");
+        OutputDebugStringA("orlok: paste-back skipped (target has higher integrity level)\n");
         return 0u;
     }
     ClipPasteJob *job = (ClipPasteJob *)malloc(sizeof(*job));

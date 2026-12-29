@@ -1,0 +1,112 @@
+/// Single source of truth for Orlok user-facing branding and boundary rebrand helpers.
+/// Internal Blood packages, namespaces, C FFI symbols, and TSV headers stay `switchblade`
+/// so upstream merges from anomalyco/switchblade stay low-conflict.
+namespace switchblade
+
+pub const BRAND_NAME: str = "Orlok"
+pub const BRAND_CLI: str = "orlok"
+pub const BRAND_CLI_DEV: str = "orlok-dev"
+pub const BRAND_APP_MAC: str = "Orlok.app"
+pub const BRAND_BUNDLE_ID: str = "com.thehaseebahmed.orlok"
+pub const BRAND_SCHEME: str = "orlok"
+pub const BRAND_DEV_SCHEME: str = "orlok-dev"
+pub const BRAND_DIR: str = "orlok"
+pub const BRAND_MCP_PREFIX: str = "orlok_"
+pub const BRAND_LEGACY_CLI: str = "switchblade"
+pub const BRAND_LEGACY_CLI_DEV: str = "switchblade-dev"
+pub const BRAND_LEGACY_MCP_PREFIX: str = "switchblade_"
+pub const BRAND_FEEDBACK_URL_PREFIX: str = "https://github.com/thehaseebahmed/orlok/issues/new"
+
+/// Read `ORLOK_<suffix>`, falling back to `SWITCHBLADE_<suffix>` when unset or empty.
+pub fn brand_env(suffix: str) -> str needs { std.sys.Env } {
+    let primary = std.os.env("ORLOK_$suffix") ?? ""
+    if primary.len() > 0 { primary } else { std.os.env("SWITCHBLADE_$suffix") ?? "" }
+}
+
+/// Canonical `--version` banner line.
+pub fn brand_version_line() -> str {
+    "$BRAND_CLI $SWITCHBLADE_VERSION ($SWITCHBLADE_BUILD_CHANNEL)"
+}
+
+/// Rebrand upstream CLI usage/help/error text at the print boundary while keeping
+/// `src/cli_args.blood` and `CTL_USAGE` unchanged for conflict-free upstream merges.
+/// Preserves `switchblade.toml`, `switchblade_host`, and internal identifiers.
+pub fn brand_cli_text(text: str) -> str {
+    let s = std.text.replace(text, "SWITCHBLADE_HOME", "ORLOK_HOME")
+    s = std.text.replace(s, "SWITCHBLADE_CONTROL_SOCK", "ORLOK_CONTROL_SOCK")
+    s = std.text.replace(s, "switchblade-dev://", "$BRAND_DEV_SCHEME://")
+    s = std.text.replace(s, "switchblade://", "$BRAND_SCHEME://")
+    s = std.text.replace(s, "~/.config/switchblade", "~/.config/$BRAND_DIR")
+    s = std.text.replace(s, "~/.local/share/switchblade", "~/.local/share/$BRAND_DIR")
+    s = std.text.replace(s, "~/.cache/switchblade", "~/.cache/$BRAND_DIR")
+    s = std.text.replace(s, "switchblade ", "$BRAND_CLI ")
+    s = std.text.replace(s, "switchblade:", "$BRAND_CLI:")
+    std.text.replace(s, "Switchblade", BRAND_NAME)
+}
+
+/// Map an upstream `switchblade_*` MCP tool name to its canonical `orlok_*` name.
+pub fn brand_mcp_tool_name(upstream_name: str) -> str {
+    if upstream_name.starts_with(BRAND_LEGACY_MCP_PREFIX) {
+        let tail = upstream_name[BRAND_LEGACY_MCP_PREFIX.len()..upstream_name.len()]
+        "$BRAND_MCP_PREFIX$tail"
+    } else {
+        upstream_name.clone()
+    }
+}
+
+/// Rebrand an upstream MCP tool description for `tools/list`.
+pub fn brand_mcp_desc(desc: str) -> str {
+    std.text.replace(desc, "Switchblade", BRAND_NAME)
+}
+
+/// True when `argv0` names an Orlok or legacy Switchblade dev executable.
+pub fn brand_is_dev_binary(argv0: str) -> bool {
+    argv0.ends_with(BRAND_CLI_DEV)
+        || argv0.ends_with("$BRAND_CLI_DEV.exe")
+        || argv0.ends_with(BRAND_LEGACY_CLI_DEV)
+        || argv0.ends_with("$BRAND_LEGACY_CLI_DEV.exe")
+}
+
+/// True when lowercase `bid_lower` belongs to Orlok or legacy Switchblade.
+pub fn brand_is_self_bundle_id(bid_lower: str) -> bool {
+    bid_lower == BRAND_BUNDLE_ID
+        || bid_lower.starts_with("$BRAND_BUNDLE_ID.")
+        || bid_lower == "anomaly.switchblade"
+        || bid_lower.starts_with("anomaly.switchblade.")
+        || bid_lower == "com.anomaly.switchblade"
+        || bid_lower.starts_with("com.anomaly.switchblade.")
+        || bid_lower == "com.kitlangton.switchblade"
+        || bid_lower.starts_with("com.kitlangton.switchblade.")
+}
+
+/// True when lowercase trimmed `t_low` names Orlok or legacy Switchblade.
+pub fn brand_is_self_app_title(t_low: str) -> bool {
+    t_low == "orlok"
+        || t_low == "orlok dev"
+        || t_low == "orlok-dev"
+        || t_low == "switchblade"
+        || t_low == "switchblade dev"
+        || t_low == "switchblade-dev"
+}
+
+/// True when lowercase forward-slash-normalized `p_low` points at Orlok or legacy Switchblade.
+pub fn brand_is_self_app_path(p_low: str) -> bool {
+    for stem in [BRAND_CLI, BRAND_LEGACY_CLI] {
+        if p_low == "$stem.exe"
+            || p_low == "$stem.lnk"
+            || p_low == "$stem-dev.exe"
+            || p_low == "$stem-dev.lnk"
+            || p_low == "$stem dev.lnk"
+            || p_low.ends_with("/$stem.app")
+            || p_low.ends_with("/$stem dev.app")
+            || p_low.ends_with("/$stem.desktop")
+            || p_low.ends_with("/$stem.exe")
+            || p_low.ends_with("/$stem.lnk")
+            || p_low.ends_with("/$stem-dev.exe")
+            || p_low.ends_with("/$stem-dev.lnk")
+            || p_low.ends_with("/$stem dev.lnk") {
+            return true
+        }
+    }
+    false
+}

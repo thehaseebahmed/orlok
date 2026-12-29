@@ -242,11 +242,11 @@ static void *screen_ocr_thread(void *arg) {
 
     char raw[30000] = { 0 };
     size_t n = 0;
-    char tmp_dir[256] = "/tmp/switchblade-socr-XXXXXX";
+    char tmp_dir[256] = "/tmp/" BRAND_CLI "-socr-XXXXXX";
     const char *rt = getenv("XDG_RUNTIME_DIR");
     if (rt && rt[0] == '/' && access(rt, W_OK | X_OK) == 0) {
-        int tw = snprintf(tmp_dir, sizeof(tmp_dir), "%s/switchblade-socr-XXXXXX", rt);
-        if (tw <= 0 || (size_t)tw >= sizeof(tmp_dir)) snprintf(tmp_dir, sizeof(tmp_dir), "/tmp/switchblade-socr-XXXXXX");
+        int tw = snprintf(tmp_dir, sizeof(tmp_dir), "%s/" BRAND_CLI "-socr-XXXXXX", rt);
+        if (tw <= 0 || (size_t)tw >= sizeof(tmp_dir)) snprintf(tmp_dir, sizeof(tmp_dir), "/tmp/" BRAND_CLI "-socr-XXXXXX");
     }
     if (mkdtemp(tmp_dir) != NULL) {
         (void)chmod(tmp_dir, 0700);

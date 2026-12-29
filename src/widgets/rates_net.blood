@@ -3,7 +3,7 @@
 /// api.coingecko.com. Produces `FIAT\t...`, `CRYPTO\t...`, or `ERR\t...` records for `rates.blood`.
 namespace switchblade
 
-priv const RATES_USER_AGENT: str = "Switchblade/2.0 (https://github.com/anomalyco/switchblade)"
+priv const RATES_USER_AGENT: str = "Orlok/2.0 (https://github.com/thehaseebahmed/orlok)"
 priv const RATES_HTTP_TIMEOUT_MS: u64 = 10_000
 priv const RATES_HTTP_MAX_BYTES: u64 = 262_144
 

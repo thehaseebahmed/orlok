@@ -18,6 +18,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include "brand.h"
 
 #include "../libs/switchblade_host/win/camera_win_util.h"
 
@@ -197,7 +198,7 @@ static void test_synthetic_pipeline(void) {
     out[wrote] = 0u;
     wchar_t snap_path[1024];
     assert(MultiByteToWideChar(CP_UTF8, 0, (const char *)out, -1, snap_path, 1024) > 0);
-    assert(wcsstr(snap_path, L"Switchblade-") != NULL);
+    assert(wcsstr(snap_path, BRAND_NAME_W L"-") != NULL);
     assert(wcslen(snap_path) > 4u && wcscmp(snap_path + wcslen(snap_path) - 4u, L".png") == 0);
     DWORD png_size = 0u;
     assert(file_is_png(snap_path, &png_size));

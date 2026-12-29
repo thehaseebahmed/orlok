@@ -6,7 +6,7 @@ namespace switchblade
 priv const WX_IMPERIAL: u64 = 1
 priv const WX_BACKGROUND: u64 = 2
 
-priv const WX_USER_AGENT: str = "Switchblade/2.0 (https://github.com/anomalyco/switchblade)"
+priv const WX_USER_AGENT: str = "Orlok/2.0 (https://github.com/thehaseebahmed/orlok)"
 priv const WX_TIMEOUT_GEO_MS: u64 = 4_000
 priv const WX_TIMEOUT_IP_MS: u64 = 3_000
 priv const WX_TIMEOUT_OM_MS: u64 = 3_000

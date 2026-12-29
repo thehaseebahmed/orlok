@@ -278,7 +278,7 @@ static inline NSString *camera_snap_encode_and_save(
         struct tm tmv;
         localtime_r(&now, &tmv);
         char base[64];
-        snprintf(base, sizeof(base), "Switchblade-%04d-%02d-%02d-%02d%02d%02d",
+        snprintf(base, sizeof(base), BRAND_NAME "-%04d-%02d-%02d-%02d%02d%02d",
                  tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday,
                  tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
         NSString *candidate = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"%s.png", base]];

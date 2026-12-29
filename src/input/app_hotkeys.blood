@@ -291,7 +291,7 @@ priv fn app_set_recorder_note(mut st: LauncherState, msg: str) {
 }
 
 priv fn app_recorder_summon_note(mut st: LauncherState) {
-    app_set_recorder_note(mut st, "Reserved for Summon Switchblade")
+    app_set_recorder_note(mut st, "Reserved for Summon $BRAND_NAME")
 }
 
 priv fn app_recorder_mods(mut st: LauncherState, mods: u32) {
