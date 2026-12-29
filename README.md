@@ -1,23 +1,6 @@
-[![Switchblade, a small, sharp launcher](site/og.png)](https://anoma.ly/switchblade/)
+# Orlok
 
-# Switchblade
-
-A small, sharp launcher for macOS, Windows and Linux, written in [Blood](https://github.com/anomalyco/blood). Press a key to open apps, find files, search your clipboard and get quick answers.
-
-[Try it in your browser](https://anoma.ly/switchblade/), no install needed.
-
-## Download
-
-| Platform | |
-| --- | --- |
-| **macOS 15+**, Apple Silicon | [Disk image](https://anoma.ly/release/switchblade/desktop/stable/macos-arm64-dmg) · [Zip](https://anoma.ly/release/switchblade/desktop/stable/macos-arm64) |
-| **Windows 11 x64** | [Installer](https://anoma.ly/release/switchblade/desktop/stable/windows-x64-setup) · [Zip](https://anoma.ly/release/switchblade/desktop/stable/windows-x64-zip) · [Portable](https://anoma.ly/release/switchblade/desktop/stable/windows-x64) |
-| **Linux x64**, Wayland or X11 | [AppImage](https://anoma.ly/release/switchblade/desktop/stable/linux-x64-appimage) · [DEB](https://anoma.ly/release/switchblade/desktop/stable/linux-x64-deb) · [RPM](https://anoma.ly/release/switchblade/desktop/stable/linux-x64-rpm) · [Executable](https://anoma.ly/release/switchblade/desktop/stable/linux-x64) |
-
-The Mac app is signed and notarized, the Windows builds are Authenticode-signed, and both update themselves.
-
-Linux needs glibc 2.38 or newer (`getconf GNU_LIBC_VERSION`). Make the AppImage or executable runnable with `chmod +x`, start `switchblade --background`, then bind a shortcut to `switchblade` in your compositor.
-
+A small, sharp keyboard launcher for macOS, Linux and Windows, written in [Blood](https://blood-lang.org). Press a key to open apps, find files, search your clipboard and get quick answers.
 
 ## What’s inside
 
@@ -30,14 +13,31 @@ Linux needs glibc 2.38 or newer (`getconf GNU_LIBC_VERSION`). Make the AppImage 
 - **Extensions:** add commands with a text file, or write sandboxed WebAssembly plugins in Blood.
 - **Command line:** script the launcher with `switchblade ctl`, or connect an agent with `switchblade mcp`.
 
+> [!NOTE]
+> Internal binary, package, config, and CLI command names are still `switchblade` until the full Orlok rebrand lands.
+
 > [!WARNING]
 > Uninstall normally moves apps to the Trash, but Homebrew removals are permanent. The optional Deep Clean runs Homebrew’s `--zap`, which can also delete data that isn’t on the list you reviewed.
 
+## Roadmap
+
+| Priority | Feature | Summary | Status |
+| --- | --- | --- | --- |
+| 1 | **Full Orlok rebrand and distribution** | Rename binary, packages, config paths (`~/.config/orlok`), and `orlok://` deep links; publish signed macOS, Linux, and Windows releases with one-line installers | Planned |
+| 2 | **Pi as the AI engine** | Built-in [Pi](https://pi.dev/) integration with self-managed setup, OS keychain/keyring API keys, OAuth plan sign-in, Ollama/LM Studio discovery, chat history, and per-server MCP tool consent | Planned |
+| 3 | **Hyprland-style automatic tiling** | Dynamic tiling tree, workspaces, scratchpad, smooth glides, focus border, crash-safe restore, and native Hyprland/Sway delegation | Planned |
+| 4 | **GNOME and KDE Wayland desktop bridge** | GNOME Shell extension and KWin script for window management, automatic tiling, clipboard paste-back, and automatic row shortcuts on Wayland | Planned |
+| 5 | **P2P clipboard and notification sync** | Serverless Tailscale sync (6-digit HMAC-SHA256 pairing, HLC ordering) for live clipboard sync, Android-to-desktop notification mirroring, and the Blood Android arm64 companion app | Planned |
+| 6 | **Local Markdown notes** | `Search Notes` and `Create Note` over a plain local Markdown folder | Planned |
+| 7 | **Non-Latin script search and polish** | Transliteration for Cyrillic/kana app names, selected-text AI quick actions, and optional extra visual styles alongside Liquid Glass | Planned |
+
 ## Build
 
+Prebuilt Orlok releases are coming soon. For now, build from source:
+
 ```sh
-git clone https://github.com/anomalyco/switchblade
-cd switchblade
+git clone https://github.com/thehaseebahmed/orlok
+cd orlok
 ```
 
 **macOS** on Apple Silicon, with the Xcode Command Line Tools:
@@ -55,6 +55,8 @@ cd switchblade
 ./scripts/build-linux.sh   # builds .build/switchblade
 ```
 
+Linux needs glibc 2.38 or newer (`getconf GNU_LIBC_VERSION`). Start `.build/switchblade --background`, then bind a shortcut to `.build/switchblade` in your compositor.
+
 **Windows 11 x64**, from Git Bash with LLVM, the MSVC Build Tools and the Windows SDK:
 
 ```sh
@@ -62,7 +64,7 @@ cd switchblade
 ./scripts/build-windows.sh   # builds .build/win/switchblade.exe
 ```
 
-To report a bug or suggest a feature, [open an issue](https://github.com/anomalyco/switchblade/issues). Pull requests are currently limited to collaborators.
+To contribute, read [AGENTS.md](AGENTS.md) and open a pull request against `dev`.
 
 ## Docs
 
@@ -72,6 +74,12 @@ To report a bug or suggest a feature, [open an issue](https://github.com/anomaly
 - [Moving from Raycast or Alfred](docs/MIGRATING-FROM-RAYCAST.md)
 - [Syncing your settings](docs/SYNC.md)
 - [Architecture](docs/ARCHITECTURE.md)
+- [Website](website/README.md)
+
+## Credits
+
+- **[Switchblade](https://github.com/anomalyco/switchblade)** by Anomaly — Orlok builds on Switchblade's codebase, GPU UI runtime, and core feature foundation. Orlok is not affiliated with or endorsed by Anomaly.
+- **[Blood](https://blood-lang.org)** — the systems programming language Orlok is written in.
 
 ## License
 
