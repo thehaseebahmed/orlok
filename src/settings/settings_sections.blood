@@ -30,7 +30,7 @@ priv fn SettingsSection.meta(s: SettingsSection) -> SettingSectionMeta {
         .Hotkeys => SettingSectionMeta { section: .Hotkeys, support: .MacAndWindows, slug: "hotkeys", title: "Hotkeys" }
         .Clipboard => SettingSectionMeta { section: .Clipboard, support: .All, slug: "clipboard", title: "Clipboard" }
         .Extensions => SettingSectionMeta { section: .Extensions, support: .All, slug: "extensions", title: "Extensions" }
-        .OpenCode => SettingSectionMeta { section: .OpenCode, support: .All, slug: "opencode", title: "OpenCode" }
+        .OpenCode => SettingSectionMeta { section: .OpenCode, support: .All, slug: "ai", title: "AI" }
         .Permissions => SettingSectionMeta { section: .Permissions, support: .MacAndWindows, slug: "permissions", title: "Permissions" }
         .Updates => SettingSectionMeta { section: .Updates, support: .All, slug: "updates", title: "Updates" }
         .Labs => SettingSectionMeta { section: .Labs, support: .All, slug: "labs", title: "Labs" }
@@ -49,7 +49,7 @@ priv fn settings_section_from_slug(raw: str) -> Option<SettingsSection> {
         "hotkeys" => .Some(.Hotkeys)
         "clipboard" => .Some(.Clipboard)
         "extensions" => .Some(.Extensions)
-        "opencode" => .Some(.OpenCode)
+        "ai" | "pi" | "opencode" => .Some(.OpenCode)
         "permissions" => .Some(.Permissions)
         "updates" => .Some(.Updates)
         "labs" => .Some(.Labs)
@@ -104,6 +104,11 @@ pub enum SettingsPage {
     OpenCodeUrl { editor: OcUrlEditor },
     OpenCodePassword { draft: str, has_existing: bool, note: str },
     AiModel { editor: AiModelEditor },
+    PiSetup { editor: PiSetupEditor },
+    PiApiKeys { editor: PiApiKeysEditor },
+    PiOAuth { editor: PiOAuthEditor },
+    PiLocalModels { editor: PiLocalModelsEditor },
+    PiMcpConsent { editor: PiMcpConsentEditor },
     /// The Hyperkey editor: a snapshot of `OverrideStore.hyperkey`, the selected row, why Hyperkey
     /// isn't working (empty while it is, or is off), and the platform whose key names it spells.
     Hyperkey { config: HyperkeyConfig, sel: u64, note: str, status: HyperkeyStatus, platform: Platform = Platform.MacOS },

@@ -38,7 +38,7 @@ priv fn st_snapshot(query: str, accent: AccentPreset, ax: bool) -> SettingsSnaps
 
 test "settings list Appearance, General, Hotkeys, Clipboard, Extensions, OpenCode, Permissions, Updates and Labs as tabs at rest and search every tab while a query filters them" {
     let rows = st_rows("")
-    assert rows.len() == SETTING_ROW_COUNT && SETTING_ROW_COUNT == 46
+    assert rows.len() == SETTING_ROW_COUNT && SETTING_ROW_COUNT == 52
     assert SettingRow.ClipRetention.title() == "Retention"
     assert rows[0] == SettingRow.LoginItem && rows[1] == SettingRow.DockIcon && rows[2] == SettingRow.MenuBarIcon
     assert rows[3] == SettingRow.MeetingNotifications && rows[4] == SettingRow.SnippetsAutoExpand && rows[5] == SettingRow.LabsInlineGhost
@@ -51,13 +51,16 @@ test "settings list Appearance, General, Hotkeys, Clipboard, Extensions, OpenCod
     assert rows[27] == SettingRow.ClipIgnoredApps && rows[28] == SettingRow.ClipIgnoredPatterns && rows[29] == SettingRow.LinkPreviews
     assert rows[30] == SettingRow.ClipInSearch
     assert rows[31] == SettingRow.ExtensionsFolder
-    assert rows[32] == SettingRow.OpenCodeUrl && rows[33] == SettingRow.OpenCodePassword && rows[34] == SettingRow.OpenCodeCliHint && rows[35] == SettingRow.AiCommandsModel
-    assert rows[38] == SettingRow.Calendar && rows[39] == SettingRow.Contacts && rows[41] == SettingRow.CheckUpdates && rows[42] == SettingRow.SendFeedback
-    assert rows[43] == SettingRow.LabsExpandMotion && rows[44] == SettingRow.GlassKnobs && rows[45] == SettingRow.LabsGifMode
+    assert rows[32] == SettingRow.AiEngine && rows[33] == SettingRow.AiCommandsModel
+    assert rows[34] == SettingRow.PiSetup && rows[35] == SettingRow.PiApiKeys && rows[36] == SettingRow.PiOAuth
+    assert rows[37] == SettingRow.PiLocalModels && rows[38] == SettingRow.PiMcpConsent
+    assert rows[39] == SettingRow.OpenCodeUrl && rows[40] == SettingRow.OpenCodePassword && rows[41] == SettingRow.OpenCodeCliHint
+    assert rows[44] == SettingRow.Calendar && rows[45] == SettingRow.Contacts && rows[47] == SettingRow.CheckUpdates && rows[48] == SettingRow.SendFeedback
+    assert rows[49] == SettingRow.LabsExpandMotion && rows[50] == SettingRow.GlassKnobs && rows[51] == SettingRow.LabsGifMode
     let secs = settings_sections_for(Platform.MacOS)
     assert secs.len() == 9
-    let want_titles: Vec<str> = ["General", "Appearance", "Hotkeys", "Clipboard", "Extensions", "OpenCode", "Permissions", "Updates", "Labs"]
-    let want_counts: Vec<u64> = [13, 8, 1, 9, 1, 4, 4, 3, 3]
+    let want_titles: Vec<str> = ["General", "Appearance", "Hotkeys", "Clipboard", "Extensions", "AI", "Permissions", "Updates", "Labs"]
+    let want_counts: Vec<u64> = [13, 8, 1, 9, 1, 10, 4, 3, 3]
     let first_row: u64 = 0
     for si: u64 in 0..secs.len() {
         let tab_rows = settings_active_rows(secs[si], "", Platform.MacOS)
@@ -497,7 +500,7 @@ test "Linux Settings keyboard navigation and clicks stay within the active tab's
             st.platform = Platform.Linux
             st.catalog.cmds = builtin_commands_for(Platform.Linux)
             let rows = settings_visible_rows_for("", Platform.Linux)
-            assert rows.len() == 28 && settings_state_rows(st).len() == 4
+            assert rows.len() == 34 && settings_state_rows(st).len() == 4
             assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.LabsInlineGhost)
 
             for _: u64 in 0..rows.len() {

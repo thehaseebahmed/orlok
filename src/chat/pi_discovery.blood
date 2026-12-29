@@ -1,0 +1,198 @@
+/// Loopback-only Ollama and LM Studio local-model discovery and safe `models.json` merging.
+/// Preserves every user-configured provider in `<agent_dir>/models.json` verbatim.
+namespace switchblade
+
+priv const PI_DEFAULT_OLLAMA_URL: str = "http://127.0.0.1:11434"
+priv const PI_DEFAULT_LMSTUDIO_URL: str = "http://127.0.0.1:1234"
+priv const PI_LOCAL_TIMEOUT_MS: u64 = 1500
+priv const PI_LOCAL_MAX_BYTES: u64 = 1_048_576
+
+/// Which local runtime serves a discovered model.
+@derive(Eq, Copy)
+pub enum PiLocalBackend {
+    Ollama,
+    LmStudio,
+}
+
+@budget(max_heap_allocs: 0)
+pub fn PiLocalBackend.provider_id(b: PiLocalBackend) -> str {
+    match b {
+        PiLocalBackend.Ollama => "ollama"
+        PiLocalBackend.LmStudio => "lm-studio"
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn PiLocalBackend.label(b: PiLocalBackend) -> str {
+    match b {
+        PiLocalBackend.Ollama => "Ollama"
+        PiLocalBackend.LmStudio => "LM Studio"
+    }
+}
+
+/// One model discovered from a local Ollama or LM Studio server.
+@derive(Eq)
+pub struct PiLocalModel {
+    pub backend: PiLocalBackend = PiLocalBackend.Ollama
+    pub id: str = ""
+    pub name: str = ""
+    pub detail: str = ""
+    pub base_url: str = ""
+}
+
+priv fn pi_normalize_loopback_base(raw: str, fallback: str) -> str {
+    let trimmed = std.text.trim(raw)
+    if trimmed.len() == 0 { return fallback.clone() }
+    let cand = if std.text.starts_with(trimmed, "http://") || std.text.starts_with(trimmed, "https://") {
+        trimmed
+    } else {
+        "http://$trimmed"
+    }
+    let norm = normalize_opencode_url(cand) ?? return fallback.clone()
+    let parsed = oca_parse_url(norm) ?? return fallback.clone()
+    if !oc_host_is_loopback(parsed.host) { return fallback.clone() }
+    norm
+}
+
+/// Resolve the loopback-only Ollama base URL (honoring `OLLAMA_HOST` when loopback).
+priv fn pi_ollama_base_url(env: PiEnv) -> str {
+    pi_normalize_loopback_base(env.ollama_host, PI_DEFAULT_OLLAMA_URL)
+}
+
+/// Resolve the loopback-only LM Studio base URL (honoring `LMSTUDIO_HOST` when loopback).
+priv fn pi_lmstudio_base_url(env: PiEnv) -> str {
+    pi_normalize_loopback_base(env.lmstudio_host, PI_DEFAULT_LMSTUDIO_URL)
+}
+
+/// Parse Ollama `GET /api/tags` JSON into `PiLocalModel` entries.
+priv fn pi_parse_ollama_tags(raw: str, base_url: str) -> Option<Vec<PiLocalModel>> {
+    let root = json_parse(raw) ?? return .None
+    let items = match json_get(root, "models") {
+        .Some(std.json.Value.List { items }) => items
+        _ => return .None
+    }
+    let out: Vec<PiLocalModel> = []
+    for i: u64 in 0..items.len() {
+        let m = items[i]
+        if !(m is std.json.Value.Object { .. }) { continue }
+        let name = json_trimmed(m, "name")
+        let model_id = if name.len() > 0 { name.clone() } else { json_trimmed(m, "model") }
+        if model_id.len() == 0 { continue }
+        let detail = match json_get(m, "details") {
+            .Some(d) => {
+                let ps = json_trimmed(d, "parameter_size")
+                let fam = json_trimmed(d, "family")
+                if ps.len() > 0 && fam.len() > 0 { "$fam · $ps" }
+                else if ps.len() > 0 { ps }
+                else { fam }
+            }
+            .None => ""
+        }
+        out.push(PiLocalModel {
+            backend: PiLocalBackend.Ollama,
+            id: model_id.clone(),
+            name: model_id,
+            detail,
+            base_url: base_url.clone(),
+        })
+    }
+    .Some(out)
+}
+
+/// Parse LM Studio `GET /v1/models` JSON into `PiLocalModel` entries.
+priv fn pi_parse_lmstudio_models(raw: str, base_url: str) -> Option<Vec<PiLocalModel>> {
+    let root = json_parse(raw) ?? return .None
+    let items = match json_get(root, "data") {
+        .Some(std.json.Value.List { items }) => items
+        _ => return .None
+    }
+    let out: Vec<PiLocalModel> = []
+    for i: u64 in 0..items.len() {
+        let m = items[i]
+        if !(m is std.json.Value.Object { .. }) { continue }
+        let id = json_trimmed(m, "id")
+        if id.len() == 0 { continue }
+        out.push(PiLocalModel {
+            backend: PiLocalBackend.LmStudio,
+            id: id.clone(),
+            name: id,
+            detail: "LM Studio",
+            base_url: base_url.clone(),
+        })
+    }
+    .Some(out)
+}
+
+priv fn pi_local_to_model_info(m: PiLocalModel) -> OcModelInfo {
+    OcModelInfo {
+        provider_id: m.backend.provider_id(),
+        id: m.id.clone(),
+        name: if m.name.len() > 0 { m.name.clone() } else { m.id.clone() },
+        variants: [],
+        free: true,
+    }
+}
+
+priv fn pi_encode_local_provider(backend: PiLocalBackend, base_url: str, models: Vec<PiLocalModel>) -> str {
+    let buf = std.bytes.Bytes.with_capacity(256)
+    let api_url = if base_url.ends_with("/v1") { base_url.clone() } else { "$base_url/v1" }
+    let api_key = backend.provider_id()
+    buf.push_str("{\"baseUrl\":${jstr(api_url)},\"api\":\"openai-completions\",\"apiKey\":${jstr(api_key)},\"models\":[")
+    for i: u64 in 0..models.len() {
+        if i > 0 { buf.push_byte(',') }
+        let nm = if models[i].name.len() > 0 { models[i].name } else { models[i].id }
+        buf.push_str("{\"id\":${jstr(models[i].id)},\"name\":${jstr(nm)},\"reasoning\":false,\"input\":[\"text\"],\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0}}")
+    }
+    buf.push_str("]}")
+    bytes_into_str(buf)
+}
+
+/// Merge discovered Ollama & LM Studio models into `<agent_dir>/models.json`,
+/// preserving every unrelated top-level key and every other provider verbatim.
+priv fn pi_merge_local_models_json(
+    existing_raw: str,
+    ollama_url: str,
+    ollama: Vec<PiLocalModel>,
+    lmstudio_url: str,
+    lmstudio: Vec<PiLocalModel>,
+) -> str {
+    let prov_buf = std.bytes.Bytes.with_capacity(512)
+    prov_buf.push_byte('{')
+    let wrote_p = false
+    let root = json_parse(existing_raw)
+    if root is .Some(r) {
+        if json_get(r, "providers") is .Some(std.json.Value.Object { keys, values }) {
+            for i: u64 in 0..keys.len() {
+                let k = keys[i]
+                if k == "ollama" || k == "lm-studio" { continue }
+                if wrote_p { prov_buf.push_byte(',') }
+                prov_buf.push_str(jstr(k))
+                prov_buf.push_byte(':')
+                prov_buf.push_str(std.json.encode<std.json.Value>(values[i]))
+                wrote_p = true
+            }
+        }
+    }
+    if ollama.len() > 0 {
+        if wrote_p { prov_buf.push_byte(',') }
+        prov_buf.push_str("\"ollama\":")
+        prov_buf.push_str(pi_encode_local_provider(PiLocalBackend.Ollama, ollama_url, ollama))
+        wrote_p = true
+    }
+    if lmstudio.len() > 0 {
+        if wrote_p { prov_buf.push_byte(',') }
+        prov_buf.push_str("\"lm-studio\":")
+        prov_buf.push_str(pi_encode_local_provider(PiLocalBackend.LmStudio, lmstudio_url, lmstudio))
+    }
+    prov_buf.push_byte('}')
+    pi_json_obj_rewrite(existing_raw, "providers", .Some(bytes_into_str(prov_buf)))
+}
+
+/// Summary label for `SettingRow.PiLocalModels`.
+priv fn pi_local_models_summary(ollama_n: u64, lmstudio_n: u64) -> str {
+    let total = ollama_n + lmstudio_n
+    if total == 0 { "None detected" }
+    else if ollama_n > 0 && lmstudio_n > 0 { "$total models (Ollama + LM Studio)" }
+    else if ollama_n > 0 { if ollama_n == 1 { "1 Ollama model" } else { "$ollama_n Ollama models" } }
+    else { if lmstudio_n == 1 { "1 LM Studio model" } else { "$lmstudio_n LM Studio models" } }
+}

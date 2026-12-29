@@ -1,0 +1,458 @@
+/// CLI and control-socket handlers for the built-in Pi AI engine:
+/// `ai-engine`, `pi-status`, `pi-setup`, `pi-key`, `pi-oauth`, `pi-local`, `pi-history`, and `pi-mcp`.
+/// Never echoes API keys or OAuth tokens.
+namespace switchblade
+
+priv fn ctl_is_pi_cli_word(w: str) -> u8 {
+    match w {
+        "ai-engine" | "ai_engine" => 1
+        "pi-status" | "pi_status" => 2
+        "pi-setup" | "pi_setup" => 3
+        "pi-key" | "pi_key" => 4
+        "pi-oauth" | "pi_oauth" => 5
+        "pi-local" | "pi_local" => 6
+        "pi-history" | "pi_history" => 7
+        "pi-mcp" | "pi_mcp" => 8
+        _ => 0
+    }
+}
+
+priv fn ctl_parse_pi_cli(kind: u8, tail: Vec<str>) -> Result<str, str> {
+    match kind {
+        1 => {
+            if tail.len() == 0 || (tail.len() == 1 && tail[0] == "get") {
+                .Ok("{\"op\":\"ai_engine\",\"action\":\"get\"}")
+            } else if tail.len() == 1 && (AiEngine.from_slug(tail[0]) is .Some(e)) {
+                .Ok("{\"op\":\"ai_engine\",\"action\":\"set\",\"engine\":${jstr(e.slug())}}")
+            } else if tail.len() == 2 && tail[0] == "set" && (AiEngine.from_slug(tail[1]) is .Some(e)) {
+                .Ok("{\"op\":\"ai_engine\",\"action\":\"set\",\"engine\":${jstr(e.slug())}}")
+            } else {
+                .Err("usage: $BRAND_CLI ctl ai-engine [get | pi | opencode]")
+            }
+        }
+        2 => if tail.len() == 0 { .Ok("{\"op\":\"pi_status\"}") } else { .Err("usage: $BRAND_CLI ctl pi-status") },
+        3 => {
+            if tail.len() == 0 || (tail.len() == 1 && tail[0] == "status") {
+                .Ok("{\"op\":\"pi_setup\",\"action\":\"status\"}")
+            } else if tail.len() == 1 && tail[0] == "install" {
+                .Ok("{\"op\":\"pi_setup\",\"action\":\"install\"}")
+            } else {
+                .Err("usage: $BRAND_CLI ctl pi-setup [status | install]")
+            }
+        }
+        4 => {
+            if tail.len() == 0 || (tail.len() == 1 && tail[0] == "list") {
+                .Ok("{\"op\":\"pi_key\",\"action\":\"list\"}")
+            } else if tail.len() == 3 && tail[0] == "set" {
+                .Ok("{\"op\":\"pi_key\",\"action\":\"set\",\"provider\":${jstr(tail[1])},\"key\":${jstr(tail[2])}}")
+            } else if tail.len() == 2 && (tail[0] == "delete" || tail[0] == "remove" || tail[0] == "clear") {
+                .Ok("{\"op\":\"pi_key\",\"action\":\"delete\",\"provider\":${jstr(tail[1])}}")
+            } else {
+                .Err("usage: $BRAND_CLI ctl pi-key [list | set <provider> <key> | delete <provider>]")
+            }
+        }
+        5 => {
+            if tail.len() == 0 || (tail.len() == 1 && tail[0] == "list") {
+                .Ok("{\"op\":\"pi_oauth\",\"action\":\"list\"}")
+            } else if tail.len() == 2 && tail[0] == "login" {
+                .Ok("{\"op\":\"pi_oauth\",\"action\":\"login\",\"provider\":${jstr(tail[1])}}")
+            } else if tail.len() == 2 && tail[0] == "logout" {
+                .Ok("{\"op\":\"pi_oauth\",\"action\":\"logout\",\"provider\":${jstr(tail[1])}}")
+            } else {
+                .Err("usage: $BRAND_CLI ctl pi-oauth [list | login <provider> | logout <provider>]")
+            }
+        }
+        6 => {
+            if tail.len() == 0 || (tail.len() == 1 && tail[0] == "status") {
+                .Ok("{\"op\":\"pi_local\",\"action\":\"status\"}")
+            } else if tail.len() == 1 && tail[0] == "scan" {
+                .Ok("{\"op\":\"pi_local\",\"action\":\"scan\"}")
+            } else {
+                .Err("usage: $BRAND_CLI ctl pi-local [status | scan]")
+            }
+        }
+        7 => {
+            if tail.len() == 0 || (tail.len() == 1 && tail[0] == "list") {
+                .Ok("{\"op\":\"pi_history\",\"action\":\"list\"}")
+            } else if tail.len() == 2 && tail[0] == "delete" {
+                .Ok("{\"op\":\"pi_history\",\"action\":\"delete\",\"id\":${jstr(tail[1])}}")
+            } else {
+                .Err("usage: $BRAND_CLI ctl pi-history [list | delete <id>]")
+            }
+        }
+        8 => {
+            if tail.len() == 0 || (tail.len() == 1 && tail[0] == "list") {
+                .Ok("{\"op\":\"pi_mcp\",\"action\":\"list\"}")
+            } else if tail.len() == 3 && tail[0] == "set" {
+                if McpConsentPolicy.from_slug(tail[2]) is .Some(pol) {
+                    .Ok("{\"op\":\"pi_mcp\",\"action\":\"set\",\"server\":${jstr(tail[1])},\"policy\":${jstr(pol.slug())}}")
+                } else {
+                    .Err("invalid policy (expected ask, allow, or deny)")
+                }
+            } else if tail.len() == 2 && tail[0] == "reset" {
+                .Ok("{\"op\":\"pi_mcp\",\"action\":\"reset\",\"server\":${jstr(tail[1])}}")
+            } else {
+                .Err("usage: $BRAND_CLI ctl pi-mcp [list | set <server> <ask|allow|deny> | reset <server>]")
+            }
+        }
+        _ => .Err("unknown pi control command"),
+    }
+}
+
+priv fn ctl_pi_keys_json(rows: Vec<PiApiKeyRow>) -> str {
+    let buf = std.bytes.Bytes.with_capacity(256)
+    buf.push_byte('[')
+    for i: u64 in 0..rows.len() {
+        if i > 0 { buf.push_byte(',') }
+        let r = rows[i]
+        buf.push_str("{\"provider\":${jstr(r.id)},\"name\":${jstr(r.name)},\"configured\":${jbool(r.configured)},\"storage\":${jstr(r.storage.slug())}}")
+    }
+    buf.push_byte(']')
+    bytes_into_str(buf)
+}
+
+priv fn ctl_pi_oauth_json(rows: Vec<PiOAuthRow>) -> str {
+    let buf = std.bytes.Bytes.with_capacity(256)
+    buf.push_byte('[')
+    for i: u64 in 0..rows.len() {
+        if i > 0 { buf.push_byte(',') }
+        let r = rows[i]
+        buf.push_str("{\"provider\":${jstr(r.id)},\"name\":${jstr(r.name)},\"status\":${jstr(r.status.slug())},\"expires_ms\":${r.expires_ms}}")
+    }
+    buf.push_byte(']')
+    bytes_into_str(buf)
+}
+
+priv fn ctl_pi_mcp_json(servers: Vec<PiMcpServer>, overrides: Vec<McpServerConsent>) -> str {
+    let buf = std.bytes.Bytes.with_capacity(256)
+    buf.push_str("{\"servers\":[")
+    for i: u64 in 0..servers.len() {
+        if i > 0 { buf.push_byte(',') }
+        let s = servers[i]
+        buf.push_str("{\"name\":${jstr(s.name)},\"transport\":${jstr(s.transport)},\"enabled\":${jbool(s.enabled)},\"policy\":${jstr(s.policy.slug())}}")
+    }
+    buf.push_str("],\"overrides\":[")
+    for i: u64 in 0..overrides.len() {
+        if i > 0 { buf.push_byte(',') }
+        buf.push_str("{\"server\":${jstr(overrides[i].server)},\"policy\":${jstr(overrides[i].policy.slug())}}")
+    }
+    buf.push_str("]}")
+    bytes_into_str(buf)
+}
+
+priv fn ctl_pi_history_json(sessions: Vec<PiSessionSummary>) -> str {
+    let buf = std.bytes.Bytes.with_capacity(256)
+    buf.push_byte('[')
+    for i: u64 in 0..sessions.len() {
+        if i > 0 { buf.push_byte(',') }
+        let s = sessions[i]
+        buf.push_str("{\"id\":${jstr(s.id)},\"title\":${jstr(s.title)},\"dir\":${jstr(s.dir_name)},\"model\":${jstr(s.model)},\"turns\":${s.turn_count},\"updated_ms\":${s.updated_ms}}")
+    }
+    buf.push_byte(']')
+    bytes_into_str(buf)
+}
+
+priv fn ctl_pi_local_json(ollama: Vec<PiLocalModel>, lmstudio: Vec<PiLocalModel>, o_url: str, l_url: str) -> str {
+    let buf = std.bytes.Bytes.with_capacity(256)
+    buf.push_str("{\"ollama_url\":${jstr(o_url)},\"lmstudio_url\":${jstr(l_url)},\"ollama\":[")
+    for i: u64 in 0..ollama.len() {
+        if i > 0 { buf.push_byte(',') }
+        buf.push_str(jstr(ollama[i].id))
+    }
+    buf.push_str("],\"lmstudio\":[")
+    for i: u64 in 0..lmstudio.len() {
+        if i > 0 { buf.push_byte(',') }
+        buf.push_str(jstr(lmstudio[i].id))
+    }
+    buf.push_str("]}")
+    bytes_into_str(buf)
+}
+
+priv fn ctl_apply_ai_engine(mut ov: OverrideStore, req: std.json.Value, home: str) -> (bool, bool, str) needs { Store } {
+    let act = std.text.lower(json_trimmed(req, "action"))
+    if act == "get" || act.len() == 0 {
+        return (true, false, ctl_ok_json("{\"engine\":${jstr(ov.ai_engine.slug())},\"label\":${jstr(ov.ai_engine.label())}}"))
+    }
+    if act == "set" {
+        let eng = AiEngine.from_slug(json_trimmed(req, "engine")) ?? return (false, false, ctl_err_json("invalid engine (expected pi or opencode)"))
+        ov.ai_engine = eng
+        if !host_write_config_text(home, "overrides.tsv", OverrideStore.encode_tsv(ov)) {
+            return (false, false, ctl_err_json("failed to persist overrides"))
+        }
+        return (true, true, ctl_ok_json("{\"engine\":${jstr(ov.ai_engine.slug())},\"label\":${jstr(ov.ai_engine.label())}}"))
+    }
+    (false, false, ctl_err_json("unknown ai-engine action: $act"))
+}
+
+priv fn ctl_dispatch_pi_offline(home: str, op: ControlOp, req: std.json.Value) -> str needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    let ov = load_override_store(home)
+    let env = pi_read_env(home)
+    let paths = pi_resolve_paths(env)
+    let plat = Platform.detect()
+    match op {
+        ControlOp.AiEngine => {
+            let (_, _, rep) = ctl_apply_ai_engine(mut ov, req, home)
+            rep
+        }
+        ControlOp.PiStatus => {
+            let inst = pi_detect_install(env, paths)
+            let (method, _, _) = pi_plan_install(env, paths)
+            ctl_ok_json("{\"engine\":${jstr(ov.ai_engine.slug())},\"installed\":${jbool(inst.is_installed())},\"kind\":${jstr(inst.label())},\"path\":${jstr(inst.path())},\"install_method\":${jstr(method.label())}}")
+        }
+        ControlOp.PiSetup => {
+            let act = std.text.lower(json_trimmed(req, "action"))
+            let inst = pi_detect_install(env, paths)
+            let (method, _, _) = pi_plan_install(env, paths)
+            if act == "install" {
+                ctl_ok_json("{\"queued\":false,\"reason\":\"launch Orlok to run interactive install\",\"method\":${jstr(method.label())}}")
+            } else {
+                ctl_ok_json("{\"installed\":${jbool(inst.is_installed())},\"kind\":${jstr(inst.label())},\"path\":${jstr(inst.path())},\"method\":${jstr(method.label())}}")
+            }
+        }
+        ControlOp.PiKey => {
+            let act = std.text.lower(json_trimmed(req, "action"))
+            if act == "list" || act.len() == 0 {
+                let auth_raw = std.sys.Fs.read_text(paths.auth_json) ?? ""
+                return ctl_ok_json("{\"keys\":${ctl_pi_keys_json(pi_list_api_key_rows(auth_raw))}}")
+            }
+            let prov = std.text.lower(json_trimmed(req, "provider"))
+            if !pi_provider_id_valid(prov) { return ctl_err_json("invalid provider ID") }
+            if act == "set" {
+                let key = json_str(req, "key")
+                if !pi_api_key_valid(key) { return ctl_err_json("invalid API key") }
+                let ext = if plat.is_windows() { "dpapi" } else { "key" }
+                let sec_path = pi_secret_file_path(paths, prov, ext)
+                let (prog, args, stdin_txt) = pi_key_store_plan(plat, prov, key, sec_path)
+                let (stored_os, _) = PiRpc.run_stdin(prog, args, stdin_txt, 8000)
+                let key_ref = if stored_os {
+                    pi_key_lookup_cmd(plat, prov, sec_path)
+                } else if plat.is_linux() && sec_path.len() > 0 && Store.write_private(sec_path, key) {
+                    pi_private_file_lookup_cmd(sec_path)
+                } else {
+                    return ctl_err_json("failed to store API key")
+                }
+                let next = pi_auth_json_upsert_key(std.sys.Fs.read_text(paths.auth_json) ?? "", prov, key_ref)
+                if !Store.write_private(paths.auth_json, next) { return ctl_err_json("failed to update auth.json") }
+                ctl_ok_json("{\"provider\":${jstr(prov)},\"configured\":true}")
+            } else if act == "delete" {
+                let (del_prog, del_args) = pi_key_delete_plan(plat, prov)
+                if del_prog.len() > 0 { let _ = PiRpc.run_stdin(del_prog, del_args, "", 5000) }
+                for ext in ["key", "dpapi"] {
+                    let p = pi_secret_file_path(paths, prov, ext)
+                    if p.len() > 0 { Store.unlink(p) }
+                }
+                let next = pi_auth_json_remove_typed(std.sys.Fs.read_text(paths.auth_json) ?? "", prov, "api_key")
+                let _ = Store.write_private(paths.auth_json, next)
+                ctl_ok_json("{\"provider\":${jstr(prov)},\"configured\":false}")
+            } else {
+                ctl_err_json("unknown pi-key action: $act")
+            }
+        }
+        ControlOp.PiOAuth => {
+            let act = std.text.lower(json_trimmed(req, "action"))
+            if act == "list" || act.len() == 0 {
+                let auth_raw = std.sys.Fs.read_text(paths.auth_json) ?? ""
+                return ctl_ok_json("{\"providers\":${ctl_pi_oauth_json(pi_oauth_list_states(auth_raw, now_epoch_s() * 1000, ""))}}")
+            }
+            let prov = std.text.lower(json_trimmed(req, "provider"))
+            if !pi_oauth_is_known(prov) { return ctl_err_json("unknown OAuth provider: $prov") }
+            if act == "logout" {
+                let next = pi_auth_json_remove_typed(std.sys.Fs.read_text(paths.auth_json) ?? "", prov, "oauth")
+                if !Store.write_private(paths.auth_json, next) { return ctl_err_json("failed to update auth.json") }
+                ctl_ok_json("{\"provider\":${jstr(prov)},\"signed_in\":false}")
+            } else {
+                ctl_err_json("launch Orlok or run `pi` and `/login $prov` to complete OAuth sign-in")
+            }
+        }
+        ControlOp.PiLocal => {
+            ctl_ok_json(ctl_pi_local_json([], [], pi_ollama_base_url(env), pi_lmstudio_base_url(env)))
+        }
+        ControlOp.PiHistory => {
+            let act = std.text.lower(json_trimmed(req, "action"))
+            let sessions = pi_scan_sessions(paths)
+            if act == "list" || act.len() == 0 {
+                return ctl_ok_json("{\"sessions\":${ctl_pi_history_json(sessions)}}")
+            }
+            if act == "delete" {
+                let id = json_trimmed(req, "id")
+                for s in sessions {
+                    if s.id == id && s.path.len() > 0 {
+                        Store.unlink(s.path)
+                        return ctl_ok_json("{\"deleted\":${jstr(id)}}")
+                    }
+                }
+                return ctl_err_json("session not found: $id")
+            }
+            ctl_err_json("unknown pi-history action: $act")
+        }
+        ControlOp.PiMcp => {
+            let act = std.text.lower(json_trimmed(req, "action"))
+            let mcp_raw = std.sys.Fs.read_text(paths.mcp_json) ?? ""
+            if act == "list" || act.len() == 0 {
+                return ctl_ok_json(ctl_pi_mcp_json(pi_parse_mcp_json(mcp_raw, ov.mcp_consent), ov.mcp_consent))
+            }
+            let srv = json_trimmed(req, "server")
+            if !pi_mcp_server_valid(srv) { return ctl_err_json("invalid MCP server name") }
+            let pol = if act == "reset" {
+                McpConsentPolicy.Ask
+            } else if act == "set" {
+                McpConsentPolicy.from_slug(json_trimmed(req, "policy")) ?? return ctl_err_json("invalid policy (expected ask, allow, or deny)")
+            } else {
+                return ctl_err_json("unknown pi-mcp action: $act")
+            }
+            let _ = pi_mcp_set_policy(mut ov.mcp_consent, srv.clone(), pol)
+            if !host_write_config_text(home, "overrides.tsv", OverrideStore.encode_tsv(ov)) {
+                return ctl_err_json("failed to persist overrides")
+            }
+            let _ = pi_sync_mcp_consent_files(paths, ov.mcp_consent)
+            ctl_ok_json("{\"server\":${jstr(srv)},\"policy\":${jstr(pol.slug())}}")
+        }
+        _ => ctl_err_json("unknown pi control op"),
+    }
+}
+
+priv fn ctl_dispatch_pi_live(mut st: LauncherState, host: HostHandle, op: ControlOp, req: std.json.Value, now_ns: u64) -> str needs { AppServices, std.sys.Fs, std.sys.Clock } {
+    match op {
+        ControlOp.AiEngine => {
+            let (ok, mutated, rep) = ctl_apply_ai_engine(mut st.overrides, req, st.home)
+            if ok && mutated {
+                st.chat.engine = st.overrides.ai_engine
+                if st.overrides.ai_engine is AiEngine.Pi {
+                    st.live.http.pi.inited = false
+                    app_pi_init_cached(mut st, host)
+                }
+                st.dirty = true
+            }
+            rep
+        }
+        ControlOp.PiStatus => {
+            let p = st.live.http.pi
+            ctl_ok_json("{\"engine\":${jstr(st.overrides.ai_engine.slug())},\"installed\":${jbool(p.install.is_installed())},\"kind\":${jstr(p.install.label())},\"path\":${jstr(p.install.path())},\"rpc_running\":${jbool(p.rpc_running)},\"models\":${p.status.models.len()},\"sessions\":${p.sessions.len()}}")
+        }
+        ControlOp.PiSetup => {
+            let act = std.text.lower(json_trimmed(req, "action"))
+            if act == "install" {
+                st.live.http.pi.pending_install = true
+                ctl_ok_json("{\"queued\":true}")
+            } else {
+                let p = st.live.http.pi
+                ctl_ok_json("{\"installed\":${jbool(p.install.is_installed())},\"phase\":${jstr(p.install_phase.label())},\"path\":${jstr(p.install.path())}}")
+            }
+        }
+        ControlOp.PiKey => {
+            let act = std.text.lower(json_trimmed(req, "action"))
+            if act == "list" || act.len() == 0 {
+                return ctl_ok_json("{\"keys\":${ctl_pi_keys_json(st.live.http.pi.api_keys)}}")
+            }
+            let prov = json_trimmed(req, "provider")
+            if act == "set" {
+                let (ok, msg) = app_pi_save_api_key(mut st, prov.clone(), json_str(req, "key"))
+                if ok { ctl_ok_json("{\"provider\":${jstr(prov)},\"configured\":true,\"message\":${jstr(msg)}}") } else { ctl_err_json(msg) }
+            } else if act == "delete" {
+                let (ok, msg) = app_pi_delete_api_key(mut st, prov.clone())
+                if ok { ctl_ok_json("{\"provider\":${jstr(prov)},\"configured\":false,\"message\":${jstr(msg)}}") } else { ctl_err_json(msg) }
+            } else { ctl_err_json("unknown pi-key action: $act") }
+        }
+        ControlOp.PiOAuth => {
+            let act = std.text.lower(json_trimmed(req, "action"))
+            if act == "list" || act.len() == 0 {
+                return ctl_ok_json("{\"providers\":${ctl_pi_oauth_json(st.live.http.pi.oauth_rows)}}")
+            }
+            let prov = json_trimmed(req, "provider")
+            if act == "login" {
+                let effs = pi_net_oauth_login(mut st.live.http.pi, prov.clone(), st_user_home(st), st.live.http.pi.pid)
+                app_pi_run_effects(mut st, host, effs)
+                ctl_ok_json("{\"provider\":${jstr(prov)},\"started\":true}")
+            } else if act == "logout" {
+                if app_pi_oauth_logout(mut st, prov.clone()) { ctl_ok_json("{\"provider\":${jstr(prov)},\"signed_in\":false}") } else { ctl_err_json("failed to sign out") }
+            } else { ctl_err_json("unknown pi-oauth action: $act") }
+        }
+        ControlOp.PiLocal => {
+            let act = std.text.lower(json_trimmed(req, "action"))
+            if act == "scan" && st.is_live() {
+                let env = st.live.http.pi.env.clone()
+                let effs = pi_net_scan_local(mut st.live.http.pi, pi_ollama_base_url(env), pi_lmstudio_base_url(env))
+                app_pi_run_effects(mut st, host, effs)
+            }
+            let _ = now_ns
+            ctl_ok_json(ctl_pi_local_json(st.live.http.pi.ollama_models, st.live.http.pi.lmstudio_models, st.live.http.pi.ollama_url, st.live.http.pi.lmstudio_url))
+        }
+        ControlOp.PiHistory => {
+            let act = std.text.lower(json_trimmed(req, "action"))
+            if act == "list" || act.len() == 0 {
+                return ctl_ok_json("{\"sessions\":${ctl_pi_history_json(st.live.http.pi.sessions)}}")
+            }
+            if act == "delete" {
+                let id = json_trimmed(req, "id")
+                for s in st.live.http.pi.sessions {
+                    if s.id == id {
+                        if s.path.len() > 0 && st.is_live() { Store.unlink(s.path) }
+                        st.live.http.pi.sessions.retain(|x: PiSessionSummary| -> bool { x.id != id })
+                        return ctl_ok_json("{\"deleted\":${jstr(id)}}")
+                    }
+                }
+                return ctl_err_json("session not found: $id")
+            }
+            ctl_err_json("unknown pi-history action: $act")
+        }
+        ControlOp.PiMcp => {
+            let act = std.text.lower(json_trimmed(req, "action"))
+            if act == "list" || act.len() == 0 {
+                return ctl_ok_json(ctl_pi_mcp_json(st.live.http.pi.mcp_servers, st.overrides.mcp_consent))
+            }
+            let srv = json_trimmed(req, "server")
+            let pol = if act == "reset" { McpConsentPolicy.Ask }
+                else if act == "set" { McpConsentPolicy.from_slug(json_trimmed(req, "policy")) ?? return ctl_err_json("invalid policy (expected ask, allow, or deny)") }
+                else { return ctl_err_json("unknown pi-mcp action: $act") }
+            if app_pi_set_mcp_policy(mut st, srv.clone(), pol) {
+                ctl_ok_json("{\"server\":${jstr(srv)},\"policy\":${jstr(pol.slug())}}")
+            } else { ctl_err_json("invalid MCP server name") }
+        }
+        _ => ctl_err_json("unknown pi control op"),
+    }
+}
+
+/// Intercept `orlok [ctl] [--socket PATH] <ai-engine|pi-*> ...` before GUI launch.
+priv fn cli_try_pi_subcommand(args: Vec<str>, home: str) -> Option<u8> needs { AppServices, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env } {
+    if args.len() == 0 { return .None }
+    let sock_ix: Option<u64> = .None
+    let rest_ix: Vec<u64> = []
+    let missing_sock = false
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == "--socket" {
+            if i + 1 < args.len() { sock_ix = .Some(i + 1); i = i + 2 }
+            else { missing_sock = true; i = i + 1 }
+        } else {
+            rest_ix.push(i)
+            i = i + 1
+        }
+    }
+    if rest_ix.len() == 0 { return .None }
+    let w0 = args[rest_ix[0]]
+    let k0 = ctl_is_pi_cli_word(w0)
+    let (cmd_pos, kind): (u64, u8) = if k0 != 0 {
+        (0, k0)
+    } else if w0 == "ctl" && rest_ix.len() >= 2 && ctl_is_pi_cli_word(args[rest_ix[1]]) != 0 {
+        (1, ctl_is_pi_cli_word(args[rest_ix[1]]))
+    } else {
+        return .None
+    }
+    if missing_sock {
+        let _ = std.os.eprint("$BRAND_CLI: --socket needs a value (try --help)\n") ?? ()
+        return .Some(2)
+    }
+    let sock = match sock_ix { .Some(si) => args[si], .None => "" }
+    let tail = [args[rest_ix[k]].clone() for k: u64 in (cmd_pos + 1)..rest_ix.len()]
+    match ctl_parse_pi_cli(kind, tail) {
+        .Err(error) => {
+            let _ = std.os.eprint("${brand_cli_text(error)}\n") ?? ()
+            .Some(2)
+        }
+        .Ok(req_json) => {
+            let resp = ctl_send_to_or_offline(home, sock, req_json)
+            let _ = std.os.print("$resp\n") ?? ()
+            .Some(if ctl_response_is_ok(resp) { 0 } else { 1 })
+        }
+    }
+}

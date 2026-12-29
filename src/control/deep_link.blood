@@ -207,7 +207,7 @@ pub fn deep_link_action_policy(action: SystemAction) -> DeepLinkPolicy {
         SystemAction.OpenClipboard | SystemAction.OpenPasteDeck | SystemAction.OpenEmoji
         | SystemAction.OpenGif | SystemAction.OpenCamera | SystemAction.OpenProcesses
         | SystemAction.OpenWeather | SystemAction.OpenSchedule | SystemAction.SearchFiles
-        | SystemAction.SearchScreenshots | SystemAction.OpenChat | SystemAction.OpenGlassSettings
+        | SystemAction.SearchScreenshots | SystemAction.OpenChat | SystemAction.OpenChatHistory | SystemAction.OpenGlassSettings
         | SystemAction.OpenWidgets | SystemAction.OpenAudio | SystemAction.OpenBluetooth
         | SystemAction.OpenSnippets | SystemAction.CreateSnippet | SystemAction.EditQuicklinks
         | SystemAction.OpenDictionary | SystemAction.OpenTimers | SystemAction.OpenTabs

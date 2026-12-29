@@ -1,0 +1,198 @@
+/// Unit and offline integration tests for Pi configuration, secret-store planning, OAuth status,
+/// loopback local-model discovery, JSONL session history, MCP consent, and `ctl pi-*` CLI dispatch.
+namespace switchblade
+
+test "AiEngine and OverrideStore TSV round-trip engine choice and MCP consent policies" {
+    assert AiEngine.Pi.slug() == "pi" && AiEngine.OpenCode.slug() == "opencode"
+    assert AiEngine.from_slug("pi") is .Some(AiEngine.Pi)
+    assert AiEngine.from_slug("OpenCode") is .Some(AiEngine.OpenCode)
+    assert AiEngine.from_slug("bogus") is .None
+    assert AiEngine.Pi.toggle() == AiEngine.OpenCode && AiEngine.OpenCode.toggle() == AiEngine.Pi
+
+    let ov = OverrideStore.new()
+    assert ov.ai_engine == AiEngine.Pi
+    ov.ai_engine = AiEngine.OpenCode
+    assert pi_mcp_set_policy(mut ov.mcp_consent, "github", McpConsentPolicy.Allow)
+    assert pi_mcp_set_policy(mut ov.mcp_consent, "filesystem", McpConsentPolicy.Deny)
+    assert !pi_mcp_set_policy(mut ov.mcp_consent, "bad server!", McpConsentPolicy.Allow)
+
+    let encoded = OverrideStore.encode_tsv(ov)
+    assert encoded.contains("AE\topencode")
+    assert encoded.contains("MC\tgithub\tallow")
+    assert encoded.contains("MC\tfilesystem\tdeny")
+
+    let decoded = OverrideStore.decode_tsv(encoded)
+    assert decoded.ai_engine == AiEngine.OpenCode
+    assert pi_mcp_policy_for(decoded.mcp_consent, "github") == McpConsentPolicy.Allow
+    assert pi_mcp_policy_for(decoded.mcp_consent, "FILESYSTEM") == McpConsentPolicy.Deny
+    assert pi_mcp_policy_for(decoded.mcp_consent, "unknown") == McpConsentPolicy.Ask
+}
+
+test "Pi path resolution respects ORLOK_HOME isolation and install planning selects managed binary or manual" {
+    let iso_home = "/tmp/orlok-pi-path-test"
+    let env = PiEnv { home: "/home/alice", store_home: "ORLOK_HOME=$iso_home", path_env: "" }
+    let paths = pi_resolve_paths(env)
+    assert std.text.starts_with(paths.agent_dir, iso_home)
+    assert std.text.starts_with(paths.data_dir, iso_home)
+    assert paths.auth_json.ends_with("auth.json")
+    assert paths.models_json.ends_with("models.json")
+    assert paths.mcp_json.ends_with("mcp.json")
+    assert paths.consent_ext_js.ends_with("orlok-mcp-consent.mjs")
+
+    let args_chat = pi_rpc_args(paths, false)
+    let args_one = pi_rpc_args(paths, true)
+    assert occ_has_str(args_chat, "--mode") && occ_has_str(args_chat, "rpc") && occ_has_str(args_chat, "-e")
+    assert occ_has_str(args_one, "--no-session") && occ_has_str(args_one, "--no-tools") && occ_has_str(args_one, "--no-mcp")
+
+    provide { std.sys.Host } {
+        let base = "/tmp/orlok-pi-inst-${std.sys.Clock.now()}"
+        let ienv = PiEnv { home: base.clone(), store_home: "ORLOK_HOME=$base", path_env: "" }
+        let ipaths = pi_resolve_paths(ienv)
+        let _ = (try std.sys.Fs.make_dir_all(ipaths.bin_dir)).ok()
+        let managed_pi = pi_join(ipaths.bin_dir, "pi")
+        let _ = (try std.sys.Fs.write(managed_pi, b"#!/bin/sh\n")).ok()
+        let det = pi_detect_install(ienv, ipaths)
+        assert det is PiInstallKind.Managed { .. }
+        let _ = (try std.sys.Fs.remove_tree(base)).ok()
+    }
+}
+
+test "Pi keychain helpers keep secrets off argv, preserve OAuth in auth.json, and never leak plaintext" {
+    assert pi_provider_id_valid("anthropic") && pi_provider_id_valid("openai-codex")
+    assert !pi_provider_id_valid("../bad") && !pi_provider_id_valid("a b")
+    assert pi_api_key_valid("sk-ant-test-123") && !pi_api_key_valid("bad\nkey") && !pi_api_key_valid("")
+
+    let mac_cmd = pi_key_lookup_cmd(Platform.MacOS, "anthropic", "/tmp/a.key")
+    assert mac_cmd.starts_with("!security find-generic-password") && mac_cmd.contains("anthropic")
+    let lin_cmd = pi_key_lookup_cmd(Platform.Linux, "openai", "/tmp/o.key")
+    assert lin_cmd.starts_with("!secret-tool lookup") && lin_cmd.contains("openai")
+    let win_cmd = pi_key_lookup_cmd(Platform.Windows, "groq", "C:\\orlok\\groq.dpapi")
+    assert win_cmd.contains("ProtectedData") && win_cmd.contains("$$null")
+    assert pi_private_file_lookup_cmd("/tmp/a'b.key").starts_with("!cat ")
+
+    let (_, s_args, s_stdin) = pi_key_store_plan(Platform.Linux, "anthropic", "sk-secret-xyz", "/tmp/a.key")
+    assert s_stdin == "sk-secret-xyz"
+    for a in s_args { assert !a.contains("sk-secret-xyz") }
+
+    let (_, m_args, m_stdin) = pi_key_store_plan(Platform.MacOS, "anthropic", "sk-secret-xyz", "/tmp/a.key")
+    assert m_stdin.contains("sk-secret-xyz")
+    for a in m_args { assert !a.contains("sk-secret-xyz") }
+
+    let (_, w_args, w_stdin) = pi_key_store_plan(Platform.Windows, "anthropic", "sk-secret-xyz", "C:\\a.dpapi")
+    assert w_stdin == "sk-secret-xyz"
+    for a in w_args { assert !a.contains("sk-secret-xyz") && (a.contains("$$null") || !a.contains("ProtectedData")) }
+
+    let orig = "{\"anthropic\":{\"type\":\"oauth\",\"access\":\"tok_a\",\"refresh\":\"tok_r\",\"expires\":2000000000000}}"
+    let updated = pi_auth_json_upsert_key(orig, "openai", lin_cmd)
+    assert updated.contains("tok_a") && updated.contains("openai")
+    assert pi_auth_json_remove_typed(updated, "anthropic", "api_key") == updated
+    let after_del = pi_auth_json_remove_typed(updated, "openai", "api_key")
+    assert !after_del.contains("openai") && after_del.contains("tok_a")
+
+    let rows = pi_list_api_key_rows(updated)
+    assert pi_api_keys_summary(rows).contains("1 in keychain")
+}
+
+test "Pi OAuth status tracks signed-in, expired, in-progress, and logout without exposing tokens" {
+    let auth = "{\"anthropic\":{\"type\":\"oauth\",\"access\":\"secret_access\",\"refresh\":\"secret_refresh\",\"expires\":2000},\"openai-codex\":{\"type\":\"oauth\",\"access\":\"tok2\",\"expires\":500}}"
+    let rows = pi_oauth_list_states(auth, 1000, "github-copilot")
+    let saw_signed = false
+    let saw_expired = false
+    let saw_prog = false
+    for r in rows {
+        if r.id == "anthropic" { saw_signed = r.status == OAuthStatus.SignedIn }
+        if r.id == "openai-codex" { saw_expired = r.status == OAuthStatus.Expired }
+        if r.id == "github-copilot" { saw_prog = r.status == OAuthStatus.InProgress }
+    }
+    assert saw_signed && saw_expired && saw_prog
+    assert pi_oauth_summary(rows).contains("1")
+
+    let after = pi_auth_json_remove_typed(auth, "anthropic", "oauth")
+    assert !after.contains("secret_access") && after.contains("openai-codex")
+}
+
+test "Pi local discovery enforces loopback URLs, parses Ollama/LM Studio, and merges models.json safely" {
+    let env_bad = PiEnv { ollama_host: "http://evil.example.com:11434", lmstudio_host: "http://10.0.0.5:1234" }
+    assert pi_ollama_base_url(env_bad) == PI_DEFAULT_OLLAMA_URL
+    assert pi_lmstudio_base_url(env_bad) == PI_DEFAULT_LMSTUDIO_URL
+
+    let env_ok = PiEnv { ollama_host: "http://localhost:11435", lmstudio_host: "http://127.0.0.1:1235" }
+    assert pi_ollama_base_url(env_ok) == "http://localhost:11435"
+    assert pi_lmstudio_base_url(env_ok) == "http://127.0.0.1:1235"
+
+    let ollama = pi_parse_ollama_tags("{\"models\":[{\"name\":\"qwen3:8b\",\"details\":{\"family\":\"qwen3\",\"parameter_size\":\"8B\"}}]}", PI_DEFAULT_OLLAMA_URL) ?? []
+    assert ollama.len() == 1 && ollama[0].id == "qwen3:8b" && ollama[0].detail.contains("8B")
+
+    let lms = pi_parse_lmstudio_models("{\"data\":[{\"id\":\"llama-3.2-3b\"}]}", PI_DEFAULT_LMSTUDIO_URL) ?? []
+    assert lms.len() == 1 && lms[0].id == "llama-3.2-3b"
+
+    let existing = "{\"providers\":{\"custom-vllm\":{\"baseUrl\":\"http://127.0.0.1:8000/v1\",\"api\":\"openai-completions\",\"models\":[]}}}"
+    let merged = pi_merge_local_models_json(existing, PI_DEFAULT_OLLAMA_URL, ollama, PI_DEFAULT_LMSTUDIO_URL, lms)
+    assert merged.contains("custom-vllm") && merged.contains("\"ollama\"") && merged.contains("\"lm-studio\"")
+    assert pi_local_models_summary(1, 1).contains("Ollama + LM Studio")
+}
+
+test "Pi session history parses JSONL v1/v2/v3 summaries, turns, and search filtering" {
+    let raw = "{\"type\":\"session\",\"version\":3,\"id\":\"ses-abc\",\"timestamp\":\"2026-12-20T10:00:00Z\",\"cwd\":\"/home/dev/orlok\"}\n{\"type\":\"session_info\",\"name\":\"Refactor parser\"}\n{\"type\":\"model_change\",\"provider\":\"anthropic\",\"modelId\":\"claude-sonnet-4\"}\n{\"type\":\"message\",\"timestamp\":\"2026-12-20T10:01:00Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"How does JSONL work?\"}]}}\n{\"type\":\"message\",\"timestamp\":\"2026-12-20T10:01:05Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Split strictly on LF.\"}]}}\n"
+    let sum = match pi_parse_session_summary("/tmp/ses-abc.jsonl", raw) {
+        .Some(v) => v
+        .None => { assert false; PiSessionSummary {} }
+    }
+    assert sum.id == "ses-abc" && sum.title == "Refactor parser" && sum.model == "anthropic/claude-sonnet-4"
+    let turns = pi_parse_session_turns(raw)
+    assert turns.len() == 1 && turns[0].user_prompt == "How does JSONL work?"
+    assert pi_filter_sessions([sum.clone()], "parser").len() == 1
+    assert pi_filter_sessions([sum], "nonexistent").len() == 0
+}
+
+test "Pi MCP parser, tool matcher, consent JSON, and generated extension JS fail closed" {
+    let tool = match pi_parse_mcp_tool_name("mcp__github__create_issue") {
+        .Some(v) => v
+        .None => { assert false; ("", "") }
+    }
+    assert tool.0 == "github" && tool.1 == "create_issue"
+    assert pi_parse_mcp_tool_name("bash") is .None
+    assert pi_parse_consent_prompt_title("${PI_MCP_CONSENT_PREFIX}github", "Allow github to run list_issues?") is .Some
+
+    let mcp_raw = "{\"mcpServers\":{\"github\":{\"url\":\"https://api.githubcopilot.com/mcp/\"},\"fs\":{\"command\":\"npx\",\"args\":[\"@modelcontextprotocol/server-filesystem\"]}}}"
+    let policies: Vec<McpServerConsent> = [McpServerConsent { server: "github", policy: McpConsentPolicy.Allow }]
+    let srvs = pi_parse_mcp_json(mcp_raw, policies)
+    assert srvs.len() == 2
+    assert pi_mcp_summary_label(srvs, policies).contains("1 allow")
+
+    let cj = pi_encode_consent_json(policies)
+    assert cj.contains("\"default\":\"ask\"") && cj.contains("\"github\":\"allow\"")
+    let js = pi_consent_extension_js("/tmp/mcp-consent.json")
+    assert js.contains("return \"ask\"") && js.contains("mcp__") && js.contains(PI_MCP_CONSENT_PREFIX)
+    assert !js.contains("`")
+}
+
+test "ctl pi-* CLI parsing and offline dispatch round-trip in isolated ORLOK_HOME" {
+    assert control_parse_op("ai-engine") == ControlOp.AiEngine
+    assert control_parse_op("pi-mcp") == ControlOp.PiMcp
+    assert ctl_parse_pi_cli(1, ["opencode"]) is .Ok
+    assert ctl_parse_pi_cli(1, ["invalid"]) is .Err
+    assert ctl_parse_pi_cli(8, ["set", "github", "allow"]) is .Ok
+    assert ctl_parse_pi_cli(8, ["set", "github", "maybe"]) is .Err
+
+    provide { std.sys.Host, std.os.Libc, AppLive } {
+        let iso = "/tmp/orlok-pi-ctl-test-${std.sys.Clock.now()}"
+        let iso_home = "ORLOK_HOME=$iso"
+        let _ = (try std.sys.Fs.make_dir_all(iso)).ok()
+        let eng0 = ctl_dispatch_offline(iso_home, "{\"op\":\"ai-engine\"}")
+        assert ctl_response_is_ok(eng0) && eng0.contains("\"pi\"")
+        let eng1 = ctl_dispatch_offline(iso_home, "{\"op\":\"ai-engine\",\"action\":\"set\",\"engine\":\"opencode\"}")
+        assert ctl_response_is_ok(eng1) && eng1.contains("\"opencode\"")
+        let st_r = ctl_dispatch_offline(iso_home, "{\"op\":\"pi-status\"}")
+        assert ctl_response_is_ok(st_r)
+        let mcp_set = ctl_dispatch_offline(iso_home, "{\"op\":\"pi-mcp\",\"action\":\"set\",\"server\":\"demo\",\"policy\":\"allow\"}")
+        assert ctl_response_is_ok(mcp_set)
+        let mcp_list = ctl_dispatch_offline(iso_home, "{\"op\":\"pi-mcp\",\"action\":\"list\"}")
+        assert ctl_response_is_ok(mcp_list) && mcp_list.contains("demo") && mcp_list.contains("allow")
+        assert ctl_response_is_ok(ctl_dispatch_offline(iso_home, "{\"op\":\"pi-key\",\"action\":\"list\"}"))
+        assert ctl_response_is_ok(ctl_dispatch_offline(iso_home, "{\"op\":\"pi-oauth\",\"action\":\"list\"}"))
+        assert ctl_response_is_ok(ctl_dispatch_offline(iso_home, "{\"op\":\"pi-history\",\"action\":\"list\"}"))
+        assert ctl_response_is_ok(ctl_dispatch_offline(iso_home, "{\"op\":\"pi-local\",\"action\":\"status\"}"))
+        let _ = (try std.sys.Fs.remove_tree(iso)).ok()
+    }
+}

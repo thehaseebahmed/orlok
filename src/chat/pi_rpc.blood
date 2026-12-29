@@ -1,0 +1,369 @@
+/// Pi coding agent JSONL RPC framing, command builders, model parsing, and stdout record decoder.
+/// Framing splits strictly on LF (`\n`, stripping optional `\r`), never on U+2028/U+2029.
+namespace switchblade
+
+priv const PI_JSONL_LINE_MAX: u64 = 4_194_304
+
+/// Strict LF-delimited incremental JSONL reader (safe for U+2028/U+2029 inside JSON strings).
+pub struct PiJsonlParser {
+    pub buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    pub dropping: bool = false
+}
+
+priv fn pi_jsonl_reset(mut p: PiJsonlParser) {
+    p.buf = std.bytes.Bytes.new()
+    p.dropping = false
+}
+
+priv fn pi_jsonl_clean_line(raw: [u8]) -> Option<str> {
+    let end = raw.len()
+    if end > 0 && raw[end - 1] == '\r' { end = end - 1 }
+    if end == 0 { return .None }
+    let line = std.text.trim(std.text.from_utf8_lossy(raw[0..end]))
+    if line.len() == 0 { .None } else { .Some(line) }
+}
+
+/// Feed raw bytes into `p`, returning complete non-empty LF-delimited JSON lines.
+/// Lines exceeding `PI_JSONL_LINE_MAX` are discarded until the next `'\n'`.
+priv fn pi_jsonl_feed_bytes(mut p: PiJsonlParser, chunk: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    if chunk.len() == 0 { return out }
+    let start: u64 = 0
+    for i in 0..chunk.len() {
+        if chunk[i] == '\n' {
+            if p.dropping {
+                p.dropping = false
+                p.buf = std.bytes.Bytes.new()
+            } else {
+                let seg_len = i - start
+                if seg_len <= PI_JSONL_LINE_MAX - p.buf.len() {
+                    if p.buf.len() == 0 {
+                        if pi_jsonl_clean_line(chunk[start..i]) is .Some(line) { out.push(line) }
+                    } else {
+                        if seg_len > 0 { p.buf.push_bytes(chunk[start..i]) }
+                        if pi_jsonl_clean_line(p.buf.view_of()) is .Some(line) { out.push(line) }
+                        p.buf.clear()
+                    }
+                } else {
+                    p.buf = std.bytes.Bytes.new()
+                }
+            }
+            start = i + 1
+        }
+    }
+    let rem = chunk.len() - start
+    if rem > 0 && !p.dropping {
+        if rem > PI_JSONL_LINE_MAX - p.buf.len() {
+            p.buf = std.bytes.Bytes.new()
+            p.dropping = true
+        } else {
+            p.buf.push_bytes(chunk[start..chunk.len()])
+        }
+    }
+    out
+}
+
+/// Split `provider/model[#thinking_level]` into `(provider, model_id, thinking_level)`.
+priv fn pi_split_model_ref(raw: str) -> (str, str, str) {
+    let (base, level) = oc_split_model_ref(raw)
+    if find_byte_at(base, '/', 0) is .Some(sl) {
+        (base[0..sl].clone(), base[(sl + 1)..base.len()].clone(), level)
+    } else {
+        ("", base, level)
+    }
+}
+
+priv fn pi_thinking_level_valid(level: str) -> bool {
+    match std.text.lower(std.text.trim(level)) {
+        "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" => true
+        _ => false
+    }
+}
+
+/// RPC stdin command builders (each returns one single-line JSON object without trailing `\n`).
+priv fn pi_cmd_prompt(id: str, message: str, streaming_behavior: str) -> str {
+    let id_part = if id.len() > 0 { "\"id\":${jstr(id)}," } else { "" }
+    let sb = if streaming_behavior == "steer" || streaming_behavior == "followUp" {
+        ",\"streamingBehavior\":${jstr(streaming_behavior)}"
+    } else {
+        ""
+    }
+    "{${id_part}\"type\":\"prompt\",\"message\":${jstr(message)}$sb}"
+}
+
+priv fn pi_cmd_steer(id: str, message: str) -> str {
+    let id_part = if id.len() > 0 { "\"id\":${jstr(id)}," } else { "" }
+    "{${id_part}\"type\":\"steer\",\"message\":${jstr(message)}}"
+}
+
+priv fn pi_cmd_simple(id: str, cmd_type: str) -> str {
+    let id_part = if id.len() > 0 { "\"id\":${jstr(id)}," } else { "" }
+    "{${id_part}\"type\":${jstr(cmd_type)}}"
+}
+
+priv fn pi_cmd_abort(id: str) -> str { pi_cmd_simple(id, "abort") }
+priv fn pi_cmd_clear_queue(id: str) -> str { pi_cmd_simple(id, "clear_queue") }
+priv fn pi_cmd_get_state(id: str) -> str { pi_cmd_simple(id, "get_state") }
+priv fn pi_cmd_get_available_models(id: str) -> str { pi_cmd_simple(id, "get_available_models") }
+priv fn pi_cmd_get_messages(id: str) -> str { pi_cmd_simple(id, "get_messages") }
+priv fn pi_cmd_new_session(id: str) -> str { pi_cmd_simple(id, "new_session") }
+
+priv fn pi_cmd_set_model(id: str, provider: str, model_id: str) -> str {
+    let id_part = if id.len() > 0 { "\"id\":${jstr(id)}," } else { "" }
+    "{${id_part}\"type\":\"set_model\",\"provider\":${jstr(provider)},\"modelId\":${jstr(model_id)}}"
+}
+
+priv fn pi_cmd_set_thinking_level(id: str, level: str) -> str {
+    let id_part = if id.len() > 0 { "\"id\":${jstr(id)}," } else { "" }
+    "{${id_part}\"type\":\"set_thinking_level\",\"level\":${jstr(level)}}"
+}
+
+priv fn pi_cmd_switch_session(id: str, session_path: str) -> str {
+    let id_part = if id.len() > 0 { "\"id\":${jstr(id)}," } else { "" }
+    "{${id_part}\"type\":\"switch_session\",\"sessionPath\":${jstr(session_path)}}"
+}
+
+priv fn pi_cmd_set_session_name(id: str, name: str) -> str {
+    let id_part = if id.len() > 0 { "\"id\":${jstr(id)}," } else { "" }
+    "{${id_part}\"type\":\"set_session_name\",\"name\":${jstr(name)}}"
+}
+
+priv fn pi_cmd_ui_confirm(req_id: str, confirmed: bool) -> str {
+    "{\"type\":\"extension_ui_response\",\"id\":${jstr(req_id)},\"confirmed\":${jbool(confirmed)}}"
+}
+
+priv fn pi_cmd_ui_value(req_id: str, value: str) -> str {
+    "{\"type\":\"extension_ui_response\",\"id\":${jstr(req_id)},\"value\":${jstr(value)}}"
+}
+
+priv fn pi_cmd_ui_cancel(req_id: str) -> str {
+    "{\"type\":\"extension_ui_response\",\"id\":${jstr(req_id)},\"cancelled\":true}"
+}
+
+priv fn pi_model_cost_free(v: std.json.Value) -> bool {
+    match json_get(v, "cost") {
+        .Some(c) => (c is std.json.Value.Object { .. }) && ocm_num_is_zero(c, "input") && ocm_num_is_zero(c, "output")
+        .None => false
+    }
+}
+
+/// Parse one Pi RPC `Model` object into `OcModelInfo`.
+priv fn pi_parse_model_obj(v: std.json.Value) -> Option<OcModelInfo> {
+    if !(v is std.json.Value.Object { .. }) { return .None }
+    let provider_id = json_trimmed(v, "provider")
+    let id = json_trimmed(v, "id")
+    if provider_id.len() == 0 || id.len() == 0 { return .None }
+    let raw_name = json_trimmed(v, "name")
+    let name = if raw_name.len() > 0 { raw_name } else { id.clone() }
+    let variants: Vec<str> = if json_bool(v, "reasoning", false) {
+        ["low", "medium", "high"]
+    } else {
+        []
+    }
+    .Some(OcModelInfo {
+        provider_id,
+        id,
+        name,
+        variants,
+        free: pi_model_cost_free(v),
+    })
+}
+
+/// Parse `get_available_models` `data.models` JSON array.
+priv fn pi_parse_models_data(data_json: str) -> Vec<OcModelInfo> {
+    let out: Vec<OcModelInfo> = []
+    let root = json_parse(data_json) ?? return out
+    if json_get(root, "models") is .Some(std.json.Value.List { items }) {
+        for i: u64 in 0..items.len() {
+            if pi_parse_model_obj(items[i]) is .Some(m) { out.push(m) }
+        }
+    }
+    out
+}
+
+/// One decoded extension UI dialog request emitted by Pi RPC.
+@derive(Eq)
+pub struct PiUiRequest {
+    pub id: str = ""
+    pub method: str = ""
+    pub title: str = ""
+    pub message: str = ""
+    pub options: Vec<str> = []
+    pub placeholder: str = ""
+}
+
+/// Typed decoded stdout record from `pi --mode rpc`.
+@derive(Eq)
+pub enum PiDecoded {
+    Event { event: OcEvent },
+    Response { id: str, command: str, success: bool, error: str, data_json: str },
+    UiRequest { req: PiUiRequest },
+    SessionMeta { session_id: str, session_file: str, session_name: str },
+}
+
+/// Stateful tracker for synthetic assistant message IDs during Pi RPC streaming.
+pub struct PiRpcDecoder {
+    pub msg_seq: u64 = 0
+    pub active_msg_id: str = ""
+    pub emitted_stream_err: bool = false
+}
+
+priv fn pi_dec_next_msg(mut dec: PiRpcDecoder) -> str {
+    dec.msg_seq = dec.msg_seq + 1
+    dec.active_msg_id = "pi_msg_${dec.msg_seq}"
+    dec.emitted_stream_err = false
+    dec.active_msg_id.clone()
+}
+
+priv fn pi_dec_cur_msg(mut dec: PiRpcDecoder) -> str {
+    if dec.active_msg_id.len() == 0 {
+        pi_dec_next_msg(mut dec)
+    } else {
+        dec.active_msg_id.clone()
+    }
+}
+
+priv fn pi_extract_msg_error(msg_obj: std.json.Value) -> str {
+    let em = json_trimmed(msg_obj, "errorMessage")
+    if em.len() > 0 { return em }
+    let e = json_trimmed(msg_obj, "error")
+    if e.len() > 0 { return e }
+    "Pi request failed"
+}
+
+priv fn pi_decode_message_update(mut dec: PiRpcDecoder, root: std.json.Value, mut out: Vec<PiDecoded>) {
+    let upd = match json_get(root, "assistantMessageEvent") {
+        .Some(u) => u
+        .None => return ()
+    }
+    let utype = json_str(upd, "type")
+    let ord = json_u64(upd, "contentIndex", 0).to_u32()
+    match utype {
+        "text_delta" => {
+            let delta = json_str(upd, "delta")
+            if delta.len() > 0 {
+                let mid = pi_dec_cur_msg(mut dec)
+                out.push(PiDecoded.Event { event: OcEvent.TextDelta { msg_id: mid, ordinal: ord, text: delta } })
+            }
+        }
+        "text_end" => {
+            let content = json_str(upd, "content")
+            let mid = pi_dec_cur_msg(mut dec)
+            out.push(PiDecoded.Event { event: OcEvent.TextEnded { msg_id: mid, ordinal: ord, text: content } })
+        }
+        "thinking_start" | "thinking_delta" => {
+            out.push(PiDecoded.Event { event: OcEvent.Reasoning })
+        }
+        "toolcall_start" => {
+            let cid = json_str(upd, "id")
+            let name = json_str(upd, "toolName")
+            if name.len() > 0 {
+                out.push(PiDecoded.Event { event: OcEvent.Tool { state: ToolState.Running, call_id: cid, name } })
+            }
+        }
+        "error" => {
+            let msg = match json_get(upd, "error") {
+                .Some(e) => if e is std.json.Value.Object { .. } { pi_extract_msg_error(e) } else { json_as_str(e) ?? "Pi stream error" }
+                .None => "Pi stream error"
+            }
+            dec.emitted_stream_err = true
+            out.push(PiDecoded.Event { event: OcEvent.Error { code: 0, msg } })
+        }
+        _ => ()
+    }
+}
+
+/// Decode one complete JSONL line from `pi --mode rpc` stdout.
+priv fn pi_decode_rpc_record(mut dec: PiRpcDecoder, line: str) -> Vec<PiDecoded> {
+    let out: Vec<PiDecoded> = []
+    let root = json_parse(line) ?? return out
+    if !(root is std.json.Value.Object { .. }) { return out }
+    match json_str(root, "type") {
+        "response" => {
+            let id = json_str(root, "id")
+            let command = json_str(root, "command")
+            let success = json_bool(root, "success", false)
+            let error = json_str(root, "error")
+            let data_json = match json_get(root, "data") {
+                .Some(d) => std.json.encode<std.json.Value>(d)
+                .None => ""
+            }
+            if success && command == "get_state" {
+                if json_get(root, "data") is .Some(d) {
+                    let sid = json_str(d, "sessionId")
+                    let sfile = json_str(d, "sessionFile")
+                    let sname = json_str(d, "sessionName")
+                    if sid.len() > 0 || sfile.len() > 0 {
+                        out.push(PiDecoded.SessionMeta { session_id: sid, session_file: sfile, session_name: sname })
+                    }
+                }
+            }
+            out.push(PiDecoded.Response { id, command, success, error, data_json })
+        }
+        "message_start" => {
+            if json_get(root, "message") is .Some(msg) && json_str(msg, "role") == "assistant" {
+                let _ = pi_dec_next_msg(mut dec)
+            }
+        }
+        "message_update" => pi_decode_message_update(mut dec, root, mut out),
+        "message_end" => {
+            if json_get(root, "message") is .Some(msg) && json_str(msg, "role") == "assistant" {
+                let stop = json_str(msg, "stopReason")
+                if stop == "error" && !dec.emitted_stream_err {
+                    dec.emitted_stream_err = true
+                    out.push(PiDecoded.Event { event: OcEvent.Error { code: 0, msg: pi_extract_msg_error(msg) } })
+                }
+            }
+        }
+        "tool_execution_start" => {
+            let cid = json_str(root, "toolCallId")
+            let name = json_str(root, "toolName")
+            if name.len() > 0 {
+                out.push(PiDecoded.Event { event: OcEvent.Tool { state: ToolState.Running, call_id: cid, name } })
+            }
+        }
+        "tool_execution_end" => {
+            let cid = json_str(root, "toolCallId")
+            let name = json_str(root, "toolName")
+            let is_err = json_bool(root, "isError", false)
+            if name.len() > 0 {
+                out.push(PiDecoded.Event {
+                    event: OcEvent.Tool { state: if is_err { ToolState.Failed } else { ToolState.Done }, call_id: cid, name },
+                })
+            }
+        }
+        "auto_retry_start" => {
+            let attempt = json_u64(root, "attempt", 1)
+            let message = json_str(root, "errorMessage")
+            out.push(PiDecoded.Event { event: OcEvent.Retry { attempt, message } })
+        }
+        "auto_retry_end" => {
+            if !json_bool(root, "success", true) {
+                let msg = json_trimmed(root, "finalError")
+                out.push(PiDecoded.Event { event: OcEvent.Error { code: 0, msg: if msg.len() > 0 { msg } else { "Pi retry failed" } } })
+            }
+        }
+        "agent_settled" => {
+            dec.emitted_stream_err = false
+            out.push(PiDecoded.Event { event: OcEvent.Idle })
+        }
+        "extension_ui_request" => {
+            let id = json_str(root, "id")
+            let method = json_str(root, "method")
+            let title = json_str(root, "title")
+            let message = json_str(root, "message")
+            let placeholder = json_str(root, "placeholder")
+            let options: Vec<str> = []
+            if json_get(root, "options") is .Some(std.json.Value.List { items }) {
+                for i: u64 in 0..items.len() {
+                    if json_as_str(items[i]) is .Some(opt) { options.push(opt) }
+                }
+            }
+            if id.len() > 0 && method.len() > 0 {
+                out.push(PiDecoded.UiRequest { req: PiUiRequest { id, method, title, message, options, placeholder } })
+            }
+        }
+        _ => ()
+    }
+    out
+}

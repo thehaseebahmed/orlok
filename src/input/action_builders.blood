@@ -20,7 +20,14 @@ priv fn build_hotkey_actions(existing: Option<UserHotkey>) -> Vec<RowAction> {
 
 priv fn build_chat_actions(chat: ChatState) -> Vec<RowAction> {
     let out: Vec<RowAction> = []
-    if ChatState.needs_permission(chat) { act_push_oc_perm_actions(mut out) }
+    if ChatState.needs_permission(chat) {
+        act_push_oc_perm_actions(mut out)
+        if std.text.starts_with(chat.pending_perm_id, "per_mcp_") {
+            let srv = chat.pending_perm_id[8..chat.pending_perm_id.len()]
+            out.push(act_make(RowActionKind.PiAlwaysAllowMcp, "Always Allow $srv", "checkmark.shield", ""))
+            out.push(act_make(RowActionKind.PiAlwaysDenyMcp, "Always Deny $srv", "xmark.shield", ""))
+        }
+    }
     let g_ans = out.len()
     if ChatState.last_assistant_text(chat).len() > 0 {
         out.push(act_make(RowActionKind.ChatPasteAnswer, "Paste Answer", "doc.on.clipboard", "⌘↵"))
@@ -29,8 +36,9 @@ priv fn build_chat_actions(chat: ChatState) -> Vec<RowAction> {
     if chat.result_title.len() > 0 { out.push(act_make(RowActionKind.AiContinueInChat, "Continue in Chat", "bubble.left.and.text.bubble.right", "⇥")) }
     if chat.result_title.len() == 0 {
         out.push(act_make(RowActionKind.ChatSwitchModel, "Switch Model", "cpu", "⌘M"))
+        out.push(act_make(RowActionKind.ChatHistory, "Chat History", "clock.arrow.circlepath", "⌘H"))
     }
-    if ChatState.is_adopted(chat) || chat.turns.len() > 0 || chat.session_created {
+    if !(chat.engine is AiEngine.Pi) && (ChatState.is_adopted(chat) || chat.turns.len() > 0 || chat.session_created) {
         out.push(act_make(RowActionKind.ChatOpenInOpenCode, "Open in OpenCode", "arrow.up.forward.app", "⌘J"))
     }
     if ChatState.is_adopted(chat) {

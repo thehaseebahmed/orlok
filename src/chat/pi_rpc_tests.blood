@@ -1,0 +1,166 @@
+/// Unit tests for Pi `--mode rpc` strict-LF JSONL framing, command builders, event decoding,
+/// MCP consent `extension_ui_request` handling, and `PiNetState` lifecycle transitions.
+namespace switchblade
+
+test "Pi JSONL parser frames strict LF, strips optional CR, ignores U+2028/U+2029, and enforces cap" {
+    let p = PiJsonlParser {}
+    let part1: Vec<u8> = b"{\"a\":\"hi\xe2\x80\xa8there\xe2\x80\xa9ok\"}\r"
+    assert pi_jsonl_feed_bytes(mut p, part1).len() == 0
+    let part2: Vec<u8> = b"\n\n{\"b\":2}\n{\"c\":3}"
+    let lines = pi_jsonl_feed_bytes(mut p, part2)
+    assert lines.len() == 2
+    let want_bytes: Vec<u8> = b"{\"a\":\"hi\xe2\x80\xa8there\xe2\x80\xa9ok\"}"
+    assert lines[0] == std.text.from_utf8_lossy(want_bytes.view_of())
+    assert lines[1] == "{\"b\":2}"
+
+    let tail = pi_jsonl_feed_bytes(mut p, b"\n")
+    assert tail.len() == 1 && tail[0] == "{\"c\":3}"
+
+    // Oversize line drops safely without breaking subsequent framing.
+    let big: Vec<u8> = Vec.with_capacity(PI_JSONL_LINE_MAX + 16)
+    for _ in 0..(PI_JSONL_LINE_MAX + 8) { big.push('x') }
+    big.push('\n')
+    big.push_str("{\"ok\":true}\n")
+    let after_big = pi_jsonl_feed_bytes(mut p, big)
+    assert after_big.len() == 1 && after_big[0] == "{\"ok\":true}"
+}
+
+priv fn pi_must_json(raw: str) -> std.json.Value {
+    match json_parse(raw) {
+        .Some(v) => v
+        .None => { assert false; std.json.Value.Null }
+    }
+}
+
+test "Pi RPC command builders encode valid JSON commands and UI replies" {
+    assert pi_split_model_ref("anthropic/claude-sonnet-4#high") == ("anthropic", "claude-sonnet-4", "high")
+    assert pi_split_model_ref("ollama/qwen3:8b") == ("ollama", "qwen3:8b", "")
+    assert pi_thinking_level_valid("high") && pi_thinking_level_valid("off") && !pi_thinking_level_valid("turbo")
+
+    let prompt_cmd = pi_cmd_prompt("id-1", "hello \"world\"", "steer")
+    let pj = pi_must_json(prompt_cmd)
+    assert json_str(pj, "type") == "prompt" && json_str(pj, "id") == "id-1"
+    assert json_str(pj, "message") == "hello \"world\"" && json_str(pj, "streamingBehavior") == "steer"
+
+    let steer_j = pi_must_json(pi_cmd_steer("s1", "stop and check"))
+    assert json_str(steer_j, "type") == "steer" && json_str(steer_j, "message") == "stop and check"
+
+    let abort_j = pi_must_json(pi_cmd_abort("a1"))
+    assert json_str(abort_j, "type") == "abort"
+
+    let model_j = pi_must_json(pi_cmd_set_model("m1", "anthropic", "claude-sonnet-4"))
+    assert json_str(model_j, "type") == "set_model" && json_str(model_j, "provider") == "anthropic" && json_str(model_j, "modelId") == "claude-sonnet-4"
+
+    let think_j = pi_must_json(pi_cmd_set_thinking_level("t1", "medium"))
+    assert json_str(think_j, "type") == "set_thinking_level" && json_str(think_j, "level") == "medium"
+
+    let sw_j = pi_must_json(pi_cmd_switch_session("sw1", "/tmp/s1.jsonl"))
+    assert json_str(sw_j, "type") == "switch_session" && json_str(sw_j, "sessionPath") == "/tmp/s1.jsonl"
+
+    let ok_j = pi_must_json(pi_cmd_ui_confirm("ui-1", true))
+    assert json_str(ok_j, "type") == "extension_ui_response" && json_bool(ok_j, "confirmed", false)
+
+    let val_j = pi_must_json(pi_cmd_ui_value("ui-2", "code-123"))
+    assert json_str(val_j, "value") == "code-123"
+
+    let can_j = pi_must_json(pi_cmd_ui_cancel("ui-3"))
+    assert json_bool(can_j, "cancelled", false)
+
+    assert json_str(pi_must_json(pi_cmd_clear_queue("c1")), "type") == "clear_queue"
+    assert json_str(pi_must_json(pi_cmd_get_state("g1")), "type") == "get_state"
+    assert json_str(pi_must_json(pi_cmd_get_available_models("gm1")), "type") == "get_available_models"
+    assert json_str(pi_must_json(pi_cmd_get_messages("msg1")), "type") == "get_messages"
+    assert json_str(pi_must_json(pi_cmd_new_session("n1")), "type") == "new_session"
+    assert json_str(pi_must_json(pi_cmd_set_session_name("sn1", "Alpha")), "name") == "Alpha"
+}
+
+test "Pi model parser parses models and thinking variants" {
+    let raw = "{\"models\":[{\"provider\":\"anthropic\",\"id\":\"claude-sonnet-4\",\"name\":\"Claude Sonnet 4\",\"reasoning\":true,\"cost\":{\"input\":3,\"output\":15}},{\"provider\":\"ollama\",\"id\":\"qwen3:8b\",\"name\":\"qwen3:8b\",\"cost\":{\"input\":0,\"output\":0}}]}"
+    let models = pi_parse_models_data(raw)
+    assert models.len() == 2
+    assert models[0].provider_id == "anthropic" && models[0].id == "claude-sonnet-4" && !models[0].free
+    assert models[0].variants.len() >= 2
+    assert models[1].provider_id == "ollama" && models[1].free
+}
+
+test "Pi RPC decoder translates streaming updates, tool calls, settled, errors, and MCP UI requests" {
+    let dec = PiRpcDecoder {}
+
+    let r_start = pi_decode_rpc_record(mut dec, "{\"type\":\"message_start\",\"message\":{\"role\":\"assistant\"}}")
+    assert r_start.len() == 0 && dec.active_msg_id.len() > 0
+
+    let r_delta = pi_decode_rpc_record(mut dec, "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":\"Hello \"}}")
+    assert r_delta.len() == 1
+    let saw_delta = match r_delta[0] {
+        PiDecoded.Event { event: OcEvent.TextDelta { text, .. } } => text == "Hello "
+        _ => false
+    }
+    assert saw_delta
+
+    let r_tool = pi_decode_rpc_record(mut dec, "{\"type\":\"tool_execution_start\",\"toolCallId\":\"tc1\",\"toolName\":\"mcp__github__list_issues\"}")
+    assert r_tool.len() == 1
+    assert r_tool[0] is PiDecoded.Event { event: OcEvent.Tool { state: ToolState.Running, .. } }
+
+    let r_tool_end = pi_decode_rpc_record(mut dec, "{\"type\":\"tool_execution_end\",\"toolCallId\":\"tc1\",\"toolName\":\"mcp__github__list_issues\",\"isError\":false}")
+    assert r_tool_end.len() == 1
+    assert r_tool_end[0] is PiDecoded.Event { event: OcEvent.Tool { state: ToolState.Done, .. } }
+
+    let r_settled = pi_decode_rpc_record(mut dec, "{\"type\":\"agent_settled\"}")
+    assert r_settled.len() == 1
+    assert r_settled[0] is PiDecoded.Event { event: OcEvent.Idle { .. } }
+
+    let r_err = pi_decode_rpc_record(mut dec, "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"error\",\"error\":{\"errorMessage\":\"rate limited\"}}}")
+    assert r_err.len() == 1
+    let saw_err = match r_err[0] {
+        PiDecoded.Event { event: OcEvent.Error { msg, .. } } => std.text.contains(msg, "rate limited")
+        _ => false
+    }
+    assert saw_err
+
+    let r_ui = pi_decode_rpc_record(mut dec, "{\"type\":\"extension_ui_request\",\"id\":\"u9\",\"method\":\"confirm\",\"title\":\"${PI_MCP_CONSENT_PREFIX}github\",\"message\":\"Allow github to run list_issues?\"}")
+    assert r_ui.len() == 1
+    let saw_ui = match r_ui[0] {
+        PiDecoded.UiRequest { req } => req.id == "u9" && req.method == "confirm" && req.title == "${PI_MCP_CONSENT_PREFIX}github"
+        _ => false
+    }
+    assert saw_ui
+}
+
+test "PiNetState manages RPC startup, prompt dispatch, MCP consent reply, no-tools oneshot, interrupt, and exit" {
+    let s = PiNetState {
+        install: PiInstallKind.Managed { path: "/tmp/orlok-pi/bin/pi" },
+        paths: PiPaths {
+            data_dir: "/tmp/orlok-pi",
+            cache_dir: "/tmp/orlok-pi/cache",
+            sessions_dir: "/tmp/orlok-pi/sessions",
+            consent_ext_js: "/tmp/orlok-pi/extensions/orlok-mcp-consent.mjs",
+        },
+    }
+
+    let (ok, effs) = pi_net_ask(mut s, OcPrompt { sid: "ses_1", prompt: "hi", model: "anthropic/claude-sonnet-4#low", dir: "/tmp" }, "/tmp", 42)
+    assert ok && s.rpc_running && effs.len() >= 3
+    let evs0 = pi_net_drain(mut s)
+    assert evs0.len() >= 2
+
+    // Simulate get_available_models response and MCP consent prompt.
+    let gm_line = "{\"type\":\"response\",\"id\":\"orlok-2\",\"command\":\"get_available_models\",\"success\":true,\"data\":{\"models\":[{\"provider\":\"anthropic\",\"id\":\"claude-sonnet-4\",\"name\":\"Claude Sonnet 4\",\"cost\":{\"input\":3,\"output\":15}}]}}\n"
+    let _ = pi_net_on_rpc_bytes(mut s, std.bytes.of_str(gm_line).view_of())
+    assert s.rpc_ready && s.pi_models.len() == 1
+
+    let ui_line = "{\"type\":\"extension_ui_request\",\"id\":\"u1\",\"method\":\"confirm\",\"title\":\"${PI_MCP_CONSENT_PREFIX}filesystem\",\"message\":\"Allow filesystem to run read_file?\"}\n"
+    let _ = pi_net_on_rpc_bytes(mut s, std.bytes.of_str(ui_line).view_of())
+    assert s.pending_ui is .Some
+    let ui_effs = pi_net_reply_ui_confirm(mut s, true)
+    assert ui_effs.len() == 1 && s.pending_ui is .None
+
+    let (one_ok, one_effs) = pi_net_prompt_no_tools(mut s, OcPrompt { sid: "ses_one", prompt: "translate", model: "ollama/qwen3:8b", dir: "/tmp" }, "/tmp", 42)
+    assert one_ok && s.oneshot_running && one_effs.len() > 0
+
+    let int_effs = pi_net_interrupt(mut s)
+    assert !s.oneshot_running && int_effs.len() >= 2
+
+    pi_net_on_rpc_exit(mut s, s.rpc_gen, false)
+    assert !s.rpc_running && !s.rpc_ready
+    let evs_exit = pi_net_drain(mut s)
+    assert evs_exit.len() >= 1
+}

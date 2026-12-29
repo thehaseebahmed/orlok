@@ -402,9 +402,30 @@ priv fn app_chat_graduate(mut st: LauncherState, host: HostHandle) needs { AppSe
     app_chat_finish_graduate(mut st, host, sid, title, dir_base)
 }
 
-/// Primary Return action on an empty Chat when OpenCode needs setup or isn't running.
+/// Primary Return action on an empty Chat when Pi or OpenCode needs setup or isn't running.
 priv fn app_chat_setup_action(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) -> bool needs { AppServices, std.sys.Clock } {
     if st.chat.turns.len() > 0 || ChatState.is_adopted(st.chat) { return false }
+    if st.chat.engine is AiEngine.Pi {
+        match st.chat.server.conn {
+            OcConnState.OfflineMissing => {
+                st.live.http.pi.pending_install = true
+                app_set_toast(mut st, "Installing Pi…", now_ns)
+                st.dirty = true
+                return true
+            }
+            OcConnState.OfflineInstalled => {
+                st.live.http.pi.pending_start = true
+                app_set_toast(mut st, "Starting Pi…", now_ns)
+                st.dirty = true
+                return true
+            }
+            OcConnState.NoModels | OcConnState.AuthRequired => {
+                app_return_to_settings(mut st, mut vs, host, SettingRow.PiApiKeys)
+                return true
+            }
+            OcConnState.Unknown | OcConnState.Connected => return false
+        }
+    }
     match st.chat.server.conn {
         OcConnState.OfflineInstalled => {
             st.live.http.oc_pending_start = true
@@ -516,12 +537,26 @@ priv fn app_chat_check_idle_reset(mut st: LauncherState, host: HostHandle, now_n
     }
 }
 
-priv fn app_exec_chat_action(mut st: LauncherState, host: HostHandle, act_kind: RowActionKind, now_ns: u64) needs { AppServices, std.sys.Clock } {
+priv fn app_exec_chat_action(mut st: LauncherState, host: HostHandle, act_kind: RowActionKind, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
     match act_kind {
         RowActionKind.ChatPasteAnswer => app_chat_paste_back(mut st, host, now_ns)
         RowActionKind.ChatCopyAnswer => app_chat_copy_or_attach(mut st, host, now_ns)
         RowActionKind.ChatOpenInOpenCode | RowActionKind.OcOpenInOpenCode => app_chat_graduate(mut st, host)
         RowActionKind.ChatSwitchModel => app_chat_picker_open(mut st)
+        RowActionKind.ChatHistory => app_chat_history_open(mut st)
+        RowActionKind.PiAlwaysAllowMcp | RowActionKind.PiAlwaysDenyMcp => {
+            let sid = ChatState.session_id(st.chat)
+            let allow = act_kind is RowActionKind.PiAlwaysAllowMcp
+            let srv = if std.text.starts_with(st.chat.pending_perm_id, "per_mcp_") {
+                st.chat.pending_perm_id[8..st.chat.pending_perm_id.len()].clone()
+            } else {
+                ""
+            }
+            if srv.len() > 0 {
+                let _ = app_pi_set_mcp_policy(mut st, srv.clone(), if allow { McpConsentPolicy.Allow } else { McpConsentPolicy.Deny })
+            }
+            app_reply_oc_permission(mut st, host, sid, srv, allow, now_ns)
+        }
         RowActionKind.ChatNewThread => app_chat_new_thread(mut st, host, now_ns)
         RowActionKind.AiContinueInChat => app_ai_continue_in_chat(mut st, host, now_ns)
         RowActionKind.OcApprovePermission | RowActionKind.OcDenyPermission => {

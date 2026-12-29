@@ -505,10 +505,16 @@ priv fn app_run(host: HostHandle, mut st: LauncherState, mut vs: LauncherViewSta
     provide { Arena } {
         let ev_buf: [ui.HostEvent] = std.slice.new<ui.HostEvent>(170, host_event_zero())
         let clip_buf: [u8] = std.slice.new<u8>(CLIP_POLL_CAP, 0)
+        let pi_procs = pi_procs_new()
         while !st.should_quit {
             let wait_ms = app_next_wait_ms(st, vs)
             app_step_frame(host, mut st, mut vs, wait_ms, mut ev_buf, mut clip_buf)
+            if !st.should_quit {
+                app_pi_pump(mut st, host, mut pi_procs, std.sys.Clock.now())
+                if st.visible && st.dirty { app_present(host, mut st, mut vs, std.sys.Clock.now()) }
+            }
         }
+        pi_procs_close_all(move pi_procs)
     }
     app_shutdown(host, mut st, vs, true)
 }
@@ -621,6 +627,9 @@ priv fn app_boot_and_run(host: HostHandle, args: Vec<str>, options: CliOptions) 
 priv fn app_main(args: Vec<str>) -> u8 needs { AppServices, ui.WindowHost, switchblade_host.DesktopHost, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Env, std.sys.Stdio } {
     let sub_home = get_store_home_dir()
     if cli_try_opencode_url_subcommand(args, sub_home) is .Some(code) {
+        return code
+    }
+    if cli_try_pi_subcommand(args, sub_home) is .Some(code) {
         return code
     }
     if cli_try_run_subcommand(args, sub_home) is .Some(code) {

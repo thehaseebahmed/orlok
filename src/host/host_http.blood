@@ -69,6 +69,8 @@ pub enum HttpOwner {
     Stock { seq: u64 },
     Translate { seq: u64 },
     Plugin { instance_id: u64, plugin_req_id: u64 },
+    PiOllama { seq: u64 },
+    PiLmStudio { seq: u64 },
 }
 
 /// Active request ID mapped to its owning subsystem.
@@ -84,6 +86,7 @@ pub struct HttpRouter {
     pub active: Vec<HttpPending> = []
     pub lp: LinkPreviewNetState = LinkPreviewNetState {}
     pub oc: OcNetState = OcNetState {}
+    pub pi: PiNetState = PiNetState {}
     pub wx: WeatherNetState = WeatherNetState {}
     pub wx_suggest: WeatherSuggestNetState = WeatherSuggestNetState {}
     pub stock: StockNetState = StockNetState {}
@@ -459,6 +462,7 @@ priv fn app_oc_init(mut st: LauncherState, host: HostHandle) needs { Http, std.o
     st.live.http.oc_env = env.clone()
     oc_load_auth(mut st.live.http.oc.auth, env, true)
     let now_ns = std.sys.Clock.now()
+    st.chat.engine = st.overrides.ai_engine
     let url = st.overrides.opencode_url.clone()
     let _ = app_oc_set_url(mut st, host, url, now_ns)
     st.chat.configured_model = st.overrides.ai_model.clone()
@@ -477,6 +481,16 @@ priv fn app_oc_init(mut st: LauncherState, host: HostHandle) needs { Http, std.o
 
 /// Sync panel visibility, custom URL, Settings password indicator, SSE timers, and queued effects.
 priv fn app_oc_tick(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } {
+    st.chat.engine = st.overrides.ai_engine
+    if st.overrides.ai_engine is AiEngine.Pi {
+        if !st.live.http.pi.inited {
+            st.live.http.pi.inited = true
+            st.live.http.pi.pid = std.sys.Process.pid()
+            app_pi_init(mut st, host)
+        }
+        app_pi_tick(mut st, host, now_ns)
+        return ()
+    }
     if !st.is_live() || host.raw == 0 {
         app_oc_flush(mut st, host, now_ns)
         return ()
@@ -531,16 +545,19 @@ priv fn app_oc_tick(mut st: LauncherState, host: HostHandle, now_ns: u64) needs 
     app_oc_flush(mut st, host, now_ns)
 }
 
-/// Milliseconds until the next pending OpenCode reconnect, cold-SSE wait, or queued flush.
+/// Milliseconds until the next pending OpenCode/Pi reconnect, cold-SSE wait, or queued flush.
 @budget(max_heap_allocs: 0)
 priv fn app_oc_next_wait_ms(http: HttpRouter, now_ns: u64) -> u64 {
+    let pi_w = pi_net_next_wait_ms(http.pi)
     if http.oc_pending_launches.len() > 0 || http.oc.pending_records.len() > 0 || http.oc_pending_start || http.oc_pending_probe { return 1 }
     let w = oc_net_next_wait_ms(http.oc, now_ns)
-    if http.oc_reprobe_at_ns > 0 { std.num.min(w, occ_due_ms(http.oc_reprobe_at_ns, now_ns)) } else { w }
+    let w2 = if http.oc_reprobe_at_ns > 0 { std.num.min(w, occ_due_ms(http.oc_reprobe_at_ns, now_ns)) } else { w }
+    std.num.min(w2, pi_w)
 }
 
-/// Cancel every in-flight OpenCode HTTP request and drop pending queued effects.
+/// Cancel every in-flight OpenCode HTTP request and queue Pi RPC shutdown.
 priv fn app_oc_shutdown(mut st: LauncherState, host: HostHandle) needs { Http } {
+    let _ = pi_net_shutdown(mut st.live.http.pi)
     let effs = oc_net_shutdown(mut st.live.http.oc)
     let _ = app_oc_run_effects(mut st.live.http, host, move effs)
     let _ = oc_net_drain(mut st.live.http.oc)
@@ -549,6 +566,11 @@ priv fn app_oc_shutdown(mut st: LauncherState, host: HostHandle) needs { Http } 
 }
 
 priv fn app_oc_list_sessions(mut st: LauncherState, host: HostHandle) -> bool needs { Http } {
+    if st.overrides.ai_engine is AiEngine.Pi {
+        let rows = pi_sessions_to_oc_rows(st.live.http.pi.sessions)
+        st.live.http.pi.pending_records.push(OcEvent.SessionSnapshot { rows, reset: true })
+        return true
+    }
     if host.raw == 0 { return false }
     let env = app_oc_env_for(st)
     let effs = oc_net_list_sessions(mut st.live.http.oc, env)
@@ -556,6 +578,10 @@ priv fn app_oc_list_sessions(mut st: LauncherState, host: HostHandle) -> bool ne
 }
 
 priv fn app_oc_probe(mut st: LauncherState, host: HostHandle, now_ns: u64, reload: bool) needs { Http, std.sys.Fs } {
+    if st.overrides.ai_engine is AiEngine.Pi {
+        pin_rebuild_models(mut st.live.http.pi)
+        return ()
+    }
     if host.raw == 0 { return () }
     let env = app_oc_env_for(st)
     let effs = oc_net_probe(mut st.live.http.oc, env, now_ns, reload)
@@ -563,6 +589,10 @@ priv fn app_oc_probe(mut st: LauncherState, host: HostHandle, now_ns: u64, reloa
 }
 
 priv fn app_oc_set_session_model(mut st: LauncherState, host: HostHandle, sid: str, model: str) -> bool needs { Http } {
+    if st.overrides.ai_engine is AiEngine.Pi {
+        let _ = pi_net_set_model(mut st.live.http.pi, sid, model)
+        return true
+    }
     if host.raw == 0 || sid.len() == 0 || model.len() == 0 { return false }
     let env = app_oc_env_for(st)
     let effs = oc_net_set_session_model(mut st.live.http.oc, sid, model, env)
@@ -570,6 +600,10 @@ priv fn app_oc_set_session_model(mut st: LauncherState, host: HostHandle, sid: s
 }
 
 priv fn app_oc_ask(mut st: LauncherState, host: HostHandle, req: OcPrompt) -> bool needs { Http } {
+    if st.overrides.ai_engine is AiEngine.Pi {
+        let (ok, _) = pi_net_ask(mut st.live.http.pi, req, st_user_home(st), st.live.http.pi.pid)
+        return ok
+    }
     if host.raw == 0 || req.sid.len() == 0 || req.prompt.len() == 0 { return false }
     let env = app_oc_env_for(st)
     let effs = oc_net_ask(mut st.live.http.oc, req, env)
@@ -580,6 +614,10 @@ priv fn app_oc_ask(mut st: LauncherState, host: HostHandle, req: OcPrompt) -> bo
 }
 
 priv fn app_oc_prompt(mut st: LauncherState, host: HostHandle, req: OcPrompt) -> bool needs { Http } {
+    if st.overrides.ai_engine is AiEngine.Pi {
+        let (ok, _) = pi_net_prompt_no_tools(mut st.live.http.pi, req, st_user_home(st), st.live.http.pi.pid)
+        return ok
+    }
     if host.raw == 0 || req.sid.len() == 0 || req.prompt.len() == 0 { return false }
     let env = app_oc_env_for(st)
     let effs = oc_net_prompt(mut st.live.http.oc, req, env)
@@ -590,6 +628,10 @@ priv fn app_oc_prompt(mut st: LauncherState, host: HostHandle, req: OcPrompt) ->
 }
 
 priv fn app_oc_interrupt(mut st: LauncherState, host: HostHandle, sid: str) needs { Http } {
+    if st.overrides.ai_engine is AiEngine.Pi {
+        let _ = pi_net_interrupt(mut st.live.http.pi)
+        return ()
+    }
     if host.raw == 0 || sid.len() == 0 { return () }
     let env = app_oc_env_for(st)
     let effs = oc_net_interrupt(mut st.live.http.oc, sid, env)
@@ -597,6 +639,7 @@ priv fn app_oc_interrupt(mut st: LauncherState, host: HostHandle, sid: str) need
 }
 
 priv fn app_oc_delete(mut st: LauncherState, host: HostHandle, sid: str) needs { Http } {
+    if st.overrides.ai_engine is AiEngine.Pi { return () }
     if host.raw == 0 || sid.len() == 0 { return () }
     let env = app_oc_env_for(st)
     let effs = oc_net_delete(mut st.live.http.oc, sid, env)
@@ -604,6 +647,7 @@ priv fn app_oc_delete(mut st: LauncherState, host: HostHandle, sid: str) needs {
 }
 
 priv fn app_oc_unrestrict(mut st: LauncherState, host: HostHandle, sid: str) needs { Http } {
+    if st.overrides.ai_engine is AiEngine.Pi { return () }
     if host.raw == 0 || sid.len() == 0 { return () }
     let env = app_oc_env_for(st)
     let effs = oc_net_unrestrict(mut st.live.http.oc, sid, env)
@@ -611,6 +655,7 @@ priv fn app_oc_unrestrict(mut st: LauncherState, host: HostHandle, sid: str) nee
 }
 
 priv fn app_oc_graduate(mut st: LauncherState, host: HostHandle, sid: str, title: str, dir: str) -> bool needs { Http } {
+    if st.overrides.ai_engine is AiEngine.Pi { return false }
     if host.raw == 0 || sid.len() == 0 { return false }
     let env = app_oc_env_for(st)
     let effs = oc_net_graduate(mut st.live.http.oc, sid, title, dir, env)
@@ -618,6 +663,10 @@ priv fn app_oc_graduate(mut st: LauncherState, host: HostHandle, sid: str, title
 }
 
 priv fn app_oc_reply_permission(mut st: LauncherState, host: HostHandle, sid: str, req_id: str, decision: str) -> bool needs { Http } {
+    if st.overrides.ai_engine is AiEngine.Pi {
+        let _ = pi_net_reply_ui_confirm(mut st.live.http.pi, decision == "once" || decision == "always")
+        return true
+    }
     if host.raw == 0 || sid.len() == 0 || decision.len() == 0 { return false }
     let env = app_oc_env_for(st)
     let effs = oc_net_reply_permission(mut st.live.http.oc, sid, req_id, decision, env)
@@ -701,6 +750,14 @@ priv fn app_http_on_ready(mut st: LauncherState, mut vs: LauncherViewState, host
                 }
                 HttpOwner.Plugin { instance_id, plugin_req_id } => {
                     app_plugin_on_http(mut st, host, instance_id, plugin_req_id, events[i], now_ns)
+                }
+                HttpOwner.PiOllama { seq } => {
+                    let effs = pi_net_on_local_http(mut st.live.http.pi, PiLocalBackend.Ollama, seq, events[i])
+                    app_pi_run_effects(mut st, host, effs)
+                }
+                HttpOwner.PiLmStudio { seq } => {
+                    let effs = pi_net_on_local_http(mut st.live.http.pi, PiLocalBackend.LmStudio, seq, events[i])
+                    app_pi_run_effects(mut st, host, effs)
                 }
             }
         }

@@ -1,0 +1,329 @@
+/// Pi API-key provider catalog, OS keychain / keyring / DPAPI command helpers,
+/// and safe `auth.json` merging (preserving OAuth tokens and unrelated providers).
+/// Never logs, prints, or returns raw API keys in UI snapshots or control replies.
+namespace switchblade
+
+priv const PI_KEYCHAIN_SERVICE: str = "com.orlok.pi.api-key"
+priv const PI_KEYRING_SERVICE: str = "orlok-pi"
+priv const PI_API_KEY_MAX: u64 = 512
+
+/// Backing store reported for a provider's API key.
+@derive(Eq, Copy)
+pub enum KeyStorageKind {
+    None,
+    Keychain,
+    Keyring,
+    Dpapi,
+    PrivateFile,
+    Command,
+    PlainAuthJson,
+}
+
+@budget(max_heap_allocs: 0)
+pub fn KeyStorageKind.label(k: KeyStorageKind) -> str {
+    match k {
+        KeyStorageKind.None => "Not set"
+        KeyStorageKind.Keychain => "Keychain"
+        KeyStorageKind.Keyring => "Keyring"
+        KeyStorageKind.Dpapi => "DPAPI"
+        KeyStorageKind.PrivateFile => "Private file (0600)"
+        KeyStorageKind.Command => "Command"
+        KeyStorageKind.PlainAuthJson => "auth.json"
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn KeyStorageKind.slug(k: KeyStorageKind) -> str {
+    match k {
+        KeyStorageKind.None => "none"
+        KeyStorageKind.Keychain => "keychain"
+        KeyStorageKind.Keyring => "keyring"
+        KeyStorageKind.Dpapi => "dpapi"
+        KeyStorageKind.PrivateFile => "private_file"
+        KeyStorageKind.Command => "command"
+        KeyStorageKind.PlainAuthJson => "auth_json"
+    }
+}
+
+/// One built-in API-key provider shown in Settings › AI › API Keys.
+@derive(Eq)
+pub struct PiKeyProviderMeta {
+    pub id: str = ""
+    pub name: str = ""
+}
+
+/// Status row for one provider (never holds the secret itself).
+@derive(Eq)
+pub struct PiApiKeyRow {
+    pub id: str = ""
+    pub name: str = ""
+    pub storage: KeyStorageKind = KeyStorageKind.None
+    pub configured: bool = false
+}
+
+priv const PI_KEY_PROVIDER_COUNT: u64 = 12
+
+priv const PI_KEY_PROVIDERS: [(str, str); 12] = [
+    ("anthropic", "Anthropic"),
+    ("openai", "OpenAI"),
+    ("google", "Google Gemini"),
+    ("openrouter", "OpenRouter"),
+    ("groq", "Groq"),
+    ("deepseek", "DeepSeek"),
+    ("xai", "xAI"),
+    ("mistral", "Mistral"),
+    ("cerebras", "Cerebras"),
+    ("together", "Together AI"),
+    ("fireworks", "Fireworks"),
+    ("opencode", "OpenCode Zen"),
+]
+
+priv fn pi_key_provider_name(id: str) -> str {
+    let low = std.text.lower(std.text.trim(id))
+    for i: u64 in 0..PI_KEY_PROVIDER_COUNT {
+        if PI_KEY_PROVIDERS[i].0 == low { return PI_KEY_PROVIDERS[i].1 }
+    }
+    id.clone()
+}
+
+/// Validate a provider identifier (`[a-z0-9_-]{1,64}`).
+priv fn pi_provider_id_valid(id: str) -> bool {
+    if id.len() == 0 || id.len() > 64 { return false }
+    for i: u64 in 0..id.len() {
+        let b = id.byte(i)
+        if !(std.text.is_ascii_lower(b) || std.text.is_ascii_digit(b) || b == '_' || b == '-') {
+            return false
+        }
+    }
+    true
+}
+
+/// Validate an API key: 1..=512 bytes, printable non-whitespace ASCII, no quotes or control chars.
+priv fn pi_api_key_valid(key: str) -> bool {
+    if key.len() == 0 || key.len() > PI_API_KEY_MAX { return false }
+    for i: u64 in 0..key.len() {
+        let b = key.byte(i)
+        if b <= ' ' || b > '~' || b == '\'' || b == '"' || b == '\\' { return false }
+    }
+    true
+}
+
+/// Quote a path safely for POSIX single-quoted shell commands.
+priv fn pi_sh_single_quote(s: str) -> str {
+    let buf = std.bytes.Bytes.with_capacity(s.len() + 2)
+    buf.push_byte('\'')
+    for i: u64 in 0..s.len() {
+        let b = s.byte(i)
+        if b == '\'' { buf.push_str("'\\''") } else { buf.push_byte(b) }
+    }
+    buf.push_byte('\'')
+    bytes_into_str(buf)
+}
+
+/// Escape single quotes for PowerShell single-quoted literals.
+priv fn pi_ps_single_quote(s: str) -> str {
+    let buf = std.bytes.Bytes.with_capacity(s.len() + 2)
+    buf.push_byte('\'')
+    for i: u64 in 0..s.len() {
+        let b = s.byte(i)
+        if b == '\'' { buf.push_str("''") } else { buf.push_byte(b) }
+    }
+    buf.push_byte('\'')
+    bytes_into_str(buf)
+}
+
+/// Platform `auth.json` `!command` reference pointing at the OS secret store (never plaintext).
+priv fn pi_key_lookup_cmd(platform: Platform, provider: str, secret_path: str) -> str {
+    let prov = std.text.lower(std.text.trim(provider))
+    match platform {
+        Platform.MacOS => "!security find-generic-password -s '$PI_KEYCHAIN_SERVICE' -a '$prov' -w"
+        Platform.Linux => "!secret-tool lookup service $PI_KEYRING_SERVICE provider '$prov'"
+        Platform.Windows => {
+            let p = pi_ps_single_quote(secret_path)
+            "!powershell -NoProfile -NonInteractive -Command \"Add-Type -AssemblyName System.Security; [Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($p), $$null, 'CurrentUser'))\""
+        }
+    }
+}
+
+/// Private-file lookup command (used only when Linux `secret-tool` is unavailable).
+priv fn pi_private_file_lookup_cmd(secret_path: str) -> str {
+    "!cat ${pi_sh_single_quote(secret_path)}"
+}
+
+/// Build the argv + stdin payload to store `key` in the OS secret store without exposing it in argv.
+priv fn pi_key_store_plan(platform: Platform, provider: str, key: str, secret_path: str) -> (str, Vec<str>, str) {
+    let prov = std.text.lower(std.text.trim(provider))
+    match platform {
+        Platform.MacOS => (
+            "/usr/bin/security",
+            ["-i"],
+            "add-generic-password -U -s \"$PI_KEYCHAIN_SERVICE\" -a \"$prov\" -w \"$key\"\n",
+        )
+        Platform.Linux => (
+            "secret-tool",
+            ["store", "--label=Orlok Pi ($prov)", "service", PI_KEYRING_SERVICE, "provider", prov],
+            key.clone(),
+        )
+        Platform.Windows => {
+            let p = pi_ps_single_quote(secret_path)
+            let script = "Add-Type -AssemblyName System.Security; $$k=[Console]::In.ReadToEnd(); $$b=[Text.Encoding]::UTF8.GetBytes($$k); $$e=[Security.Cryptography.ProtectedData]::Protect($$b, $$null, 'CurrentUser'); $$d=Split-Path -Parent $p; New-Item -ItemType Directory -Force -Path $$d | Out-Null; [IO.File]::WriteAllBytes($p, $$e)"
+            ("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], key.clone())
+        }
+    }
+}
+
+/// Build the argv to remove `provider` from the OS secret store.
+priv fn pi_key_delete_plan(platform: Platform, provider: str) -> (str, Vec<str>) {
+    let prov = std.text.lower(std.text.trim(provider))
+    match platform {
+        Platform.MacOS => ("/usr/bin/security", ["delete-generic-password", "-s", PI_KEYCHAIN_SERVICE, "-a", prov])
+        Platform.Linux => ("secret-tool", ["clear", "service", PI_KEYRING_SERVICE, "provider", prov])
+        Platform.Windows => ("", [])
+    }
+}
+
+priv fn pi_secret_file_path(paths: PiPaths, provider: str, ext: str) -> str {
+    let prov = std.text.lower(std.text.trim(provider))
+    if paths.secrets_dir.len() == 0 || !pi_provider_id_valid(prov) { return "" }
+    pi_join(paths.secrets_dir, "$prov.$ext")
+}
+
+/// Classify how an `auth.json` `api_key` string is stored (never inspects or leaks the key itself).
+priv fn pi_classify_key_value(val: str) -> KeyStorageKind {
+    if val.len() == 0 { return KeyStorageKind.None }
+    if val.contains("security find-generic-password") && val.contains(PI_KEYCHAIN_SERVICE) {
+        KeyStorageKind.Keychain
+    } else if val.contains("secret-tool lookup") && val.contains(PI_KEYRING_SERVICE) {
+        KeyStorageKind.Keyring
+    } else if val.contains("ProtectedData") && val.contains("Unprotect") {
+        KeyStorageKind.Dpapi
+    } else if std.text.starts_with(val, "!cat ") && val.contains("/secrets/") {
+        KeyStorageKind.PrivateFile
+    } else if std.text.starts_with(val, "!") {
+        KeyStorageKind.Command
+    } else {
+        KeyStorageKind.PlainAuthJson
+    }
+}
+
+/// Re-encode a JSON object from parallel `(keys, values)` arrays, replacing or removing `target_key`.
+priv fn pi_json_obj_rewrite(raw: str, target_key: str, replacement_json: Option<str>) -> str {
+    let buf = std.bytes.Bytes.with_capacity(raw.len() + 96)
+    buf.push_byte('{')
+    let wrote = false
+    let replaced = false
+    let low_target = std.text.trim(target_key)
+    if json_parse(raw) is .Some(std.json.Value.Object { keys, values }) {
+        for i: u64 in 0..keys.len() {
+            let k = keys[i]
+            if k == low_target {
+                replaced = true
+                if replacement_json is .Some(rep) {
+                    if wrote { buf.push_byte(',') }
+                    buf.push_str(jstr(k))
+                    buf.push_byte(':')
+                    buf.push_str(rep)
+                    wrote = true
+                }
+            } else {
+                if wrote { buf.push_byte(',') }
+                buf.push_str(jstr(k))
+                buf.push_byte(':')
+                buf.push_str(std.json.encode<std.json.Value>(values[i]))
+                wrote = true
+            }
+        }
+    }
+    if !replaced && replacement_json is .Some(rep) {
+        if wrote { buf.push_byte(',') }
+        buf.push_str(jstr(low_target))
+        buf.push_byte(':')
+        buf.push_str(rep)
+    }
+    buf.push_str("}\n")
+    bytes_into_str(buf)
+}
+
+/// Upsert an `api_key` entry (typically a `!command` pointer) while keeping all other providers
+/// and OAuth entries in `auth.json` untouched.
+priv fn pi_auth_json_upsert_key(existing_raw: str, provider: str, key_ref: str) -> str {
+    let entry = "{\"type\":\"api_key\",\"key\":${jstr(key_ref)}}"
+    pi_json_obj_rewrite(existing_raw, std.text.lower(std.text.trim(provider)), .Some(entry))
+}
+
+/// Remove a provider entry from `auth.json` while keeping all other entries intact.
+priv fn pi_auth_json_remove(existing_raw: str, provider: str) -> str {
+    pi_json_obj_rewrite(existing_raw, std.text.lower(std.text.trim(provider)), .None)
+}
+
+/// Remove a provider entry only when its `type` matches `want_type` (`"api_key"` or `"oauth"`).
+priv fn pi_auth_json_remove_typed(existing_raw: str, provider: str, want_type: str) -> str {
+    let clean = std.text.lower(std.text.trim(provider))
+    if json_parse(existing_raw) is .Some(root) {
+        if json_get(root, clean) is .Some(entry) {
+            if json_str(entry, "type") != want_type { return existing_raw.clone() }
+        } else {
+            return existing_raw.clone()
+        }
+    }
+    pi_json_obj_rewrite(existing_raw, clean, .None)
+}
+
+/// Build the API-key status list from `<agent_dir>/auth.json` (never exposes key values).
+priv fn pi_list_api_key_rows(auth_raw: str) -> Vec<PiApiKeyRow> {
+    let out: Vec<PiApiKeyRow> = []
+    let root = json_parse(auth_raw)
+    for i: u64 in 0..PI_KEY_PROVIDER_COUNT {
+        let id = PI_KEY_PROVIDERS[i].0
+        let storage = match root {
+            .Some(r) => match json_get(r, id) {
+                .Some(e) => if json_str(e, "type") == "api_key" {
+                    pi_classify_key_value(json_str(e, "key"))
+                } else {
+                    KeyStorageKind.None
+                }
+                .None => KeyStorageKind.None
+            }
+            .None => KeyStorageKind.None
+        }
+        out.push(PiApiKeyRow {
+            id,
+            name: PI_KEY_PROVIDERS[i].1,
+            storage,
+            configured: !(storage is KeyStorageKind.None),
+        })
+    }
+    // Include custom api_key providers already saved in auth.json.
+    if root is .Some(std.json.Value.Object { keys, values }) {
+        for i: u64 in 0..keys.len() {
+            let k = keys[i]
+            let known = false
+            for j: u64 in 0..PI_KEY_PROVIDER_COUNT {
+                if PI_KEY_PROVIDERS[j].0 == k { known = true; break () }
+            }
+            if known || json_str(values[i], "type") != "api_key" { continue }
+            let storage = pi_classify_key_value(json_str(values[i], "key"))
+            if !(storage is KeyStorageKind.None) {
+                out.push(PiApiKeyRow { id: k.clone(), name: pi_key_provider_name(k), storage, configured: true })
+            }
+        }
+    }
+    out
+}
+
+/// Summary label for `SettingRow.PiApiKeys` (e.g. `"2 in keychain"`, `"1 configured"`, `"Not set"`).
+priv fn pi_api_keys_summary(rows: Vec<PiApiKeyRow>) -> str {
+    let total: u64 = 0
+    let os_store: u64 = 0
+    for r in rows {
+        if r.configured {
+            total = total + 1
+            if r.storage is KeyStorageKind.Keychain || r.storage is KeyStorageKind.Keyring || r.storage is KeyStorageKind.Dpapi {
+                os_store = os_store + 1
+            }
+        }
+    }
+    if total == 0 { "Not set" }
+    else if os_store == total { "$total in keychain" }
+    else { "$total configured" }
+}

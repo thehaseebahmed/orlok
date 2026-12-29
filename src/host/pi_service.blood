@@ -1,0 +1,49 @@
+/// Swappable OS secret-store / stdin-piped short-lived process service for Pi.
+/// Keeps `AppDemo` and `AppTest` free of keychain mutations and external subprocesses.
+namespace switchblade
+
+/// Short-lived command execution with optional `stdin` payload (secrets never pass via argv).
+pub service PiRpc {
+    fn run_stdin(prog: str, proc_args: Vec<str>, stdin_text: str, timeout_ms: u64) -> (bool, str)
+}
+
+/// `PiRpc` backed by `std.sys.spawn_io` with piped stdin and captured stdout/stderr.
+pub layer PiRpc.Live: PiRpc needs { std.sys.Process } {
+    fn run_stdin(prog: str, proc_args: Vec<str>, stdin_text: str, timeout_ms: u64) -> (bool, str) {
+        if prog.len() == 0 { return (false, "") }
+        let cmd = std.sys.command(prog)
+        for a in proc_args { std.sys.arg(mut cmd, a) }
+        let capped = if timeout_ms == 0 { 5000 } else if timeout_ms > 30_000 { 30_000 } else { timeout_ms }
+        std.sys.timeout(mut cmd, capped * 1_000_000)
+        let opts = std.sys.SpawnOptions {
+            stdin: if stdin_text.len() > 0 { std.sys.StdinMode.Pipe } else { std.sys.StdinMode.Null },
+            stdout: std.sys.Stream.Capture,
+            stderr: std.sys.Stream.Capture,
+            own_group: false,
+            reset_sigpipe: true,
+        }
+        try {
+            let child = std.sys.spawn_io(cmd, opts)?
+            if stdin_text.len() > 0 {
+                let bytes = std.bytes.of_str(stdin_text)
+                let _ = (try std.sys.IoChild.write_all(mut child, bytes.view_of())).ok()
+            }
+            let out = std.sys.IoChild.close(move child)?
+            let ok = !out.timed_out && (out.status == std.sys.Exit.Code { code: 0 })
+            (ok, out.stdout)
+        } catch {
+            std.sys.IoError { .. } => (false, "")
+        }
+    }
+}
+
+/// Demo / test no-op `PiRpc` layer that never mutates OS keychains or spawns processes.
+pub layer PiRpc.None: PiRpc {
+    fn run_stdin(prog: str, proc_args: Vec<str>, stdin_text: str, timeout_ms: u64) -> (bool, str) {
+        let _ = prog
+        let _ = proc_args
+        let _ = stdin_text
+        let _ = timeout_ms
+        (false, "")
+    }
+}
