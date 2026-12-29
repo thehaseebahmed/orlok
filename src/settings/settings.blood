@@ -461,7 +461,7 @@ priv fn settings_snapshot(st: LauncherState) -> SettingsSnapshot {
         pi_oauth_label: pi_oauth_summary(st.live.http.pi.oauth_rows),
         pi_local_label: pi_local_models_summary(st.live.http.pi.ollama_models.len(), st.live.http.pi.lmstudio_models.len()),
         pi_mcp_label: pi_mcp_summary_label(st.live.http.pi.mcp_servers, st.overrides.mcp_consent),
-        ai_model_label: ai_model_display_label_for(st.overrides.ai_model, st.live.http.oc.status),
+        ai_model_label: ai_model_display_label_for(st.overrides.ai_model, app_ai_status(st)),
         screen_share_private: st.overrides.screen_share_private,
         auto_updates: st.rt.updater.automatic,
         update_pill: st.rt.updater.status.pill_label(st.rt.updater.version),

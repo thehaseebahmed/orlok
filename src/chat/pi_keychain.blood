@@ -6,6 +6,7 @@ namespace switchblade
 priv const PI_KEYCHAIN_SERVICE: str = "com.orlok.pi.api-key"
 priv const PI_KEYRING_SERVICE: str = "orlok-pi"
 priv const PI_API_KEY_MAX: u64 = 512
+priv const PI_AUTH_UNREADABLE: str = "Pi's auth.json isn't valid JSON. Fix it, then try again."
 
 /// Backing store reported for a provider's API key.
 @derive(Eq, Copy)
@@ -199,8 +200,15 @@ priv fn pi_classify_key_value(val: str) -> KeyStorageKind {
     }
 }
 
+/// Whether Orlok can edit `raw` without losing anything: an empty file or a plain JSON object.
+/// Pi also accepts comments and trailing commas in `models.json`, which rewriting would drop.
+priv fn pi_json_is_editable(raw: str) -> bool {
+    std.text.trim(raw).len() == 0 || (json_parse(raw) is .Some(std.json.Value.Object { .. }))
+}
+
 /// Re-encode a JSON object from parallel `(keys, values)` arrays, replacing or removing `target_key`.
 priv fn pi_json_obj_rewrite(raw: str, target_key: str, replacement_json: Option<str>) -> str {
+    if !pi_json_is_editable(raw) { return raw.clone() }
     let buf = std.bytes.Bytes.with_capacity(raw.len() + 96)
     buf.push_byte('{')
     let wrote = false

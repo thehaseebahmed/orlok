@@ -51,6 +51,7 @@ priv fn app_adopt_oc_session(
         if st.chat.turns.len() > 0 || st.chat.session_created {
             let old_sid = ChatState.session_id(st.chat)
             app_oc_delete(mut st, host, old_sid)
+            if st.overrides.ai_engine is AiEngine.Pi { let _ = pi_net_new_session(mut st.live.http.pi) }
         }
     }
     ChatState.adopt(mut st.chat, sid, title, dir_name)
@@ -242,7 +243,7 @@ priv fn app_chat_dispatch_ask(mut st: LauncherState, host: HostHandle, sid: str,
         let model = if ChatState.is_adopted(st.chat) { "" } else { ChatState.active_model(st.chat) }
         if !app_oc_ask(mut st, host, OcPrompt { sid: sid.clone(), dir, prompt: prompt.clone(), model }) {
             st.chat.phase = ChatPhase.Failed
-            st.chat.error_msg = oc_conn_error_msg(st.live.http.oc.status.conn, "OpenCode server isn't reachable")
+            st.chat.error_msg = app_ai_conn_error(st)
         }
     }
 }
@@ -491,11 +492,13 @@ priv fn app_chat_new_thread(mut st: LauncherState, host: HostHandle, now_ns: u64
     app_ai_dismiss_result(mut st, host, AiRunEnd.Dismissed)
     let adopted = ChatState.is_adopted(st.chat)
     let gen: u64 = st.chat.gen
+    if adopted && (st.overrides.ai_engine is AiEngine.Pi) { let _ = pi_net_new_session(mut st.live.http.pi) }
     if !adopted {
         app_chat_stop(mut st, host, now_ns)
         if st.chat.turns.len() > 0 || st.chat.session_created {
             let old_sid = ChatState.session_id(st.chat)
             app_oc_delete(mut st, host, old_sid)
+            if st.overrides.ai_engine is AiEngine.Pi { let _ = pi_net_new_session(mut st.live.http.pi) }
             if st.chat.run_sid.len() == 0 {
                 gen = gen + 1
                 save_chat_gen(st.home, gen)
@@ -525,6 +528,7 @@ priv fn app_chat_check_idle_reset(mut st: LauncherState, host: HostHandle, now_n
         if !ChatState.is_adopted(st.chat) {
             let old_sid = ChatState.session_id(st.chat)
             app_oc_delete(mut st, host, old_sid)
+            if st.overrides.ai_engine is AiEngine.Pi { let _ = pi_net_new_session(mut st.live.http.pi) }
             if st.chat.run_sid.len() == 0 {
                 gen = gen + 1
                 save_chat_gen(st.home, gen)

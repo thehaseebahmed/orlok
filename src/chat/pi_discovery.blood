@@ -133,22 +133,57 @@ priv fn pi_local_to_model_info(m: PiLocalModel) -> OcModelInfo {
     }
 }
 
-priv fn pi_encode_local_provider(backend: PiLocalBackend, base_url: str, models: Vec<PiLocalModel>) -> str {
-    let buf = std.bytes.Bytes.with_capacity(256)
-    let api_url = if base_url.ends_with("/v1") { base_url.clone() } else { "$base_url/v1" }
-    let api_key = backend.provider_id()
-    buf.push_str("{\"baseUrl\":${jstr(api_url)},\"api\":\"openai-completions\",\"apiKey\":${jstr(api_key)},\"models\":[")
-    for i: u64 in 0..models.len() {
-        if i > 0 { buf.push_byte(',') }
-        let nm = if models[i].name.len() > 0 { models[i].name } else { models[i].id }
-        buf.push_str("{\"id\":${jstr(models[i].id)},\"name\":${jstr(nm)},\"reasoning\":false,\"input\":[\"text\"],\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0}}")
+/// `models.json` entry for `backend` with the served `models`. Keeps the fields and model settings of an
+/// `existing` entry, which may be hand-written.
+priv fn pi_encode_local_provider(existing: Option<std.json.Value>, backend: PiLocalBackend, base_url: str, models: Vec<PiLocalModel>) -> str {
+    let parts: Vec<str> = []
+    for m in models { parts.push(pi_encode_local_model(existing, m)) }
+    let list = "[${std.text.join(parts, ",")}]"
+    if existing is .Some(entry) {
+        return std.text.trim(pi_json_obj_rewrite(std.json.encode<std.json.Value>(entry), "models", .Some(list)))
     }
-    buf.push_str("]}")
-    bytes_into_str(buf)
+    let api_url = if base_url.ends_with("/v1") { base_url.clone() } else { "$base_url/v1" }
+    "{\"baseUrl\":${jstr(api_url)},\"api\":\"openai-completions\",\"apiKey\":${jstr(backend.provider_id())},\"models\":$list}"
 }
 
-/// Merge discovered Ollama & LM Studio models into `<agent_dir>/models.json`,
-/// preserving every unrelated top-level key and every other provider verbatim.
+priv fn pi_encode_local_model(existing: Option<std.json.Value>, m: PiLocalModel) -> str {
+    if existing is .Some(entry) {
+        if json_get(entry, "models") is .Some(std.json.Value.List { items }) {
+            for i: u64 in 0..items.len() {
+                if json_str(items[i], "id") == m.id { return std.json.encode<std.json.Value>(items[i]) }
+            }
+        }
+    }
+    let name = if m.name.len() > 0 { m.name.clone() } else { m.id.clone() }
+    "{\"id\":${jstr(m.id)},\"name\":${jstr(name)},\"reasoning\":false,\"input\":[\"text\"],\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0}}"
+}
+
+/// Whether two base URLs name the same server, with or without `/v1`.
+priv fn pi_same_server(a: str, b: str) -> bool { pi_server_key(a) == pi_server_key(b) }
+
+priv fn pi_server_key(url: str) -> str {
+    let u = std.text.lower(std.text.trim(url)).replace("://localhost", "://127.0.0.1")
+    if u.ends_with("/") { u = u[0..(u.len() - 1)].clone() }
+    if u.ends_with("/v1") { u[0..(u.len() - 3)].clone() } else { u }
+}
+
+/// `providers` with the entry for `backend` holding `models`. Unchanged when its server has none (it may only
+/// be stopped), or when the entry points at another server, whose models these are not.
+priv fn pi_merge_local_provider(providers: str, backend: PiLocalBackend, base_url: str, models: Vec<PiLocalModel>) -> str {
+    if models.len() == 0 { return providers.clone() }
+    let id = backend.provider_id()
+    let existing: Option<std.json.Value> = match json_parse(providers) {
+        .Some(p) => json_get(p, id)
+        .None => .None
+    }
+    if existing is .Some(entry) {
+        if !pi_same_server(json_str(entry, "baseUrl"), base_url) { return providers.clone() }
+    }
+    std.text.trim(pi_json_obj_rewrite(providers, id, .Some(pi_encode_local_provider(existing, backend, base_url, models))))
+}
+
+/// Merge discovered Ollama & LM Studio models into `<agent_dir>/models.json`, keeping everything else.
+/// Returns a file Orlok can't edit safely unchanged.
 priv fn pi_merge_local_models_json(
     existing_raw: str,
     ollama_url: str,
@@ -156,36 +191,17 @@ priv fn pi_merge_local_models_json(
     lmstudio_url: str,
     lmstudio: Vec<PiLocalModel>,
 ) -> str {
-    let prov_buf = std.bytes.Bytes.with_capacity(512)
-    prov_buf.push_byte('{')
-    let wrote_p = false
-    let root = json_parse(existing_raw)
-    if root is .Some(r) {
-        if json_get(r, "providers") is .Some(std.json.Value.Object { keys, values }) {
-            for i: u64 in 0..keys.len() {
-                let k = keys[i]
-                if k == "ollama" || k == "lm-studio" { continue }
-                if wrote_p { prov_buf.push_byte(',') }
-                prov_buf.push_str(jstr(k))
-                prov_buf.push_byte(':')
-                prov_buf.push_str(std.json.encode<std.json.Value>(values[i]))
-                wrote_p = true
-            }
+    if !pi_json_is_editable(existing_raw) || (ollama.len() == 0 && lmstudio.len() == 0) { return existing_raw.clone() }
+    let providers = match json_parse(existing_raw) {
+        .Some(root) => match json_get(root, "providers") {
+            .Some(p) => std.json.encode<std.json.Value>(p)
+            .None => ""
         }
+        .None => ""
     }
-    if ollama.len() > 0 {
-        if wrote_p { prov_buf.push_byte(',') }
-        prov_buf.push_str("\"ollama\":")
-        prov_buf.push_str(pi_encode_local_provider(PiLocalBackend.Ollama, ollama_url, ollama))
-        wrote_p = true
-    }
-    if lmstudio.len() > 0 {
-        if wrote_p { prov_buf.push_byte(',') }
-        prov_buf.push_str("\"lm-studio\":")
-        prov_buf.push_str(pi_encode_local_provider(PiLocalBackend.LmStudio, lmstudio_url, lmstudio))
-    }
-    prov_buf.push_byte('}')
-    pi_json_obj_rewrite(existing_raw, "providers", .Some(bytes_into_str(prov_buf)))
+    let with_ollama = pi_merge_local_provider(providers, PiLocalBackend.Ollama, ollama_url, ollama)
+    let merged = pi_merge_local_provider(with_ollama, PiLocalBackend.LmStudio, lmstudio_url, lmstudio)
+    pi_json_obj_rewrite(existing_raw, "providers", .Some(merged))
 }
 
 /// Summary label for `SettingRow.PiLocalModels`.

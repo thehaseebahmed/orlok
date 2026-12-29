@@ -25,7 +25,15 @@ Plaintext API keys are never returned by `ctl`, UI snapshots, or logs.
 
 ## OAuth plan sign-in
 
-Open **Settings › AI › Plan Sign-In (OAuth)** (or run `orlok ctl pi-oauth ...`) to inspect sign-in state and expiry for supported subscription providers (`anthropic`, `openai-codex`, `github-copilot`, `google-gemini-cli`, `radius`), trigger `/login <provider>`, or sign out without removing API key entries.
+Open **Settings › AI › Plan Sign-In (OAuth)** (or run `orlok ctl pi-oauth ...`) to sign in to a subscription or sign out. It covers every provider Pi 1.12 signs in to with an account: `anthropic`, `openai`, `openai-codex`, `github-copilot`, `google-ai-ultra`, `xai`, `kimi-coding`, `meta`, `openrouter` and `radius`.
+
+Pi's RPC mode has no login command. Orlok starts a separate Pi with a small extension (`orlok-sign-in.mjs`) that runs Pi's own login flow, and ends it when the sign-in finishes or you press Esc. Some providers open your browser. Others, such as GitHub Copilot, show a code: press ↵ to copy it and open the page. Pi stores the credential in its `auth.json`, and Orlok never sees the token.
+
+Orlok reads the same config folder as Pi's CLI, so a sign-in made with `pi` in a terminal also counts.
+
+## Changes made outside Orlok
+
+Pi reads its sign-ins, keys and models only when it starts. While Settings or Chat shows, Orlok checks `auth.json` and `models.json` every second. When they change, it restarts the chat's Pi once it's idle and returns to the same chat.
 
 ## Local models (Ollama & LM Studio)
 
@@ -34,7 +42,7 @@ Open **Settings › AI › Local Models** (or run `orlok ctl pi-local status|sca
 - Ollama: `http://127.0.0.1:11434/api/tags`
 - LM Studio: `http://127.0.0.1:1234/v1/models`
 
-Discovered models are merged into `<agent_dir>/models.json` under `providers.ollama` and `providers.lm-studio`, leaving unrelated providers untouched.
+Discovered models are merged into `<agent_dir>/models.json` under `providers.ollama` and `providers.lm-studio`, leaving unrelated providers untouched. Hand-written `ollama` and `lm-studio` entries keep their settings, an entry that points at another server is left alone, and a server that isn't running changes nothing. Orlok doesn't edit a `models.json` that has comments or trailing commas, because rewriting it would lose them.
 
 ## Chat history (`⌘H`)
 

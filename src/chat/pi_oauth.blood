@@ -50,15 +50,28 @@ pub struct PiOAuthRow {
     pub expires_ms: i64 = 0
 }
 
-priv const PI_OAUTH_PROVIDER_COUNT: u64 = 5
+priv const PI_OAUTH_PROVIDER_COUNT: u64 = 10
 
-priv const PI_OAUTH_PROVIDERS: [(str, str, str); 5] = [
+/// The providers Pi 1.12 can sign in to with an account.
+priv const PI_OAUTH_PROVIDERS: [(str, str, str); 10] = [
     ("anthropic", "Claude Pro / Max", "Anthropic subscription"),
-    ("openai-codex", "ChatGPT Plus / Pro", "OpenAI Codex subscription"),
+    ("openai", "ChatGPT", "ChatGPT subscription"),
+    ("openai-codex", "ChatGPT Codex", "ChatGPT Plus / Pro"),
     ("github-copilot", "GitHub Copilot", "GitHub subscription"),
-    ("google-gemini-cli", "Google Gemini", "Google account"),
+    ("google-ai-ultra", "Google AI Ultra", "Google subscription"),
+    ("xai", "SuperGrok / X Premium", "xAI subscription"),
+    ("kimi-coding", "Kimi Code", "Kimi subscription"),
+    ("meta", "Meta Muse", "Meta subscription"),
+    ("openrouter", "OpenRouter", "OpenRouter account"),
     ("radius", "Radius", "Pi gateway account"),
 ]
+
+priv fn pi_oauth_provider_name(id: str) -> str {
+    for i: u64 in 0..PI_OAUTH_PROVIDER_COUNT {
+        if PI_OAUTH_PROVIDERS[i].0 == id { return PI_OAUTH_PROVIDERS[i].1 }
+    }
+    id.clone()
+}
 
 priv fn pi_oauth_is_known(id: str) -> bool {
     let low = std.text.lower(std.text.trim(id))
@@ -76,7 +89,8 @@ priv fn pi_oauth_status_of(entry: std.json.Value, now_ms: i64) -> (OAuthStatus, 
         .Some(txt) => (try std.num.parse_i64(txt)).ok() ?? 0
         .None => 0
     }
-    if exp > 0 && now_ms > 0 && exp <= now_ms {
+    // Access tokens last minutes and Pi renews them with the refresh token, so only one without it expires.
+    if exp > 0 && now_ms > 0 && exp <= now_ms && json_str(entry, "refresh").len() == 0 {
         (OAuthStatus.Expired, exp)
     } else {
         (OAuthStatus.SignedIn, exp)
@@ -110,19 +124,6 @@ priv fn pi_oauth_list_states(auth_raw: str, now_ms: i64, pending_provider: str) 
         })
     }
     out
-}
-
-/// Extract the first `https://...` authorization URL embedded in an OAuth UI prompt message.
-priv fn pi_extract_https_url(text: str) -> str {
-    let start = find_sub_from(text, "https://", 0) ?? return ""
-    let end = start
-    while end < text.len() {
-        let b = text.byte(end)
-        if b <= ' ' || b == '"' || b == '\'' || b == ')' || b == '>' || b == ']' { break () }
-        end = end + 1
-    }
-    let url = text[start..end].clone()
-    if open_url_allowed(url) { url } else { "" }
 }
 
 /// Summary label for `SettingRow.PiOAuth` (e.g. `"1 signed in"` or `"Not signed in"`).

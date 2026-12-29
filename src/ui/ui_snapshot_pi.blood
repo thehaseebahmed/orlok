@@ -16,10 +16,11 @@ priv fn ui_emit_pi_settings_page(page: SettingsPage, mut els: Vec<UiElement>) {
             }
         }
         SettingsPage.PiOAuth { editor } => {
-            let (start, shown) = oc_picker_window(editor.rows.len(), editor.sel, PI_PAGE_VISIBLE_ROWS)
+            els.push(UiElement { ref_id: "settings:pi-oauth:step", role: UiRole.Row, label: "Sign-in", value: editor.note.clone(), rect: settings_page_input_rect() })
+            let (start, shown) = oc_picker_window(editor.rows.len(), editor.sel, pi_oauth_visible_rows(editor.step))
             for vi: u64 in 0..shown {
                 let r = editor.rows[start + vi]
-                els.push(UiElement { ref_id: "settings:pi-oauth:${r.id}", role: UiRole.Row, label: r.name.clone(), value: r.status.label(), rect: pi_page_row_rect(vi, PI_PAGE_LIST_TOP), selected: (start + vi) == editor.sel })
+                els.push(UiElement { ref_id: "settings:pi-oauth:${r.id}", role: UiRole.Row, label: r.name.clone(), value: r.status.label(), rect: pi_page_row_rect(vi, pi_oauth_list_top(editor.step)), selected: (start + vi) == editor.sel })
             }
         }
         SettingsPage.PiLocalModels { editor } => {
