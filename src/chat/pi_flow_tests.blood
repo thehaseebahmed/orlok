@@ -293,3 +293,29 @@ test "New Thread from an adopted session also starts a new Pi session" {
         assert flow_sent(mut st.live.http.pi).any(|l: str| -> bool { l.contains("new_session") })
     }
 }
+
+test "a message sent while Pi is answering waits until Pi has stopped" {
+    for mid_switch in [false, true] {
+        let s = flow_net()
+        let _ = pi_net_start_rpc(mut s, "", 1)
+        let _ = pi_net_ask(mut s, OcPrompt { sid: "a", prompt: "first", model: "", dir: "" }, "", 1)
+        let _ = flow_sent(mut s)
+        let switch_id = ""
+        if mid_switch {
+            let _ = pi_net_set_model(mut s, "a", "mine/beta")
+            switch_id = flow_id(flow_sent(mut s), "set_model")
+        }
+        let _ = pi_net_interrupt(mut s)
+        let _ = pi_net_ask(mut s, OcPrompt { sid: "a", prompt: "second", model: if mid_switch { "mine/beta" } else { "" }, dir: "" }, "", 1)
+        let sent = flow_sent(mut s)
+        assert sent.any(|l: str| -> bool { l.contains("\"abort\"") })
+        assert !sent.any(|l: str| -> bool { l.contains("second") })
+        if mid_switch {
+            flow_say(mut s, flow_ok(switch_id, "set_model"))
+            sent = flow_sent(mut s)
+            assert !sent.any(|l: str| -> bool { l.contains("second") })
+        }
+        flow_say(mut s, flow_ok(flow_id(sent, "\"abort\""), "abort"))
+        assert flow_sent(mut s).any(|l: str| -> bool { l.contains("second") })
+    }
+}

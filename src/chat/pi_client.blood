@@ -467,7 +467,10 @@ priv fn pi_net_interrupt(mut s: PiNetState) -> Vec<PiEffect> {
         let qid = pin_next_id(mut s)
         pin_queue_proc(mut s, PiProcCmd.WriteRpc { gen: s.rpc_gen, line: pi_cmd_clear_queue(qid) }, mut effs)
         let aid = pin_next_id(mut s)
-        pin_queue_proc(mut s, PiProcCmd.WriteRpc { gen: s.rpc_gen, line: pi_cmd_abort(aid) }, mut effs)
+        // Pi refuses a prompt while it still answers, so later lines wait until it confirms the stop. When another
+        // command holds the gate, stop at once and again behind it.
+        if s.gate_id.len() > 0 { pin_queue_proc(mut s, PiProcCmd.WriteRpc { gen: s.rpc_gen, line: pi_cmd_abort("") }, mut effs) }
+        pin_send(mut s, pi_cmd_abort(aid), aid, mut effs)
     }
     effs
 }
