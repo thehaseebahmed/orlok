@@ -2,10 +2,6 @@
 
 A small, sharp keyboard launcher for macOS, Linux and Windows, written in [Blood](https://blood-lang.org). Press a key to open apps, find files, search your clipboard and get quick answers.
 
-Visit [orlok.thehaseebahmed.com](https://orlok.thehaseebahmed.com).
-
-Orlok is based on [Switchblade](https://github.com/anomalyco/switchblade) by Anomaly. The earlier version of Orlok is archived at [thehaseebahmed/orlok-legacy](https://github.com/thehaseebahmed/orlok-legacy).
-
 ## What’s inside
 
 - **Search:** apps, files, settings and commands, ranked by what you use most.

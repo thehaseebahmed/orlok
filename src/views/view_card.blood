@@ -160,7 +160,7 @@ priv fn view_emit_open_with_card(mut vs: LauncherViewState, r: ui.Rect, ow: Open
             }
             view_emit_icon(mut vs, ui.Rect { x: row.x + 10.0, y: row.y + 6.0, w: 20.0, h: 20.0 }, clip, app.app_path, ICON_FILE_PATH | RUN_OV, 0, 0.0, IconTint.Native)
             let def_w: f32 = if app.is_default { view_text_w("Default", TYPE_MICRO, 0) + 12.0 } else { 0.0 }
-            view_ink_text(mut vs, ui.Rect { x: row.x + 40.0, y: row.y + 6.0, w: row.w - 52.0 - def_w, h: 20.0 }, clip, app.name, TYPE_UI, if is_sel { 1 } else { 0 }, 0 | RUN_OV, if is_sel { Ink.Title } else { Ink.Text }, if is_sel { State.Selected } else { State.Rest })
+            view_ink_text(mut vs, ui.Rect { x: row.x + 40.0, y: row.y + 6.0, w: row.w - 52.0 - def_w, h: 20.0 }, clip, app.name, TYPE_UI, 0, 0 | RUN_OV, if is_sel { Ink.Title } else { Ink.Text }, if is_sel { State.Selected } else { State.Rest })
             if app.is_default {
                 view_ink_text(mut vs, ui.Rect { x: row.right() - def_w - 6.0, y: row.y + 7.0, w: def_w, h: 18.0 }, clip, "Default", TYPE_MICRO, 0, 2 | RUN_OV, if is_sel { Ink.Quiet } else { Ink.Faint }, if is_sel { State.Selected } else { State.Rest })
             }

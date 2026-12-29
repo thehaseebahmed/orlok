@@ -189,8 +189,9 @@ pub fn ClipboardHistory.encode_tsv(h: ClipboardHistory) -> str {
 }
 
 /// Reads [[ClipboardHistory.encode_tsv]] back with recording off, skipping header, blank, corrupt,
-/// oversized and duplicate rows without trapping, reading at most `CLIP_DECODE_MAX_ROWS`, trimming
-/// to the configured limits, and renumbering ids from 1.
+/// oversized and duplicate rows without trapping, reading at most `CLIP_DECODE_MAX_ROWS`, and
+/// renumbering ids from 1. Callers apply configured limits with [[ClipboardHistory.enforce_limits]]
+/// (or `app_clip_apply_limits` at startup) so non-default caps survive reload.
 pub fn ClipboardHistory.decode_tsv(raw: str) -> ClipboardHistory {
     let h: ClipboardHistory = ClipboardHistory.new()
     let first_line: bool = true
@@ -204,6 +205,5 @@ pub fn ClipboardHistory.decode_tsv(raw: str) -> ClipboardHistory {
         if row.len() == 0 { continue }
         clip_decode_row_into(mut h, row)
     }
-    let _ = ClipboardHistory.enforce_limits(mut h)
     h
 }

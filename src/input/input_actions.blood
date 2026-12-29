@@ -198,6 +198,7 @@ priv fn app_handle_actions_key(mut st: LauncherState, mut vs: LauncherViewState,
     } else if key == KEY_RETURN {
         if mods.cmd || mods.shift || mods.alt || mods.ctrl {
             let chord_want = if mods.only_cmd() { "⌘↵" }
+                else if mods.cmd && mods.shift && !mods.alt && !mods.ctrl { "⌘⇧↵" }
                 else if !mods.cmd && !mods.ctrl && mods.alt && mods.shift { "⌥⇧↵" }
                 else if !mods.cmd && !mods.ctrl && mods.shift && !mods.alt { "⇧↵" }
                 else if !mods.cmd && !mods.ctrl && mods.alt && !mods.shift { "⌥↵" }

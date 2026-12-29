@@ -259,7 +259,8 @@ test "oc_net_probe reports AuthRequired after 401 and OfflineMissing without an 
 test "oc_net_probe reports OfflineInstalled when a local binary exists" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/home/demo/.local/bin")?
-        std.sys.Fs.write("/home/demo/.local/bin/opencode", std.bytes.of_str("#!/bin/sh\n"))?
+        let bin_path = if std.os.windows() { "/home/demo/.local/bin/opencode.exe" } else { "/home/demo/.local/bin/opencode" }
+        std.sys.Fs.write(bin_path, std.bytes.of_str("#!/bin/sh\n"))?
         let env = OcEnv { home: "/home/demo", path_env: "/empty-bin" }
         let s = OcNetState {}
         let e0 = oc_net_probe(mut s, env, 1_000_000_000, true)
@@ -275,7 +276,7 @@ test "oc_net_probe reports OfflineInstalled when a local binary exists" {
         let e2 = oc_net_on_http(mut s, op2, ocmt_err(op2, "refused"), env, 1_000_000_002)
         assert s.status.conn == OcConnState.OfflineInstalled
         let inst_ok = match s.status.install {
-            OcInstallKind.Binary { path } => path == "/home/demo/.local/bin/opencode"
+            OcInstallKind.Binary { path } => path == bin_path
             _ => false
         }
         assert inst_ok

@@ -1892,6 +1892,21 @@ static void face_metrics_px(const DWRITE_FONT_METRICS *fm, float em_px, float *a
     *line_px = fmaxf(*ascent_px + *descent_px + (gap > 0.0f ? gap : 0.0f), *ascent_px + *descent_px);
 }
 
+static float face_cap_px(const DWRITE_FONT_METRICS *fm, float em_px) {
+    float du = fm->designUnitsPerEm > 0u ? (float)fm->designUnitsPerEm : 2048.0f;
+    return (float)fm->capHeight * (em_px / du);
+}
+
+static float align_offset_px(uint8_t align, float box_w, float line_w) {
+    uint8_t al = align & 0x03u;
+    if (!isfinite(box_w) || !isfinite(line_w)) return 0.0f;
+    float w = line_w > 0.0f ? line_w : 0.0f;
+    if (!(w < box_w)) return 0.0f;
+    if (al == 1u) return (box_w - w) * 0.5f;
+    if (al == 2u) return box_w - w;
+    return 0.0f;
+}
+
 static void emit_line(UiText *t, EmitCtx *em, uint32_t fslot, const uint8_t *utf8, uint32_t utf8_len, float em_px, const TextRun *tr) {
     FaceSlot *slot = &t->slots[fslot];
     float sc = t->scale;
@@ -1922,16 +1937,12 @@ static void emit_line(UiText *t, EmitCtx *em, uint32_t fslot, const uint8_t *utf
         while (keep < n && w + glyphs[keep].adv <= box_w - ell_adv) w += glyphs[keep++].adv;
         tw = w + ell_adv;
     }
-    float ox = box_x;
-    uint8_t al = tr->align & 0x03u;
-    if (al == 1u && tw < box_w) ox += (box_w - tw) * 0.5f;
-    else if (al == 2u && tw < box_w) ox += box_w - tw;
+    float ox = box_x + align_offset_px(tr->align, box_w, tw);
     float asc = 0.0f, desc = 0.0f, line = 0.0f;
     face_metrics_px(&slot->metrics, em_px, &asc, &desc, &line);
     float base = tr->rect[1] * sc + (tr->rect[3] * sc + asc - desc) * 0.5f;
     if ((tr->align & UI_RUN_TRIM_CAP) != 0u) {
-        float du = slot->metrics.designUnitsPerEm > 0u ? (float)slot->metrics.designUnitsPerEm : 2048.0f;
-        float cap = (float)slot->metrics.capHeight * (em_px / du);
+        float cap = face_cap_px(&slot->metrics, em_px);
         if (cap > 0.0f) base = tr->rect[1] * sc + (tr->rect[3] * sc + cap) * 0.5f;
     }
     emit_range(t, em, glyphs, 0u, keep, ox, base);
@@ -1979,7 +1990,19 @@ static void emit_wrapped(UiText *t, EmitCtx *em, uint32_t fslot, const uint8_t *
             }
             uint32_t end = i, next = i;
             if (i < n && brk != UINT32_MAX && brk > start) { end = brk; next = brk + 1u; }
-            emit_range(t, em, glyphs, start, end, box_x, base);
+            float ox = box_x;
+            uint8_t al = tr->align & 0x03u;
+            if (al == 1u || al == 2u) {
+                uint32_t trim_end = end;
+                while (trim_end > start &&
+                       (glyphs[trim_end - 1u].u16_cluster & UI_CLUSTER_SPACE) != 0u) {
+                    trim_end--;
+                }
+                float lw = 0.0f;
+                for (uint32_t k = start; k < trim_end; k++) lw += glyphs[k].adv;
+                ox += align_offset_px(al, box_w, lw);
+            }
+            emit_range(t, em, glyphs, start, end, ox, base);
             base += pitch;
             start = next;
         } while (start < n);
@@ -2211,6 +2234,91 @@ void ui_text_mark_dirty_rgba_range(UiText *t, uint32_t y0, uint32_t y1) {
     if (y1 > UI_ATLAS_DIM) y1 = UI_ATLAS_DIM;
     if (y0 < t->ct_dirty_y0) t->ct_dirty_y0 = y0;
     if (y1 > t->ct_dirty_y1) t->ct_dirty_y1 = y1;
+}
+
+bool ui_text_query_cleartype_params(const UiText *t, void *hmonitor, UiClearTypeParams *out) {
+    if (!out) return false;
+    *out = (UiClearTypeParams){
+        .gamma = 1.8f,
+        .enhanced_contrast = 0.5f,
+        .grayscale_enhanced_contrast = 1.0f,
+        .cleartype_level = 1.0f,
+        .bgr = false,
+        .flat = false,
+    };
+    if (!t || !t->factory) return false;
+
+    IDWriteRenderingParams *rp = NULL;
+    HRESULT hr = E_FAIL;
+    if (hmonitor) {
+        hr = t->factory->lpVtbl->CreateMonitorRenderingParams(t->factory, (HMONITOR)hmonitor, &rp);
+    }
+    if (FAILED(hr) || !rp) {
+        rp = NULL;
+        hr = t->factory->lpVtbl->CreateRenderingParams(t->factory, &rp);
+    }
+    if (FAILED(hr) || !rp) return false;
+
+    FLOAT gamma = rp->lpVtbl->GetGamma(rp);
+    FLOAT ec = rp->lpVtbl->GetEnhancedContrast(rp);
+    FLOAT gray_ec = 1.0f;
+    FLOAT ctl = rp->lpVtbl->GetClearTypeLevel(rp);
+    DWRITE_PIXEL_GEOMETRY geom = rp->lpVtbl->GetPixelGeometry(rp);
+
+    if (t->slots[0].set && t->slots[0].face) {
+        UINT16 gid = 0u;
+        FLOAT adv = 0.0f;
+        DWRITE_GLYPH_OFFSET off = { 0.0f, 0.0f };
+        DWRITE_GLYPH_RUN gr = {
+            .fontFace = t->slots[0].face,
+            .fontEmSize = 13.0f,
+            .glyphCount = 1u,
+            .glyphIndices = &gid,
+            .glyphAdvances = &adv,
+            .glyphOffsets = &off,
+            .isSideways = FALSE,
+            .bidiLevel = 0u,
+        };
+        IDWriteGlyphRunAnalysis *ga = NULL;
+        if (SUCCEEDED(t->factory->lpVtbl->CreateGlyphRunAnalysis(
+                t->factory, &gr, NULL,
+                DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC,
+                DWRITE_MEASURING_MODE_NATURAL,
+                DWRITE_GRID_FIT_MODE_ENABLED,
+                DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE,
+                0.0f, 0.0f, &ga)) && ga) {
+            FLOAT bg = gamma, bec = ec, bctl = ctl;
+            if (SUCCEEDED(ga->lpVtbl->GetAlphaBlendParams(ga, rp, &bg, &bec, &bctl))) {
+                gamma = bg;
+                ec = bec;
+                ctl = bctl;
+            }
+            DW_RELEASE(ga);
+        }
+        IDWriteGlyphRunAnalysis *ga_gray = NULL;
+        if (SUCCEEDED(t->factory->lpVtbl->CreateGlyphRunAnalysis(
+                t->factory, &gr, NULL,
+                DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC,
+                DWRITE_MEASURING_MODE_NATURAL,
+                DWRITE_GRID_FIT_MODE_ENABLED,
+                DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+                0.0f, 0.0f, &ga_gray)) && ga_gray) {
+            FLOAT gbg = gamma, gbec = gray_ec, gbctl = 0.0f;
+            if (SUCCEEDED(ga_gray->lpVtbl->GetAlphaBlendParams(ga_gray, rp, &gbg, &gbec, &gbctl))) {
+                gray_ec = gbec;
+            }
+            DW_RELEASE(ga_gray);
+        }
+    }
+    DW_RELEASE(rp);
+
+    out->gamma = (isfinite(gamma) && gamma > 0.0f) ? gamma : 1.8f;
+    out->enhanced_contrast = (isfinite(ec) && ec >= 0.0f) ? ec : 0.0f;
+    out->grayscale_enhanced_contrast = (isfinite(gray_ec) && gray_ec >= 0.0f) ? gray_ec : 1.0f;
+    out->cleartype_level = isfinite(ctl) ? fminf(fmaxf(ctl, 0.0f), 1.0f) : 1.0f;
+    out->bgr = (geom == DWRITE_PIXEL_GEOMETRY_BGR);
+    out->flat = (geom == DWRITE_PIXEL_GEOMETRY_FLAT);
+    return true;
 }
 
 void ui_text_set_ct_mask(UiText *t, uint32_t *bits, uint32_t bit_cap) {
@@ -2473,9 +2581,8 @@ bool ui_text_font_metrics(UiText *t, float size_pt, uint32_t face, float out[4])
     const DWRITE_FONT_METRICS *fm = &t->slots[fslot].metrics;
     float asc = 0.0f, desc = 0.0f, line = 0.0f;
     face_metrics_px(fm, pt, &asc, &desc, &line);
-    float du = fm->designUnitsPerEm > 0u ? (float)fm->designUnitsPerEm : 2048.0f;
     float lead = fmaxf(line - asc - desc, 0.0f);
-    float cap = (float)fm->capHeight * (pt / du);
+    float cap = face_cap_px(fm, pt);
     if (!isfinite(asc) || !(asc > 0.0f) || !isfinite(desc) || !isfinite(lead) || !isfinite(cap)) {
         return false;
     }

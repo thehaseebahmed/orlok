@@ -48,6 +48,7 @@ pub struct StorageCaption {
     pub skip_deep: u64 = 0
     pub free: u64 = 0
     pub previous: u64 = 0
+    pub scanned_at_s: i64 = 0
     pub started_at: f64 = 0.0
     pub changed_at: f64 = -1.0
 }
@@ -69,6 +70,7 @@ pub fn StorageCaption.step(mut c: StorageCaption, p: StoragePage, width: f32, no
             ready: true, started_at: now, width: ui.motion.rest(width), activity: ui.motion.rest(active),
             result: ui.motion.rest(1.0 - active), status: p.status, skipped: skip,
             skip_denied: denied, skip_unreadable: unreadable, skip_deep: deep, free: p.free,
+            scanned_at_s: if ready { p.scanned_at_s } else { 0 },
         }
         return scanning && !snap
     }
@@ -96,6 +98,7 @@ pub fn StorageCaption.step(mut c: StorageCaption, p: StoragePage, width: f32, no
         c.skip_deep = deep
         same = true
     }
+    if ready && same { c.scanned_at_s = p.scanned_at_s }
     let show = !scanning && same
     let opening = (c.width.x - width).abs() > 1.0 && c.result.x == 0.0
     c.result.to = if show && !opening { 1.0 } else { 0.0 }

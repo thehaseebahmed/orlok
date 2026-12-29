@@ -113,6 +113,19 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
             }
         }
         RowActionKind.UseInOpenDialog | RowActionKind.CopyForOpenDialog => app_exec_open_dialog_action(mut st, host, row_idx, action, now_ns)
+        RowActionKind.RunAsAdmin => if row_can_run_as_admin(st.rows[row_idx], st.platform) {
+            let ruri = st.rows[row_idx].uri_key.clone()
+            let rcopy = st.rows[row_idx].copy_text.clone()
+            let rtitle = st.rows[row_idx].title.clone()
+            if !live_io {
+                app_set_toast(mut st, "Run as Administrator (demo)", now_ns)
+            } else if !host_open_app_runas_ok(rcopy) {
+                host_log(mut st.logs, "switchblade: failed to run app as administrator $rtitle ($rcopy)")
+                app_set_toast(mut st, "Couldn't run $rtitle as administrator", now_ns)
+            } else {
+                app_record_and_hide(mut st, host, ruri, true)
+            }
+        }
         RowActionKind.OpenWith => if rkind is DisplayRowKind.Entry {
             let path = root_entry_path(st.idx, st.rows[row_idx])
             let rtitle = st.rows[row_idx].title.clone()

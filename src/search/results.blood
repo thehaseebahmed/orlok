@@ -620,6 +620,12 @@ pub fn DisplayRow.is_quote_status(row: DisplayRow) -> bool {
     row.is_crypto_quote() && row.copy_text.len() == 0
 }
 
+/// True when `row` is a plain Windows application row eligible for `Run as Administrator`.
+@budget(max_heap_allocs: 0)
+priv fn row_can_run_as_admin(row: DisplayRow, platform: Platform) -> bool {
+    platform.is_windows() && row.kind is DisplayRowKind.App && row.app_lifecycle is .None && is_win_runas_target(row.copy_text)
+}
+
 priv fn build_actions_for_row(
     row: DisplayRow,
     idx: SearchIndex,
@@ -632,7 +638,7 @@ priv fn build_actions_for_row(
     let base = match row.kind {
         DisplayRowKind.App => match row.app_lifecycle {
             .Some(verb) => build_app_lifecycle_row_actions(verb)
-            .None => build_app_actions(row.is_running && !app_path_is_self(row.copy_text, row.title))
+            .None => build_app_actions_for(row.is_running && !app_path_is_self(row.copy_text, row.title), row_can_run_as_admin(row, platform))
         }
         DisplayRowKind.Entry => {
             let kind = if row.entry_id.raw.to_u64() < idx.entries.len() { idx.entries[row.entry_id.raw.to_u64()].kind } else { EntryKind.File }

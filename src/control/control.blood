@@ -559,6 +559,20 @@ priv fn ctl_dispatch_live(
     }
 }
 
+priv fn ctl_offline_search_rows(home: str, req: std.json.Value, platform: Platform) -> Vec<DisplayRow> needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let q = json_str(req, "query")
+    let memo = DevToolMemo {}
+    dt_sync_memo(mut memo, q)
+    let links = merge_quicklinks_tsv(load_quicklinks_tsv_raw(home))
+    let snips = load_snippet_store(home)
+    let rates = rates_decode_cache_tsv(load_rates_cache_tsv(home)).table
+    let ctx = RootQueryContext { now_s: now_epoch_s(), tz_offset_s: host_tz_offset_s(), platform, limit: ctl_search_limit(req), dt_memo: memo }
+    build_root_rows_borrowed(
+        CatalogIndex.new(), SearchIndex.from_entries([]), builtin_commands_for(platform), [],
+        links, snips.items, [], [], [], [], [], rates, UsageStore.new(), OverrideStore.new(), q, SearchScope.Root, ctx,
+    )
+}
+
 /// Offline control fallback when Switchblade.app is not running: config-backed quicklinks/snippets, OpenCode URL/password, active browser tab, and status.
 priv fn ctl_dispatch_offline(home: str, raw_json: str) -> str needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let req = json_parse(raw_json) ?? return ctl_err_json("invalid json request")
@@ -597,20 +611,7 @@ priv fn ctl_dispatch_offline(home: str, raw_json: str) -> str needs { AppService
             let (_, _, _, reply) = ctl_apply_opencode_password(home, req, true)
             reply
         }
-        ControlOp.Search => {
-            let q = json_str(req, "query")
-            let memo = DevToolMemo {}
-            dt_sync_memo(mut memo, q)
-            let links = merge_quicklinks_tsv(load_quicklinks_tsv_raw(home))
-            let snips = load_snippet_store(home)
-            let rates = rates_decode_cache_tsv(load_rates_cache_tsv(home)).table
-            let ctx = RootQueryContext { now_s: now_epoch_s(), tz_offset_s: host_tz_offset_s(), limit: ctl_search_limit(req), dt_memo: memo }
-            let rows = build_root_rows_borrowed(
-                CatalogIndex.new(), SearchIndex.from_entries([]), builtin_commands(), [],
-                links, snips.items, [], [], [], [], [], rates, UsageStore.new(), OverrideStore.new(), q, SearchScope.Root, ctx,
-            )
-            ctl_ok_json(ctl_rows_json(rows))
-        }
+        ControlOp.Search => ctl_ok_json(ctl_rows_json(ctl_offline_search_rows(home, req, Platform.detect()))),
         ControlOp.Commands => ctl_ok_json(deep_link_catalog_json(Platform.detect())),
         ControlOp.Inspect | ControlOp.Screenshot | ControlOp.LogsTail | ControlOp.Quit
             | ControlOp.Show | ControlOp.Hide | ControlOp.Pin | ControlOp.Reload | ControlOp.ReloadShaders | ControlOp.DevSet

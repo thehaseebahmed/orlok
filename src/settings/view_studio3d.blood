@@ -82,7 +82,7 @@ priv fn render_studio3d_view(
         }
 
         let label = app_icon_label(app_icon_slug(i))
-        let lbl_w = view_text_w(label, TYPE_LABEL, if is_sel { 1 } else { 0 })
+        let lbl_w = view_text_w(label, TYPE_LABEL, 0)
         let gap: f32 = 8.0
         let half = (cr.w - (STUDIO3D_CARD_ICON + gap + lbl_w)) * 0.5
         let pad: f32 = if half > 8.0 { half } else { 8.0 }
@@ -98,7 +98,7 @@ priv fn render_studio3d_view(
         let tw = cr.right() - tx - 8.0
         view_ink_text(
             mut vs, ui.Rect { x: tx, y: cr.y + (STUDIO3D_CARD_H - 18.0) * 0.5, w: tw, h: 18.0 }, full_clip,
-            label, TYPE_LABEL, if is_sel { 1 } else { 0 }, 0,
+            label, TYPE_LABEL, 0, 0,
             if is_sel { Ink.Title } else { Ink.Text },
             if is_sel { State.Selected } else { State.Rest },
         )

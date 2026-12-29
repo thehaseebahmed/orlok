@@ -197,7 +197,14 @@ priv fn act_app_lifecycle_item(verb: AppLifecycleVerb, primary: bool) -> RowActi
 
 /// Actions for an application row; running apps list Hide and Restart, then Quit and Force Quit last in their section.
 priv fn build_app_actions(is_running: bool) -> Vec<RowAction> {
+    build_app_actions_for(is_running, false)
+}
+
+priv fn build_app_actions_for(is_running: bool, can_run_as_admin: bool) -> Vec<RowAction> {
     let out: Vec<RowAction> = [act_make(RowActionKind.Open, "Open", "arrow.up.forward.app", "↵")]
+    if can_run_as_admin {
+        out.push(act_make_kw(RowActionKind.RunAsAdmin, ActionSpec { title: "Run as Administrator", symbol: "lock.shield", shortcut: "⌘⇧↵", keywords: "admin administrator elevate elevated uac runas" }))
+    }
     if is_running {
         out.push(act_with_divider(act_app_lifecycle_item(AppLifecycleVerb.Hide, false)))
         out.push(act_app_lifecycle_item(AppLifecycleVerb.Restart, false))

@@ -562,13 +562,13 @@ test "Storage review exposes checked rows and confirmation without the browse co
     assert ui_warnings_json(browse.audit_warnings) == "[]"
     assert snap_find(browse, "storage:review") is .Some
     assert snap_find(browse, "chrome:actions_btn") is .Some
-    assert snap_find(browse, "storage:scope") is .None && snap_find(browse, "storage:rescan") is .None
+    assert snap_find(browse, "storage:root") is .Some && snap_find(browse, "storage:scope") is .None && snap_find(browse, "storage:rescan") is .None
     st.storage.cleanup.reviewing = true
     let review = snap_render(mut st, ViewMode.Storage)
     assert ui_warnings_json(review.audit_warnings) == "[]"
     assert snap_find(review, "chrome:search") is .None && snap_find(review, "chrome:actions_btn") is .None
     assert snap_find(review, "storage:Move to Trash") is .Some
-    assert snap_find(review, "storage:review") is .None
+    assert snap_find(review, "storage:review") is .None && snap_find(review, "storage:root") is .None
 }
 
 test "headless non-demo snapshot redacts Schedule, OpenCode, dev_inspect, JWT, CreateEvent, template, toast, and snip overlays" {

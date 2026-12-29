@@ -55,7 +55,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSCalendarsUsageDescription</key><string>Switchblade displays and creates calendar events and opens meeting links locally.</string>
   <key>NSContactsUsageDescription</key><string>Switchblade searches your contacts and shows upcoming birthdays locally in memory.</string>
   <key>NSCameraUsageDescription</key><string>Switchblade previews your camera locally.</string>
-  <key>NSAppleEventsUsageDescription</key><string>Switchblade runs optional system commands you trigger.</string>
+  <key>NSAppleEventsUsageDescription</key><string>Switchblade uses Automation to list or switch your open browser tabs, save the current page, and run system or media commands you trigger.</string>
 </dict>
 </plist>
 PLIST

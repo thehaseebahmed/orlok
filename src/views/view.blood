@@ -580,7 +580,7 @@ priv fn render_launcher(
             false
         }
         ViewMode.Storage => {
-            render_storage_view(mut vs, st, options, sy, full_clip, t_s)
+            render_storage_view(mut vs, st, options, sy, full_clip, t_s, now_s)
             false
         }
         ViewMode.Windows => {

@@ -214,8 +214,7 @@ priv fn app_enter_mode(mut st: LauncherState, mut vs: LauncherViewState, host: H
         CameraState.reset(mut st.live.cam)
     }
     if st.mode is ViewMode.Storage && !(next_mode is ViewMode.Storage) {
-        app_storage_stop(mut st, host)
-        st.storage = StorageState {}
+        app_storage_leave(mut st, host)
     }
     app_back_on_enter(mut st, next_mode)
     let from_root = st.mode is ViewMode.Root
@@ -333,8 +332,7 @@ priv fn app_hide(mut st: LauncherState, host: HostHandle) needs { AppServices, s
     app_plugin_root_on_hide(mut st, host)
     // A completed map can resume when the user returns from Finder.
     if st.mode is ViewMode.Storage && st.storage.request != 0 && !st.storage.cleanup.moving {
-        app_storage_stop(mut st, host)
-        st.storage = StorageState {}
+        app_storage_leave(mut st, host)
         st.mode = ViewMode.Root
     }
     st.panel.last_hidden_ns = std.sys.Clock.now()

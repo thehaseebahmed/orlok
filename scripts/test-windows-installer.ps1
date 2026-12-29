@@ -6,9 +6,10 @@
 #     -InstallerPath dist\Switchblade-0.1.0-windows-x64-setup.exe `
 #     -ExpectedVersion 0.1.0 -ExpectedChannel dev [-RequireSigned] [-InstallDir <dir>]
 #
-# Note: Inno Setup still writes the per-user Apps & Features entry and Start
-# Menu shortcut during the test, then removes both on uninstall. The script
-# refuses to run if either already exists so it never clobbers a real install.
+# Note: Inno Setup still writes the per-user Apps & Features entry, Start Menu
+# shortcut, and HKCU\Software\Classes\switchblade URL protocol key during the
+# test, then removes them on uninstall. The script refuses to run if any
+# already exists so it never clobbers a real install.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string]$InstallerPath,
@@ -38,6 +39,7 @@ New-Item -ItemType Directory -Force -Path $logs | Out-Null
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{ED225D52-2EE4-4894-BD77-660D50F641D0}_is1'
 $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Switchblade.lnk'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$protocolKey = 'HKCU:\Software\Classes\switchblade'
 
 if (Test-Path -LiteralPath $InstallDir) {
     throw "InstallDir already exists: $InstallDir"
@@ -47,6 +49,9 @@ if (Test-Path -LiteralPath $uninstallKey) {
 }
 if (Test-Path -LiteralPath $shortcut) {
     throw "Start Menu shortcut already exists ($shortcut); refusing to overwrite a real install."
+}
+if (Test-Path -LiteralPath $protocolKey) {
+    throw "switchblade:// protocol key already exists ($protocolKey); refusing to overwrite a real install."
 }
 
 function Get-RawUserPath {
@@ -133,6 +138,16 @@ Check ($entry.DisplayVersion -eq $ExpectedVersion) "Apps & Features DisplayVersi
 $recordedUninstaller = ($entry.UninstallString -replace '"', '')
 Check ($recordedUninstaller -eq $uninstaller) "UninstallString points to uninstall\unins000.exe ($recordedUninstaller)"
 
+Check (Test-Path -LiteralPath $protocolKey) 'switchblade:// protocol key is created'
+$protoItem = Get-Item -LiteralPath $protocolKey
+Check ($protoItem.GetValue('') -ceq 'URL:Switchblade Protocol') "switchblade:// default value is URL:Switchblade Protocol ($($protoItem.GetValue('')))"
+Check (($protoItem.GetValueNames() -contains 'URL Protocol') -and ($protoItem.GetValue('URL Protocol') -ceq '')) 'switchblade:// URL Protocol value is empty string'
+$protoIcon = (Get-Item -LiteralPath "$protocolKey\DefaultIcon").GetValue('')
+Check ($protoIcon -ceq "$installedExe,0") "switchblade:// DefaultIcon targets switchblade.exe,0 ($protoIcon)"
+$expectedProtoCmd = "`"$installedExe`" `"%1`""
+$protoCmd = (Get-Item -LiteralPath "$protocolKey\shell\open\command").GetValue('')
+Check ($protoCmd -ceq $expectedProtoCmd) "switchblade:// shell\open\command matches ($protoCmd)"
+
 Check ((Get-RawUserPath) -ceq $pathBefore) '/TASKS="" leaves user PATH unchanged'
 Check ((Get-RunValue) -ceq $runBefore) '/TASKS="" leaves Run\Switchblade unchanged'
 
@@ -154,6 +169,7 @@ Check ($reinstallExit -eq 0) "silent reinstall exits 0 (got $reinstallExit)"
 Check (Test-Path -LiteralPath $installedExe -PathType Leaf) 'switchblade.exe remains after reinstall'
 Check (Test-Path -LiteralPath $installedCom -PathType Leaf) 'switchblade.com remains after reinstall'
 Check (Test-Path -LiteralPath $uninstaller -PathType Leaf) 'uninstall\unins000.exe remains after reinstall'
+Check ((Get-Item -LiteralPath "$protocolKey\shell\open\command").GetValue('') -ceq $expectedProtoCmd) 'switchblade:// protocol command remains after reinstall'
 $verAfter = Get-InstalledVersion $installedCom
 Check ($verAfter.ExitCode -eq 0 -and $verAfter.Text -ceq $expectedBanner) "switchblade.com --version still reports '$expectedBanner' after reinstall"
 
@@ -175,10 +191,11 @@ Check ($uninstProc.ExitCode -eq 0) "silent uninstall exits 0 (got $($uninstProc.
 # Inno Setup's uninstaller completes from a temporary copy of itself, so wait
 # briefly for the registry key and install directory to disappear.
 $deadline = (Get-Date).AddSeconds(60)
-while (((Test-Path -LiteralPath $uninstallKey) -or (Test-Path -LiteralPath $InstallDir)) -and (Get-Date) -lt $deadline) {
+while (((Test-Path -LiteralPath $uninstallKey) -or (Test-Path -LiteralPath $protocolKey) -or (Test-Path -LiteralPath $InstallDir)) -and (Get-Date) -lt $deadline) {
     Start-Sleep -Milliseconds 250
 }
 Check (-not (Test-Path -LiteralPath $uninstallKey)) 'Apps & Features entry is removed'
+Check (-not (Test-Path -LiteralPath $protocolKey)) 'switchblade:// protocol key is removed'
 Check (-not (Test-Path -LiteralPath $shortcut)) 'Start Menu shortcut is removed'
 Check (-not (Test-Path -LiteralPath $InstallDir)) "install directory is removed ($InstallDir)"
 Check ((Get-RawUserPath) -ceq $pathBefore) 'uninstall leaves user PATH unchanged'

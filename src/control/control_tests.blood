@@ -749,3 +749,26 @@ test "ctl_dispatch_offline search uses host local timezone offset for time queri
         }
     }
 }
+
+test "offline ctl search scopes settings panes and commands to the host platform" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let tmp = std.os.temp_dir("/tmp", "sb_ctl_plat")?
+        defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
+        let iso_home = resolve_store_home("/Users/demo", tmp)
+        for q in ["wifi", "sound", "bluetooth"] {
+            let req = json_parse("{\"op\":\"search\",\"query\":\"$q\"}") ?? { assert false; return () }
+            let lin = ctl_offline_search_rows(iso_home, req, Platform.Linux)
+            for row in lin {
+                assert !(row.kind is DisplayRowKind.Pane)
+                assert !row.url.starts_with("x-apple.systempreferences:")
+            }
+        }
+        let wifi_req = json_parse("{\"op\":\"search\",\"query\":\"wifi\"}") ?? { assert false; return () }
+        let mac = ctl_offline_search_rows(iso_home, wifi_req, Platform.MacOS)
+        assert mac.len() > 0 && mac[0].url.starts_with("x-apple.systempreferences:")
+        if Platform.detect().is_linux() {
+            let resp = ctl_dispatch_offline(iso_home, "{\"op\":\"search\",\"query\":\"wifi\"}")
+            assert ctl_response_is_ok(resp) && !resp.contains("x-apple.systempreferences:")
+        }
+    }
+}

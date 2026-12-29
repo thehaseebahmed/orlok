@@ -1,4 +1,4 @@
-/// Clipboard retention, size, return-key and ignored-app policy: the three settings enums, the
+/// Clipboard retention, size, storage, return-key and ignored-app policy: the four settings enums, the
 /// source skip gate, and the helpers that apply limits and sweep orphaned preview files.
 namespace switchblade
 
@@ -18,6 +18,15 @@ pub enum ClipMaxItems {
     FiveHundred,
     TwoThousand,
     FiveThousand,
+    Unlimited,
+}
+
+/// Total unpinned clipboard storage limit; pinned clips never count toward it.
+@derive(Eq, Copy)
+pub enum ClipMaxBytes {
+    Mb512,
+    Gb2,
+    Gb5,
     Unlimited,
 }
 
@@ -119,6 +128,51 @@ pub fn ClipMaxItems.label(m: ClipMaxItems) -> str {
         ClipMaxItems.TwoThousand => "2,000",
         ClipMaxItems.FiveThousand => "5,000",
         ClipMaxItems.Unlimited => "Unlimited",
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ClipMaxBytes.ix(m: ClipMaxBytes) -> u64 {
+    match m {
+        ClipMaxBytes.Mb512 => 0,
+        ClipMaxBytes.Gb2 => 1,
+        ClipMaxBytes.Gb5 => 2,
+        ClipMaxBytes.Unlimited => 3,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ClipMaxBytes.from_ix(i: u64) -> ClipMaxBytes {
+    match i {
+        1 => ClipMaxBytes.Gb2,
+        2 => ClipMaxBytes.Gb5,
+        3 => ClipMaxBytes.Unlimited,
+        _ => ClipMaxBytes.Mb512,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ClipMaxBytes.step(m: ClipMaxBytes, fwd: bool) -> ClipMaxBytes {
+    ClipMaxBytes.from_ix(if fwd { (m.ix() + 1) % 4 } else { (m.ix() + 3) % 4 })
+}
+
+/// The unpinned total-bytes cap; 0 means unlimited.
+@budget(max_heap_allocs: 0)
+pub fn ClipMaxBytes.cap(m: ClipMaxBytes) -> u64 {
+    match m {
+        ClipMaxBytes.Mb512 => CLIP_MAX_TOTAL_BYTES,
+        ClipMaxBytes.Gb2 => 2_147_483_648,
+        ClipMaxBytes.Gb5 => 5_368_709_120,
+        ClipMaxBytes.Unlimited => 0,
+    }
+}
+
+pub fn ClipMaxBytes.label(m: ClipMaxBytes) -> str {
+    match m {
+        ClipMaxBytes.Mb512 => "512 MB",
+        ClipMaxBytes.Gb2 => "2 GB",
+        ClipMaxBytes.Gb5 => "5 GB",
+        ClipMaxBytes.Unlimited => "Unlimited",
     }
 }
 
@@ -361,6 +415,7 @@ priv fn app_clip_apply_limits(mut st: LauncherState, host: HostHandle, now_s: i6
     let _ = host
     st.clipboard.retention = st.overrides.clip_retention
     st.clipboard.max_items = st.overrides.clip_max_items
+    st.clipboard.max_bytes = st.overrides.clip_max_bytes
     st.clipboard.enter_action = st.overrides.clip_enter_action
     let refreshed = ClipboardHistory.refresh_image_bytes(mut st.clipboard)
     let pruned = ClipboardHistory.prune_expired(mut st.clipboard, now_s)

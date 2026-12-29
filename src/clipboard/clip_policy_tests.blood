@@ -34,6 +34,27 @@ test "max-items enums map, label, step and cap, and unlimited is zero" {
     assert ClipMaxItems.FiveHundred.step(false) == ClipMaxItems.Unlimited
 }
 
+test "max-bytes enums map, label, step and cap, and unlimited is zero" {
+    let labels: Vec<str> = ["512 MB", "2 GB", "5 GB", "Unlimited"]
+    let caps: Vec<u64> = [536_870_912, 2_147_483_648, 5_368_709_120, 0]
+    for i: u64 in 0..4 {
+        let m = ClipMaxBytes.from_ix(i)
+        assert m.ix() == i
+        assert m.label() == labels[i]
+        assert m.cap() == caps[i]
+    }
+    assert ClipMaxBytes.Mb512.cap() == 512 * 1024 * 1024
+    assert ClipMaxBytes.Gb2.cap() == 2 * 1024 * 1024 * 1024
+    assert ClipMaxBytes.Gb5.cap() == 5 * 1024 * 1024 * 1024
+    assert ClipMaxBytes.from_ix(99) == ClipMaxBytes.Mb512
+    assert ClipMaxBytes.Mb512.step(true) == ClipMaxBytes.Gb2
+    assert ClipMaxBytes.Gb2.step(true) == ClipMaxBytes.Gb5
+    assert ClipMaxBytes.Gb5.step(true) == ClipMaxBytes.Unlimited
+    assert ClipMaxBytes.Unlimited.step(true) == ClipMaxBytes.Mb512
+    assert ClipMaxBytes.Mb512.step(false) == ClipMaxBytes.Unlimited
+    assert ClipMaxBytes.Unlimited.step(false) == ClipMaxBytes.Gb5
+}
+
 test "enter-action enums toggle between paste and copy and label both" {
     assert ClipEnterAction.Paste.ix() == 0 && ClipEnterAction.Copy.ix() == 1
     assert ClipEnterAction.from_ix(0) == ClipEnterAction.Paste
@@ -44,23 +65,34 @@ test "enter-action enums toggle between paste and copy and label both" {
     assert ClipEnterAction.Paste.label() == "Paste to App" && ClipEnterAction.Copy.label() == "Copy"
 }
 
-test "clip overrides only write non-default R, M and E rows and read them back" {
+test "clip overrides only write non-default R, M, MB and E rows and read them back" {
     let o = OverrideStore.new()
     assert o.clip_retention == ClipRetention.Quarter && o.clip_max_items == ClipMaxItems.TwoThousand
-    assert o.clip_enter_action == ClipEnterAction.Paste
+    assert o.clip_max_bytes == ClipMaxBytes.Mb512 && o.clip_enter_action == ClipEnterAction.Paste
     let base = OverrideStore.encode_tsv(o)
-    assert !std.text.contains(base, "R\t") && !std.text.contains(base, "M\t") && !std.text.contains(base, "E\t")
+    assert !std.text.contains(base, "R\t") && !std.text.contains(base, "M\t") && !std.text.contains(base, "MB\t") && !std.text.contains(base, "E\t")
+    for preset in [ClipMaxBytes.Gb2, ClipMaxBytes.Gb5, ClipMaxBytes.Unlimited] {
+        let p = OverrideStore.new()
+        p.clip_max_bytes = preset
+        let enc = OverrideStore.encode_tsv(p)
+        assert std.text.contains(enc, "MB\t${preset.ix()}\n")
+        assert OverrideStore.decode_tsv(enc).clip_max_bytes == preset
+    }
     o.clip_retention = ClipRetention.Forever
     o.clip_max_items = ClipMaxItems.Unlimited
+    o.clip_max_bytes = ClipMaxBytes.Unlimited
     o.clip_enter_action = ClipEnterAction.Copy
     let raw = OverrideStore.encode_tsv(o)
-    assert std.text.contains(raw, "R\t4\n") && std.text.contains(raw, "M\t3\n") && std.text.contains(raw, "E\t1\n")
+    assert std.text.contains(raw, "R\t4\n") && std.text.contains(raw, "M\t3\n") && std.text.contains(raw, "MB\t3\n") && std.text.contains(raw, "E\t1\n")
     let back = OverrideStore.decode_tsv(raw)
     assert back.clip_retention == ClipRetention.Forever && back.clip_max_items == ClipMaxItems.Unlimited
-    assert back.clip_enter_action == ClipEnterAction.Copy
-    let junk = OverrideStore.decode_tsv("R\t9\nM\t9\nE\t9\n")
+    assert back.clip_max_bytes == ClipMaxBytes.Unlimited && back.clip_enter_action == ClipEnterAction.Copy
+    let junk = OverrideStore.decode_tsv("R\t9\nM\t9\nMB\t9\nE\t9\n")
     assert junk.clip_retention == ClipRetention.Quarter && junk.clip_max_items == ClipMaxItems.TwoThousand
-    assert junk.clip_enter_action == ClipEnterAction.Paste
+    assert junk.clip_max_bytes == ClipMaxBytes.Mb512 && junk.clip_enter_action == ClipEnterAction.Paste
+    assert OverrideStore.decode_tsv("MB\tbogus\n").clip_max_bytes == ClipMaxBytes.Mb512
+    assert OverrideStore.decode_tsv("MB\t99999999999999999999999\n").clip_max_bytes == ClipMaxBytes.Mb512
+    assert OverrideStore.decode_tsv("MB\t\n").clip_max_bytes == ClipMaxBytes.Mb512
 }
 
 test "default ignored password managers pre-seed, omit I rows until edited, and persist single or full removal" {
@@ -326,13 +358,90 @@ test "clip_pattern_matches covers substring, globs, ?, ^/$ anchors, i:/(?i), emp
     assert clip_should_ignore_text(huge_str, ["xxxx*"])
 }
 
-test "clip policy defaults leave the history and snapshot on paste, 3 months and 2,000" {
+test "clip policy defaults leave the history and snapshot on paste, 3 months, 2,000 and 512 MB" {
     let h = ClipboardHistory.new()
     assert h.retention == ClipRetention.Quarter && h.max_items == ClipMaxItems.TwoThousand
-    assert h.enter_action == ClipEnterAction.Paste
+    assert h.max_bytes == ClipMaxBytes.Mb512 && h.enter_action == ClipEnterAction.Paste
     assert ClipMaxItems.TwoThousand.cap() == 2000
+    assert ClipMaxBytes.Mb512.cap() == CLIP_MAX_TOTAL_BYTES
     assert CLIP_MAX_BYTES == 262144 && CLIP_POLL_CAP == CLIP_MAX_BYTES + 1
     assert CLIP_MAX_TOTAL_BYTES == 512 * 1024 * 1024 && CLIP_DECODE_MAX_ROWS == 20000
+}
+
+test "storage limit enforces 512 MB, 2 GB, 5 GB and Unlimited across capture, reload and u64 saturation" {
+    let gb: u64 = 1024 * 1024 * 1024
+    // 2 GB retains 1.8 GB of images (plus a pinned image) and evicts past 2 GiB.
+    let h2 = clip_test_history()
+    h2.max_items = ClipMaxItems.Unlimited
+    h2.max_bytes = ClipMaxBytes.Gb2
+    assert ClipboardHistory.record_image_sized(mut h2, "/fixture/pin.png", 100, 100, 600_000_000, 10)
+    let pin_id = h2.items[0].id
+    assert ClipboardHistory.toggle_pin(mut h2, pin_id)
+    assert ClipboardHistory.record_image_sized(mut h2, "/fixture/a.png", 100, 100, 900_000_000, 20)
+    assert ClipboardHistory.record_image_sized(mut h2, "/fixture/b.png", 100, 100, 900_000_000, 30)
+    assert h2.items.len() == 3
+    assert ClipboardHistory.record_image_sized(mut h2, "/fixture/c.png", 100, 100, 500_000_000, 40)
+    assert h2.items.len() == 3 && clip_find_id(h2.items, pin_id) is .Some
+    assert ClipboardHistory.drain_evicted_images(mut h2) == ["/fixture/a.png"]
+
+    // 5 GB retains 4 GiB and evicts past 5 GiB (above u32::MAX).
+    let h5 = clip_test_history()
+    h5.max_items = ClipMaxItems.Unlimited
+    h5.max_bytes = ClipMaxBytes.Gb5
+    assert ClipboardHistory.record_image_sized(mut h5, "/fixture/g1.png", 100, 100, 2 * gb, 10)
+    assert ClipboardHistory.record_image_sized(mut h5, "/fixture/g2.png", 100, 100, 2 * gb, 20)
+    assert h5.items.len() == 2
+    assert ClipboardHistory.record_image_sized(mut h5, "/fixture/g3.png", 100, 100, 2 * gb, 30)
+    assert h5.items.len() == 2
+    assert ClipboardHistory.drain_evicted_images(mut h5) == ["/fixture/g1.png"]
+
+    // Unlimited retains >512 MB and >5 GB, while still enforcing the per-item text cap.
+    let hu = clip_test_history()
+    hu.max_items = ClipMaxItems.Unlimited
+    hu.max_bytes = ClipMaxBytes.Unlimited
+    assert ClipboardHistory.record_image_sized(mut hu, "/fixture/u1.png", 100, 100, 3 * gb, 10)
+    assert ClipboardHistory.record_image_sized(mut hu, "/fixture/u2.png", 100, 100, 3 * gb, 20)
+    assert ClipboardHistory.record(mut hu, "still kept", 30)
+    assert !ClipboardHistory.record(mut hu, clip_test_repeat_ascii(CLIP_MAX_BYTES + 1), 40)
+    assert hu.items.len() == 3 && ClipboardHistory.enforce_limits(mut hu) == 0
+
+    // Recording text also evicts oldest unpinned clip when it pushes total bytes over the cap.
+    let ht = clip_test_history()
+    let near_cap: u64 = CLIP_MAX_TOTAL_BYTES - 100
+    assert ClipboardHistory.record_image_sized(mut ht, "/fixture/near.png", 100, 100, near_cap, 10)
+    assert ht.items.len() == 1
+    assert ClipboardHistory.record(mut ht, clip_test_repeat_ascii(256), 20)
+    assert ht.items.len() == 1 && ht.items[0].kind == ClipKind.Text
+
+    // Reload via decode_tsv + app_clip_apply_limits preserves >512 MB for Unlimited/2 GB and trims for 512 MB.
+    let saved = ClipboardHistory.encode_tsv(hu)
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let st_u = test_launcher(ViewMode.Root, true)
+        st_u.overrides.clip_max_items = ClipMaxItems.Unlimited
+        st_u.overrides.clip_max_bytes = ClipMaxBytes.Unlimited
+        st_u.clipboard = ClipboardHistory.decode_tsv(saved)
+        app_clip_apply_limits(mut st_u, host, 100)
+        assert st_u.clipboard.max_bytes == ClipMaxBytes.Unlimited && st_u.clipboard.items.len() == 3
+
+        let st_def = test_launcher(ViewMode.Root, true)
+        st_def.clipboard = ClipboardHistory.decode_tsv(saved)
+        app_clip_apply_limits(mut st_def, host, 100)
+        assert st_def.clipboard.max_bytes == ClipMaxBytes.Mb512 && st_def.clipboard.items.len() == 1
+        assert st_def.clipboard.items[0].text == "still kept"
+    }
+
+    // Saturating u64 byte accounting never overflows on huge image_bytes values.
+    let hs = clip_test_history()
+    hs.max_items = ClipMaxItems.Unlimited
+    hs.max_bytes = ClipMaxBytes.Unlimited
+    assert ClipboardHistory.record_image_sized(mut hs, "/fixture/max1.png", 10, 10, std.u64.MAX - 10, 10)
+    assert ClipboardHistory.record_image_sized(mut hs, "/fixture/max2.png", 10, 10, std.u64.MAX - 10, 20)
+    assert ClipboardHistory.record(mut hs, "tiny", 30)
+    assert hs.items.len() == 3 && clip_unpinned_stats(hs.items).1 == std.u64.MAX
+    hs.max_bytes = ClipMaxBytes.Mb512
+    assert ClipboardHistory.enforce_limits(mut hs) == 2
+    assert hs.items.len() == 1 && hs.items[0].text == "tiny"
 }
 
 test "clip_referenced_paths indexes image, thumb and avatar paths in O(N) without matching plain text" {

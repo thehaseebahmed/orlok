@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Switchblade: a small, sharp launcher for macOS and Linux</title>
-<meta name="description" content="Switchblade opens apps, finds files, searches your clipboard and answers quick questions. A native launcher for macOS and Linux in a 7.9 MB download.">
+<title>Switchblade: a small, sharp launcher for macOS, Windows and Linux</title>
+<meta name="description" content="Switchblade opens apps, finds files, searches your clipboard and answers quick questions. A native launcher for macOS, Windows and Linux in a 7.9 MB download.">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0B0A0B">
 <link rel="canonical" href="https://anoma.ly/switchblade/">
@@ -17,7 +17,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Switchblade">
 <meta property="og:title" content="Switchblade: a small, sharp launcher">
-<meta property="og:description" content="Open apps, find files, search your clipboard and get quick answers. Native on macOS and Linux, in a 7.9 MB download.">
+<meta property="og:description" content="Open apps, find files, search your clipboard and get quick answers. Native on macOS, Windows and Linux, in a 7.9 MB download.">
 <meta property="og:url" content="https://anoma.ly/switchblade/">
 <meta property="og:locale" content="en_US">
 <meta property="og:image" content="https://anoma.ly/switchblade/og.png?v=2">
@@ -29,7 +29,7 @@
 <meta name="twitter:site" content="@anomalyco">
 <meta name="twitter:creator" content="@anomalyco">
 <meta name="twitter:title" content="Switchblade: a small, sharp launcher">
-<meta name="twitter:description" content="Open apps, find files, search your clipboard and get quick answers. Native on macOS and Linux, in a 7.9 MB download.">
+<meta name="twitter:description" content="Open apps, find files, search your clipboard and get quick answers. Native on macOS, Windows and Linux, in a 7.9 MB download.">
 <meta name="twitter:image" content="https://anoma.ly/switchblade/og.png?v=2">
 <meta name="twitter:image:alt" content="The Switchblade app icon and the words “A small, sharp launcher.” above the Switchblade window.">
 <script type="application/ld+json">
@@ -40,13 +40,13 @@
       "@type": "SoftwareApplication",
       "@id": "https://anoma.ly/switchblade/#app",
       "name": "Switchblade",
-      "description": "A native launcher for macOS and Linux that opens apps, finds files, searches your clipboard and answers quick questions.",
+      "description": "A native launcher for macOS, Windows and Linux that opens apps, finds files, searches your clipboard and answers quick questions.",
       "url": "https://anoma.ly/switchblade/",
       "downloadUrl": "https://anoma.ly/release/switchblade/desktop/stable/macos-arm64-dmg",
       "applicationCategory": "UtilitiesApplication",
-      "operatingSystem": "macOS 15, Linux",
-      "processorRequirements": "Apple Silicon (arm64) or x86-64 Linux",
-      "softwareVersion": "0.1.0",
+      "operatingSystem": "macOS 15, Windows 11, Linux",
+      "processorRequirements": "Apple Silicon (arm64), x86-64 Windows or x86-64 Linux",
+      "softwareVersion": "0.1.1",
       "fileSize": "7.9 MB",
       "image": "https://anoma.ly/switchblade/icon-512.png",
       "screenshot": "https://anoma.ly/switchblade/og.png?v=2",
@@ -64,7 +64,7 @@
   ]
 }
 </script>
-<script>if(/linux/i.test(navigator.userAgentData?.platform||navigator.platform)&&!/android/i.test(navigator.userAgent))document.documentElement.dataset.linux='';if(window.WebGL2RenderingContext)document.documentElement.dataset.ink=''</script>
+<script>{const p=navigator.userAgentData?.platform||navigator.platform;if(/win/i.test(p))document.documentElement.dataset.win='';else if(/linux/i.test(p)&&!/android/i.test(navigator.userAgent))document.documentElement.dataset.linux=''}if(window.WebGL2RenderingContext)document.documentElement.dataset.ink=''</script>
 <style>
 /* Apple devices use the system font. Everyone else gets Inter, and only they download it. */
 @font-face{font-family:Inter;src:url(./assets/inter.woff2) format("woff2");font-weight:100 900;font-display:swap}
@@ -132,9 +132,9 @@ h1{font-size:78px;line-height:1.04;letter-spacing:-.038em;word-spacing:.05em;fon
 .get p{font-size:13px;line-height:1.5;color:var(--stone)}
 .get p a,.rows dd a,.pane p a{color:#CFCCCE;text-decoration:underline;text-decoration-color:rgba(255,255,255,.22);text-underline-offset:3px;transition:text-decoration-color .15s}
 .get p a:hover,.rows dd a:hover,.pane p a:hover{text-decoration-color:currentColor}
-.on-linux,[data-linux] .on-mac{display:none}
-[data-linux] .cta.on-linux{display:inline-flex}
-[data-linux] span.on-linux{display:inline}
+.on-linux,.on-win,[data-linux] .on-mac,[data-win] .on-mac{display:none}
+[data-linux] .cta.on-linux,[data-win] .cta.on-win{display:inline-flex}
+[data-linux] span.on-linux,[data-win] span.on-win{display:inline}
 
 /* the launcher at its true size, 750 by 460 */
 .show{padding-top:56px}
@@ -259,11 +259,12 @@ h3{margin-top:40px;font-size:13px;line-height:1.5;font-weight:500;color:var(--st
         <img src="./assets/icon-handle.webp" width="400" height="400" alt="">
       </button>
       <h1>A small, sharp launcher.</h1>
-      <p class="lead">Press a key to open apps, find files, search your clipboard and get quick answers. Written in <a class="blood-chip" href="https://blood-lang.org" target="_blank" rel="noopener"><svg viewBox="346 292 332 462" aria-hidden="true"><path d="M 494.75 307.37 A 20.0 20.0 0 0 1 529.25 307.37 L 648.24 509.99 A 158.0 158.0 0 1 1 375.76 509.99 Z" fill="#e5243f"/></svg>Blood</a>, native on macOS and Linux.</p>
+      <p class="lead">Press a key to open apps, find files, search your clipboard and get quick answers. Written in <a class="blood-chip" href="https://blood-lang.org" target="_blank" rel="noopener"><svg viewBox="346 292 332 462" aria-hidden="true"><path d="M 494.75 307.37 A 20.0 20.0 0 0 1 529.25 307.37 L 648.24 509.99 A 158.0 158.0 0 1 1 375.76 509.99 Z" fill="#e5243f"/></svg>Blood</a>, native on macOS, Windows and Linux.</p>
       <div class="get">
         <a class="cta on-mac" href="https://anoma.ly/release/switchblade/desktop/stable/macos-arm64-dmg">Download for macOS</a>
+        <a class="cta on-win" href="https://anoma.ly/release/switchblade/desktop/stable/windows-x64-setup">Download for Windows</a>
         <a class="cta on-linux" href="https://anoma.ly/release/switchblade/desktop/stable/linux-x64-appimage">Download for Linux</a>
-        <p><span class="on-mac">7.9 MB · Apple Silicon · Updates itself<br><a href="#download">Also for Linux, on Wayland and X11</a></span><span class="on-linux">9.5 MB AppImage · x64 · Wayland and X11<br><a href="#download">Also DEB, RPM and macOS</a></span></p>
+        <p><span class="on-mac">7.9 MB · Apple Silicon · Updates itself<br><a href="#download">Also for Windows and Linux</a></span><span class="on-win">6.7 MB installer · Windows 11 x64 · Updates itself<br><a href="#download">Also portable, macOS and Linux</a></span><span class="on-linux">9.7 MB AppImage · x64 · Wayland and X11<br><a href="#download">Also DEB, RPM, macOS and Windows</a></span></p>
       </div>
     </div>
 
@@ -367,7 +368,7 @@ arg = <span class="q">"Search query"</span></code></pre>
     <section class="col" aria-labelledby="native">
       <h2 id="native">Native and private</h2>
       <dl class="rows">
-        <div><dt>120 Hz</dt><dd>Written in <a href="https://blood-lang.org">Blood</a> and drawn directly with Metal on macOS and Vulkan on Linux. There’s no Electron and no web view.</dd></div>
+        <div><dt>120 Hz</dt><dd>Written in <a href="https://blood-lang.org">Blood</a> and drawn directly with Metal on macOS, Direct3D 12 on Windows and Vulkan on Linux. There’s no Electron and no web view.</dd></div>
         <div><dt>12 MB</dt><dd>The whole Mac app, installed.</dd></div>
         <div><dt>On your disk</dt><dd>Clipboard history stays in files only your account can read. Switchblade skips anything copied from a password manager.</dd></div>
         <div><dt>No telemetry</dt><dd>It goes online for updates and for the things that need it, like weather, prices and translation.</dd></div>
@@ -379,16 +380,22 @@ arg = <span class="q">"Search query"</span></code></pre>
       <h3>macOS 15 or later, Apple Silicon</h3>
       <ul class="files">
         <li><a href="https://anoma.ly/release/switchblade/desktop/stable/macos-arm64-dmg">Disk image (.dmg)<kbd aria-hidden="true">↵</kbd><span>7.9 MB</span></a></li>
-        <li><a href="https://anoma.ly/release/switchblade/desktop/stable/macos-arm64">Archive (.zip)<kbd aria-hidden="true">↵</kbd><span>7.7 MB</span></a></li>
+        <li><a href="https://anoma.ly/release/switchblade/desktop/stable/macos-arm64">Archive (.zip)<kbd aria-hidden="true">↵</kbd><span>7.9 MB</span></a></li>
+      </ul>
+      <h3>Windows 11 x64</h3>
+      <ul class="files">
+        <li><a href="https://anoma.ly/release/switchblade/desktop/stable/windows-x64-setup">Installer (.exe)<kbd aria-hidden="true">↵</kbd><span>6.7 MB</span></a></li>
+        <li><a href="https://anoma.ly/release/switchblade/desktop/stable/windows-x64-zip">Archive (.zip)<kbd aria-hidden="true">↵</kbd><span>6.7 MB</span></a></li>
+        <li><a href="https://anoma.ly/release/switchblade/desktop/stable/windows-x64">Portable executable (.exe)<kbd aria-hidden="true">↵</kbd><span>12.6 MB</span></a></li>
       </ul>
       <h3>Linux x64, Wayland or X11</h3>
       <ul class="files">
-        <li><a href="https://anoma.ly/release/switchblade/desktop/stable/linux-x64-appimage">AppImage<kbd aria-hidden="true">↵</kbd><span>9.5 MB</span></a></li>
-        <li><a href="https://anoma.ly/release/switchblade/desktop/stable/linux-x64-deb">Debian package (.deb)<kbd aria-hidden="true">↵</kbd><span>6.4 MB</span></a></li>
-        <li><a href="https://anoma.ly/release/switchblade/desktop/stable/linux-x64-rpm">RPM package (.rpm)<kbd aria-hidden="true">↵</kbd><span>8.4 MB</span></a></li>
-        <li><a href="https://anoma.ly/release/switchblade/desktop/stable/linux-x64">Standalone executable<kbd aria-hidden="true">↵</kbd><span>18.2 MB</span></a></li>
+        <li><a href="https://anoma.ly/release/switchblade/desktop/stable/linux-x64-appimage">AppImage<kbd aria-hidden="true">↵</kbd><span>9.7 MB</span></a></li>
+        <li><a href="https://anoma.ly/release/switchblade/desktop/stable/linux-x64-deb">Debian package (.deb)<kbd aria-hidden="true">↵</kbd><span>6.6 MB</span></a></li>
+        <li><a href="https://anoma.ly/release/switchblade/desktop/stable/linux-x64-rpm">RPM package (.rpm)<kbd aria-hidden="true">↵</kbd><span>8.9 MB</span></a></li>
+        <li><a href="https://anoma.ly/release/switchblade/desktop/stable/linux-x64">Standalone executable<kbd aria-hidden="true">↵</kbd><span>18.5 MB</span></a></li>
       </ul>
-      <p class="fine">Version 0.1.0. The Mac app is signed and notarized, and updates itself in the background. On Linux, keep the standalone executable in a writable folder on your <code>PATH</code> and it can update itself too.</p>
+      <p class="fine">Version 0.1.1. The Mac app is signed and notarized, the Windows builds are Authenticode-signed, and both update themselves in the background. On Linux, keep the standalone executable in a writable folder on your <code>PATH</code> and it can update itself too.</p>
     </section>
   </main>
 </div>
@@ -399,8 +406,8 @@ arg = <span class="q">"Search query"</span></code></pre>
     <a class="sig" href="https://anoma.ly" aria-label="Made by Anomaly"><span>Made by</span><img src="./assets/anomaly.svg" width="84" height="33" alt=""></a>
   </div>
 </footer>
-<script src="./ink.js" defer></script>
-<script src="./site.js" defer></script>
+<script src="./ink.js?v=1" defer></script>
+<script src="./site.js?v=1" defer></script>
 <script src="./assets/app/launcher.js?v=3" type="module"></script>
 </body>
 </html>

@@ -266,7 +266,7 @@ priv fn view_emit_actions_popover_content(mut vs: LauncherViewState, actions: Ac
             view_emit_icon(mut vs, lay.place(POP_SPINE_X, ly + 8.0, 14.0, 14.0), clip, act.symbol, ICON_SF_SYMBOL | RUN_OV, 1, 12.0, ic_tint)
             let caps_w: f32 = if act.shortcut.len() > 0 { mini_keycaps_w_for(act.shortcut, vs.linux_keys) + POP_CAPS_GAP } else { 0.0 }
             let title_w = POP_W - POP_CAPS_RIGHT - caps_w - POP_TEXT_X
-            view_text(mut vs, lay.place(POP_TEXT_X, ly + (POP_ROW_H - 20.0) * 0.5, title_w, 20.0), clip, act.title, weight: if vs.th.graphite && is_sel { 1 } else { 0 }, align: RUN_OV, ink: tx_ink, state: st_role)
+            view_text(mut vs, lay.place(POP_TEXT_X, ly + (POP_ROW_H - 20.0) * 0.5, title_w, 20.0), clip, act.title, align: RUN_OV, ink: tx_ink, state: st_role)
             if act.shortcut.len() > 0 {
                 let cap = lay.place(POP_W - POP_CAPS_RIGHT, ly + 6.0, 0.0, 18.0)
                 let _ = view_emit_mini_keycaps(mut vs, cap.x, cap.y, act.shortcut, clip, LAYER_OV, is_sel)

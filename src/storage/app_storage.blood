@@ -9,21 +9,43 @@ priv fn app_storage_stop(mut st: LauncherState, host: HostHandle) needs { System
     st.storage.request = 0
 }
 
-priv fn app_storage_read(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { System } {
+/// Stop any active scan and clear per-session marks while keeping the
+/// in-memory scan cache and last visited folder for fast re-entry.
+priv fn app_storage_leave(mut st: LauncherState, host: HostHandle) needs { System } {
+    app_storage_stop(mut st, host)
+    if st.storage.page.path.len() > 0 {
+        st.storage.last_path = st.storage.page.path.clone()
+        st.storage.last_title = st.storage.page.title.clone()
+    }
+    st.storage.page = StoragePage {}
+    st.storage.cleanup = StorageCleanup {}
+    st.storage.awaiting_focus = false
+}
+
+priv fn app_storage_read(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { System, std.sys.Clock } {
     if !(st.mode is ViewMode.Storage) || st.storage.request == 0 { return }
     let raw = host_storage_read(host)
     if st.storage.cleanup.moving { app_storage_receipt(mut st, mut vs, host, raw, now_ns) }
-    else { app_storage_update(mut st, mut vs, raw) }
+    else { app_storage_update_at(mut st, mut vs, raw, now_epoch_s()) }
+}
+
+priv fn app_storage_update(mut st: LauncherState, mut vs: LauncherViewState, raw: str) {
+    app_storage_update_at(mut st, mut vs, raw, 0)
 }
 
 /// Partial ranks change as folders grow. Keep the user's selection on the same
 /// item, and re-hit the pointer against the exact geometry of the new page.
-priv fn app_storage_update(mut st: LauncherState, mut vs: LauncherViewState, raw: str) {
+priv fn app_storage_update_at(mut st: LauncherState, mut vs: LauncherViewState, raw: str, now_s: i64) {
     let follow = st.storage.page.track_selection || st.selected > 0 || st.overlay.actions.open
     let old = if storage_selected(st.storage.page, st.selected) is .Some(t) {
         st.storage.page.rows[t.row].item.name.clone()
     } else { "" }
     if !st.storage.accept(raw, st.query) { return }
+    if now_s > 0 && st.storage.page.status == StorageStatus.Ready {
+        st.storage.page.scanned_at_s = now_s
+        let done = st.storage.page.clone()
+        st.storage.cache_put(done, st.is_live(), now_s)
+    }
     let page = st.storage.page
     let lv = storage_viewport(page.visible.len())
     let pos = page.visible.find_index(|i: u64| -> bool { page.rows[i].item.name == old })
@@ -41,7 +63,7 @@ priv fn app_storage_update(mut st: LauncherState, mut vs: LauncherViewState, raw
     st.dirty = true
 }
 
-priv fn app_storage_request(mut st: LauncherState, host: HostHandle) needs { System } {
+priv fn app_storage_request(mut st: LauncherState, host: HostHandle, now_s: i64) needs { System } {
     st.dirty = true
     st.storage.page.status = .Scanning
     st.storage.page.visited = 0
@@ -50,6 +72,7 @@ priv fn app_storage_request(mut st: LauncherState, host: HostHandle) needs { Sys
     st.storage.page.skip_unreadable = 0
     st.storage.page.skip_deep = 0
     st.storage.page.measuring = ""
+    st.storage.page.scanned_at_s = 0
     if st.is_live() {
         st.storage.request = host_storage_scan(host, st.storage.page.path)
         if st.storage.request == 0 {
@@ -61,14 +84,44 @@ priv fn app_storage_request(mut st: LauncherState, host: HostHandle) needs { Sys
     } else {
         st.storage.request = 1
         let demo = storage_demo(st.storage.page.path, st.storage.request)
-        let _ = st.storage.accept(demo, st.query)
+        if st.storage.accept(demo, st.query) && now_s > 0 && st.storage.page.status == StorageStatus.Ready {
+            st.storage.page.scanned_at_s = now_s
+            let done = st.storage.page.clone()
+            st.storage.cache_put(done, false, now_s)
+        }
     }
 }
 
-priv fn app_storage_enter(mut st: LauncherState, host: HostHandle) needs { System } {
-    if st.storage.page.path.len() == 0 { st.storage.page = StoragePage { path: storage_home(st), title: "Home" } }
-    st.storage.parents.clear()
-    app_storage_request(mut st, host)
+priv fn app_storage_open_at(mut st: LauncherState, host: HostHandle, move next: StoragePage, now_s: i64) needs { System } {
+    if st.storage.cache_get(next.path, st.is_live(), now_s) is .Some(cached) {
+        app_storage_stop(mut st, host)
+        if next.title.len() > 0 { cached.title = next.title.clone() }
+        cached.filter(st.query)
+        st.storage.page = cached
+        st.dirty = true
+        return ()
+    }
+    st.storage.page = next
+    app_storage_request(mut st, host, now_s)
+}
+
+priv fn app_storage_enter_at(mut st: LauncherState, host: HostHandle, now_s: i64) needs { System } {
+    st.storage.sync_mode(st.is_live())
+    let target = if st.storage.page.path.len() > 0 {
+        // Explicit target (such as Analyze Storage on a folder) starts a fresh trail.
+        st.storage.parents.clear()
+        StoragePage { path: st.storage.page.path.clone(), title: st.storage.page.title.clone() }
+    } else if st.storage.last_path.len() > 0 {
+        StoragePage { path: st.storage.last_path.clone(), title: st.storage.last_title.clone() }
+    } else {
+        st.storage.parents.clear()
+        StoragePage { path: storage_home(st), title: "Home" }
+    }
+    app_storage_open_at(mut st, host, target, now_s)
+}
+
+priv fn app_storage_enter(mut st: LauncherState, host: HostHandle) needs { System, std.sys.Clock } {
+    app_storage_enter_at(mut st, host, now_epoch_s())
 }
 
 priv fn app_storage_leave_page(st: LauncherState, mut vs: LauncherViewState, path: str, back: bool) {
@@ -94,7 +147,17 @@ priv fn app_storage_back(mut st: LauncherState, mut vs: LauncherViewState, host:
         st.scroll_y = if st.storage.page.track_selection && st.selected < lv.count {
             lv.reveal(parent.scroll, st.selected)
         } else { parent.scroll }
-        if st.storage.page.status == StorageStatus.Scanning { app_storage_request(mut st, host) }
+        let now_s = now_epoch_s()
+        let expired = st.storage.page.scanned_at_s > 0 && !storage_fresh(st.storage.page.scanned_at_s, now_s)
+        if st.storage.page.status == StorageStatus.Scanning || expired {
+            if st.storage.cache_get(st.storage.page.path, st.is_live(), now_s) is .Some(cached) {
+                cached.filter(st.query)
+                st.storage.page = cached
+                if st.selected >= st.storage.page.visible.len() { st.selected = 0; st.scroll_y = 0.0 }
+            } else {
+                app_storage_request(mut st, host, now_s)
+            }
+        }
         LauncherViewState.clear_pointer(mut vs)
         st.dirty = true
     } else {
@@ -102,7 +165,7 @@ priv fn app_storage_back(mut st: LauncherState, mut vs: LauncherViewState, host:
     }
 }
 
-priv fn app_storage_folder(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, move next: StoragePage) needs { AppServices } {
+priv fn app_storage_folder(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, move next: StoragePage) needs { AppServices, std.sys.Clock } {
     app_storage_leave_page(st, mut vs, next.path, false)
     if st.storage.page.status == StorageStatus.Ready || st.storage.page.rows.len() > 0 {
         if st.storage.parents.len() >= 32 { let _ = (try st.storage.parents.remove(0)).ok() }
@@ -111,10 +174,23 @@ priv fn app_storage_folder(mut st: LauncherState, mut vs: LauncherViewState, hos
     app_set_query_plain(mut st, "")
     app_sync_query_metrics(mut st, host)
     LauncherViewState.clear_pointer(mut vs)
-    st.storage.page = next
     st.selected = 0
     st.scroll_y = 0.0
-    app_storage_request(mut st, host)
+    app_storage_open_at(mut st, host, next, now_epoch_s())
+}
+
+priv fn app_storage_switch_root(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, disk: bool, now_s: i64) needs { AppServices } {
+    let path = if disk { STORAGE_DISK } else { storage_home(st) }
+    if st.storage.page.path == path { return () }
+    app_storage_leave_page(st, mut vs, path, false)
+    app_storage_stop(mut st, host)
+    st.storage.parents.clear()
+    app_set_query_plain(mut st, "")
+    app_sync_query_metrics(mut st, host)
+    LauncherViewState.clear_pointer(mut vs)
+    st.selected = 0
+    st.scroll_y = 0.0
+    app_storage_open_at(mut st, host, StoragePage { path, title: if disk { "Data volume" } else { "Home" } }, now_s)
 }
 
 priv fn storage_actions(st: LauncherState) -> Vec<RowAction> {
@@ -166,7 +242,9 @@ priv fn app_storage_action(mut st: LauncherState, mut vs: LauncherViewState, hos
         app_storage_review(mut st, mut vs, host, now_ns)
     } else if action is RowActionKind.StorageRefresh {
         LauncherViewState.clear_pointer(mut vs)
-        app_storage_request(mut st, host)
+        let path = st.storage.page.path.clone()
+        st.storage.cache_remove(path)
+        app_storage_request(mut st, host, now_epoch_s())
     } else if action is RowActionKind.StorageHome | RowActionKind.StorageDisk {
         let disk = action is RowActionKind.StorageDisk
         let path = if disk { STORAGE_DISK } else { storage_home(st) }
@@ -185,7 +263,10 @@ priv fn app_storage_click(mut st: LauncherState, mut vs: LauncherViewState, host
         return ()
     }
     let primary: RowActionKind = if reveal { .RevealInFinder } else { .Open }
-    if st.storage.cleanup.marks.len() > 0 && hit_test_header_pill(storage_review_rect(), x, y) {
+    if hit_test_header_pill(storage_root_rect(), x, y) {
+        let rr = storage_root_rect()
+        app_storage_switch_root(mut st, mut vs, host, x >= rr.x + rr.w * 0.5, now_epoch_s())
+    } else if st.storage.cleanup.marks.len() > 0 && hit_test_header_pill(storage_review_rect(), x, y) {
         app_storage_review(mut st, mut vs, host, now_ns)
     } else if hit_test_footer_actions(x, y) {
         app_open_actions(mut st, host)

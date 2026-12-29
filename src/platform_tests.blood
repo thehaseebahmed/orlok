@@ -208,11 +208,11 @@ test "Linux builtin commands, programs, and fallback toasts have zero macOS leak
 
 test "Linux Settings rows, sections, snapshot labels, and rendered text runs have zero macOS leaks" {
     let rows = settings_visible_rows_for("", Platform.Linux)
-    assert rows.len() == 27
+    assert rows.len() == 28
     for kept in [
         SettingRow.WindowGaps, SettingRow.Accent, SettingRow.UiScale, SettingRow.LabsFocusedSearch, SettingRow.Widgets, SettingRow.Aliases, SettingRow.FallbackCommands,
         SettingRow.ClipboardHistory, SettingRow.ClipRetention,
-        SettingRow.ClipMaxItems, SettingRow.ClipEnterAction, SettingRow.ClipIgnoredApps, SettingRow.ClipIgnoredPatterns, SettingRow.LinkPreviews, SettingRow.ClipInSearch,
+        SettingRow.ClipMaxItems, SettingRow.ClipMaxBytes, SettingRow.ClipEnterAction, SettingRow.ClipIgnoredApps, SettingRow.ClipIgnoredPatterns, SettingRow.LinkPreviews, SettingRow.ClipInSearch,
         SettingRow.ExtensionsFolder, SettingRow.OpenCodeUrl, SettingRow.OpenCodePassword, SettingRow.OpenCodeCliHint, SettingRow.AiCommandsModel,
         SettingRow.AutoUpdates, SettingRow.CheckUpdates, SettingRow.SendFeedback,
         SettingRow.LabsExpandMotion, SettingRow.LabsHideRowTypes, SettingRow.LabsInlineGhost,
@@ -266,7 +266,7 @@ test "Linux Settings rows, sections, snapshot labels, and rendered text runs hav
             tab_rows = tab_rows + tab_snap.rows.len()
             render_settings_view(mut vs, tab_snap, "", 0.0, FrameOptions { mode: ViewMode.Settings }, 0, 0.0, GlassConfig {}, "", full)
         }
-        assert tab_rows == 27
+        assert tab_rows == 28
         render_settings_page_view(mut vs, proof_settings_page("ignored-apps"), "", full, GlassConfig {})
         render_settings_page_view(mut vs, SettingsPage.Aliases { items: [AliasListItem { alias: "gt", key: "app:/opt/ghostty", title: "Ghostty", symbol: "terminal" }], sel: 0, scroll: 0.0 }, "", full, GlassConfig {})
         let alias_pop = ActionsMenuState { open: true, alias_ed: AliasEditorState { active: true, key: "app:/opt/ghostty", title: "Ghostty", symbol: "terminal", current: "gt", draft: "gt", cursor: 2 } }
@@ -424,7 +424,7 @@ test "macOS command and settings catalogs preserve every macOS feature unchanged
     }
     let (mac_lock_prog, _) = cmd_program_for(SystemAction.LockScreen, Platform.MacOS)
     assert mac_lock_prog == "/usr/bin/osascript"
-    assert settings_visible_rows_for("", Platform.MacOS).len() == 45
+    assert settings_visible_rows_for("", Platform.MacOS).len() == 46
     assert settings_sections_for(Platform.MacOS).len() == 9
 }
 
@@ -544,6 +544,7 @@ test "Windows offers native session, app and window commands while omitting unsu
     }
     let rows = settings_visible_rows_for("", p)
     assert has_setting_row(rows, SettingRow.ClipboardHistory)
+    assert has_setting_row(rows, SettingRow.ClipMaxBytes)
     assert has_setting_row(rows, SettingRow.ClipInSearch)
     assert has_setting_row(rows, SettingRow.MenuBarIcon)
     assert has_setting_row(rows, SettingRow.SummonHotkey)
@@ -654,4 +655,41 @@ test "Linux omits macOS System Settings panes and maps Shift keycap" {
     assert view_key_label(true, "⌥") == "Alt"
     assert view_key_label(true, "⇧") == "Shift"
     assert view_key_label(false, "⇧") == "⇧"
+}
+
+test "Windows Run as Administrator toasts in demo mode and stays blocked from general URL allowlists" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let runas = "switchblade-runas:C:\\Windows\\System32\\notepad.exe"
+            assert !open_url_allowed(runas)
+            assert !app_url_path_allowed(runas)
+
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            vs.linux_keys = true
+            let st = test_launcher(ViewMode.Root, true)
+            st.platform = Platform.Windows
+            st.visible = true
+            let exe = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+            st.rows = [DisplayRow { kind: DisplayRowKind.App, title: "Windows PowerShell", subtitle: "", kind_label: "Application", copy_text: exe.clone(), uri_key: "app:$exe" }]
+            st.selected = 0
+
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, MOD_CMD | MOD_SHIFT, 1000)
+            assert st.overlay.toast == "Run as Administrator (demo)"
+            assert st.visible
+
+            app_clear_toast(mut st)
+            app_handle_key(mut st, mut vs, host, 'k', MOD_CMD, 1100)
+            assert st.overlay.actions.open
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, MOD_CMD | MOD_SHIFT, 1200)
+            assert !st.overlay.actions.open
+            assert st.overlay.toast == "Run as Administrator (demo)"
+
+            app_clear_toast(mut st)
+            let pkg = "shell:AppsFolder\\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"
+            st.rows = [DisplayRow { kind: DisplayRowKind.App, title: "Notepad", subtitle: "", kind_label: "Application", copy_text: pkg.clone(), uri_key: "app:$pkg" }]
+            app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.RunAsAdmin, 1300)
+            assert st.overlay.toast == ""
+        }
+    }
 }

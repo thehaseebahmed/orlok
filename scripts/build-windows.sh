@@ -75,6 +75,33 @@ BUNDLE_VER="${SWITCHBLADE_VERSION:-$DEFAULT_VER}"
 BUNDLE_CHANNEL="${SWITCHBLADE_BUILD_CHANNEL:-local}"
 "$ROOT/scripts/write-build-info.sh" "$BUNDLE_VER" "$BUNDLE_CHANNEL"
 
+SHIM_TMP=""
+PKG_BACKUP=""
+cleanup() {
+  if [ -n "$PKG_BACKUP" ] && [ -f "$PKG_BACKUP" ]; then
+    cp -f "$PKG_BACKUP" "$ROOT/src/package.blood"
+    rm -f "$PKG_BACKUP"
+  fi
+  if [ -n "$SHIM_TMP" ]; then
+    rm -rf "$SHIM_TMP"
+  fi
+}
+trap cleanup EXIT
+
+# Blood stamps switchblade.exe's PE VERSIONINFO from src/package.blood's `version`.
+# In --release builds, temporarily sync it to VER_CORE (X.Y.Z) so switchblade.exe
+# matches switchblade.com, then restore src/package.blood on exit.
+VER_CORE="${BUNDLE_VER%%[-+]*}"
+if [ "$RELEASE_MODE" = "1" ] && [[ "$VER_CORE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  PKG_FILE="$ROOT/src/package.blood"
+  PKG_VER="$(sed -n 's/^[[:space:]]*version:[[:space:]]*"\([^"]*\)".*/\1/p' "$PKG_FILE" | head -n 1)"
+  if [ -n "$PKG_VER" ] && [ "$PKG_VER" != "$VER_CORE" ]; then
+    PKG_BACKUP="$(mktemp)"
+    cp -f "$PKG_FILE" "$PKG_BACKUP"
+    sed "s/^\([[:space:]]*version:[[:space:]]*\)\"[^\"]*\"/\1\"$VER_CORE\"/" "$PKG_BACKUP" > "$PKG_FILE"
+  fi
+fi
+
 # Evict cached FFI C objects when native Windows host sources or shared headers change.
 DB_U="$DB"
 if command -v cygpath >/dev/null 2>&1; then
@@ -132,12 +159,9 @@ elif command -v llvm-rc >/dev/null 2>&1; then
   LLVM_RC="$(command -v llvm-rc)"
 fi
 
-SHIM_TMP=""
 SHIM_RES_ARGS=()
 if [ -n "$LLVM_RC" ] && [ -f "$ROOT/src/switchblade.ico" ]; then
   SHIM_TMP="$(mktemp -d)"
-  trap 'rm -rf "$SHIM_TMP"' EXIT
-  VER_CORE="${BUNDLE_VER%%[-+]*}"
   IFS='.' read -r V_MAJ V_MIN V_PAT _ <<< "$VER_CORE"
   case "${V_MAJ:-}" in ''|*[!0-9]*) V_MAJ=0 ;; esac
   case "${V_MIN:-}" in ''|*[!0-9]*) V_MIN=0 ;; esac

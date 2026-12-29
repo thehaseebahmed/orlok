@@ -69,6 +69,7 @@ pub struct ClipboardHistory {
     pub stack_revision: u64 = 0
     pub retention: ClipRetention = ClipRetention.Quarter
     pub max_items: ClipMaxItems = ClipMaxItems.TwoThousand
+    pub max_bytes: ClipMaxBytes = ClipMaxBytes.Mb512
     pub enter_action: ClipEnterAction = ClipEnterAction.Paste
     /// Non-header, non-empty rows rejected while decoding TSV (blocks orphan cache sweep).
     pub skipped_rows: u64 = 0
@@ -344,8 +345,19 @@ priv fn clip_reconcile_paste_stack(mut h: ClipboardHistory) {
 }
 
 @budget(max_heap_allocs: 0)
+priv fn clip_sat_add(a: u64, b: u64) -> u64 {
+    if b > std.u64.MAX - a { std.u64.MAX } else { a + b }
+}
+
+@budget(max_heap_allocs: 0)
 priv fn clip_entry_bytes(e: ClipEntry) -> u64 {
-    e.text.len() + e.ocr_text.len() + e.image_path.len() + e.image_bytes + e.link_meta.thumb_path.len() + e.link_meta.avatar_path.len() + e.rtf.len() + e.html.len()
+    let total = clip_sat_add(e.text.len(), e.ocr_text.len())
+    total = clip_sat_add(total, e.image_path.len())
+    total = clip_sat_add(total, e.image_bytes)
+    total = clip_sat_add(total, e.link_meta.thumb_path.len())
+    total = clip_sat_add(total, e.link_meta.avatar_path.len())
+    total = clip_sat_add(total, e.rtf.len())
+    clip_sat_add(total, e.html.len())
 }
 
 /// Approximate unpinned `(count, bytes)` across text, OCR text, PNG file bytes, paths and cached link art.
@@ -356,23 +368,31 @@ priv fn clip_unpinned_stats(items: Vec<ClipEntry>) -> (u64, u64) {
     for e in items {
         if !e.pinned {
             n = n + 1
-            total = total + clip_entry_bytes(e)
+            total = clip_sat_add(total, clip_entry_bytes(e))
         }
     }
     (n, total)
 }
 
-/// Evicts the oldest unpinned clips until the configured cap and the total-bytes budget hold.
-/// Pinned clips never count toward the cap, are never candidates, and the newest row stays.
+/// Evicts the oldest unpinned clips until the configured item and total-bytes caps hold.
+/// Pinned clips never count toward either cap, are never candidates, and the newest row stays.
 pub fn ClipboardHistory.enforce_limits(mut h: ClipboardHistory) -> u64 {
     let cap = h.max_items.cap()
+    let byte_cap = h.max_bytes.cap()
     let (unpinned_n, unpinned_bytes) = clip_unpinned_stats(h.items)
     let evicted: u64 = 0
-    while (cap > 0 && unpinned_n > cap) || (unpinned_n > 0 && unpinned_bytes > CLIP_MAX_TOTAL_BYTES) {
+    while (cap > 0 && unpinned_n > cap) || (byte_cap > 0 && unpinned_n > 0 && unpinned_bytes > byte_cap) {
         let victim = clip_eviction_index(h.items) ?? break ()
         let entry = (try h.items.remove(victim)).ok() ?? break ()
         unpinned_n = unpinned_n - 1
-        unpinned_bytes = unpinned_bytes - clip_entry_bytes(entry)
+        let eb = clip_entry_bytes(entry)
+        unpinned_bytes = if unpinned_bytes == std.u64.MAX {
+            clip_unpinned_stats(h.items).1
+        } else if eb >= unpinned_bytes {
+            0
+        } else {
+            unpinned_bytes - eb
+        }
         clip_queue_entry_files(mut h.evicted_image_paths, entry)
         evicted = evicted + 1
     }

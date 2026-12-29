@@ -110,7 +110,7 @@ test "decode_tsv skips header, blank, corrupt, oversized and duplicate rows with
     assert !none.recording
 }
 
-test "decode_tsv reads at most CLIP_DECODE_MAX_ROWS then trims to default TwoThousand cap" {
+test "decode_tsv reads at most CLIP_DECODE_MAX_ROWS and leaves cap trimming to enforce_limits" {
     let max_items = ClipMaxItems.TwoThousand.cap()
     let raw: str = "SWITCHBLADE_CLIP_V2\n"
     let too_big: str = clip_test_repeat_ascii(CLIP_MAX_BYTES + 1)
@@ -121,11 +121,13 @@ test "decode_tsv reads at most CLIP_DECODE_MAX_ROWS then trims to default TwoTho
         raw.push("0\t$i\t0\t0\t0\t\tclip-$i\n")
     }
     let h: ClipboardHistory = ClipboardHistory.decode_tsv(raw)
+    assert h.items.len() == CLIP_DECODE_MAX_ROWS
+    assert h.next_id.to_u64() == CLIP_DECODE_MAX_ROWS + 1
+    assert ClipboardHistory.enforce_limits(mut h) == CLIP_DECODE_MAX_ROWS - max_items
     assert h.items.len() == max_items
     assert h.items[0].text.len() == CLIP_MAX_BYTES
     assert h.items[1].text == "clip-0"
     assert h.items[max_items - 1].text == "clip-1998"
-    assert h.next_id.to_u64() == CLIP_DECODE_MAX_ROWS + 1
 }
 
 

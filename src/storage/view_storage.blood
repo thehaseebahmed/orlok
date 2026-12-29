@@ -278,10 +278,16 @@ priv fn storage_reading(mut vs: LauncherViewState, slot: ui.Rect, text: str, wid
     }
 }
 
-priv fn storage_caption_text(c: StorageCaption, room: f32) -> str needs { TextMeasure } {
+priv fn storage_caption_text(c: StorageCaption, room: f32, age: str) -> str needs { TextMeasure } {
     if room <= 0.0 { return "" }
-    let full = c.words()
-    if full.len() == 0 || view_text_w(full, TYPE_UI, 1) <= room { return full }
+    let ready = c.status == StorageStatus.Ready
+    let full = if ready && c.skipped == 0 && age.len() > 0 { age.clone() } else { c.words() }
+    if full.len() == 0 { return "" }
+    if ready && c.skipped > 0 && age.len() > 0 {
+        let combined = "$full · $age"
+        if view_text_w(combined, TYPE_UI, 1) <= room { return combined }
+    }
+    if view_text_w(full, TYPE_UI, 1) <= room { return full }
     let fitted = if c.has_skip_reasons() {
         view_fit_text(storage_skip_detail(c.skipped, c.skip_denied, c.skip_unreadable, c.skip_deep), room, TYPE_UI, 1)
     } else {
@@ -291,7 +297,7 @@ priv fn storage_caption_text(c: StorageCaption, room: f32) -> str needs { TextMe
     fitted
 }
 
-priv fn storage_caption(mut vs: LauncherViewState, p: StoragePage, toast: str, right: f32, clip: ui.Rect, dt: f32) needs { TextMeasure } {
+priv fn storage_caption(mut vs: LauncherViewState, p: StoragePage, toast: str, right: f32, clip: ui.Rect, dt: f32, now_s: i64) needs { TextMeasure } {
     let reading = if p.free > 0 { "${storage_size(p.free)} free" } else { "" }
     let width = if p.free > 0 { view_text_w(reading, TYPE_UI, 1) } else { 0.0 }
     let now = vs.storage.time
@@ -324,7 +330,7 @@ priv fn storage_caption(mut vs: LauncherViewState, p: StoragePage, toast: str, r
     let mark = storage_smooth(c.width.x / STORAGE_MARK_W)
     let offset = c.width.x + STORAGE_MARK_W * mark
     let room = slot.w - offset
-    let text = storage_caption_text(c, room)
+    let text = storage_caption_text(c, room, storage_age_label(c.scanned_at_s, now_s))
     if text.len() == 0 { return }
     vs.fade = fade * storage_smooth(c.result.x)
     if mark > 0.0 {
@@ -361,7 +367,7 @@ priv fn storage_departure(mut vs: LauncherViewState, glass: GlassConfig, clip: u
     vs.fade = fade
 }
 
-pub fn render_storage_view(mut vs: LauncherViewState, st: LauncherState, options: FrameOptions, scroll: f32, clip: ui.Rect, now: f64) needs { TextMeasure } {
+pub fn render_storage_view(mut vs: LauncherViewState, st: LauncherState, options: FrameOptions, scroll: f32, clip: ui.Rect, now: f64, now_s: i64) needs { TextMeasure } {
     if st.storage.cleanup.reviewing {
         render_storage_review(mut vs, st, scroll, clip)
         return ()
@@ -374,6 +380,7 @@ pub fn render_storage_view(mut vs: LauncherViewState, st: LauncherState, options
         vs.hover_row = vs.storage.hit_row(p, vs.ptr_x, vs.ptr_y, scroll)
     }
     view_emit_mode_header(mut vs, q, st.input.query_w, "Filter files and folders…", storage_header_width(st.storage.cleanup), SearchInputOptions { sel_all: options.query_sel_all, hide_caret: st.overlay.actions.open }, clip)
+    view_emit_storage_root_pill(mut vs, storage_is_disk_path(p.path), clip)
     let count = st.storage.cleanup.marks.len()
     if count > 0 {
         view_emit_header_pill(mut vs, storage_review_rect(), HeaderPill { label: "Review $count", shortcut: "⌘L", lead: .Symbol { name: "trash" } }, clip)
@@ -458,5 +465,5 @@ pub fn render_storage_view(mut vs: LauncherViewState, st: LauncherState, options
     vs.hint_alpha *= vs.storage.reveal.x
     let right = view_emit_footer_hints(mut vs, hints, clip)
     vs.hint_alpha = alpha
-    storage_caption(mut vs, p, st.overlay.toast, right, clip, dt)
+    storage_caption(mut vs, p, st.overlay.toast, right, clip, dt, now_s)
 }

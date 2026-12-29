@@ -15,6 +15,14 @@ priv fn ui_emit_storage(st: LauncherState, vs: LauncherViewState, crisp_vp: ui.R
         }
         return ()
     }
+    els.push(UiElement {
+        ref_id: "storage:root",
+        role: UiRole.Pill,
+        label: "Root",
+        value: if storage_is_disk_path(st.storage.page.path) { "Disk" } else { "Home" },
+        shortcut: "Tab",
+        rect: storage_root_rect(),
+    })
     if c.marks.len() > 0 {
         els.push(UiElement { ref_id: "storage:review", role: UiRole.Pill, label: "Review ${c.marks.len()}", shortcut: "Cmd+L", rect: storage_review_rect() })
     }

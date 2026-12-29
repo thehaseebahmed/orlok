@@ -38,7 +38,7 @@ priv fn st_snapshot(query: str, accent: AccentPreset, ax: bool) -> SettingsSnaps
 
 test "settings list Appearance, General, Hotkeys, Clipboard, Extensions, OpenCode, Permissions, Updates and Labs as tabs at rest and search every tab while a query filters them" {
     let rows = st_rows("")
-    assert rows.len() == SETTING_ROW_COUNT && SETTING_ROW_COUNT == 45
+    assert rows.len() == SETTING_ROW_COUNT && SETTING_ROW_COUNT == 46
     assert SettingRow.ClipRetention.title() == "Retention"
     assert rows[0] == SettingRow.LoginItem && rows[1] == SettingRow.DockIcon && rows[2] == SettingRow.MenuBarIcon
     assert rows[3] == SettingRow.MeetingNotifications && rows[4] == SettingRow.SnippetsAutoExpand && rows[5] == SettingRow.LabsInlineGhost
@@ -47,16 +47,17 @@ test "settings list Appearance, General, Hotkeys, Clipboard, Extensions, OpenCod
     assert rows[13] == SettingRow.Appearance && rows[14] == SettingRow.Accent && rows[15] == SettingRow.AppIcon && rows[16] == SettingRow.UiScale
     assert rows[17] == SettingRow.LabsFocusedSearch && rows[18] == SettingRow.Glass && rows[19] == SettingRow.Widgets && rows[20] == SettingRow.LabsHideRowTypes
     assert rows[21] == SettingRow.SummonHotkey
-    assert rows[22] == SettingRow.ClipboardHistory && rows[23] == SettingRow.ClipRetention && rows[26] == SettingRow.ClipIgnoredApps && rows[27] == SettingRow.ClipIgnoredPatterns && rows[28] == SettingRow.LinkPreviews
-    assert rows[29] == SettingRow.ClipInSearch
-    assert rows[30] == SettingRow.ExtensionsFolder
-    assert rows[31] == SettingRow.OpenCodeUrl && rows[32] == SettingRow.OpenCodePassword && rows[33] == SettingRow.OpenCodeCliHint && rows[34] == SettingRow.AiCommandsModel
-    assert rows[37] == SettingRow.Calendar && rows[38] == SettingRow.Contacts && rows[40] == SettingRow.CheckUpdates && rows[41] == SettingRow.SendFeedback
-    assert rows[42] == SettingRow.LabsExpandMotion && rows[43] == SettingRow.GlassKnobs && rows[44] == SettingRow.LabsGifMode
+    assert rows[22] == SettingRow.ClipboardHistory && rows[23] == SettingRow.ClipRetention && rows[24] == SettingRow.ClipMaxItems && rows[25] == SettingRow.ClipMaxBytes
+    assert rows[27] == SettingRow.ClipIgnoredApps && rows[28] == SettingRow.ClipIgnoredPatterns && rows[29] == SettingRow.LinkPreviews
+    assert rows[30] == SettingRow.ClipInSearch
+    assert rows[31] == SettingRow.ExtensionsFolder
+    assert rows[32] == SettingRow.OpenCodeUrl && rows[33] == SettingRow.OpenCodePassword && rows[34] == SettingRow.OpenCodeCliHint && rows[35] == SettingRow.AiCommandsModel
+    assert rows[38] == SettingRow.Calendar && rows[39] == SettingRow.Contacts && rows[41] == SettingRow.CheckUpdates && rows[42] == SettingRow.SendFeedback
+    assert rows[43] == SettingRow.LabsExpandMotion && rows[44] == SettingRow.GlassKnobs && rows[45] == SettingRow.LabsGifMode
     let secs = settings_sections_for(Platform.MacOS)
     assert secs.len() == 9
     let want_titles: Vec<str> = ["General", "Appearance", "Hotkeys", "Clipboard", "Extensions", "OpenCode", "Permissions", "Updates", "Labs"]
-    let want_counts: Vec<u64> = [13, 8, 1, 8, 1, 4, 4, 3, 3]
+    let want_counts: Vec<u64> = [13, 8, 1, 9, 1, 4, 4, 3, 3]
     let first_row: u64 = 0
     for si: u64 in 0..secs.len() {
         let tab_rows = settings_active_rows(secs[si], "", Platform.MacOS)
@@ -92,6 +93,7 @@ test "settings list Appearance, General, Hotkeys, Clipboard, Extensions, OpenCod
     assert st_rows("keep")[0] == SettingRow.ClipRetention
     assert st_rows("keep clips")[0] == SettingRow.ClipRetention
     assert st_rows("history size")[0] == SettingRow.ClipMaxItems
+    assert st_rows("storage limit")[0] == SettingRow.ClipMaxBytes
     assert st_rows("return key")[0] == SettingRow.ClipEnterAction
     assert st_rows("ignored")[0] == SettingRow.ClipIgnoredApps && st_rows("ignored")[1] == SettingRow.ClipIgnoredPatterns
     assert st_rows("ignored patterns")[0] == SettingRow.ClipIgnoredPatterns
@@ -172,11 +174,11 @@ test "accent swatches end on the right spine and each hit picks its own accent" 
     let first = accent_swatch_rect(ry, 0)
     assert hit_test_accent_swatch(ry, first.x - 20.0, first.y + 4.0) is .None
     assert SettingRow.Accent.cycles() && SettingRow.Glass.cycles() && !SettingRow.DockIcon.cycles() && !SettingRow.MenuBarIcon.cycles()
-    assert SettingRow.ClipRetention.cycles() && SettingRow.ClipMaxItems.cycles() && SettingRow.ClipEnterAction.cycles()
+    assert SettingRow.ClipRetention.cycles() && SettingRow.ClipMaxItems.cycles() && SettingRow.ClipMaxBytes.cycles() && SettingRow.ClipEnterAction.cycles()
     assert !SettingRow.ClipIgnoredApps.cycles() && !SettingRow.ClipIgnoredPatterns.cycles()
     assert settings_enter_label(SettingRow.DockIcon) == "Toggle" && settings_enter_label(SettingRow.MenuBarIcon) == "Toggle"
     assert settings_enter_label(SettingRow.ScreenShare) == "Toggle" && settings_enter_label(SettingRow.Camera) == "Open"
-    assert settings_enter_label(SettingRow.ClipRetention) == "Next" && settings_enter_label(SettingRow.ClipIgnoredApps) == "Edit" && settings_enter_label(SettingRow.ClipIgnoredPatterns) == "Edit"
+    assert settings_enter_label(SettingRow.ClipRetention) == "Next" && settings_enter_label(SettingRow.ClipMaxBytes) == "Next" && settings_enter_label(SettingRow.ClipIgnoredApps) == "Edit" && settings_enter_label(SettingRow.ClipIgnoredPatterns) == "Edit"
     assert settings_ignored_label(0) == "None" && settings_ignored_label(1) == "1 app" && settings_ignored_label(3) == "3 apps"
     assert settings_ignored_patterns_label(0) == "None" && settings_ignored_patterns_label(1) == "1 pattern" && settings_ignored_patterns_label(3) == "3 patterns"
 }
@@ -200,6 +202,7 @@ test "the Settings view draws each row's title, the glass preset, the permission
         assert st_has_run(clip_tab, "Show Clipboard Items in Search")
         assert st_has_run(clip_tab, "Ignored Apps") && st_has_run(clip_tab, "Ignored Patterns")
         assert st_has_run(clip_tab, "Clipboard") && st_has_run(clip_tab, "Retention") && !st_has_run(clip_tab, "Keep Clips For") && st_has_run(clip_tab, "3 Months")
+        assert st_has_run(clip_tab, "Storage Limit") && st_has_run(clip_tab, "512 MB")
         let perms = LauncherViewState.new()
         render_settings_view(mut perms, st_snapshot("privacy", AccentPreset.Sapphire, false), "privacy", 49.0, FrameOptions { mode: ViewMode.Settings }, 0, 0.0, GlassConfig {}, "", ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H })
         assert st_has_run(perms, "Required") && st_has_run(perms, "Allow") && !st_has_run(perms, "Granted") && st_has_run(perms, "5 matches")
@@ -494,7 +497,7 @@ test "Linux Settings keyboard navigation and clicks stay within the active tab's
             st.platform = Platform.Linux
             st.catalog.cmds = builtin_commands_for(Platform.Linux)
             let rows = settings_visible_rows_for("", Platform.Linux)
-            assert rows.len() == 27 && settings_state_rows(st).len() == 4
+            assert rows.len() == 28 && settings_state_rows(st).len() == 4
             assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.LabsInlineGhost)
 
             for _: u64 in 0..rows.len() {
@@ -513,13 +516,53 @@ test "Linux Settings keyboard navigation and clicks stay within the active tab's
             app_settings_click(mut st, mut vs, host, clip_tab.x + clip_tab.w * 0.5, clip_tab.y + clip_tab.h * 0.5, 180)
             assert st.panel.settings.tab == SettingsSection.Clipboard && st.selected == 0
             let lv = settings_state_viewport(st)
-            assert lv.count == 8
+            assert lv.count == 9
             ClipboardHistory.set_recording(mut st.clipboard, true)
             app_settings_click(mut st, mut vs, host, PANEL_W * 0.5, lv.row_y(0.0, 0) + ROW_H * 0.5, 200)
             assert st.selected == 0
             assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.ClipboardHistory)
             assert !st.clipboard.recording
         }
+    }
+}
+
+test "Storage Limit cycles through 512 MB, 2 GB, 5 GB and Unlimited and applies to live clipboard history" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Settings, true)
+        app_settings_set_tab(mut st, mut vs, host, SettingsSection.Clipboard)
+        st.selected = 3
+        assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.ClipMaxBytes)
+        assert settings_snapshot(st).clip_max_bytes == "512 MB"
+
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 100)
+        assert st.overrides.clip_max_bytes == ClipMaxBytes.Gb2 && st.clipboard.max_bytes == ClipMaxBytes.Gb2
+        assert settings_snapshot(st).clip_max_bytes == "2 GB"
+
+        app_settings_step(mut st, host, true, 110)
+        assert st.overrides.clip_max_bytes == ClipMaxBytes.Gb5 && settings_snapshot(st).clip_max_bytes == "5 GB"
+
+        app_settings_step(mut st, host, true, 120)
+        assert st.overrides.clip_max_bytes == ClipMaxBytes.Unlimited && settings_snapshot(st).clip_max_bytes == "Unlimited"
+
+        // Record >512 MB while Unlimited, then wrap forward to 512 MB and confirm eviction runs.
+        let now_s = now_epoch_s()
+        st.clipboard.items = []
+        ClipboardHistory.set_recording(mut st.clipboard, true)
+        assert ClipboardHistory.record_image_sized(mut st.clipboard, "/fixture/s1.png", 100, 100, 400_000_000, now_s)
+        assert ClipboardHistory.record_image_sized(mut st.clipboard, "/fixture/s2.png", 100, 100, 400_000_000, now_s)
+        assert st.clipboard.items.len() == 2
+
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 130)
+        assert st.overrides.clip_max_bytes == ClipMaxBytes.Mb512 && st.clipboard.max_bytes == ClipMaxBytes.Mb512
+        assert st.clipboard.items.len() == 1 && st.clipboard.items[0].image_path == "/fixture/s2.png"
+
+        app_settings_step(mut st, host, false, 140)
+        assert st.overrides.clip_max_bytes == ClipMaxBytes.Unlimited && st.clipboard.max_bytes == ClipMaxBytes.Unlimited
+        let snap = tabs_snapshot(mut vs, st)
+        assert snap.audit_warnings.len() == 0
+        assert snap.elements.any(|e: UiElement| -> bool { e.ref_id == "setting:clip_max_bytes" && e.label == "Storage Limit" && e.value == "Unlimited" })
     }
 }
 

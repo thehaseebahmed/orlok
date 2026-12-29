@@ -387,7 +387,7 @@ test "Storage clips long rankings before the footer, including the extra animate
         assert vt_find_run(vs, "Tenth") is .Some(t) && vt_rect(t.clip).bottom() == FOOTER_CAP_Y
         assert vt_find_run(vs, "68.0 GB free") is .Some
         assert vt_find_run(vs, "Rescan") is .None && vt_find_run(vs, "Scan Disk") is .None
-        assert vs.mode_search is .Some(input) && input.right() == PANEL_W - SPINE_X
+        assert vs.mode_search is .Some(input) && input.right() == storage_root_rect().x - 16.0
         let covered = false
         for q in vs.buffers.quads {
             if q.flags == (LAYER_OV_FROST_DOWN | ui.QUAD_FROST) {

@@ -79,6 +79,23 @@ priv fn is_win_apps_folder_path(path: str) -> bool {
     std.text.eq_ignore_ascii_case(path[start..(start + prefix.len())], prefix) && is_path_sep(path.byte(start + prefix.len()))
 }
 
+/// True when `path` is a local Windows drive-absolute `.exe`, `.lnk`, `.msc`, or `.cpl` path
+/// without an NTFS alternate data stream, matching `sb_is_runas_target_allowed` in `apps_win.c`.
+@budget(max_heap_allocs: 0)
+priv fn is_win_runas_target(path: str) -> bool {
+    let n = path.len()
+    if n < 8 || !is_win_drive_prefix(path) || !is_path_sep(path.byte(2)) { return false }
+    for i in 2..n {
+        if path.byte(i) == ':' { return false }
+    }
+    if path.byte(n - 4) != '.' || is_path_sep(path.byte(n - 5)) { return false }
+    let ext = path[(n - 4)..n]
+    std.text.eq_ignore_ascii_case(ext, ".exe")
+        || std.text.eq_ignore_ascii_case(ext, ".lnk")
+        || std.text.eq_ignore_ascii_case(ext, ".msc")
+        || std.text.eq_ignore_ascii_case(ext, ".cpl")
+}
+
 /// True when `s` carries a URI scheme (`https://`, `ms-settings:`, `shell:`, ...), never a drive letter.
 @budget(max_heap_allocs: 0)
 priv fn path_has_uri_scheme(s: str) -> bool {

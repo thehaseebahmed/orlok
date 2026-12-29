@@ -170,6 +170,7 @@ pub fn OverrideStore.encode_tsv(o: OverrideStore) -> str {
     ov_put_flag(mut buf, "LP", o.link_previews, o.link_previews_set, true)
     if o.clip_retention != ClipRetention.Quarter { buf.push_str("R\t${o.clip_retention.ix()}\n") }
     if o.clip_max_items != ClipMaxItems.TwoThousand { buf.push_str("M\t${o.clip_max_items.ix()}\n") }
+    if o.clip_max_bytes != ClipMaxBytes.Mb512 { buf.push_str("MB\t${o.clip_max_bytes.ix()}\n") }
     if o.clip_enter_action != ClipEnterAction.Paste { buf.push_str("E\t${o.clip_enter_action.ix()}\n") }
     if o.ignored_apps_custom {
         if o.clip_ignore.len() == 0 {
@@ -255,6 +256,7 @@ pub fn OverrideStore.decode_tsv(raw: str) -> OverrideStore {
             "HK" => o.hyperkey = HyperkeyConfig.decode(c1)
             "R" => o.clip_retention = ClipRetention.from_ix(std.num.parse_u64(c1) ?? 2)
             "M" => o.clip_max_items = ClipMaxItems.from_ix(std.num.parse_u64(c1) ?? 1)
+            "MB" => o.clip_max_bytes = ClipMaxBytes.from_ix(std.num.parse_u64(c1) ?? 0)
             "E" => o.clip_enter_action = ClipEnterAction.from_ix(std.num.parse_u64(c1) ?? 0)
             "I" => {
                 o.ignored_apps_custom = true

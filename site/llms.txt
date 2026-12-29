@@ -1,6 +1,6 @@
 # Switchblade
 
-> Switchblade is a native launcher for macOS and Linux. It opens apps, finds files, searches clipboard history and answers quick questions. It is written in Blood, drawn directly with Metal and Vulkan, and made by Anomaly under the MIT license.
+> Switchblade is a native launcher for macOS, Windows and Linux. It opens apps, finds files, searches clipboard history and answers quick questions. It is written in Blood, drawn directly with Metal, Direct3D 12 and Vulkan, and made by Anomaly under the MIT license.
 
 ## Overview
 
@@ -9,10 +9,13 @@
 - [Source code](https://github.com/anomalyco/switchblade): MIT-licensed repository and docs.
 - [Blood](https://blood-lang.org): The language Switchblade is written in.
 
-## Downloads (v0.1.0)
+## Downloads (v0.1.1)
 
 - [macOS Apple Silicon DMG](https://anoma.ly/release/switchblade/desktop/stable/macos-arm64-dmg): macOS 15 or later, signed, notarized and auto-updating.
 - [macOS Apple Silicon Zip](https://anoma.ly/release/switchblade/desktop/stable/macos-arm64): macOS 15 or later archive.
+- [Windows 11 x64 Installer](https://anoma.ly/release/switchblade/desktop/stable/windows-x64-setup): Signed per-user installer with automatic updates.
+- [Windows 11 x64 Zip](https://anoma.ly/release/switchblade/desktop/stable/windows-x64-zip): Signed archive.
+- [Windows 11 x64 executable](https://anoma.ly/release/switchblade/desktop/stable/windows-x64): Signed portable executable.
 - [Linux x64 AppImage](https://anoma.ly/release/switchblade/desktop/stable/linux-x64-appimage): Wayland and X11.
 - [Linux x64 DEB](https://anoma.ly/release/switchblade/desktop/stable/linux-x64-deb): Debian and Ubuntu package.
 - [Linux x64 RPM](https://anoma.ly/release/switchblade/desktop/stable/linux-x64-rpm): Fedora and RHEL package.

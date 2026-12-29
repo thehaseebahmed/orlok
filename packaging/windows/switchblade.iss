@@ -109,6 +109,11 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 ; Also clear startup entries created or toggled in-app or via Task Manager on uninstall.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Switchblade"; Flags: dontcreatekey uninsdeletevalue
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"; ValueType: none; ValueName: "Switchblade"; Flags: dontcreatekey uninsdeletevalue
+; Register the per-user switchblade:// deep-link URL protocol (removed on uninstall).
+Root: HKCU; Subkey: "Software\Classes\switchblade"; ValueType: string; ValueName: ""; ValueData: "URL:Switchblade Protocol"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\switchblade"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\switchblade\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\switchblade.exe,0"
+Root: HKCU; Subkey: "Software\Classes\switchblade\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\switchblade.exe"" ""%1"""
 
 [Run]
 Filename: "{app}\switchblade.exe"; Description: "Launch Switchblade"; Flags: nowait postinstall skipifsilent

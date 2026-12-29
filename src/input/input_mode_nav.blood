@@ -193,7 +193,11 @@ priv fn app_handle_mode_nav(mut st: LauncherState, mut vs: LauncherViewState, ho
                         app_expand_focused_root(mut st)
                     } else if key == KEY_RETURN && st.selected < root_visible_count(st) {
                         let row_i = st.selected
-                        app_activate_root_row(mut st, mut vs, host, row_i, mods.cmd, now_ns)
+                        if mods.cmd && mods.shift && !mods.alt && !mods.ctrl && row_can_run_as_admin(st.rows[row_i], st.platform) {
+                            app_exec_root_action(mut st, mut vs, host, row_i, RowActionKind.RunAsAdmin, now_ns)
+                        } else {
+                            app_activate_root_row(mut st, mut vs, host, row_i, mods.cmd, now_ns)
+                        }
                     } else if focused_compact(st) && (NavStep.for_key(key, mods) is .Some(NavStep.Down | NavStep.PageDown | NavStep.Bottom)) {
                         let pins = focused_compact_pin_count(st.rows)
                         if pins == 0 {

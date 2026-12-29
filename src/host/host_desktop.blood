@@ -109,6 +109,15 @@ priv fn host_open_app_url(path: str) needs { Apps, std.sys.Fs } {
     let _ = host_open_app_url_ok(path)
 }
 
+/// Launch a local Windows application elevated via UAC (`switchblade-runas:`).
+/// Only the explicit `RowActionKind.RunAsAdmin` action calls this; `app_url_path_allowed` and
+/// `open_url_allowed` continue to reject `switchblade-runas:` for all other callers.
+priv fn host_open_app_runas_ok(path: str) -> bool needs { Apps, std.sys.Fs } {
+    if !std.os.windows() || !is_win_runas_target(path) { return false }
+    if !(std.sys.Fs.exists(path) ?? false) { return false }
+    Apps.open_url("switchblade-runas:$path")
+}
+
 priv fn host_log(mut logs: LogRing, msg: str) {
     LogRing.push(mut logs, msg)
 }

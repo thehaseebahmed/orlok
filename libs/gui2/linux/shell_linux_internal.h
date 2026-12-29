@@ -29,6 +29,7 @@ struct xdg_toplevel;
 struct xkb_context;
 struct xkb_keymap;
 struct xkb_state;
+struct xkb_compose_state;
 
 #define INBOX_CAP 256u
 
@@ -83,9 +84,10 @@ typedef struct LinuxShell {
     struct wl_surface    *wl_surf;
     struct xdg_surface   *xdg_surf;
     struct xdg_toplevel  *xdg_top;
-    struct xkb_context   *xkb_ctx;
-    struct xkb_keymap    *xkb_map;
-    struct xkb_state     *xkb_st;
+    struct xkb_context       *xkb_ctx;
+    struct xkb_keymap        *xkb_map;
+    struct xkb_state         *xkb_st;
+    struct xkb_compose_state *xkb_compose_st;
     double                ptr_x, ptr_y;
     int32_t               wl_out_scale;
 
@@ -104,6 +106,11 @@ typedef struct LinuxShell {
     xcb_atom_t        xcb_wm_protocols;
     xcb_atom_t        xcb_wm_delete;
     xcb_atom_t        xcb_net_active;
+    xcb_atom_t        xcb_xkb_rules_atom;
+    uint8_t           xcb_xkb_event_base;
+    uint8_t           xcb_xkb_group;
+    uint16_t          xcb_xkb_rules_len;
+    char              xcb_xkb_rules_cache[512];
 
     SwitchbladeGlassKnobs knobs;
     bool       has_knobs;
@@ -121,10 +128,16 @@ static inline uint64_t sb_sh_mono_ns(void) {
 // Core shell helpers (shell_linux.c)
 void     sb_sh_push_ev(LinuxShell *s, HostEvent ev);
 void     sb_sh_wake(LinuxShell *s);
+// XKB keyboard translation, Compose, and XCB XKB extension helpers (shell_linux_xkb.c)
 uint32_t sb_sh_xkb_mods(struct xkb_state *st);
 uint32_t sb_sh_normalize_mods(uint32_t m);
+void     sb_sh_xkb_compose_init(LinuxShell *s);
+void     sb_sh_xkb_compose_reset(LinuxShell *s);
 void     sb_sh_push_xkb_key(LinuxShell *s, uint32_t kc_xkb, uint32_t override_mods, bool use_override);
 void     sb_sh_xkb_cleanup(LinuxShell *s);
+void     sb_sh_xcb_xkb_init(LinuxShell *s);
+void     sb_sh_xcb_xkb_reload(LinuxShell *s, bool force);
+void     sb_sh_xcb_xkb_handle_event(LinuxShell *s, const xcb_generic_event_t *ev);
 
 // Single-instance daemon socket + CLI parsing (shell_linux_daemon.c)
 bool sb_sh_resolve_daemon_sock_path(char *out, size_t out_sz, bool create_dir);

@@ -507,8 +507,8 @@ priv fn view_emit_model_choice_row(
     }
     view_ink_text(
         mut vs, ui.Rect { x: title_x, y: r.y, w: title_w, h: r.h },
-        clip, view_fit_text(c.title, title_w, TYPE_LABEL, if is_sel { 1 } else { 0 }),
-        TYPE_LABEL, if is_sel { 1 } else { 0 }, flags,
+        clip, view_fit_text(c.title, title_w, TYPE_LABEL, 0),
+        TYPE_LABEL, 0, flags,
         if is_sel { Ink.Title } else { Ink.Text },
         if is_sel { State.Selected } else { State.Rest },
     )

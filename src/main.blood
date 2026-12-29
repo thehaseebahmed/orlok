@@ -670,7 +670,9 @@ priv fn app_main(args: Vec<str>) -> u8 needs { AppServices, ui.WindowHost, switc
         run_benchmarks_cli(opts, user_home)
     } else {
         let platform = Platform.detect()
-        if platform.is_windows() && !opts.demo && !opts.headless {
+        // Startup URLs already attempted `open_url` forwarding above; skip the `show`/`status`
+        // handoff here so a cold launch never drops a URL on a concurrent startup race.
+        if platform.is_windows() && !opts.demo && !opts.headless && opts.startup_url.len() == 0 {
             let sock = ctl_resolve_daemon_socket(sub_home, opts.socket_path, SessionFlags { demo: false, headless: false }, std.sys.Process.pid())
             if sock.len() > 0 {
                 let op = if opts.start_hidden { "status" } else { "show" }

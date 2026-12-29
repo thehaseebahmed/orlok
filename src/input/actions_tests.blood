@@ -780,3 +780,21 @@ test "schedule actions name Outlook and use Ctrl shortcuts on Windows" {
     assert win_title == "Open Outlook Calendar" && win_shortcut == "Ctrl+O"
     assert refresh_shortcut == "Ctrl+R"
 }
+
+test "Run as Administrator shows only on Windows for local drive-absolute exe/lnk/msc/cpl apps" {
+    let idx = SearchIndex.from_entries([])
+    let usage = UsageStore.new()
+    let ov = OverrideStore.new()
+    for p in ["C:\\Windows\\notepad.exe", "C:\\Start\\App.lnk", "C:\\Windows\\System32\\services.msc", "D:/Windows/appwiz.CPL"] {
+        let row = DisplayRow { kind: DisplayRowKind.App, title: "App", subtitle: "", kind_label: "Application", copy_text: p.clone(), uri_key: "app:$p" }
+        let win = build_actions_for_row(row, idx, usage, ov, "", 0, Platform.Windows)
+        assert win[1].kind is RowActionKind.RunAsAdmin && win[1].title == "Run as Administrator" && win[1].symbol == "lock.shield" && win[1].shortcut == "⌘⇧↵"
+        for plat in [Platform.MacOS, Platform.Linux] {
+            for a in build_actions_for_row(row, idx, usage, ov, "", 0, plat) { assert !(a.kind is RowActionKind.RunAsAdmin) }
+        }
+    }
+    for p in ["shell:AppsFolder\\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", "C:\\App\\link.url", "\\\\srv\\share\\a.exe", "C:\\a.exe:ads.exe", "C:rel.exe", "C:\\.exe"] {
+        let row = DisplayRow { kind: DisplayRowKind.App, title: "App", subtitle: "", kind_label: "Application", copy_text: p.clone(), uri_key: "app:$p" }
+        for a in build_actions_for_row(row, idx, usage, ov, "", 0, Platform.Windows) { assert !(a.kind is RowActionKind.RunAsAdmin) }
+    }
+}

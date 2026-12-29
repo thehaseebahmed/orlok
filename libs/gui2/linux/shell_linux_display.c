@@ -20,6 +20,7 @@ static void wl_kbd_keymap(void *data, struct wl_keyboard *k, uint32_t fmt, int32
             if (s->xkb_map) { xkb_keymap_unref(s->xkb_map); s->xkb_map = NULL; }
             s->xkb_map = xkb_keymap_new_from_string(s->xkb_ctx, str, XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS);
             if (s->xkb_map) s->xkb_st = xkb_state_new(s->xkb_map);
+            sb_sh_xkb_compose_reset(s);
             munmap(str, size);
         }
     }
@@ -34,6 +35,7 @@ static void wl_kbd_leave(void *d, struct wl_keyboard *k, uint32_t ser, struct wl
     (void)k;(void)ser;(void)sf;
     LinuxShell *s = (LinuxShell *)d;
     s->rep_active = false;
+    sb_sh_xkb_compose_reset(s);
     // Focus-loss auto-hide in daemon mode (guarded by 250ms grace after show so initial compositor handshake stays stable)
     if (s->daemon_mode && s->visible && (sb_sh_mono_ns() - s->shown_at_ns) > 250000000uLL) {
         sb_sh_push_ev(s, (HostEvent){ .kind = GUI2_EV_BLUR, .t_ns = sb_sh_mono_ns() });
@@ -275,6 +277,10 @@ static void xcb_cleanup(LinuxShell *s) {
     if (s->xcb_cmap && s->xcb_conn) { xcb_free_colormap(s->xcb_conn, s->xcb_cmap); s->xcb_cmap = 0; }
     if (s->xcb_conn) { xcb_disconnect(s->xcb_conn); s->xcb_conn = NULL; }
     s->xcb_win = 0;
+    s->xcb_xkb_event_base = 0u;
+    s->xcb_xkb_group = 0u;
+    s->xcb_xkb_rules_atom = XCB_ATOM_NONE;
+    s->xcb_xkb_rules_len = UINT16_MAX;
     sb_sh_xkb_cleanup(s);
 }
 
@@ -290,6 +296,7 @@ bool sb_sh_try_wayland(LinuxShell *s) {
     s->rep_rate_hz = 30;
     s->rep_delay_ms = 350;
     s->xkb_ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+    sb_sh_xkb_compose_init(s);
     s->wl_reg = wl_display_get_registry(s->wl_dpy);
     wl_registry_add_listener(s->wl_reg, &reg_l, s);
     if (wl_display_roundtrip(s->wl_dpy) < 0 || wl_display_roundtrip(s->wl_dpy) < 0 || !s->wl_comp || !s->xdg_base) {
@@ -366,34 +373,11 @@ bool sb_sh_try_xcb(LinuxShell *s) {
     xcb_screen_t *scr = it.data;
     s->xcb_root = scr->root;
 
-    // Read the X server's _XKB_RULES_NAMES root property so non-US/multi-layout sessions
-    // match the active keyboard layout without adding an extra shared-library dependency.
+    // Initialize XKB, Compose, and the X11 XKB extension (group bits + live layout reload)
+    // without adding any shared-library dependency beyond libxcb and libxkbcommon.
     s->xkb_ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
-    xcb_atom_t xkb_atom = xcb_intern(s->xcb_conn, "_XKB_RULES_NAMES");
-    xcb_get_property_reply_t *xkb_rep = NULL;
-    struct xkb_rule_names rnames = { 0 };
-    if (xkb_atom != XCB_ATOM_NONE) {
-        xcb_get_property_cookie_t ck = xcb_get_property(s->xcb_conn, 0, scr->root, xkb_atom, XCB_ATOM_STRING, 0, 1024);
-        xkb_rep = xcb_get_property_reply(s->xcb_conn, ck, NULL);
-        if (xkb_rep && xkb_rep->format == 8) {
-            const char *p = (const char *)xcb_get_property_value(xkb_rep);
-            int rem = xcb_get_property_value_length(xkb_rep);
-            const char *fields[5] = { 0 };
-            for (int fi = 0; fi < 5 && rem > 0; fi++) {
-                const char *nul = (const char *)memchr(p, '\0', (size_t)rem);
-                if (!nul) break;
-                if (p[0]) fields[fi] = p;
-                int step = (int)(nul - p) + 1;
-                p += step; rem -= step;
-            }
-            rnames.rules = fields[0]; rnames.model = fields[1]; rnames.layout = fields[2];
-            rnames.variant = fields[3]; rnames.options = fields[4];
-        }
-    }
-    if (rnames.layout) s->xkb_map = xkb_keymap_new_from_names(s->xkb_ctx, &rnames, XKB_KEYMAP_COMPILE_NO_FLAGS);
-    if (!s->xkb_map) s->xkb_map = xkb_keymap_new_from_names(s->xkb_ctx, NULL, XKB_KEYMAP_COMPILE_NO_FLAGS);
-    free(xkb_rep);
-    if (s->xkb_map) s->xkb_st = xkb_state_new(s->xkb_map);
+    sb_sh_xkb_compose_init(s);
+    sb_sh_xcb_xkb_init(s);
 
     uint16_t pw = (uint16_t)roundf((float)s->w_pt * s->scale);
     uint16_t ph = (uint16_t)roundf((float)s->h_pt * s->scale);
@@ -538,8 +522,22 @@ static void pump_xcb_events(LinuxShell *s) {
             xcb_focus_out_event_t *fo = (xcb_focus_out_event_t *)ev;
             bool real_blur = (fo->mode == XCB_NOTIFY_MODE_NORMAL || fo->mode == XCB_NOTIFY_MODE_WHILE_GRABBED) &&
                              fo->detail != XCB_NOTIFY_DETAIL_INFERIOR && fo->detail != XCB_NOTIFY_DETAIL_POINTER;
+            if (real_blur) sb_sh_xkb_compose_reset(s);
             if (real_blur && s->daemon_mode && s->visible && (sb_sh_mono_ns() - s->shown_at_ns) > 250000000uLL) {
                 sb_sh_push_ev(s, (HostEvent){ .kind = GUI2_EV_BLUR, .t_ns = sb_sh_mono_ns() });
+            }
+        } else if (s->xcb_xkb_event_base != 0u && rt == s->xcb_xkb_event_base) {
+            sb_sh_xcb_xkb_handle_event(s, ev);
+        } else if (rt == XCB_MAPPING_NOTIFY) {
+            xcb_mapping_notify_event_t *mn = (xcb_mapping_notify_event_t *)ev;
+            if (mn->request == XCB_MAPPING_KEYBOARD || mn->request == XCB_MAPPING_MODIFIER) {
+                sb_sh_xcb_xkb_reload(s, false);
+            }
+        } else if (rt == XCB_PROPERTY_NOTIFY) {
+            xcb_property_notify_event_t *pn = (xcb_property_notify_event_t *)ev;
+            if (pn->window == s->xcb_root && s->xcb_xkb_rules_atom != XCB_ATOM_NONE &&
+                pn->atom == s->xcb_xkb_rules_atom) {
+                sb_sh_xcb_xkb_reload(s, false);
             }
         } else if (rt == XCB_KEY_PRESS) {
             xcb_key_press_event_t *kp = (xcb_key_press_event_t *)ev;
@@ -601,6 +599,7 @@ bool sb_sh_display_show(LinuxShell *s) {
 }
 
 void sb_sh_display_hide(LinuxShell *s) {
+    sb_sh_xkb_compose_reset(s);
     if (s->kind == GUI2_LINUX_SURFACE_WAYLAND) {
         wayland_destroy_window(s);
     } else if (s->kind == GUI2_LINUX_SURFACE_XCB && s->xcb_conn) {

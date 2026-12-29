@@ -134,7 +134,7 @@ priv fn app_refresh_file_rows(mut st: LauncherState, mut vs: LauncherViewState, 
 }
 
 priv fn app_file_scan_due(st: LauncherState) -> bool {
-    st.rt.idx_stale && !st.rt.idx_scanning && st.visible && !st.panel.pending_summon_refresh && !st.should_quit && st.is_live()
+    st.rt.idx_stale && !st.rt.idx_scanning && st.visible && !st.panel.pending_summon_refresh && !st.should_quit && st.is_live() && !(st.mode is ViewMode.Onboarding)
 }
 
 /// A single scoped worker owns the new index. The main thread keeps its old

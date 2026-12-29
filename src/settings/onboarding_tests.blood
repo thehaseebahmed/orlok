@@ -220,3 +220,58 @@ test "first-run defaults turn on the menu bar icon only on fresh macOS installs"
     apply_first_run_defaults(mut linux, Platform.Linux, true)
     assert !linux.show_menu_bar_icon && !linux.show_menu_bar_icon_set
 }
+
+priv layer OnbWatchApps: Apps {
+    fn scan_catalog_raw(cache_path: str) -> str { let _ = cache_path; "" }
+    fn request_rescan(host: HostHandle, discard_cache: bool) -> bool { let _ = host; let _ = discard_cache; false }
+    fn drain_watch_raw(host: HostHandle) -> str { let _ = host; "" }
+    fn running_raw() -> str { "" }
+    fn open_url(path: str) -> bool { let _ = path; true }
+    fn quit_status(target: str, request: Option<AppLifecycleVerb>) -> QuitStatus { let _ = target; let _ = request; .Exited }
+    fn lifecycle(path_or_bid: str, verb: AppLifecycleVerb) -> bool { let _ = path_or_bid; let _ = verb; true }
+    fn unhide(path_or_bid: str) -> bool { let _ = path_or_bid; true }
+    fn apps_for_file_raw(path: str) -> str { let _ = path; "" }
+    fn open_file_with(file_path: str, app_path: str) -> bool { let _ = file_path; let _ = app_path; true }
+    fn watch_start(host: HostHandle, store_home: str, user_home: str, custom_root: str) -> bool { let _ = host; let _ = store_home; let _ = user_home; let _ = custom_root; true }
+    fn watch_stop(host: HostHandle) { let _ = host }
+    fn watch_drain_files(host: HostHandle) -> str { let _ = host; "" }
+}
+
+test "live onboarding defers file indexing and the home watcher until the walkthrough finishes" {
+    assert onboarding_defers_file_index(false, ViewMode.Onboarding)
+    assert !onboarding_defers_file_index(true, ViewMode.Onboarding)
+    assert !onboarding_defers_file_index(false, ViewMode.Root)
+    assert !onboarding_defers_file_index(true, ViewMode.Root)
+
+    provide { std.sys.Host, AppTest } {
+        provide { OnbWatchApps } {
+            let host = HostHandle { raw: 0 }
+            for completed in [true, false] {
+                let vs = LauncherViewState.new()
+                let st = test_launcher(ViewMode.Onboarding, true)
+                st.demo = false
+                st.headless = false
+                st.visible = true
+                st.rt.idx_stale = true
+                assert !st.rt.watching && !app_file_scan_due(st)
+                app_onboarding_finish(mut st, mut vs, host, completed, 1000)
+                assert st.mode is ViewMode.Root && st.rt.watching && app_file_scan_due(st)
+            }
+
+            let demo_vs = LauncherViewState.new()
+            let demo_st = test_launcher(ViewMode.Onboarding, true)
+            demo_st.demo = true
+            app_onboarding_finish(mut demo_st, mut demo_vs, host, true, 1000)
+            assert !demo_st.rt.watching && !app_file_scan_due(demo_st)
+
+            let existing_vs = LauncherViewState.new()
+            let existing_st = test_launcher(ViewMode.Onboarding, true)
+            existing_st.demo = false
+            existing_st.headless = false
+            existing_st.visible = true
+            existing_st.rt.watching = true
+            app_onboarding_finish(mut existing_st, mut existing_vs, host, true, 1000)
+            assert existing_st.rt.watching && !existing_st.rt.idx_stale && !app_file_scan_due(existing_st)
+        }
+    }
+}

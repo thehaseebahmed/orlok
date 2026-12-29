@@ -11,8 +11,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <xkbcommon/xkbcommon.h>
-#include <xkbcommon/xkbcommon-keysyms.h>
 
 static UiHostTable g_shells = UI_HOST_TABLE_INIT;
 static _Atomic uint64_t g_active_handle;
@@ -109,65 +107,6 @@ void gui2_linux_shell_post_menu(uint64_t host, int32_t a, int32_t b) {
     if (!s) return;
     push_ev(s, (HostEvent){ .kind = GUI2_EV_MENU, .a = a, .b = b, .t_ns = sb_sh_mono_ns() });
     sb_sh_wake(s);
-}
-
-uint32_t sb_sh_xkb_mods(struct xkb_state *st) {
-    if (!st) return 0;
-    uint32_t m = 0;
-    if (xkb_state_mod_name_is_active(st, XKB_MOD_NAME_LOGO, XKB_STATE_MODS_EFFECTIVE) > 0) m |= 1u;
-    if (xkb_state_mod_name_is_active(st, XKB_MOD_NAME_SHIFT, XKB_STATE_MODS_EFFECTIVE) > 0) m |= 2u;
-    if (xkb_state_mod_name_is_active(st, XKB_MOD_NAME_ALT, XKB_STATE_MODS_EFFECTIVE) > 0) m |= 4u;
-    if (xkb_state_mod_name_is_active(st, XKB_MOD_NAME_CTRL, XKB_STATE_MODS_EFFECTIVE) > 0) m |= 8u;
-    return m;
-}
-
-// On Linux, Ctrl acts as the primary shortcut modifier (MOD_CMD = 1u, matching view_key_label's
-// ⌘ -> Ctrl keycaps) when Super is not held; clearing MOD_CTRL (8u) keeps KeyMods.only_cmd() true
-// for Ctrl+1..9, Ctrl+D, Ctrl+H, Ctrl+R, and Ctrl+C/X. Holding Super+Ctrl emits pure MOD_CTRL (8u)
-// so explicit ⌃ readline and ranking-reset chords remain reachable.
-uint32_t sb_sh_normalize_mods(uint32_t m) {
-    if ((m & 8u) != 0u) {
-        if ((m & 1u) == 0u) return (m & ~8u) | 1u;
-        return m & ~1u;
-    }
-    return m;
-}
-
-void sb_sh_push_xkb_key(LinuxShell *s, uint32_t kc_xkb, uint32_t override_mods, bool use_override) {
-    if (!s->xkb_st) return;
-    xkb_keysym_t sym = xkb_state_key_get_one_sym(s->xkb_st, kc_xkb);
-    uint32_t mods = sb_sh_normalize_mods(use_override ? override_mods : sb_sh_xkb_mods(s->xkb_st));
-    uint64_t ts = sb_sh_mono_ns();
-    // Match libs/ui/mac/shell_mac.m (named_key_code) and src/ui_helpers.blood KEY_* constants.
-    if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) push_ev(s, (HostEvent){ .kind = GUI2_EV_KEY, .mods = mods, .a = 13, .t_ns = ts });
-    else if (sym == XKB_KEY_Escape) push_ev(s, (HostEvent){ .kind = GUI2_EV_KEY, .mods = mods, .a = 27, .t_ns = ts });
-    else if (sym == XKB_KEY_BackSpace) push_ev(s, (HostEvent){ .kind = GUI2_EV_KEY, .mods = mods, .a = 127, .t_ns = ts });
-    else if (sym == XKB_KEY_Tab || sym == XKB_KEY_ISO_Left_Tab) push_ev(s, (HostEvent){ .kind = GUI2_EV_KEY, .mods = mods, .a = 9, .t_ns = ts });
-    else if (sym == XKB_KEY_space) push_ev(s, (HostEvent){ .kind = GUI2_EV_KEY, .mods = mods, .a = 32, .t_ns = ts });
-    else if (sym == XKB_KEY_Up) push_ev(s, (HostEvent){ .kind = GUI2_EV_KEY, .mods = mods, .a = 0xF700, .t_ns = ts });
-    else if (sym == XKB_KEY_Down) push_ev(s, (HostEvent){ .kind = GUI2_EV_KEY, .mods = mods, .a = 0xF701, .t_ns = ts });
-    else if (sym == XKB_KEY_Left) push_ev(s, (HostEvent){ .kind = GUI2_EV_KEY, .mods = mods, .a = 0xF702, .t_ns = ts });
-    else if (sym == XKB_KEY_Right) push_ev(s, (HostEvent){ .kind = GUI2_EV_KEY, .mods = mods, .a = 0xF703, .t_ns = ts });
-    else if (sym == XKB_KEY_Delete) push_ev(s, (HostEvent){ .kind = GUI2_EV_KEY, .mods = mods, .a = 0xF728, .t_ns = ts });
-    else if (sym == XKB_KEY_Home) push_ev(s, (HostEvent){ .kind = GUI2_EV_KEY, .mods = mods, .a = 0xF729, .t_ns = ts });
-    else if (sym == XKB_KEY_End) push_ev(s, (HostEvent){ .kind = GUI2_EV_KEY, .mods = mods, .a = 0xF72B, .t_ns = ts });
-    else if (sym == XKB_KEY_Page_Up) push_ev(s, (HostEvent){ .kind = GUI2_EV_KEY, .mods = mods, .a = 0xF72C, .t_ns = ts });
-    else if (sym == XKB_KEY_Page_Down) push_ev(s, (HostEvent){ .kind = GUI2_EV_KEY, .mods = mods, .a = 0xF72D, .t_ns = ts });
-    else if (sym >= XKB_KEY_F1 && sym <= XKB_KEY_F20) push_ev(s, (HostEvent){ .kind = GUI2_EV_KEY, .mods = mods, .a = (int32_t)(0xF704u + (uint32_t)(sym - XKB_KEY_F1)), .t_ns = ts });
-    else if ((mods & (1u | 8u)) != 0u) {
-        uint32_t cp = xkb_keysym_to_utf32(sym);
-        if (cp >= 'A' && cp <= 'Z') cp += 32u;
-        if (cp > 0 && cp < 127) push_ev(s, (HostEvent){ .kind = GUI2_EV_KEY, .mods = mods, .a = (int32_t)cp, .t_ns = ts });
-    } else {
-        uint32_t cp = xkb_state_key_get_utf32(s->xkb_st, kc_xkb);
-        if (cp >= 32u && cp != 127u) push_ev(s, (HostEvent){ .kind = GUI2_EV_TEXT, .mods = mods, .b = (int32_t)cp, .t_ns = ts });
-    }
-}
-
-void sb_sh_xkb_cleanup(LinuxShell *s) {
-    if (s->xkb_st) { xkb_state_unref(s->xkb_st); s->xkb_st = NULL; }
-    if (s->xkb_map) { xkb_keymap_unref(s->xkb_map); s->xkb_map = NULL; }
-    if (s->xkb_ctx) { xkb_context_unref(s->xkb_ctx); s->xkb_ctx = NULL; }
 }
 
 uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t title_len, uint64_t kind) {

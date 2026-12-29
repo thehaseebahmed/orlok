@@ -110,6 +110,13 @@ priv fn onboarding_first_run(chk: FirstRunCheck) -> bool {
     !chk.offscreen && !chk.dev_mode && !chk.explicit_mode && chk.overrides_raw_len == 0 && chk.usage_raw_len == 0 && !chk.done
 }
 
+/// Defer initial home-folder indexing and the filesystem watcher while a live launch opens into
+/// onboarding, so macOS does not raise Desktop, Documents, or Downloads prompts before the walkthrough.
+@budget(max_heap_allocs: 0)
+priv fn onboarding_defers_file_index(offscreen: bool, start_mode: ViewMode) -> bool {
+    !offscreen && start_mode is ViewMode.Onboarding
+}
+
 /// Enable the macOS menu bar icon by default on brand-new installs without altering existing ones.
 @budget(max_heap_allocs: 0)
 priv fn apply_first_run_defaults(mut overrides: OverrideStore, platform: Platform, first_run: bool) {
@@ -213,6 +220,9 @@ priv fn app_onboarding_finish(mut st: LauncherState, mut vs: LauncherViewState, 
     st.overrides.onboarding_done_set = true
     save_override_store(st.home, st.overrides)
     app_enter_mode(mut st, mut vs, host, ViewMode.Root)
+    if st.is_live() {
+        app_watch_start(mut st, host)
+    }
     if completed {
         let msg = if st.platform.is_linux() { "All set" } else if st.platform.is_windows() {
             if st.panel.active_hotkey_is_cmd { "All set — Ctrl+Space opens Switchblade" } else { "All set — Alt+Space opens Switchblade" }

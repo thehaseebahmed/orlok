@@ -634,20 +634,7 @@ static void wins_append_metrics_win(NSMutableString *out, pid_t pid, uint32_t wi
         (int)pid, wid, (double)pt.x, (double)pt.y, (double)sz.width, (double)sz.height, caps];
 }
 
-static bool wins_ax_write_frame(AXUIElementRef win, float x, float y, float w, float h) {
-    CGSize size = CGSizeMake((CGFloat)w, (CGFloat)h);
-    CGPoint point = CGPointMake((CGFloat)x, (CGFloat)y);
-    AXValueRef szRef = AXValueCreate(kAXValueCGSizeType, &size), ptRef = AXValueCreate(kAXValueCGPointType, &point);
-    bool ok = false;
-    if (szRef && ptRef) {
-        (void)AXUIElementSetAttributeValue(win, kAXSizeAttribute, szRef);
-        ok = (AXUIElementSetAttributeValue(win, kAXPositionAttribute, ptRef) == kAXErrorSuccess)
-            && (AXUIElementSetAttributeValue(win, kAXSizeAttribute, szRef) == kAXErrorSuccess);
-    }
-    if (szRef) CFRelease(szRef);
-    if (ptRef) CFRelease(ptRef);
-    return ok;
-}
+#include "window_frame_write.h"
 
 static bool wins_apply_frame_strict(pid_t pid, uint32_t wid32, float x, float y, float w, float h) {
     if (!AXIsProcessTrusted()) return false;
@@ -658,7 +645,7 @@ static bool wins_apply_frame_strict(pid_t pid, uint32_t wid32, float x, float y,
     AXUIElementRef win = wins_find_ax_window_exact(pid, wid32);
     if (!win) return false;
     AXUIElementSetMessagingTimeout(win, 0.15f);
-    bool ok = (wins_ax_caps_flags(win, true, false) == (1u | 16u | 32u | 64u)) && wins_ax_write_frame(win, x, y, w, h);
+    bool ok = (wins_ax_caps_flags(win, true, false) == (1u | 16u | 32u | 64u)) && wins_ax_write_frame(pid, win, x, y, w, h);
     CFRelease(win);
     return ok;
 }
@@ -777,7 +764,7 @@ uint64_t switchblade_mac_window_set_frame(uint64_t host, uint64_t wid, uint64_t 
             if (op == 0uLL) {
                 if (wins_ax_is_bool_true(win, kAXFullScreenAttribute)) (void)AXUIElementSetAttributeValue(win, kAXFullScreenAttribute, kCFBooleanFalse);
                 if (wins_ax_is_bool_true(win, kAXMinimizedAttribute)) (void)AXUIElementSetAttributeValue(win, kAXMinimizedAttribute, kCFBooleanFalse);
-                (void)wins_ax_write_frame(win, x, y, w, h);
+                (void)wins_ax_write_frame(pid, win, x, y, w, h);
             } else {
                 bool want = (op == 3uLL) ? !wins_ax_is_bool_true(win, kAXFullScreenAttribute) : (op == 2uLL);
                 (void)AXUIElementSetAttributeValue(win, kAXFullScreenAttribute, want ? kCFBooleanTrue : kCFBooleanFalse);
