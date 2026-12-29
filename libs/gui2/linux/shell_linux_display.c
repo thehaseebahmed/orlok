@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <math.h>
 #include <poll.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -169,12 +170,18 @@ static void xdg_top_close(void *d, struct xdg_toplevel *xt) {
 }
 static const struct xdg_toplevel_listener xdg_top_l = { .configure = xdg_top_cfg, .close = xdg_top_close };
 
+// GNOME offers neither protocol; there wl-paste and wl-copy take the keyboard to reach the clipboard.
+static _Atomic bool g_wl_data_control;
+
+bool gui2_linux_shell_has_data_control(void) { return atomic_load(&g_wl_data_control); }
+
 static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const char *iface, uint32_t ver) {
     LinuxShell *s = (LinuxShell *)d;
     if (strcmp(iface, wl_compositor_interface.name) == 0) s->wl_comp = wl_registry_bind(reg, name, &wl_compositor_interface, ver < 4 ? ver : 4);
     else if (strcmp(iface, xdg_wm_base_interface.name) == 0) { s->xdg_base = wl_registry_bind(reg, name, &xdg_wm_base_interface, ver < 2 ? ver : 2); xdg_wm_base_add_listener(s->xdg_base, &xdg_base_l, s); }
     else if (strcmp(iface, wl_seat_interface.name) == 0) { s->wl_seat = wl_registry_bind(reg, name, &wl_seat_interface, ver < 5 ? ver : 5); wl_seat_add_listener(s->wl_seat, &seat_l, s); }
     else if (strcmp(iface, wl_output_interface.name) == 0 && !s->wl_out) { s->wl_out = wl_registry_bind(reg, name, &wl_output_interface, ver < 3 ? ver : 3); wl_output_add_listener(s->wl_out, &out_l, s); }
+    else if (strcmp(iface, "ext_data_control_manager_v1") == 0 || strcmp(iface, "zwlr_data_control_manager_v1") == 0) atomic_store(&g_wl_data_control, true);
 }
 static void reg_rem(void *d, struct wl_registry *r, uint32_t n) { (void)d;(void)r;(void)n; }
 static const struct wl_registry_listener reg_l = { .global = reg_global, .global_remove = reg_rem };

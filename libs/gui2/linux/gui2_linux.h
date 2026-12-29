@@ -188,6 +188,7 @@ static inline int64_t gui2_parse_i64(const char *s, const char **end_out) {
 bool gui2_linux_rasterize_svg_rgba(const char *path, uint32_t px_w, uint32_t px_h, uint8_t *out_rgba);
 void     gui2_linux_shell_post_menu(uint64_t host, int32_t a, int32_t b);
 bool     gui2_linux_shell_is_headless(uint64_t host);
+bool     gui2_linux_shell_has_data_control(void);
 uint64_t gui2_linux_shell_field_offsets(uint64_t host, const uint8_t *text, uint64_t len, float size, uint64_t face, const uint64_t *bytes, uint64_t count, float *out, uint64_t cap);
 uint64_t gui2_linux_shell_idle_secs(void);
 void     gui2_linux_shell_prepare_relaunch(uint64_t host);

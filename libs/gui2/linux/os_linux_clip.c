@@ -13,10 +13,12 @@ typedef enum {
     CLIP_BACKEND_XSEL  = 3,
 } ClipBackend;
 
+// Without a data-control protocol (GNOME), wl-paste and wl-copy open a window to take the keyboard,
+// which hides the panel. xclip reaches the same clipboard over XWayland and takes nothing.
 static ClipBackend pick_clip_read_backend(void) {
     const char *wl = getenv("WAYLAND_DISPLAY");
     const char *x11 = getenv("DISPLAY");
-    if (wl && wl[0] && os_lin_has_cmd("wl-paste")) return CLIP_BACKEND_WL;
+    if (wl && wl[0] && gui2_linux_shell_has_data_control() && os_lin_has_cmd("wl-paste")) return CLIP_BACKEND_WL;
     if (x11 && x11[0] && os_lin_has_cmd("xclip")) return CLIP_BACKEND_XCLIP;
     // xsel cannot query X11 TARGETS (-t is a timeout in ms), so it cannot check password-manager
     // concealed markers; keep xsel for writes only and fail closed for reads/polling.
@@ -26,9 +28,11 @@ static ClipBackend pick_clip_read_backend(void) {
 static ClipBackend pick_clip_write_backend(void) {
     const char *wl = getenv("WAYLAND_DISPLAY");
     const char *x11 = getenv("DISPLAY");
-    if (wl && wl[0] && os_lin_has_cmd("wl-copy")) return CLIP_BACKEND_WL;
+    bool can_wl = wl && wl[0] && os_lin_has_cmd("wl-copy");
+    if (can_wl && gui2_linux_shell_has_data_control()) return CLIP_BACKEND_WL;
     if (x11 && x11[0] && os_lin_has_cmd("xclip")) return CLIP_BACKEND_XCLIP;
     if (x11 && x11[0] && os_lin_has_cmd("xsel")) return CLIP_BACKEND_XSEL;
+    if (can_wl) return CLIP_BACKEND_WL;
     return CLIP_BACKEND_NONE;
 }
 

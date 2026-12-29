@@ -56,7 +56,7 @@ cd orlok
 ./scripts/build-linux.sh   # builds .build/orlok
 ```
 
-Linux needs glibc 2.38 or newer (`getconf GNU_LIBC_VERSION`). Start `.build/orlok --background`, then bind a shortcut to `.build/orlok` in your compositor.
+Linux needs glibc 2.38 or newer (`getconf GNU_LIBC_VERSION`). Start `.build/orlok --background`, then bind a shortcut to `.build/orlok` in your compositor. On GNOME, install `xclip` too: the clipboard history reads through it there.
 
 **Windows 11 x64**, from Git Bash with LLVM, the MSVC Build Tools and the Windows SDK:
 
