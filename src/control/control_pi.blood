@@ -219,6 +219,7 @@ priv fn ctl_dispatch_pi_offline(home: str, op: ControlOp, req: std.json.Value) -
             if !pi_provider_id_valid(prov) { return ctl_err_json("invalid provider ID") }
             if act == "set" {
                 let key = json_str(req, "key")
+                if !pi_json_is_editable(std.sys.Fs.read_text(paths.auth_json) ?? "") { return ctl_err_json(PI_AUTH_UNREADABLE) }
                 if !pi_api_key_valid(key) { return ctl_err_json("invalid API key") }
                 let ext = if plat.is_windows() { "dpapi" } else { "key" }
                 let sec_path = pi_secret_file_path(paths, prov, ext)
@@ -235,6 +236,7 @@ priv fn ctl_dispatch_pi_offline(home: str, op: ControlOp, req: std.json.Value) -
                 if !Store.write_private(paths.auth_json, next) { return ctl_err_json("failed to update auth.json") }
                 ctl_ok_json("{\"provider\":${jstr(prov)},\"configured\":true}")
             } else if act == "delete" {
+                if !pi_json_is_editable(std.sys.Fs.read_text(paths.auth_json) ?? "") { return ctl_err_json(PI_AUTH_UNREADABLE) }
                 let (del_prog, del_args) = pi_key_delete_plan(plat, prov)
                 if del_prog.len() > 0 { let _ = PiRpc.run_stdin(del_prog, del_args, "", 5000) }
                 for ext in ["key", "dpapi"] {
@@ -257,6 +259,7 @@ priv fn ctl_dispatch_pi_offline(home: str, op: ControlOp, req: std.json.Value) -
             let prov = std.text.lower(json_trimmed(req, "provider"))
             if !pi_oauth_is_known(prov) { return ctl_err_json("unknown OAuth provider: $prov") }
             if act == "logout" {
+                if !pi_json_is_editable(std.sys.Fs.read_text(paths.auth_json) ?? "") { return ctl_err_json(PI_AUTH_UNREADABLE) }
                 let next = pi_auth_json_remove_typed(std.sys.Fs.read_text(paths.auth_json) ?? "", prov, "oauth")
                 if !Store.write_private(paths.auth_json, next) { return ctl_err_json("failed to update auth.json") }
                 ctl_ok_json("{\"provider\":${jstr(prov)},\"signed_in\":false}")
@@ -356,13 +359,12 @@ priv fn ctl_dispatch_pi_live(mut st: LauncherState, host: HostHandle, op: Contro
         ControlOp.PiOAuth => {
             let act = std.text.lower(json_trimmed(req, "action"))
             if act == "list" || act.len() == 0 {
-                return ctl_ok_json("{\"providers\":${ctl_pi_oauth_json(st.live.http.pi.oauth_rows)}}")
+                return ctl_ok_json("{\"providers\":${ctl_pi_oauth_json(st.live.http.pi.oauth_rows)},\"sign_in\":${jstr(st.live.http.pi.sign_in.note())}}")
             }
             let prov = json_trimmed(req, "provider")
             if act == "login" {
-                let effs = pi_net_oauth_login(mut st.live.http.pi, prov, st_user_home(st), st.live.http.pi.pid)
-                app_pi_run_effects(mut st, host, effs)
-                ctl_ok_json("{\"provider\":${jstr(prov)},\"started\":true}")
+                if !pi_oauth_is_known(prov) { return ctl_err_json("unknown OAuth provider: $prov") }
+                if app_pi_sign_in(mut st, host, prov) { ctl_ok_json("{\"provider\":${jstr(prov)},\"started\":true}") } else { ctl_err_json(st.live.http.pi.sign_in.note()) }
             } else if act == "logout" {
                 if app_pi_oauth_logout(mut st, prov) { ctl_ok_json("{\"provider\":${jstr(prov)},\"signed_in\":false}") } else { ctl_err_json("failed to sign out") }
             } else { ctl_err_json("unknown pi-oauth action: $act") }

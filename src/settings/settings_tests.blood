@@ -374,6 +374,7 @@ test "settings drill-in to App Icon 3D Studio, Escape back, and <-/-> stepping w
             app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 680)
             assert st.overrides.snippets_auto_expand && st.overlay.toast == "Snippet auto-expand on"
 
+            st.overrides.ai_engine = AiEngine.OpenCode
             app_set_query_plain(mut st, "server url")
             st.selected = 0
             ClipboardHistory.set_recording(mut st.clipboard, true)

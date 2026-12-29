@@ -26,6 +26,7 @@ test "the Server Password sub-view masks its draft everywhere, saves on Return a
             let st = test_launcher(ViewMode.Settings, true)
             assert settings_snapshot(st).opencode_password_set == false
             assert oc_password_state_label(false) == "Not set" && oc_password_state_label(true) == "Set"
+            st.overrides.ai_engine = AiEngine.OpenCode
             app_set_query_plain(mut st, "server password")
             st.selected = 0
             assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.OpenCodePassword)

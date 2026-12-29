@@ -37,6 +37,32 @@ pub struct OcUrlEditor {
     pub status_label: str = ""
 }
 
+/// Connection and models of the selected AI engine.
+priv fn app_ai_status(st: LauncherState) -> OcServerStatus {
+    if st.overrides.ai_engine is AiEngine.Pi && st.is_live() { st.live.http.pi.status.clone() } else { st.live.http.oc.status.clone() }
+}
+
+/// Why the selected AI engine can't answer.
+priv fn app_ai_conn_error(st: LauncherState) -> str {
+    let status = app_ai_status(st)
+    if !(st.overrides.ai_engine is AiEngine.Pi) { return oc_conn_error_msg(status.conn, "OpenCode server isn't reachable") }
+    match status.conn {
+        OcConnState.OfflineMissing => "Pi isn't installed. Install it in Settings › AI."
+        OcConnState.NoModels | OcConnState.AuthRequired => "Pi has no models yet. Sign in or add an API key in Settings › AI."
+        OcConnState.OfflineInstalled | OcConnState.Connected | OcConnState.Unknown => "Pi isn't responding. Try again."
+    }
+}
+
+/// Ask the selected engine for its models if it hasn't listed them. Pi lists them only while it runs.
+priv fn app_ai_load_models(mut st: LauncherState) {
+    if !st.is_live() { return () }
+    if st.overrides.ai_engine is AiEngine.Pi {
+        if !st.live.http.pi.rpc_running && st.live.http.pi.install.is_installed() { st.live.http.pi.pending_start = true }
+    } else if !st.live.http.oc.status.models_loaded {
+        st.live.http.oc_pending_probe = true
+    }
+}
+
 pub fn AiModelEditor.open(model: str) -> AiModelEditor {
     AiModelEditor { saved: model.clone(), draft: model.clone(), cursor: model.len() }
 }
@@ -81,7 +107,8 @@ priv fn app_set_ai_model_editor(mut st: LauncherState, move editor: AiModelEdito
 }
 
 priv fn app_open_ai_model_page(mut st: LauncherState) {
-    let ed = ai_model_editor_with_status(st.overrides.ai_model, st.live.http.oc.status)
+    app_ai_load_models(mut st)
+    let ed = ai_model_editor_with_status(st.overrides.ai_model, app_ai_status(st))
     app_set_ai_model_editor(mut st, ed)
 }
 
@@ -89,7 +116,7 @@ priv fn app_open_ai_model_page(mut st: LauncherState) {
 priv fn app_refresh_ai_model_catalog(mut st: LauncherState) {
     if st.panel.settings.page is SettingsPage.AiModel { editor } {
         let ed = editor.clone()
-        let status = st.live.http.oc.status.clone()
+        let status = app_ai_status(st)
         let q = if ed.draft == ed.saved && !ed.browsing { "" } else { ed.draft.clone() }
         ed.has_catalog = status.models.len() > 0 || status.default_model.len() > 0
         ed.default_label = if status.default_model_name.len() > 0 { status.default_model_name.clone() } else { status.default_model.clone() }
@@ -129,7 +156,7 @@ priv fn app_ai_model_insert(mut st: LauncherState, move ed: AiModelEditor, text:
         ed.note = ""
         ed.sel = 0
         ed.browsing = false
-        ai_model_refilter(mut ed, st.live.http.oc.status)
+        ai_model_refilter(mut ed, app_ai_status(st))
     }
     app_set_ai_model_editor(mut st, ed)
 }
@@ -378,11 +405,10 @@ priv fn chat_picker_row_rect(vi: u64) -> ui.Rect {
 }
 
 priv fn app_chat_picker_open(mut st: LauncherState) {
-    if st.is_live() && !st.live.http.oc.status.models_loaded {
-        st.live.http.oc_pending_probe = true
-    }
-    if st.is_live() || st.live.http.oc.status.models.len() > 0 || st.live.http.oc.status.default_model.len() > 0 {
-        st.chat.server = st.live.http.oc.status.clone()
+    app_ai_load_models(mut st)
+    let status = app_ai_status(st)
+    if st.is_live() || status.models.len() > 0 || status.default_model.len() > 0 {
+        st.chat.server = status
     }
     let items = oc_build_model_choices(st.chat.server, "")
     let cur = ChatState.active_model(st.chat)

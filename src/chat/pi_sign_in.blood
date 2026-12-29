@@ -1,0 +1,186 @@
+/// Account sign-in through Pi's own login flows. Pi's RPC mode has no login command, so Orlok loads a
+/// small extension into a separate Pi that runs only while a sign-in is under way.
+/// Pi keeps the credential in its `auth.json`; tokens never reach Orlok.
+namespace switchblade
+
+/// Where a sign-in stands.
+@derive(Eq)
+pub enum PiSignStep {
+    Idle,
+    Starting,
+    /// The provider's page is open in the browser.
+    Browser,
+    /// A code to enter on the provider's page.
+    Code { code: str, page: str },
+    /// Pi asks for text. An empty answer is valid.
+    Asking { id: str, message: str, hint: str },
+    Done,
+    Failed { reason: str },
+}
+
+/// The sign-in under way (or the last one) and its Pi process.
+pub struct PiSignIn {
+    pub provider: str = ""
+    pub step: PiSignStep = PiSignStep.Idle
+    pub gen: u64 = 0
+    pub running: bool = false
+    pub out_path: str = ""
+    pub err_path: str = ""
+    pub out_off: u64 = 0
+    pub parser: PiJsonlParser = PiJsonlParser {}
+}
+
+@budget(max_heap_allocs: 0)
+pub fn PiSignStep.is_busy(step: PiSignStep) -> bool {
+    match step {
+        PiSignStep.Starting | PiSignStep.Browser | PiSignStep.Code { .. } | PiSignStep.Asking { .. } => true
+        PiSignStep.Idle | PiSignStep.Done | PiSignStep.Failed { .. } => false
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn PiSignIn.is_busy(s: PiSignIn) -> bool { s.step.is_busy() }
+
+/// The provider being signed in to, or `""`.
+pub fn PiSignIn.pending_provider(s: PiSignIn) -> str { if s.is_busy() { s.provider.clone() } else { "" } }
+
+/// The line the sign-in page shows for the current step.
+pub fn PiSignIn.note(s: PiSignIn) -> str {
+    let name = pi_oauth_provider_name(s.provider)
+    match s.step {
+        PiSignStep.Idle => ""
+        PiSignStep.Starting => "Starting sign-in to $name…"
+        PiSignStep.Browser => "Finish signing in to $name in your browser."
+        PiSignStep.Code { code, page } => "Enter $code at ${pi_page_label(page)}"
+        PiSignStep.Asking { message, .. } => message.clone()
+        PiSignStep.Done => "Signed in to $name."
+        PiSignStep.Failed { reason } => reason.clone()
+    }
+}
+
+/// A page without its scheme or query, e.g. `github.com/login/device`.
+priv fn pi_page_label(page: str) -> str {
+    let start: u64 = if page.starts_with("https://") { 8 } else { 0 }
+    let end = find_byte_at(page, '?', start) ?? page.len()
+    page[start..end].clone()
+}
+
+/// The Pi extension that runs `ModelRuntime.login` and reports each step as a `{"orlok": {...}}` notification.
+/// Where a provider offers several ways to sign in, it takes Pi's default.
+priv const PI_SIGN_IN_EXTENSION_JS: str = "import { getAgentDir, ModelRuntime, SettingsManager } from \"@earendil-works/pi-coding-agent\";\nconst say = (ctx, step) => ctx.ui.notify(JSON.stringify({ orlok: step }), \"info\");\nasync function ask(ctx, p) {\n  if (p.type === \"select\") return p.default ?? p.options[0].id;\n  const v = await ctx.ui.input(p.message, p.placeholder, p.signal ? { signal: p.signal } : undefined);\n  if (v === undefined) throw new Error(\"Sign-in cancelled\");\n  return v;\n}\nexport default function (pi) {\n  pi.registerCommand(\"orlok-sign-in\", {\n    description: \"Signs in to a provider account for Orlok\",\n    handler: async (args, ctx) => {\n      let runtime;\n      try {\n        runtime = await ModelRuntime.create();\n        const getDeviceId = () => SettingsManager.create(process.cwd(), getAgentDir()).getOrCreateDeviceId();\n        await runtime.login(args.trim(), \"oauth\", { prompt: (p) => ask(ctx, p), notify: (e) => say(ctx, e) }, { getDeviceId });\n        say(ctx, { type: \"done\" });\n      } catch (err) {\n        say(ctx, { type: \"failed\", message: String(err?.message || err) });\n      } finally {\n        await runtime?.dispose();\n      }\n    },\n  });\n}\n"
+
+/// Arguments for the sign-in Pi: RPC with Orlok's extension and nothing else loaded, and no session kept.
+priv fn pi_sign_in_args(paths: PiPaths) -> Vec<str> {
+    [
+        "--mode", "rpc", "--no-session", "--no-tools", "--no-mcp", "--no-extensions", "-e", paths.sign_in_ext_js.clone(),
+        "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-approve",
+    ]
+}
+
+/// Start signing in to `provider`, replacing a sign-in already under way.
+priv fn pi_net_sign_in(mut s: PiNetState, provider: str, pid: u32) -> Vec<PiEffect> {
+    let effs: Vec<PiEffect> = []
+    let id = std.text.lower(std.text.trim(provider))
+    if !pi_oauth_is_known(id) { return effs }
+    let gen = s.sign_in.gen + 1
+    let base = pi_join(if s.paths.cache_dir.len() > 0 { s.paths.cache_dir.clone() } else { "/tmp" }, "pi-sign-in-$pid-$gen")
+    s.sign_in = PiSignIn { provider: id.clone(), gen }
+    if !s.install.is_installed() {
+        s.sign_in.step = PiSignStep.Failed { reason: "Install Pi first." }
+        return effs
+    }
+    s.sign_in.step = PiSignStep.Starting
+    s.sign_in.running = true
+    s.sign_in.out_path = "$base.out"
+    s.sign_in.err_path = "$base.err"
+    effs.push(PiEffect.SyncSignInExtension)
+    pin_queue_proc(mut s, PiProcCmd.StartSignIn {
+        bin: s.install.path(), args: pi_sign_in_args(s.paths),
+        out_path: s.sign_in.out_path.clone(), err_path: s.sign_in.err_path.clone(),
+        prompt_line: pi_cmd_prompt("orlok-sign-in-$gen", "/orlok-sign-in $id", ""),
+    }, mut effs)
+    effs
+}
+
+/// Answer the question Pi waits on.
+priv fn pi_net_sign_in_answer(mut s: PiNetState, value: str) -> Vec<PiEffect> {
+    let effs: Vec<PiEffect> = []
+    let id = match s.sign_in.step {
+        PiSignStep.Asking { id, .. } => id.clone()
+        _ => return effs
+    }
+    s.sign_in.step = PiSignStep.Starting
+    pin_queue_proc(mut s, PiProcCmd.WriteSignIn { line: pi_cmd_ui_value(id, value) }, mut effs)
+    effs
+}
+
+/// End the sign-in process, leaving `step` as the outcome to show.
+priv fn pin_end_sign_in(mut s: PiNetState, move step: PiSignStep, mut effs: Vec<PiEffect>) {
+    s.sign_in.step = step
+    if s.sign_in.running {
+        s.sign_in.running = false
+        pin_queue_proc(mut s, PiProcCmd.StopSignIn, mut effs)
+    }
+}
+
+priv fn pi_net_sign_in_cancel(mut s: PiNetState) -> Vec<PiEffect> {
+    let effs: Vec<PiEffect> = []
+    if s.sign_in.is_busy() { pin_end_sign_in(mut s, PiSignStep.Failed { reason: "Sign-in cancelled." }, mut effs) }
+    effs
+}
+
+/// Apply one step reported by the sign-in extension.
+priv fn pin_sign_in_step(mut s: PiNetState, message: str, mut effs: Vec<PiEffect>) {
+    let root = json_parse(message) ?? return ()
+    let step = json_get(root, "orlok") ?? return ()
+    match json_str(step, "type") {
+        "auth_url" => {
+            let url = json_str(step, "url")
+            if url.starts_with("https://") {
+                effs.push(PiEffect.OpenUrl { url })
+                s.sign_in.step = PiSignStep.Browser
+            }
+        }
+        "device_code" => {
+            let full = json_str(step, "verificationUriComplete")
+            let page = if full.len() > 0 { full } else { json_str(step, "verificationUri") }
+            s.sign_in.step = PiSignStep.Code { code: json_str(step, "userCode"), page }
+        }
+        "done" => pin_end_sign_in(mut s, PiSignStep.Done, mut effs)
+        "failed" => pin_end_sign_in(mut s, PiSignStep.Failed { reason: json_str(step, "message") }, mut effs)
+        _ => ()
+    }
+}
+
+/// Feed stdout of the sign-in Pi into `s`.
+priv fn pi_net_on_sign_in_bytes(mut s: PiNetState, chunk: [u8]) -> Vec<PiEffect> {
+    let effs: Vec<PiEffect> = []
+    let dec = PiRpcDecoder {}
+    let lines = pi_jsonl_feed_bytes(mut s.sign_in.parser, chunk)
+    for line in lines {
+        let recs = pi_decode_rpc_record(mut dec, line)
+        for rec in move recs {
+            if !s.sign_in.is_busy() { return effs }
+            match rec {
+                PiDecoded.UiRequest { req } => {
+                    if req.method == "notify" {
+                        pin_sign_in_step(mut s, req.message, mut effs)
+                    } else if req.method == "input" {
+                        s.sign_in.step = PiSignStep.Asking { id: req.id, message: req.title, hint: req.placeholder }
+                    }
+                }
+                PiDecoded.Response { success, error, .. } => {
+                    if !success { pin_end_sign_in(mut s, PiSignStep.Failed { reason: error }, mut effs) }
+                }
+                _ => ()
+            }
+        }
+    }
+    effs
+}
+
+/// The sign-in Pi ended by itself, so a sign-in still under way failed.
+priv fn pi_net_on_sign_in_exit(mut s: PiNetState, err_tail: str) {
+    s.sign_in.running = false
+    if s.sign_in.is_busy() { s.sign_in.step = PiSignStep.Failed { reason: pi_exit_reason(err_tail) } }
+}

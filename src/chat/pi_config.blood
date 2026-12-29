@@ -143,6 +143,7 @@ pub struct PiPaths {
     pub user_sessions_dir: str = ""
     pub consent_json: str = ""
     pub consent_ext_js: str = ""
+    pub sign_in_ext_js: str = ""
 }
 
 priv fn pi_read_env(store_home: str) -> PiEnv needs { std.sys.Env } {
@@ -202,6 +203,7 @@ priv fn pi_resolve_paths(env: PiEnv) -> PiPaths {
         user_sessions_dir,
         consent_json: if data_dir.len() > 0 { pi_join(data_dir, "mcp-consent.json") } else { "" },
         consent_ext_js: if consent_ext_dir.len() > 0 { pi_join(consent_ext_dir, "orlok-mcp-consent.mjs") } else { "" },
+        sign_in_ext_js: if consent_ext_dir.len() > 0 { pi_join(consent_ext_dir, "orlok-sign-in.mjs") } else { "" },
     }
 }
 
@@ -314,4 +316,33 @@ priv fn pi_rpc_args(paths: PiPaths, no_tools: bool) -> Vec<str> {
         args.push(paths.consent_ext_js.clone())
     }
     args
+}
+
+/// Wrap a command so Pi and its installers find `node`, and Pi uses the config directory Orlok reads.
+/// Apps started from the desktop get a short `PATH` without Homebrew, npm or bun.
+priv fn pi_wrap_env(env: PiEnv, paths: PiPaths, bin: str, args: Vec<str>) -> (str, Vec<str>) {
+    if std.os.windows() { return (bin.clone(), args.clone()) }
+    let dirs: Vec<str> = [path_parent_dir(bin)]
+    for d in pi_path_dirs(env) { dirs.push(d.clone()) }
+    let out: Vec<str> = ["PATH=${std.text.join(dirs, ":")}"]
+    if paths.agent_dir.len() > 0 { out.push("PI_CODING_AGENT_DIR=${paths.agent_dir}") }
+    out.push(bin.clone())
+    for a in args { out.push(a.clone()) }
+    ("/usr/bin/env", out)
+}
+
+/// Identity of what Pi reads at startup: signed-in providers, API keys and `models.json`.
+/// Renewed access tokens don't change it. Holds hashes, never a key.
+priv fn pi_config_fingerprint(auth_raw: str, models_raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(128)
+    if json_parse(auth_raw) is .Some(std.json.Value.Object { keys, values }) {
+        for i: u64 in 0..keys.len() {
+            let kind = json_str(values[i], "type")
+            out.push_str("${keys[i]}:$kind:")
+            if kind == "api_key" { out.push_str(sched_fnv1a_hex(json_str(values[i], "key"))) }
+            out.push_byte(';')
+        }
+    }
+    if models_raw.len() > 0 { out.push_str(sched_fnv1a_hex(models_raw)) }
+    bytes_into_str(out)
 }

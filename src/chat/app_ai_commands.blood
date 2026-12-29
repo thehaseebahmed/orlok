@@ -139,7 +139,7 @@ priv fn app_ai_start(mut st: LauncherState, mut vs: LauncherViewState, host: Hos
                 }
             } else {
                 app_ai_end_paste(mut st, host)
-                app_ai_notify(mut st, host, oc_conn_error_msg(st.live.http.oc.status.conn, "OpenCode server isn't reachable"), AI_TOAST_ERR_MS, now_ns)
+                app_ai_notify(mut st, host, app_ai_conn_error(st), AI_TOAST_ERR_MS, now_ns)
             }
         }
     } else {
@@ -152,7 +152,7 @@ priv fn app_ai_start(mut st: LauncherState, mut vs: LauncherViewState, host: Hos
             app_ai_fill_demo_result(mut st.chat, now_ns)
         } else if !host_ai_prompt(mut st, host, OcPrompt { sid: sid.clone(), dir: dir.clone(), prompt: prompt.clone(), model: model.clone() }) {
             st.chat.phase = ChatPhase.Failed
-            st.chat.error_msg = oc_conn_error_msg(st.live.http.oc.status.conn, "OpenCode server isn't reachable")
+            st.chat.error_msg = app_ai_conn_error(st)
         }
     }
     st.dirty = true
@@ -211,6 +211,7 @@ priv fn app_ai_continue_in_chat(mut st: LauncherState, host: HostHandle, now_ns:
     if !ChatState.is_adopted(old) && (old.turns.len() > 0 || old.session_created) {
         let old_sid = ChatState.session_id(old)
         app_oc_delete(mut st, host, old_sid)
+        if st.overrides.ai_engine is AiEngine.Pi { let _ = pi_net_new_session(mut st.live.http.pi) }
     }
     let cur_sid = ChatState.session_id(st.chat)
     host_ai_unrestrict(mut st, host, cur_sid)
@@ -233,7 +234,7 @@ priv fn app_ai_retry(mut st: LauncherState, host: HostHandle, sid: str, prompt: 
     }
     if !ok {
         st.chat.phase = ChatPhase.Failed
-        st.chat.error_msg = oc_conn_error_msg(st.live.http.oc.status.conn, "OpenCode server isn't reachable")
+        st.chat.error_msg = app_ai_conn_error(st)
     }
 }
 
@@ -303,7 +304,6 @@ priv fn app_ai_apply_wire(mut st: LauncherState, host: HostHandle, evs: Vec<OcEv
     } else if phase == ChatPhase.Failed {
         let msg = st.live.ai.paste_chat.error_msg.clone()
         app_ai_end_paste(mut st, host)
-        let fallback = if msg.len() > 0 { msg } else { "OpenCode request failed" }
-        app_ai_notify(mut st, host, oc_conn_error_msg(st.live.http.oc.status.conn, fallback), AI_TOAST_ERR_MS, now_ns)
+        app_ai_notify(mut st, host, if msg.len() > 0 { msg } else { app_ai_conn_error(st) }, AI_TOAST_ERR_MS, now_ns)
     }
 }

@@ -267,7 +267,12 @@ test "Linux Settings rows, sections, snapshot labels, and rendered text runs hav
             tab_rows = tab_rows + tab_snap.rows.len()
             render_settings_view(mut vs, tab_snap, "", 0.0, FrameOptions { mode: ViewMode.Settings }, 0, 0.0, GlassConfig {}, "", full)
         }
-        assert tab_rows == 34
+        assert tab_rows == 31
+        st.overrides.ai_engine = AiEngine.OpenCode
+        st.panel.settings.tab = SettingsSection.OpenCode
+        let opencode_snap = settings_snapshot(st)
+        assert opencode_snap.rows.len() == 5
+        render_settings_view(mut vs, opencode_snap, "", 0.0, FrameOptions { mode: ViewMode.Settings }, 0, 0.0, GlassConfig {}, "", full)
         render_settings_page_view(mut vs, proof_settings_page("ignored-apps"), "", full, GlassConfig {})
         render_settings_page_view(mut vs, SettingsPage.Aliases { items: [AliasListItem { alias: "gt", key: "app:/opt/ghostty", title: "Ghostty", symbol: "terminal" }], sel: 0, scroll: 0.0 }, "", full, GlassConfig {})
         let alias_pop = ActionsMenuState { open: true, alias_ed: AliasEditorState { active: true, key: "app:/opt/ghostty", title: "Ghostty", symbol: "terminal", current: "gt", draft: "gt", cursor: 2 } }

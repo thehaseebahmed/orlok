@@ -187,7 +187,7 @@ priv fn build_switchblade_setting_actions() -> Vec<RowAction> {
 }
 
 /// Rank a bounded set of Switchblade Settings rows into `ranked`, skipping blank/short/broad queries
-/// and unsupported platform rows so normal apps, commands, and OS panes stay ahead.
+/// and rows the platform or selected AI engine doesn't use, so normal apps, commands, and OS panes stay ahead.
 priv fn rank_root_settings(
     mut ranked: Vec<DisplayRow>,
     usage: UsageStore,
@@ -216,7 +216,7 @@ priv fn rank_root_settings(
     for i: u64 in 0..SETTING_ROW_COUNT {
         let r = SettingRow.from_ix(i)
         let m = r.meta()
-        if !m.support.supports(ctx.platform) || !m.section.support().supports(ctx.platform) { continue }
+        if !m.support.supports(ctx.platform) || !m.section.support().supports(ctx.platform) || !r.applies_to(overrides.ai_engine) { continue }
         let mr = setting_score_row(m, ctx.platform, terms, info)
         if mr.lexical_cb < min_lex && !has_aliases { continue }
         let uk = "setting:${m.slug}"

@@ -159,7 +159,7 @@ test "PiNetState manages RPC startup, prompt dispatch, MCP consent reply, no-too
     let int_effs = pi_net_interrupt(mut s)
     assert !s.oneshot_running && int_effs.len() >= 2
 
-    pi_net_on_rpc_exit(mut s, s.rpc_gen, false)
+    pi_net_on_rpc_exit(mut s, s.rpc_gen, false, "")
     assert !s.rpc_running && !s.rpc_ready
     let evs_exit = pi_net_drain(mut s)
     assert evs_exit.len() >= 1

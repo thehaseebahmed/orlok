@@ -43,11 +43,11 @@ priv fn render_settings_pi_api_keys_page(mut vs: LauncherViewState, ed: PiApiKey
         if is_sel {
             view_fill(mut vs, rr, clip, RADIUS_CONTROL, view_glass_themed(vs.th, GlassTone.ChipActive))
         }
-        view_ink_text(mut vs, rr.offset(SETTINGS_FIELD_PAD_X, 7.0).with_w(260.0), clip, r.name, TYPE_LABEL, if is_sel { 1 } else { 0 }, 0, if is_sel { Ink.Title } else { Ink.Text }, State.Rest)
+        view_ink_text(mut vs, rr.offset(SETTINGS_FIELD_PAD_X, 0.0).with_w(260.0), clip, r.name, TYPE_LABEL, if is_sel { 1 } else { 0 }, 0, if is_sel { Ink.Title } else { Ink.Text }, State.Rest)
         let sig = if r.configured { Signal.Ok } else { Signal.Halo }
         let lbl = r.storage.label()
         let pw = header_pill_lead_w(lbl)
-        view_emit_header_pill(mut vs, ui.Rect { x: rr.right() - pw - 8.0, y: rr.y + 6.0, w: pw, h: HEADER_PILL_H }, HeaderPill { label: lbl, lead: PillLead.Dot { signal: sig }, ink: if r.configured { Ink.Title } else { Ink.Faint } }, clip)
+        view_emit_header_pill(mut vs, ui.Rect { x: rr.right() - pw - 8.0, y: rr.y + (rr.h - HEADER_PILL_H) * 0.5, w: pw, h: HEADER_PILL_H }, HeaderPill { label: lbl, lead: PillLead.Dot { signal: sig }, ink: if r.configured { Ink.Title } else { Ink.Faint } }, clip)
     }
     let hints: Vec<FooterHint> = []
     if has_cur { hints.push(FooterHint { label: "Remove", keys: ["⌘", "⌫"] }) }
@@ -56,43 +56,66 @@ priv fn render_settings_pi_api_keys_page(mut vs: LauncherViewState, ed: PiApiKey
     view_emit_footer(mut vs, FooterLeft { symbol: "key", label: "API Keys" }, toast, hints, clip)
 }
 
+/// Width of the widest of `labels` in a footer hint.
+priv fn footer_labels_w(labels: Vec<str>) -> f32 needs { TextMeasure } {
+    let w: f32 = 0.0
+    for l in labels { w = std.num.max(w, view_text_w(l, TYPE_UI, 1)) }
+    w
+}
+
+/// One width for every sign-in status, so a row's pill keeps its size as the status changes.
+priv fn oauth_status_pill_w() -> f32 needs { TextMeasure } {
+    let w: f32 = 0.0
+    for st in [OAuthStatus.NotSignedIn, OAuthStatus.SignedIn, OAuthStatus.Expired, OAuthStatus.InProgress] {
+        w = std.num.max(w, header_pill_lead_w(st.label()))
+    }
+    w
+}
+
 priv fn render_settings_pi_oauth_page(mut vs: LauncherViewState, ed: PiOAuthEditor, toast: str, clip: ui.Rect) needs { TextMeasure } {
     view_emit_settings_page_header(mut vs, "OAuth Plans", pi_oauth_summary(ed.rows), clip)
-    if ed.awaiting_input {
-        view_emit_settings_field(mut vs, settings_page_input_rect(), ed.input_draft, "Paste callback URL or code", clip)
-    } else if ed.note.len() > 0 {
-        view_text(mut vs, ui.Rect { x: SETTINGS_PAGE_X, y: 92.0, w: SETTINGS_PAGE_W, h: 20.0 }, clip, view_fit_text(ed.note, SETTINGS_PAGE_W, TYPE_LABEL, 0), size: TYPE_LABEL, ink: Ink.Quiet)
+    let list_top = pi_oauth_list_top(ed.step)
+    if ed.step is PiSignStep.Asking { hint, .. } {
+        view_emit_settings_field(mut vs, settings_page_input_rect(), ed.input_draft, if hint.len() > 0 { hint } else { "Type or paste here" }, clip)
+        view_emit_settings_note(mut vs, "", ed.note, clip)
     } else {
-        view_text(mut vs, ui.Rect { x: SETTINGS_PAGE_X, y: 92.0, w: SETTINGS_PAGE_W, h: 20.0 }, clip, "Use your existing AI subscription via Pi’s OAuth sign-in flow.", size: TYPE_LABEL, ink: Ink.Faint)
+        let tip = if ed.note.len() > 0 { ed.note.clone() } else { "Use your existing AI subscription via Pi’s sign-in." }
+        let tip_ink = if ed.step is PiSignStep.Failed { .. } { Ink.Danger } else if ed.step is PiSignStep.Code { .. } { Ink.Title } else { Ink.Quiet }
+        view_text(mut vs, ui.Rect { x: SETTINGS_PAGE_X, y: 92.0, w: SETTINGS_PAGE_W, h: 20.0 }, clip, view_fit_text(tip, SETTINGS_PAGE_W, TYPE_LABEL, 0), size: TYPE_LABEL, ink: tip_ink)
     }
-    let (start, shown) = oc_picker_window(ed.rows.len(), ed.sel, PI_PAGE_VISIBLE_ROWS)
+    let (start, shown) = oc_picker_window(ed.rows.len(), ed.sel, pi_oauth_visible_rows(ed.step))
+    let pw = oauth_status_pill_w()
     for vi: u64 in 0..shown {
         let idx = start + vi
         let r = ed.rows[idx]
-        let rr = pi_page_row_rect(vi, PI_PAGE_LIST_TOP)
+        let rr = pi_page_row_rect(vi, list_top)
         let is_sel = idx == ed.sel
         if is_sel {
             view_fill(mut vs, rr, clip, RADIUS_CONTROL, view_glass_themed(vs.th, GlassTone.ChipActive))
         }
-        view_ink_text(mut vs, rr.offset(SETTINGS_FIELD_PAD_X, 7.0).with_w(210.0), clip, r.name, TYPE_LABEL, if is_sel { 1 } else { 0 }, 0, if is_sel { Ink.Title } else { Ink.Text }, State.Rest)
-        view_ink_text(mut vs, rr.offset(228.0, 7.0).with_w(190.0), clip, r.plan, TYPE_UI, 0, 0, Ink.Faint, State.Rest)
-        let lbl = r.status.label()
-        let pw = header_pill_lead_w(lbl)
-        view_emit_header_pill(mut vs, ui.Rect { x: rr.right() - pw - 8.0, y: rr.y + 6.0, w: pw, h: HEADER_PILL_H }, HeaderPill { label: lbl, lead: PillLead.Dot { signal: r.status.signal() }, ink: Ink.Quiet }, clip)
+        view_ink_text(mut vs, rr.offset(SETTINGS_FIELD_PAD_X, 0.0).with_w(210.0), clip, r.name, TYPE_LABEL, if is_sel { 1 } else { 0 }, 0, if is_sel { Ink.Title } else { Ink.Text }, State.Rest)
+        view_ink_text(mut vs, rr.offset(228.0, 0.0).with_w(190.0), clip, r.plan, TYPE_UI, 0, 0, Ink.Faint, State.Rest)
+        view_emit_header_pill(mut vs, ui.Rect { x: rr.right() - pw - 8.0, y: rr.y + (rr.h - HEADER_PILL_H) * 0.5, w: pw, h: HEADER_PILL_H }, HeaderPill { label: r.status.label(), lead: PillLead.Dot { signal: r.status.signal() }, ink: Ink.Quiet }, clip)
     }
+    let busy = ed.step.is_busy()
     let signed_in = ed.sel < ed.rows.len() && (ed.rows[ed.sel].status is OAuthStatus.SignedIn || ed.rows[ed.sel].status is OAuthStatus.Expired)
+    let primary = match ed.step {
+        PiSignStep.Asking { .. } => "Submit"
+        PiSignStep.Code { .. } => "Open Page"
+        _ => "Sign In"
+    }
     let hints: Vec<FooterHint> = []
-    if signed_in { hints.push(FooterHint { label: "Sign Out", keys: ["⌘", "⌫"] }) }
+    if signed_in && !busy { hints.push(FooterHint { label: "Sign Out", keys: ["⌘", "⌫"] }) }
     hints.push(FooterHint { label: "Terminal", keys: ["⌘", "T"] })
-    hints.push(FooterHint { label: "Done", keys: ["⎋"] })
-    hints.push(FooterHint { label: if ed.awaiting_input { "Submit" } else { "Sign In" }, keys: ["↵"], primary: true })
+    hints.push(FooterHint { label: if busy { "Cancel" } else { "Done" }, keys: ["⎋"], min_label_w: footer_labels_w(["Cancel", "Done"]) })
+    hints.push(FooterHint { label: primary, keys: ["↵"], primary: true, min_label_w: footer_labels_w(["Submit", "Open Page", "Sign In"]) })
     view_emit_footer(mut vs, FooterLeft { symbol: "person.badge.key", label: "OAuth Plans" }, toast, hints, clip)
 }
 
 priv fn render_settings_pi_local_page(mut vs: LauncherViewState, ed: PiLocalModelsEditor, toast: str, clip: ui.Rect) needs { TextMeasure } {
     let sum = if ed.scanning { "Scanning…" } else { pi_local_models_summary(ed.ollama.len(), ed.lmstudio.len()) }
     view_emit_settings_page_header(mut vs, "Local Models", sum, clip)
-    view_text(mut vs, ui.Rect { x: SETTINGS_PAGE_X, y: 92.0, w: SETTINGS_PAGE_W, h: 20.0 }, clip, "Ollama (${ed.ollama_url}) · LM Studio (${ed.lmstudio_url})", size: TYPE_UI, ink: Ink.Faint)
+    view_text(mut vs, ui.Rect { x: SETTINGS_PAGE_X, y: 92.0, w: SETTINGS_PAGE_W, h: 20.0 }, clip, if ed.read_only { "Pi can't use these: models.json has comments, so Orlok leaves it unchanged." } else { "Ollama (${ed.ollama_url}) · LM Studio (${ed.lmstudio_url})" }, size: TYPE_UI, ink: if ed.read_only { Ink.Danger } else { Ink.Faint })
     let items: Vec<PiLocalModel> = []
     for m in ed.ollama { items.push(m.clone()) }
     for m in ed.lmstudio { items.push(m.clone()) }
@@ -109,8 +132,8 @@ priv fn render_settings_pi_local_page(mut vs: LauncherViewState, ed: PiLocalMode
             let m = items[vi]
             let rr = pi_page_row_rect(vi, PI_PAGE_LIST_TOP)
             view_fill(mut vs, rr, clip, RADIUS_CONTROL, view_glass_themed(vs.th, GlassTone.ChipActive))
-            view_ink_text(mut vs, rr.offset(SETTINGS_FIELD_PAD_X, 7.0).with_w(260.0), clip, m.name, TYPE_LABEL, 0, 0, Ink.Title, State.Rest)
-            view_ink_text(mut vs, rr.offset(rr.w - 200.0, 7.0).with_w(188.0), clip, "${m.backend.label()} · ${m.detail}", TYPE_UI, 0, 2, Ink.Faint, State.Rest)
+            view_ink_text(mut vs, rr.offset(SETTINGS_FIELD_PAD_X, 0.0).with_w(260.0), clip, m.name, TYPE_LABEL, 0, 0, Ink.Title, State.Rest)
+            view_ink_text(mut vs, rr.offset(rr.w - 200.0, 0.0).with_w(188.0), clip, "${m.backend.label()} · ${m.detail}", TYPE_UI, 0, 2, Ink.Faint, State.Rest)
         }
     }
     view_emit_footer(mut vs, FooterLeft { symbol: "desktopcomputer", label: "Local Models" }, toast, [
@@ -140,8 +163,8 @@ priv fn render_settings_pi_mcp_page(mut vs: LauncherViewState, ed: PiMcpConsentE
             if is_sel {
                 view_fill(mut vs, rr, clip, RADIUS_CONTROL, view_glass_themed(vs.th, GlassTone.ChipActive))
             }
-            view_ink_text(mut vs, rr.offset(SETTINGS_FIELD_PAD_X, 7.0).with_w(210.0), clip, s.name, TYPE_LABEL, if is_sel { 1 } else { 0 }, 0, if is_sel { Ink.Title } else { Ink.Text }, State.Rest)
-            view_ink_text(mut vs, rr.offset(228.0, 7.0).with_w(190.0), clip, view_fit_text(s.target, 185.0, TYPE_UI, 0), TYPE_UI, 0, 0, Ink.Faint, State.Rest)
+            view_ink_text(mut vs, rr.offset(SETTINGS_FIELD_PAD_X, 0.0).with_w(210.0), clip, s.name, TYPE_LABEL, if is_sel { 1 } else { 0 }, 0, if is_sel { Ink.Title } else { Ink.Text }, State.Rest)
+            view_ink_text(mut vs, rr.offset(228.0, 0.0).with_w(190.0), clip, view_fit_text(s.target, 185.0, TYPE_UI, 0), TYPE_UI, 0, 0, Ink.Faint, State.Rest)
             let sig = match s.policy {
                 McpConsentPolicy.Allow => Signal.Ok
                 McpConsentPolicy.Ask => Signal.Warn
@@ -149,7 +172,7 @@ priv fn render_settings_pi_mcp_page(mut vs: LauncherViewState, ed: PiMcpConsentE
             }
             let lbl = s.policy.label()
             let pw = header_pill_lead_w(lbl)
-            view_emit_header_pill(mut vs, ui.Rect { x: rr.right() - pw - 8.0, y: rr.y + 6.0, w: pw, h: HEADER_PILL_H }, HeaderPill { label: lbl, lead: PillLead.Dot { signal: sig }, ink: Ink.Title }, clip)
+            view_emit_header_pill(mut vs, ui.Rect { x: rr.right() - pw - 8.0, y: rr.y + (rr.h - HEADER_PILL_H) * 0.5, w: pw, h: HEADER_PILL_H }, HeaderPill { label: lbl, lead: PillLead.Dot { signal: sig }, ink: Ink.Title }, clip)
         }
     }
     view_emit_footer(mut vs, FooterLeft { symbol: "checkmark.shield", label: "MCP Tool Consent" }, toast, [

@@ -11,6 +11,9 @@ pub enum PiProcCmd {
     StartOneshot { gen: u64, bin: str, args: Vec<str>, cwd: str, out_path: str, err_path: str, prompt_line: str },
     StopOneshot { gen: u64 },
     StartInstall { gen: u64, bin: str, args: Vec<str>, out_path: str, err_path: str },
+    StartSignIn { bin: str, args: Vec<str>, out_path: str, err_path: str, prompt_line: str },
+    WriteSignIn { line: str },
+    StopSignIn,
 }
 
 /// Outbound side effect emitted by pure `pi_net_*` transitions.
@@ -19,6 +22,7 @@ pub enum PiEffect {
     HttpSend { backend: PiLocalBackend, seq: u64, spec: HttpSpec },
     OpenUrl { url: str },
     SyncConsent,
+    SyncSignInExtension,
     SyncModelsJson,
     ScanSessions,
 }
@@ -31,14 +35,19 @@ pub struct PiPendingCmd {
     pub model_ref: str = ""
 }
 
-/// Active UI request awaiting user action (MCP tool consent or OAuth login dialog).
+/// A line for the chat's Pi. Pi runs commands concurrently, so lines after a `gate` command wait for its response.
+@derive(Eq)
+pub struct PiHeldLine {
+    pub line: str = ""
+    pub gate: str = ""
+}
+
+/// Active MCP tool consent request awaiting user action.
 @derive(Eq)
 pub struct PiActiveUiPrompt {
     pub req: PiUiRequest = PiUiRequest {}
     pub mcp_server: str = ""
     pub mcp_tool: str = ""
-    pub auth_url: str = ""
-    pub is_oauth_input: bool = false
 }
 
 /// Complete non-linear mutable state of the Pi engine stored inside `HttpRouter`.
@@ -54,7 +63,19 @@ pub struct PiNetState {
     pub mcp_servers: Vec<PiMcpServer> = []
     pub api_keys: Vec<PiApiKeyRow> = []
     pub oauth_rows: Vec<PiOAuthRow> = []
-    pub oauth_pending_provider: str = ""
+    pub sign_in: PiSignIn = PiSignIn {}
+    /// Identity of the sign-ins, keys and models on disk, as last read.
+    pub config_fp: str = ""
+    /// `config_fp` when the chat's Pi started. Pi reads its files only at startup.
+    pub rpc_fp: str = ""
+    pub files_checked_ns: u64 = 0
+    pub watching: bool = false
+    /// The command whose response `held` waits for, or `""`.
+    pub gate_id: str = ""
+    pub held: Vec<PiHeldLine> = []
+    /// The model reference the chat's Pi was last told to use, or `""` while it uses its default.
+    pub sent_model: str = ""
+    pub default_level: str = ""
     pub rpc_gen: u64 = 0
     pub rpc_running: bool = false
     pub rpc_ready: bool = false
@@ -98,8 +119,6 @@ pub struct PiNetState {
     pub outbox: Vec<PiProcCmd> = []
     pub pending_records: Vec<OcEvent> = []
     pub consent_dirty: bool = false
-    pub oauth_note: str = ""
-    pub oauth_input_draft: str = ""
     pub env: PiEnv = PiEnv {}
     pub paths: PiPaths = PiPaths {}
     pub install: PiInstallKind = PiInstallKind.None
@@ -176,6 +195,44 @@ priv fn pin_queue_proc(mut s: PiNetState, move cmd: PiProcCmd, mut effs: Vec<PiE
     effs.push(PiEffect.Proc { cmd: move cmd })
 }
 
+/// Send `line` to the chat's Pi, or hold it while an earlier gate command is unanswered.
+priv fn pin_send(mut s: PiNetState, line: str, gate: str, mut effs: Vec<PiEffect>) {
+    if s.gate_id.len() > 0 {
+        s.held.push(PiHeldLine { line: line.clone(), gate: gate.clone() })
+        return ()
+    }
+    s.gate_id = gate.clone()
+    pin_queue_proc(mut s, PiProcCmd.WriteRpc { gen: s.rpc_gen, line: line.clone() }, mut effs)
+}
+
+/// Pi answered command `id`: send the held lines up to the next gate.
+priv fn pin_open_gate(mut s: PiNetState, id: str, mut effs: Vec<PiEffect>) {
+    if s.gate_id.len() == 0 || s.gate_id != id { return () }
+    s.gate_id = ""
+    let held = std.mem.take(mut s.held)
+    for h in held { pin_send(mut s, h.line, h.gate, mut effs) }
+}
+
+/// Forget unsent prompts, but keep held session and model changes: later prompts rely on them.
+priv fn pin_drop_held_prompts(mut s: PiNetState) {
+    s.held.retain(|h: PiHeldLine| -> bool { h.gate.len() > 0 })
+}
+
+/// Answer an open tool question with no, because the user moved on without choosing.
+priv fn pin_dismiss_ui(mut s: PiNetState, mut effs: Vec<PiEffect>) {
+    for e in pi_net_reply_ui_confirm(mut s, false) { effs.push(e.clone()) }
+}
+
+/// Whether Pi still has to answer a change of session, so the session it reports is the one being left.
+priv fn pin_is_changing_session(s: PiNetState) -> bool {
+    s.pending_cmds.any(|c: PiPendingCmd| -> bool { c.kind == "switch_session" || c.kind == "new_session" })
+}
+
+priv fn pin_reset_gate(mut s: PiNetState) {
+    s.gate_id = ""
+    s.held.clear()
+}
+
 /// Kick off loopback-only Ollama and LM Studio discovery requests.
 priv fn pi_net_scan_local(mut s: PiNetState, ollama_url: str, lmstudio_url: str) -> Vec<PiEffect> {
     let effs: Vec<PiEffect> = []
@@ -220,11 +277,6 @@ priv fn pi_net_on_local_http(mut s: PiNetState, backend: PiLocalBackend, seq: u6
         s.models_json_dirty = true
         effs.push(PiEffect.SyncModelsJson)
         pin_rebuild_models(mut s)
-        if s.rpc_running {
-            let cid = pin_next_id(mut s)
-            s.pending_cmds.push(PiPendingCmd { id: cid.clone(), kind: "get_available_models" })
-            pin_queue_proc(mut s, PiProcCmd.WriteRpc { gen: s.rpc_gen, line: pi_cmd_get_available_models(cid) }, mut effs)
-        }
     }
     effs
 }
@@ -245,9 +297,14 @@ priv fn pin_start_rpc_into(mut s: PiNetState, cwd: str, pid: u32, mut effs: Vec<
     s.rpc_out_off = 0
     s.rpc_err_off = 0
     pi_jsonl_reset(mut s.rpc_parser)
-    s.rpc_dec = PiRpcDecoder {}
+    // Message IDs keep counting, or the chat would drop a restarted Pi's first answers as old ones.
+    s.rpc_dec = PiRpcDecoder { msg_seq: s.rpc_dec.msg_seq }
     s.rpc_running = true
     s.rpc_ready = false
+    s.rpc_fp = s.config_fp.clone()
+    s.sent_model = ""
+    s.status.default_model = ""
+    pin_reset_gate(mut s)
     s.pending_cmds.clear()
     let args = pi_rpc_args(s.paths, false)
     pin_queue_proc(mut s, PiProcCmd.StartRpc { gen, bin, args, cwd: cwd.clone(), out_path: s.rpc_out_path.clone(), err_path: s.rpc_err_path.clone() }, mut effs)
@@ -257,7 +314,44 @@ priv fn pin_start_rpc_into(mut s: PiNetState, cwd: str, pid: u32, mut effs: Vec<
     let id_models = pin_next_id(mut s)
     s.pending_cmds.push(PiPendingCmd { id: id_models.clone(), kind: "get_available_models" })
     pin_queue_proc(mut s, PiProcCmd.WriteRpc { gen, line: pi_cmd_get_available_models(id_models) }, mut effs)
+    if s.active_session_file.len() > 0 {
+        let file = s.active_session_file.clone()
+        pin_send_switch(mut s, file, mut effs)
+    }
     pin_rebuild_models(mut s)
+}
+
+priv fn pin_send_switch(mut s: PiNetState, session_path: str, mut effs: Vec<PiEffect>) {
+    let cid = pin_next_id(mut s)
+    s.sent_model = ""
+    s.pending_cmds.push(PiPendingCmd { id: cid.clone(), kind: "switch_session" })
+    pin_send(mut s, pi_cmd_switch_session(cid, session_path), cid, mut effs)
+}
+
+/// Whether the sign-ins, keys or models on disk changed after the chat's Pi started.
+@budget(max_heap_allocs: 0)
+priv fn pi_net_is_stale(s: PiNetState) -> bool { s.rpc_running && s.rpc_fp != s.config_fp }
+
+/// Start the chat's Pi again so it reads its files, and return to the same session.
+priv fn pi_net_restart_rpc(mut s: PiNetState, cwd: str, pid: u32) -> Vec<PiEffect> {
+    s.rpc_running = false
+    pi_net_start_rpc(mut s, cwd, pid)
+}
+
+/// Start the next prompt in a new session, so an earlier chat's messages never reach it.
+priv fn pi_net_new_session(mut s: PiNetState) -> Vec<PiEffect> {
+    let effs: Vec<PiEffect> = []
+    s.active_session_id = ""
+    s.active_session_file = ""
+    s.active_session_name = ""
+    s.sent_model = ""
+    if s.rpc_running {
+        pin_dismiss_ui(mut s, mut effs)
+        let cid = pin_next_id(mut s)
+        s.pending_cmds.push(PiPendingCmd { id: cid.clone(), kind: "new_session" })
+        pin_send(mut s, pi_cmd_new_session(cid), cid, mut effs)
+    }
+    effs
 }
 
 /// Start the long-lived `pi --mode rpc` subprocess if installed and not already running.
@@ -287,16 +381,19 @@ priv fn pi_net_start_install(mut s: PiNetState, method: PiSetupMethod, bin: str,
     effs
 }
 
-priv fn pin_send_model_if_set(mut s: PiNetState, model_ref: str, mut effs: Vec<PiEffect>) {
-    let (prov, mid, level) = pi_split_model_ref(model_ref)
-    if prov.len() > 0 && mid.len() > 0 {
-        let cid = pin_next_id(mut s)
-        s.pending_cmds.push(PiPendingCmd { id: cid.clone(), kind: "set_model", model_ref: model_ref.clone() })
-        pin_queue_proc(mut s, PiProcCmd.WriteRpc { gen: s.rpc_gen, line: pi_cmd_set_model(cid, prov, mid) }, mut effs)
-    }
-    if pi_thinking_level_valid(level) {
+/// Tell the chat's Pi to use `model_ref`, or the model it started with when empty, unless it already does.
+priv fn pin_send_model(mut s: PiNetState, model_ref: str, mut effs: Vec<PiEffect>) {
+    if model_ref == s.sent_model { return () }
+    let (prov, mid, level) = pi_split_model_ref(if model_ref.len() > 0 { model_ref.clone() } else { s.status.default_model.clone() })
+    if prov.len() == 0 || mid.len() == 0 { return () }
+    s.sent_model = model_ref.clone()
+    let cid = pin_next_id(mut s)
+    s.pending_cmds.push(PiPendingCmd { id: cid.clone(), kind: "set_model", model_ref: model_ref.clone() })
+    pin_send(mut s, pi_cmd_set_model(cid, prov, mid), cid, mut effs)
+    let next_level = if pi_thinking_level_valid(level) { std.text.lower(level) } else { s.default_level.clone() }
+    if next_level.len() > 0 {
         let tid = pin_next_id(mut s)
-        pin_queue_proc(mut s, PiProcCmd.WriteRpc { gen: s.rpc_gen, line: pi_cmd_set_thinking_level(tid, std.text.lower(level)) }, mut effs)
+        pin_send(mut s, pi_cmd_set_thinking_level(tid, next_level), tid, mut effs)
     }
 }
 
@@ -312,10 +409,10 @@ priv fn pi_net_ask(mut s: PiNetState, req: OcPrompt, cwd: str, pid: u32) -> (boo
     }
     s.active_prompt_sid = req.sid.clone()
     pin_emit(mut s, OcEvent.SessionLifecycle { sid: req.sid.clone(), created: true })
-    if req.model.len() > 0 { pin_send_model_if_set(mut s, req.model, mut effs) }
+    pin_send_model(mut s, req.model, mut effs)
     let cid = pin_next_id(mut s)
     s.pending_cmds.push(PiPendingCmd { id: cid.clone(), kind: "prompt" })
-    pin_queue_proc(mut s, PiProcCmd.WriteRpc { gen: s.rpc_gen, line: pi_cmd_prompt(cid, req.prompt, "") }, mut effs)
+    pin_send(mut s, pi_cmd_prompt(cid, req.prompt, ""), "", mut effs)
     (true, effs)
 }
 
@@ -365,19 +462,22 @@ priv fn pi_net_interrupt(mut s: PiNetState) -> Vec<PiEffect> {
         pin_queue_proc(mut s, PiProcCmd.StopOneshot { gen: s.oneshot_gen }, mut effs)
     }
     if s.rpc_running {
+        pin_drop_held_prompts(mut s)
+        pin_dismiss_ui(mut s, mut effs)
         let qid = pin_next_id(mut s)
         pin_queue_proc(mut s, PiProcCmd.WriteRpc { gen: s.rpc_gen, line: pi_cmd_clear_queue(qid) }, mut effs)
         let aid = pin_next_id(mut s)
-        pin_queue_proc(mut s, PiProcCmd.WriteRpc { gen: s.rpc_gen, line: pi_cmd_abort(aid) }, mut effs)
+        // Pi refuses a prompt while it still answers, so later lines wait until it confirms the stop. When another
+        // command holds the gate, stop at once and again behind it.
+        if s.gate_id.len() > 0 { pin_queue_proc(mut s, PiProcCmd.WriteRpc { gen: s.rpc_gen, line: pi_cmd_abort("") }, mut effs) }
+        pin_send(mut s, pi_cmd_abort(aid), aid, mut effs)
     }
     effs
 }
 
 priv fn pi_net_set_model(mut s: PiNetState, sid: str, model_ref: str) -> Vec<PiEffect> {
     let effs: Vec<PiEffect> = []
-    if s.rpc_running && model_ref.len() > 0 {
-        pin_send_model_if_set(mut s, model_ref, mut effs)
-    }
+    if s.rpc_running { pin_send_model(mut s, model_ref, mut effs) }
     pin_emit(mut s, OcEvent.ModelSelected { sid: sid.clone(), model: model_ref.clone() })
     effs
 }
@@ -385,33 +485,11 @@ priv fn pi_net_set_model(mut s: PiNetState, sid: str, model_ref: str) -> Vec<PiE
 priv fn pi_net_switch_session(mut s: PiNetState, session_path: str, cwd: str, pid: u32) -> Vec<PiEffect> {
     let effs: Vec<PiEffect> = []
     if session_path.len() == 0 { return effs }
-    if !s.rpc_running && s.install.is_installed() {
-        pin_start_rpc_into(mut s, cwd, pid, mut effs)
-    }
+    s.active_session_file = session_path.clone()
     if s.rpc_running {
-        let cid = pin_next_id(mut s)
-        s.pending_cmds.push(PiPendingCmd { id: cid.clone(), kind: "switch_session" })
-        pin_queue_proc(mut s, PiProcCmd.WriteRpc { gen: s.rpc_gen, line: pi_cmd_switch_session(cid, session_path) }, mut effs)
-    }
-    effs
-}
-
-priv fn pi_net_oauth_login(mut s: PiNetState, provider: str, cwd: str, pid: u32) -> Vec<PiEffect> {
-    let effs: Vec<PiEffect> = []
-    let clean = std.text.lower(std.text.trim(provider))
-    if !pi_oauth_is_known(clean) { return effs }
-    s.oauth_pending_provider = clean.clone()
-    s.oauth_note = "Starting sign-in for $clean…"
-    if !s.rpc_running && s.install.is_installed() {
-        pin_start_rpc_into(mut s, cwd, pid, mut effs)
-    }
-    if s.rpc_running {
-        let cid = pin_next_id(mut s)
-        s.pending_cmds.push(PiPendingCmd { id: cid.clone(), kind: "oauth_login" })
-        pin_queue_proc(mut s, PiProcCmd.WriteRpc { gen: s.rpc_gen, line: pi_cmd_prompt(cid, "/login $clean", "") }, mut effs)
+        pin_send_switch(mut s, session_path, mut effs)
     } else {
-        s.oauth_pending_provider = ""
-        s.oauth_note = "Install Pi first, or run pi in a terminal."
+        pin_start_rpc_into(mut s, cwd, pid, mut effs)
     }
     effs
 }
@@ -429,20 +507,6 @@ priv fn pi_net_reply_ui_confirm(mut s: PiNetState, confirmed: bool) -> Vec<PiEff
     effs
 }
 
-priv fn pi_net_reply_ui_value(mut s: PiNetState, value: str) -> Vec<PiEffect> {
-    let effs: Vec<PiEffect> = []
-    let ui = match s.pending_ui {
-        .Some(u) => u.clone()
-        .None => return effs
-    }
-    s.pending_ui = .None
-    if s.rpc_running {
-        let line = if value.len() > 0 { pi_cmd_ui_value(ui.req.id, value) } else { pi_cmd_ui_cancel(ui.req.id) }
-        pin_queue_proc(mut s, PiProcCmd.WriteRpc { gen: s.rpc_gen, line }, mut effs)
-    }
-    effs
-}
-
 priv fn pin_handle_rpc_ui(mut s: PiNetState, req: PiUiRequest, mut effs: Vec<PiEffect>) {
     if pi_parse_consent_prompt_title(req.title, req.message) is .Some((server, tool)) {
         s.pending_ui = .Some(PiActiveUiPrompt { req: req.clone(), mcp_server: server.clone(), mcp_tool: tool.clone() })
@@ -453,28 +517,9 @@ priv fn pin_handle_rpc_ui(mut s: PiNetState, req: PiUiRequest, mut effs: Vec<PiE
         pin_emit(mut s, OcEvent.Tool { state: ToolState.NeedsApproval, call_id: req.id.clone(), name: "Needs approval · $server/$tool" })
         return ()
     }
-    let auth_url = pi_extract_https_url(req.message)
-    if auth_url.len() > 0 {
-        effs.push(PiEffect.OpenUrl { url: auth_url.clone() })
-        if s.oauth_pending_provider.len() > 0 {
-            s.oauth_note = "Opened browser. Finish sign-in or paste the callback code below."
-        }
-    }
-    if req.method == "input" || req.method == "editor" {
-        s.pending_ui = .Some(PiActiveUiPrompt { req: req.clone(), auth_url, is_oauth_input: s.oauth_pending_provider.len() > 0 })
-        if s.oauth_pending_provider.len() > 0 && req.message.len() > 0 {
-            s.oauth_note = req.message.clone()
-        }
-        return ()
-    }
-    if req.method == "notify" {
-        if s.oauth_pending_provider.len() > 0 && req.message.len() > 0 {
-            s.oauth_note = req.message.clone()
-        }
-        return ()
-    }
-    // Auto-cancel unhandled blocking dialog methods so Pi never stalls.
-    if s.rpc_running {
+    // Cancel dialogs Orlok doesn't show, so Pi never stalls on one.
+    let blocks = req.method == "select" || req.method == "confirm" || req.method == "input" || req.method == "editor"
+    if s.rpc_running && blocks {
         pin_queue_proc(mut s, PiProcCmd.WriteRpc { gen: s.rpc_gen, line: pi_cmd_ui_cancel(req.id) }, mut effs)
     }
 }
@@ -491,6 +536,36 @@ priv fn pin_take_cmd_kind(mut s: PiNetState, id: str) -> str {
     found
 }
 
+/// Pi's reason for refusing a prompt. Its text for a missing key names terminal commands, so Orlok says where to go.
+priv fn pi_prompt_error(error: str) -> str {
+    if error.len() == 0 { "Pi rejected prompt" }
+    else if error.contains("/login") { "No sign-in or API key for this model. Add one in Settings › AI, or pick another model." }
+    else { error.clone() }
+}
+
+/// Why a Pi process ended, from the last line of its stderr.
+priv fn pi_exit_reason(err_tail: str) -> str {
+    if err_tail.contains("Unknown option") { return "This Pi is too old for Orlok. Run `pi update`, then try again." }
+    let last = ""
+    for line in std.text.split(err_tail, "\n") {
+        let t = std.text.trim(line)
+        if t.len() > 0 { last = t }
+    }
+    if last.len() > 0 { "Pi stopped: ${pi_truncate_title(last, 160)}" } else { "Pi stopped unexpectedly." }
+}
+
+/// Remember the model and thinking level Pi starts with, for the picker's default row.
+priv fn pin_read_default_model(mut s: PiNetState, data_json: str) {
+    let data = json_parse(data_json) ?? return ()
+    let model = json_get(data, "model") ?? return ()
+    let m = pi_parse_model_obj(model) ?? return ()
+    if m.provider_id == "unknown" { return () }
+    s.status.default_model = OcModelInfo.ref_str(m, "")
+    s.status.default_model_name = m.name.clone()
+    s.status.default_model_free = m.free
+    s.default_level = json_str(data, "thinkingLevel")
+}
+
 /// Feed raw stdout bytes from the long-lived Pi RPC process into `s`.
 priv fn pi_net_on_rpc_bytes(mut s: PiNetState, chunk: [u8]) -> Vec<PiEffect> {
     let effs: Vec<PiEffect> = []
@@ -505,26 +580,30 @@ priv fn pi_net_on_rpc_bytes(mut s: PiNetState, chunk: [u8]) -> Vec<PiEffect> {
                     if is_idle { effs.push(PiEffect.ScanSessions) }
                 }
                 PiDecoded.SessionMeta { session_id, session_file, session_name } => {
-                    if session_id.len() > 0 { s.active_session_id = session_id }
-                    if session_file.len() > 0 { s.active_session_file = session_file }
-                    if session_name.len() > 0 { s.active_session_name = session_name }
+                    if !pin_is_changing_session(s) {
+                        if session_id.len() > 0 { s.active_session_id = session_id }
+                        if session_file.len() > 0 { s.active_session_file = session_file }
+                        if session_name.len() > 0 { s.active_session_name = session_name }
+                    }
                 }
                 PiDecoded.Response { id, command, success, error, data_json } => {
                     let _ = pin_take_cmd_kind(mut s, id)
                     s.rpc_ready = true
+                    if command == "set_model" && !success {
+                        s.sent_model = ""
+                        pin_drop_held_prompts(mut s)
+                        pin_emit(mut s, OcEvent.Error { code: 0, msg: if error.len() > 0 { error.clone() } else { "Pi can't use this model" } })
+                    }
+                    pin_open_gate(mut s, id, mut effs)
                     if success && command == "get_available_models" {
                         s.pi_models = pi_parse_models_data(data_json)
                         pin_rebuild_models(mut s)
                     } else if command == "prompt" && !success {
-                        if s.oauth_pending_provider.len() > 0 {
-                            s.oauth_pending_provider = ""
-                            s.oauth_note = if error.len() > 0 { error } else { "Sign-in failed." }
-                        } else {
-                            pin_emit(mut s, OcEvent.Error { code: 0, msg: if error.len() > 0 { error } else { "Pi rejected prompt" } })
-                        }
+                        pin_emit(mut s, OcEvent.Error { code: 0, msg: pi_prompt_error(error) })
                     } else if command == "get_state" && success {
+                        if s.status.default_model.len() == 0 { pin_read_default_model(mut s, data_json) }
                         pin_rebuild_models(mut s)
-                    } else if (command == "switch_session" || command == "new_session") && success {
+                    } else if command == "switch_session" || command == "new_session" {
                         let sid = pin_next_id(mut s)
                         s.pending_cmds.push(PiPendingCmd { id: sid.clone(), kind: "get_state" })
                         pin_queue_proc(mut s, PiProcCmd.WriteRpc { gen: s.rpc_gen, line: pi_cmd_get_state(sid) }, mut effs)
@@ -556,7 +635,7 @@ priv fn pi_net_on_oneshot_bytes(mut s: PiNetState, chunk: [u8]) -> Vec<PiEffect>
                 PiDecoded.Response { command, success, error, .. } => {
                     if command == "prompt" && !success {
                         s.oneshot_running = false
-                        pin_emit(mut s, OcEvent.Error { code: 0, msg: if error.len() > 0 { error } else { "Pi rejected prompt" } })
+                        pin_emit(mut s, OcEvent.Error { code: 0, msg: pi_prompt_error(error) })
                         pin_queue_proc(mut s, PiProcCmd.StopOneshot { gen: s.oneshot_gen }, mut effs)
                     }
                 }
@@ -567,14 +646,14 @@ priv fn pi_net_on_oneshot_bytes(mut s: PiNetState, chunk: [u8]) -> Vec<PiEffect>
     effs
 }
 
-priv fn pi_net_on_rpc_exit(mut s: PiNetState, gen: u64, ok: bool) {
+priv fn pi_net_on_rpc_exit(mut s: PiNetState, gen: u64, ok: bool, err_tail: str) {
     if gen != s.rpc_gen { return () }
     s.rpc_running = false
     s.rpc_ready = false
     s.pending_ui = .None
-    s.oauth_pending_provider = ""
+    pin_reset_gate(mut s)
     if !ok {
-        pin_emit(mut s, OcEvent.Error { code: 0, msg: "Pi process exited unexpectedly." })
+        pin_emit(mut s, OcEvent.Error { code: 0, msg: pi_exit_reason(err_tail) })
     }
     pin_rebuild_models(mut s)
 }
@@ -607,6 +686,7 @@ priv fn pi_net_shutdown(mut s: PiNetState) -> Vec<PiEffect> {
         pin_queue_proc(mut s, PiProcCmd.StopRpc { gen: s.rpc_gen }, mut effs)
     }
     s.pending_ui = .None
+    if s.sign_in.is_busy() { pin_end_sign_in(mut s, PiSignStep.Idle, mut effs) }
     effs
 }
 
@@ -614,6 +694,8 @@ priv fn pi_net_shutdown(mut s: PiNetState) -> Vec<PiEffect> {
 priv fn pi_net_next_wait_ms(s: PiNetState) -> u64 {
     if s.outbox.len() > 0 || s.pending_records.len() > 0 { return 1 }
     if s.rpc_running || s.oneshot_running { return 30 }
+    if s.sign_in.running { return 100 }
     if s.install_phase is PiInstallPhase.Installing { return 150 }
+    if s.watching { return 1000 }
     60_000
 }

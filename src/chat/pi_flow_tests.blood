@@ -1,0 +1,321 @@
+/// Tests for Pi account sign-in, model choice, session isolation, and the config files Orlok shares with Pi's CLI.
+namespace switchblade
+
+priv fn flow_net() -> PiNetState {
+    PiNetState {
+        install: PiInstallKind.System { path: "/opt/pi/bin/pi" },
+        paths: PiPaths { cache_dir: "/tmp/orlok-pi-flow", sessions_dir: "/tmp/orlok-pi-flow/sessions", sign_in_ext_js: "/tmp/orlok-pi-flow/orlok-sign-in.mjs" },
+    }
+}
+
+/// A line of Pi output, as bytes.
+priv fn flow_say(mut s: PiNetState, line: str) {
+    let _ = pi_net_on_rpc_bytes(mut s, std.bytes.of_str("$line\n").view_of())
+}
+
+/// Lines written to the chat's Pi since the last call.
+priv fn flow_sent(mut s: PiNetState) -> Vec<str> {
+    let out: Vec<str> = []
+    for cmd in std.mem.take(mut s.outbox) {
+        if cmd is PiProcCmd.WriteRpc { line, .. } { out.push(line.clone()) }
+    }
+    out
+}
+
+priv fn flow_ok(id: str, command: str) -> str { "{\"type\":\"response\",\"id\":\"$id\",\"command\":\"$command\",\"success\":true}" }
+
+/// The id of the first sent line holding `part`.
+priv fn flow_id(lines: Vec<str>, part: str) -> str {
+    for l in lines {
+        if l.contains(part) { return json_str(pi_must_json(l), "id") }
+    }
+    assert false
+    ""
+}
+
+priv fn flow_sign_in_say(mut s: PiNetState, step: str) -> Vec<PiEffect> {
+    let line = "{\"type\":\"extension_ui_request\",\"id\":\"n\",\"method\":\"notify\",\"message\":${jstr("{\"orlok\":$step}")}}\n"
+    pi_net_on_sign_in_bytes(mut s, std.bytes.of_str(line).view_of())
+}
+
+test "GitHub sign-in runs in its own Pi, asks its question, shows the code, and ends signed in" {
+    let s = flow_net()
+    let _ = pi_net_sign_in(mut s, "github-copilot", 1)
+    assert s.sign_in.is_busy() && !s.rpc_running
+    assert s.outbox.len() == 1
+    assert s.outbox[0] is PiProcCmd.StartSignIn { prompt_line, .. } && prompt_line.contains("/orlok-sign-in github-copilot")
+
+    let ask = "{\"type\":\"extension_ui_request\",\"id\":\"q1\",\"method\":\"input\",\"title\":\"GitHub Enterprise URL/domain (blank for github.com)\",\"placeholder\":\"company.ghe.com\"}\n"
+    let _ = pi_net_on_sign_in_bytes(mut s, std.bytes.of_str(ask).view_of())
+    assert s.sign_in.step is PiSignStep.Asking { .. }
+    s.outbox.clear()
+    let _ = pi_net_sign_in_answer(mut s, "")
+    assert s.outbox[0] is PiProcCmd.WriteSignIn { line } && line == pi_cmd_ui_value("q1", "")
+
+    let _ = flow_sign_in_say(mut s, "{\"type\":\"device_code\",\"userCode\":\"ABCD-1234\",\"verificationUri\":\"https://github.com/login/device\"}")
+    assert s.sign_in.step == PiSignStep.Code { code: "ABCD-1234", page: "https://github.com/login/device" }
+    assert s.sign_in.note().contains("ABCD-1234") && s.sign_in.note().contains("github.com/login/device")
+
+    let _ = flow_sign_in_say(mut s, "{\"type\":\"done\"}")
+    assert s.sign_in.step == PiSignStep.Done && !s.sign_in.running
+}
+
+test "a sign-in opens only https pages, and cancel, failure and an outdated Pi each end it with a reason" {
+    let s = flow_net()
+    let _ = pi_net_sign_in(mut s, "openai", 1)
+    assert flow_sign_in_say(mut s, "{\"type\":\"auth_url\",\"url\":\"file:///etc/passwd\"}").len() == 0
+    let effs = flow_sign_in_say(mut s, "{\"type\":\"auth_url\",\"url\":\"https://auth.openai.com/x\"}")
+    assert effs.len() == 1 && (effs[0] is PiEffect.OpenUrl { .. }) && s.sign_in.step == PiSignStep.Browser
+
+    let _ = pi_net_sign_in_cancel(mut s)
+    assert (s.sign_in.step is PiSignStep.Failed { .. }) && !s.sign_in.running
+
+    let _ = pi_net_sign_in(mut s, "openai", 1)
+    let _ = flow_sign_in_say(mut s, "{\"type\":\"failed\",\"message\":\"Device flow failed\"}")
+    assert s.sign_in.note() == "Device flow failed"
+
+    let _ = pi_net_sign_in(mut s, "openai", 1)
+    pi_net_on_sign_in_exit(mut s, "Error: Unknown options: --no-mcp\n")
+    assert s.sign_in.note().contains("pi update")
+}
+
+test "a lapsed access token still counts as signed in while Pi can renew it" {
+    let auth = "{\"github-copilot\":{\"type\":\"oauth\",\"access\":\"a\",\"refresh\":\"r\",\"expires\":1},\"meta\":{\"type\":\"oauth\",\"access\":\"a\",\"expires\":1}}"
+    for r in pi_oauth_list_states(auth, 5000, "") {
+        if r.id == "github-copilot" { assert r.status == OAuthStatus.SignedIn }
+        if r.id == "meta" { assert r.status == OAuthStatus.Expired }
+    }
+    assert pi_oauth_list_states(auth, 5000, "").len() == PI_OAUTH_PROVIDER_COUNT
+}
+
+test "the chat and Settings model pickers list Pi's models, not OpenCode's" {
+    let st = test_launcher(ViewMode.Chat, false)
+    st.live.http.pi.rpc_running = true
+    st.live.http.pi.status.models = [OcModelInfo { provider_id: "mine", id: "alpha", name: "Alpha" }, OcModelInfo { provider_id: "mine", id: "beta", name: "Beta" }]
+    st.live.http.oc.status.models = [OcModelInfo { provider_id: "zen", id: "other", name: "Other" }]
+    app_chat_picker_open(mut st)
+    app_open_ai_model_page(mut st)
+    let page = match st.panel.settings.page {
+        SettingsPage.AiModel { editor } => editor.items.clone()
+        _ => []
+    }
+    for items in [st.chat.picker.items.clone(), page] {
+        assert items.any(|c: OcModelChoice| -> bool { c.ref_str == "mine/beta" })
+        assert !items.any(|c: OcModelChoice| -> bool { c.ref_str == "zen/other" })
+    }
+
+    let idle = test_launcher(ViewMode.Chat, false)
+    idle.live.http.pi.install = PiInstallKind.System { path: "/opt/pi/bin/pi" }
+    app_chat_picker_open(mut idle)
+    assert idle.live.http.pi.pending_start
+}
+
+test "a prompt waits until Pi has switched model, and a refused model drops it with an error" {
+    let s = flow_net()
+    let _ = pi_net_start_rpc(mut s, "", 1)
+    let _ = flow_sent(mut s)
+    let _ = pi_net_ask(mut s, OcPrompt { sid: "a", prompt: "hello", model: "mine/beta", dir: "" }, "", 1)
+    let first = flow_sent(mut s)
+    assert first.len() == 1 && first[0].contains("set_model")
+    flow_say(mut s, flow_ok(flow_id(first, "set_model"), "set_model"))
+    let second = flow_sent(mut s)
+    assert second.len() == 1 && second[0].contains("hello")
+
+    let _ = pi_net_ask(mut s, OcPrompt { sid: "a", prompt: "again", model: "mine/beta", dir: "" }, "", 1)
+    let third = flow_sent(mut s)
+    assert third.len() == 1 && third[0].contains("again")
+
+    let _ = pi_net_drain(mut s)
+    let _ = pi_net_ask(mut s, OcPrompt { sid: "a", prompt: "lost", model: "mine/nope", dir: "" }, "", 1)
+    let bad = flow_id(flow_sent(mut s), "set_model")
+    flow_say(mut s, "{\"type\":\"response\",\"id\":\"$bad\",\"command\":\"set_model\",\"success\":false,\"error\":\"Model not found: mine/nope\"}")
+    assert flow_sent(mut s).len() == 0
+    assert pi_net_drain(mut s).any(|e: OcEvent| -> bool { e is OcEvent.Error { .. } })
+}
+
+test "New Thread starts a new Pi session before its first prompt" {
+    let s = flow_net()
+    let _ = pi_net_start_rpc(mut s, "", 1)
+    s.active_session_file = "/tmp/old.jsonl"
+    let _ = flow_sent(mut s)
+    let _ = pi_net_new_session(mut s)
+    let _ = pi_net_ask(mut s, OcPrompt { sid: "b", prompt: "fresh", model: "", dir: "" }, "", 1)
+    let sent = flow_sent(mut s)
+    assert sent.len() == 1 && sent[0].contains("new_session") && s.active_session_file == ""
+    flow_say(mut s, flow_ok(flow_id(sent, "new_session"), "new_session"))
+    assert flow_sent(mut s).any(|l: str| -> bool { l.contains("fresh") })
+}
+
+test "Pi restarts after sign-ins, keys or models change, returns to the chat, and keeps message IDs unique" {
+    let auth = "{\"openai\":{\"type\":\"api_key\",\"key\":\"secret-key\"},\"xai\":{\"type\":\"oauth\",\"access\":\"a1\",\"refresh\":\"r\"}}"
+    let fp = pi_config_fingerprint(auth, "")
+    assert !fp.contains("secret-key")
+    assert fp == pi_config_fingerprint(auth.replace("a1", "a2"), "")
+    assert fp != pi_config_fingerprint(auth.replace("secret-key", "other-key"), "") && fp != pi_config_fingerprint(auth, "{}") && fp != pi_config_fingerprint("", "")
+
+    let s = flow_net()
+    s.config_fp = fp.clone()
+    let _ = pi_net_start_rpc(mut s, "", 1)
+    assert !pi_net_is_stale(s)
+    s.config_fp = "changed"
+    assert pi_net_is_stale(s)
+    s.active_session_file = "/tmp/chat.jsonl"
+    s.rpc_dec.msg_seq = 4
+    let _ = flow_sent(mut s)
+    let _ = pi_net_restart_rpc(mut s, "", 1)
+    assert !pi_net_is_stale(s) && s.rpc_dec.msg_seq == 4
+    assert flow_sent(mut s).any(|l: str| -> bool { l.contains("switch_session") && l.contains("/tmp/chat.jsonl") })
+}
+
+test "Orlok never rewrites a config file it can't read, and keeps hand-written local models" {
+    let found: Vec<PiLocalModel> = [PiLocalModel { backend: PiLocalBackend.Ollama, id: "alpha:1", name: "alpha:1" }, PiLocalModel { backend: PiLocalBackend.Ollama, id: "beta:2", name: "beta:2" }]
+    let commented = "// mine\n{\"providers\":{},}"
+    assert pi_merge_local_models_json(commented, PI_DEFAULT_OLLAMA_URL, found, PI_DEFAULT_LMSTUDIO_URL, []) == commented
+    assert pi_auth_json_upsert_key("{broken", "openai", "k") == "{broken"
+
+    let mine = "{\"providers\":{\"ollama\":{\"baseUrl\":\"http://localhost:11434/v1\",\"apiKey\":\"mykey\",\"models\":[{\"id\":\"alpha:1\",\"contextWindow\":9000}]}}}"
+    assert pi_merge_local_models_json(mine, PI_DEFAULT_OLLAMA_URL, [], PI_DEFAULT_LMSTUDIO_URL, []) == mine
+    let merged = pi_merge_local_models_json(mine, PI_DEFAULT_OLLAMA_URL, found, PI_DEFAULT_LMSTUDIO_URL, [])
+    for part in ["mykey", "localhost:11434/v1", "9000", "beta:2"] { assert merged.contains(part) }
+    assert json_parse(merged) is .Some
+    let remote = mine.replace("localhost:11434", "gpu-box:11434")
+    assert pi_same_server("http://gpu-box:11434/v1/", "http://GPU-box:11434") && !pi_same_server("", PI_DEFAULT_OLLAMA_URL)
+    let kept = pi_must_json(pi_merge_local_models_json(remote, PI_DEFAULT_OLLAMA_URL, found, PI_DEFAULT_LMSTUDIO_URL, []))
+    assert std.json.encode<std.json.Value>(kept) == std.json.encode<std.json.Value>(pi_must_json(remote))
+}
+
+test "Pi runs with node on its PATH and the config folder Orlok reads" {
+    if std.os.windows() { return () }
+    let env = PiEnv { home: "/home/a", path_env: "/usr/bin" }
+    let (bin, args) = pi_wrap_env(env, PiPaths { agent_dir: "/x/agent" }, "/opt/pi/bin/pi", ["--mode", "rpc"])
+    assert bin == "/usr/bin/env" && args[0].starts_with("PATH=/opt/pi/bin:/usr/bin:") && args[0].contains("/opt/homebrew/bin")
+    assert args[1] == "PI_CODING_AGENT_DIR=/x/agent" && args[2] == "/opt/pi/bin/pi" && args[4] == "rpc"
+}
+
+test "the sign-in page's status and footer buttons keep their size through a sign-in" {
+    provide { TextMeasure.Fixed } {
+        let full = ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H }
+        let steps: Vec<PiSignStep> = [
+            PiSignStep.Idle, PiSignStep.Starting, PiSignStep.Browser, PiSignStep.Code { code: "ABCD-1234", page: "https://github.com/login/device" },
+            PiSignStep.Asking { id: "q", message: "Domain", hint: "" }, PiSignStep.Done,
+        ]
+        let sizes: Vec<str> = []
+        for step in steps {
+            let vs = LauncherViewState.new()
+            vs.hint_alpha = 1.0
+            let ed = PiOAuthEditor { rows: pi_oauth_list_states("", 0, if step.is_busy() { "github-copilot" } else { "" }), sel: 3, step: step.clone() }
+            render_settings_pi_oauth_page(mut vs, ed, "", full)
+            let size = ""
+            for h in vs.footer_hits { size = "$size ${h.rect.x}:${h.rect.w}" }
+            assert vs.footer_hits.len() == 3
+            sizes.push(size)
+        }
+        for size in sizes { assert size == sizes[0] }
+        for status in [OAuthStatus.NotSignedIn, OAuthStatus.SignedIn, OAuthStatus.Expired, OAuthStatus.InProgress] {
+            assert header_pill_lead_w(status.label()) <= oauth_status_pill_w()
+        }
+    }
+}
+
+test "stopping or starting a new thread answers an open tool question, so Pi can restart later" {
+    for new_thread in [false, true] {
+        let s = flow_net()
+        let _ = pi_net_start_rpc(mut s, "", 1)
+        s.pending_ui = .Some(PiActiveUiPrompt { req: PiUiRequest { id: "ui9" }, mcp_server: "stub", mcp_tool: "echo" })
+        let _ = flow_sent(mut s)
+        let _ = if new_thread { pi_net_new_session(mut s) } else { pi_net_interrupt(mut s) }
+        assert s.pending_ui is .None
+        assert flow_sent(mut s).any(|l: str| -> bool { l == pi_cmd_ui_confirm("ui9", false) })
+    }
+}
+
+test "stopping drops a held prompt but still starts the held new session" {
+    let s = flow_net()
+    s.active_session_file = "/tmp/old.jsonl"
+    let _ = pi_net_start_rpc(mut s, "", 1)
+    let switch_id = flow_id(flow_sent(mut s), "switch_session")
+    let _ = pi_net_new_session(mut s)
+    let _ = pi_net_ask(mut s, OcPrompt { sid: "a", prompt: "stopped", model: "", dir: "" }, "", 1)
+    let _ = pi_net_interrupt(mut s)
+    let _ = flow_sent(mut s)
+    flow_say(mut s, flow_ok(switch_id, "switch_session"))
+    let next = flow_sent(mut s)
+    assert next.any(|l: str| -> bool { l.contains("new_session") })
+    flow_say(mut s, flow_ok(flow_id(next, "new_session"), "new_session"))
+    assert !flow_sent(mut s).any(|l: str| -> bool { l.contains("stopped") })
+}
+
+test "a restarted Pi's own empty session never replaces the chat's while it switches back" {
+    let s = flow_net()
+    s.active_session_file = "/tmp/chat.jsonl"
+    let _ = pi_net_start_rpc(mut s, "", 1)
+    let sent = flow_sent(mut s)
+    let state_id = flow_id(sent, "get_state")
+    flow_say(mut s, "{\"type\":\"response\",\"id\":\"$state_id\",\"command\":\"get_state\",\"success\":true,\"data\":{\"sessionId\":\"e\",\"sessionFile\":\"/tmp/empty.jsonl\"}}")
+    assert s.active_session_file == "/tmp/chat.jsonl"
+    flow_say(mut s, flow_ok(flow_id(sent, "switch_session"), "switch_session"))
+    let again = flow_id(flow_sent(mut s), "get_state")
+    flow_say(mut s, "{\"type\":\"response\",\"id\":\"$again\",\"command\":\"get_state\",\"success\":true,\"data\":{\"sessionId\":\"c\",\"sessionFile\":\"/tmp/chat2.jsonl\"}}")
+    assert s.active_session_file == "/tmp/chat2.jsonl"
+}
+
+test "signing out ends that provider's sign-in, leaves another's running, and refuses an unreadable auth.json" {
+    provide { std.sys.Host, std.os.Libc, AppLive } {
+        let dir = "${std.os.env("TMPDIR") ?? "/tmp"}/orlok-pi-logout-${std.sys.Clock.now()}"
+        std.sys.Fs.make_dir_all(dir)?
+        let st = test_launcher(ViewMode.Settings, false)
+        st.headless = false
+        st.live.http.pi.env = PiEnv { home: dir.clone() }
+        let (_, paths) = app_pi_env_paths(st)
+        assert paths.auth_json.contains(dir)
+        std.sys.Fs.make_dir_all(path_parent_dir(paths.auth_json))?
+        st.live.http.pi.install = PiInstallKind.System { path: "/opt/pi/bin/pi" }
+        let _ = pi_net_sign_in(mut st.live.http.pi, "github-copilot", 1)
+        let _ = app_pi_oauth_logout(mut st, "xai")
+        assert st.live.http.pi.sign_in.is_busy() && st.live.http.pi.sign_in.running
+        let _ = app_pi_oauth_logout(mut st, "github-copilot")
+        assert !st.live.http.pi.sign_in.is_busy() && !st.live.http.pi.sign_in.running
+        assert st.live.http.pi.outbox.any(|c: PiProcCmd| -> bool { c is PiProcCmd.StopSignIn })
+
+        std.sys.Fs.write(paths.auth_json, std.bytes.of_str("{broken"))?
+        let (removed, why) = app_pi_delete_api_key(mut st, "openai")
+        assert !app_pi_oauth_logout(mut st, "xai") && !removed && why == PI_AUTH_UNREADABLE
+        assert (std.sys.Fs.read_text(paths.auth_json) ?? "") == "{broken"
+    }
+}
+
+test "New Thread from an adopted session also starts a new Pi session" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let st = test_launcher(ViewMode.Chat, false)
+        st.live.http.pi.rpc_running = true
+        ChatState.adopt(mut st.chat, "ses_x", "Other", "")
+        app_chat_new_thread(mut st, HostHandle { raw: 0 }, 1)
+        assert flow_sent(mut st.live.http.pi).any(|l: str| -> bool { l.contains("new_session") })
+    }
+}
+
+test "a message sent while Pi is answering waits until Pi has stopped" {
+    for mid_switch in [false, true] {
+        let s = flow_net()
+        let _ = pi_net_start_rpc(mut s, "", 1)
+        let _ = pi_net_ask(mut s, OcPrompt { sid: "a", prompt: "first", model: "", dir: "" }, "", 1)
+        let _ = flow_sent(mut s)
+        let switch_id = ""
+        if mid_switch {
+            let _ = pi_net_set_model(mut s, "a", "mine/beta")
+            switch_id = flow_id(flow_sent(mut s), "set_model")
+        }
+        let _ = pi_net_interrupt(mut s)
+        let _ = pi_net_ask(mut s, OcPrompt { sid: "a", prompt: "second", model: if mid_switch { "mine/beta" } else { "" }, dir: "" }, "", 1)
+        let sent = flow_sent(mut s)
+        assert sent.any(|l: str| -> bool { l.contains("\"abort\"") })
+        assert !sent.any(|l: str| -> bool { l.contains("second") })
+        if mid_switch {
+            flow_say(mut s, flow_ok(switch_id, "set_model"))
+            sent = flow_sent(mut s)
+            assert !sent.any(|l: str| -> bool { l.contains("second") })
+        }
+        flow_say(mut s, flow_ok(flow_id(sent, "\"abort\""), "abort"))
+        assert flow_sent(mut s).any(|l: str| -> bool { l.contains("second") })
+    }
+}

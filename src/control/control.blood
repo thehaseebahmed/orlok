@@ -565,9 +565,12 @@ priv fn ctl_dispatch_live(
             reply
         }
         ControlOp.AiEngine => {
+            let before = settings_state_rows(st)
             let (_, mutated, reply) = ctl_apply_ai_engine(mut st.overrides, req, st.home)
             if mutated {
                 st.chat.engine = st.overrides.ai_engine
+                app_settings_reselect(mut st, before)
+                if st.mode is ViewMode.Root { app_refresh_results(mut st, mut vs, host) }
                 st.dirty = true
             }
             reply
