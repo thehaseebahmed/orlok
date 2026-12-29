@@ -57,9 +57,11 @@ priv fn pi_page_row_rect(vi: u64, top_y: f32) -> ui.Rect {
 }
 
 priv fn app_step_ai_engine(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+    let before = settings_state_rows(st)
     let next = st.overrides.ai_engine.toggle()
     st.overrides.ai_engine = next
     st.chat.engine = next
+    app_settings_reselect(mut st, before)
     let _ = save_override_store(st.home, st.overrides)
     if next is AiEngine.Pi {
         st.live.http.pi.inited = false

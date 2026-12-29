@@ -58,6 +58,8 @@ orlok ctl ai-engine opencode
 orlok ctl ai-engine pi
 ```
 
+**Settings › AI** and search show only the selected engine's settings. The other engine's saved values are kept, and its `orlok ctl` commands still work.
+
 The `--settings-tab` flag accepts `ai`, `pi`, and `opencode`.
 
 ## CLI reference

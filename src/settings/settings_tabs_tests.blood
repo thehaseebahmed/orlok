@@ -383,14 +383,15 @@ test "Ignored Apps, Ignored Patterns and Server Password open as full-panel sub-
             assert st.panel.settings.tab == SettingsSection.Clipboard && st.selected == 5
             assert settings_snapshot(st).clip_ignored_n == before - 1
 
+            st.overrides.ai_engine = AiEngine.OpenCode
             app_settings_set_tab(mut st, mut vs, host, SettingsSection.OpenCode)
-            st.selected = 8
+            st.selected = 3
             app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 300)
             assert st.panel.settings.page is SettingsPage.OpenCodePassword { has_existing: false, .. } && st.overlay.card is PanelCard.None
             let pw_snap = tabs_snapshot(mut vs, st)
             assert pw_snap.audit_warnings.len() == 0 && tabs_has_ref(pw_snap, "settings:password:input") && !tabs_has_ref(pw_snap, "settings:password:clear")
             assert app_handle_footer_hint_click(mut st, mut vs, host, "Cancel", 310)
-            assert st.panel.settings.page is SettingsPage.None && st.panel.settings.tab == SettingsSection.OpenCode && st.selected == 8
+            assert st.panel.settings.page is SettingsPage.None && st.panel.settings.tab == SettingsSection.OpenCode && st.selected == 3
 
             app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 320)
             app_handle_key(mut st, mut vs, host, ',', MOD_CMD, 330)

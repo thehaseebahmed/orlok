@@ -130,6 +130,18 @@ pub fn SettingRow.support(r: SettingRow) -> PlatformSupport { r.meta().support }
 pub fn SettingRow.section(r: SettingRow) -> SettingsSection { r.meta().section }
 /// Whether ←/→ step this row's value (accent, glass, clip policy presets, and Labs expand motion).
 pub fn SettingRow.cycles(r: SettingRow) -> bool { r.meta().cycles }
+/// The AI engine this row sets up, or `.None` when the row applies to every engine.
+@budget(max_heap_allocs: 0)
+pub fn SettingRow.engine(r: SettingRow) -> Option<AiEngine> {
+    match r {
+        .PiSetup | .PiApiKeys | .PiOAuth | .PiLocalModels | .PiMcpConsent => .Some(AiEngine.Pi)
+        .OpenCodeUrl | .OpenCodePassword | .OpenCodeCliHint => .Some(AiEngine.OpenCode)
+        _ => .None
+    }
+}
+/// Whether the row applies while `selected` is the AI engine.
+@budget(max_heap_allocs: 0)
+pub fn SettingRow.applies_to(r: SettingRow, selected: AiEngine) -> bool { (r.engine() ?? selected) == selected }
 
 /// Whether the row steps its value on the platform; Windows' Backdrop row cycles DWM materials.
 @budget(max_heap_allocs: 0)
@@ -193,9 +205,13 @@ priv fn settings_active_rows(tab: SettingsSection, query: str, platform: Platfor
     out
 }
 
-/// The rows the Settings list shows for `st`'s tab, query and platform.
+/// The rows the Settings list shows for `st`'s tab, query, platform and AI engine.
 priv fn settings_state_rows(st: LauncherState) -> Vec<SettingRow> {
-    settings_active_rows(st.panel.settings.tab, st.query, st.platform)
+    let out: Vec<SettingRow> = []
+    for r in settings_active_rows(st.panel.settings.tab, st.query, st.platform) {
+        if r.applies_to(st.overrides.ai_engine) { out.push(r) }
+    }
+    out
 }
 
 /// The Settings list viewport for `st` (setting rows, then any extension or custom hotkey rows);
@@ -476,6 +492,25 @@ priv fn accent_step(a: AccentPreset, forward: bool) -> AccentPreset {
 priv fn settings_selected_row(st: LauncherState) -> Option<SettingRow> {
     let rows = settings_state_rows(st)
     if st.selected < rows.len() { Option<SettingRow>.Some(rows[st.selected]) } else { Option<SettingRow>.None }
+}
+
+/// After the setting rows change from `before`, keep the same row selected and in view, or select the
+/// first row when it's gone. Extension and hotkey rows sit below the setting rows, so they shift with them.
+priv fn app_settings_reselect(mut st: LauncherState, before: Vec<SettingRow>) {
+    if !(st.mode is ViewMode.Settings) { return () }
+    let rows = settings_state_rows(st)
+    let lv = settings_state_viewport(st)
+    let next: u64 = 0
+    if st.selected >= before.len() {
+        next = rows.len() + (st.selected - before.len())
+    } else {
+        for i: u64 in 0..rows.len() {
+            if rows[i] == before[st.selected] { next = i }
+        }
+    }
+    st.selected = if next < lv.count { next } else { 0 }
+    st.scroll_y = lv.reveal(st.scroll_y, st.selected)
+    st.dirty = true
 }
 
 priv fn app_toggle_menu_bar_icon(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
