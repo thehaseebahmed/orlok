@@ -410,7 +410,7 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
                 }
             }
             ViewMode.Chat => {
-                if app_chat_picker_click(mut st, host, px, py, now_ns) {
+                if app_chat_history_click(mut st, px, py, now_ns) || app_chat_picker_click(mut st, host, px, py, now_ns) {
                     ()
                 } else if hit_test_chat_model_pill(px, py, st.chat) {
                     app_chat_picker_open(mut st)

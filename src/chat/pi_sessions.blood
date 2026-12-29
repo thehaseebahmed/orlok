@@ -1,0 +1,263 @@
+/// Persistent Pi JSONL chat history: summary scanning, turn reconstruction,
+/// filtering for the Chat History picker (`⌘H`), and Root search conversion.
+namespace switchblade
+
+priv const PI_SESSION_MAX_FILES: u64 = 64
+priv const PI_SESSION_MAX_BYTES: u64 = 2_097_152
+
+/// One saved Pi session entry discovered under `sessions/` (v1/v2/v3 JSONL).
+@derive(Eq)
+pub struct PiSessionSummary {
+    pub id: str = ""
+    pub path: str = ""
+    pub title: str = ""
+    pub dir_name: str = ""
+    pub model: str = ""
+    pub updated_ms: i64 = 0
+    pub turn_count: u64 = 0
+}
+
+priv fn pi_extract_msg_text(content_val: std.json.Value) -> str {
+    match content_val {
+        std.json.Value.Str { value } => value.clone()
+        std.json.Value.List { items } => {
+            let parts: Vec<str> = []
+            for i: u64 in 0..items.len() {
+                if json_str(items[i], "type") == "text" {
+                    let t = json_str(items[i], "text")
+                    if t.len() > 0 { parts.push(t) }
+                }
+            }
+            std.text.join(parts, "\n")
+        }
+        _ => ""
+    }
+}
+
+priv fn pi_strip_context_block(sent: str) -> str {
+    if !std.text.starts_with(sent, "<context") { return sent.clone() }
+    let close = "</context>"
+    let pos = find_sub_from(sent, close, 0) ?? return sent.clone()
+    std.text.trim(sent[(pos + close.len())..sent.len()])
+}
+
+priv fn pi_truncate_title(raw: str, max_bytes: u64) -> str {
+    let trimmed = std.text.trim(raw)
+    let end = trimmed.len()
+    for i: u64 in 0..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b == '\n' || b == '\r' { end = i; break () }
+    }
+    let line = std.text.trim(trimmed[0..end])
+    if line.len() <= max_bytes { line } else { "${std.text.trim(line[0..utf8_floor(line, max_bytes - 3)])}…" }
+}
+
+priv fn pi_session_id_from_path(path: str) -> str {
+    let base = oc_path_basename(path)
+    let stem = if base.ends_with(".jsonl") { base[0..(base.len() - 6)].clone() } else { base }
+    if find_byte_at(stem, '_', 0) is .Some(pos) && pos + 1 < stem.len() {
+        stem[(pos + 1)..stem.len()].clone()
+    } else {
+        stem
+    }
+}
+
+/// Parse one Pi JSONL session file into a `PiSessionSummary`.
+priv fn pi_parse_session_summary(path: str, raw: str) -> Option<PiSessionSummary> {
+    if raw.len() == 0 { return .None }
+    let sid = ""
+    let dir_name = ""
+    let explicit_name = ""
+    let first_prompt = ""
+    let model = ""
+    let updated_ms: i64 = 0
+    let turn_count: u64 = 0
+    let saw_header = false
+    for line_raw in std.text.split(raw, "\n") {
+        let line = std.text.trim(strip_cr(line_raw))
+        if line.len() == 0 { continue }
+        let obj = json_parse(line) ?? continue
+        if !(obj is std.json.Value.Object { .. }) { continue }
+        match json_str(obj, "type") {
+            "session" => {
+                saw_header = true
+                let hid = json_trimmed(obj, "id")
+                if hid.len() > 0 { sid = hid }
+                let cwd = json_trimmed(obj, "cwd")
+                if cwd.len() > 0 { dir_name = oc_path_basename(cwd) }
+            }
+            "session_info" => {
+                let nm = json_trimmed(obj, "name")
+                if nm.len() > 0 { explicit_name = nm }
+            }
+            "model_change" => {
+                let p = json_trimmed(obj, "provider")
+                let m = json_trimmed(obj, "modelId")
+                if p.len() > 0 && m.len() > 0 { model = "$p/$m" }
+            }
+            "message" => {
+                if json_get(obj, "message") is .Some(msg) {
+                    let ts = match json_num_text(msg, "timestamp") {
+                        .Some(txt) => (try std.num.parse_i64(txt)).ok() ?? 0
+                        .None => 0
+                    }
+                    if ts > updated_ms { updated_ms = ts }
+                    let role = json_str(msg, "role")
+                    if role == "user" {
+                        turn_count = turn_count + 1
+                        if first_prompt.len() == 0 {
+                            if json_get(msg, "content") is .Some(cv) {
+                                first_prompt = pi_strip_context_block(pi_extract_msg_text(cv))
+                            }
+                        }
+                    } else if role == "assistant" {
+                        let p = json_trimmed(msg, "provider")
+                        let m = json_trimmed(msg, "model")
+                        if p.len() > 0 && m.len() > 0 { model = "$p/$m" }
+                    }
+                }
+            }
+            _ => ()
+        }
+    }
+    if !saw_header && turn_count == 0 { return .None }
+    if sid.len() == 0 { sid = pi_session_id_from_path(path) }
+    if sid.len() == 0 { return .None }
+    let title = if explicit_name.len() > 0 {
+        pi_truncate_title(explicit_name, 64)
+    } else if first_prompt.len() > 0 {
+        pi_truncate_title(first_prompt, 64)
+    } else {
+        "Untitled chat"
+    }
+    .Some(PiSessionSummary { id: sid, path: path.clone(), title, dir_name, model, updated_ms, turn_count })
+}
+
+/// Reconstruct displayable `ChatTurn` entries from a Pi JSONL session file.
+priv fn pi_parse_session_turns(raw: str) -> Vec<ChatTurn> {
+    let turns: Vec<ChatTurn> = []
+    if raw.len() == 0 { return turns }
+    for line_raw in std.text.split(raw, "\n") {
+        let line = std.text.trim(strip_cr(line_raw))
+        if line.len() == 0 { continue }
+        let obj = json_parse(line) ?? continue
+        if json_str(obj, "type") != "message" { continue }
+        let msg = match json_get(obj, "message") {
+            .Some(m) => m
+            .None => continue
+        }
+        let role = json_str(msg, "role")
+        let content_val = match json_get(msg, "content") {
+            .Some(c) => c
+            .None => continue
+        }
+        let text = pi_extract_msg_text(content_val)
+        if role == "user" {
+            let clean = pi_strip_context_block(text)
+            turns.push(ChatTurn { user_prompt: clean, sent_prompt: text })
+        } else if role == "assistant" && text.len() > 0 {
+            if turns.len() == 0 {
+                turns.push(ChatTurn { user_prompt: "(continued)", sent_prompt: "" })
+            }
+            let li = turns.len() - 1
+            if turns[li].raw_md.len() > 0 {
+                turns[li].raw_md.push("\n\n")
+            }
+            turns[li].raw_md.push(text)
+            let ord = turns[li].parts.len().to_u32()
+            turns[li].parts.push(ChatTextPart { msg_id: "hist_$li", ordinal: ord, text })
+        }
+    }
+    turns
+}
+
+priv fn pi_scan_session_dir(dir: str, mut seen: Vec<str>, mut out: Vec<PiSessionSummary>) needs { std.sys.Fs } {
+    if dir.len() == 0 || out.len() >= PI_SESSION_MAX_FILES { return () }
+    let entries = (try std.sys.Fs.list(dir)).ok() ?? return ()
+    for ent in entries {
+        if out.len() >= PI_SESSION_MAX_FILES { break () }
+        let full = pi_join(dir, ent.name)
+        let meta = (try std.sys.Fs.stat(full)).ok() ?? continue
+        if meta.kind is std.sys.FileKind.Dir {
+            let sub = (try std.sys.Fs.list(full)).ok() ?? continue
+            for sub_ent in sub {
+                if out.len() >= PI_SESSION_MAX_FILES { break () }
+                if !sub_ent.name.ends_with(".jsonl") { continue }
+                let fp = pi_join(full, sub_ent.name)
+                let smeta = (try std.sys.Fs.stat(fp)).ok() ?? continue
+                if !(smeta.kind is std.sys.FileKind.File) || smeta.len > PI_SESSION_MAX_BYTES { continue }
+                let raw = std.sys.Fs.read_text(fp) ?? continue
+                if pi_parse_session_summary(fp, raw) is .Some(sum) {
+                    if !occ_has_str(seen, sum.id) {
+                        seen.push(sum.id.clone())
+                        out.push(sum)
+                    }
+                }
+            }
+        } else if (meta.kind is std.sys.FileKind.File) && ent.name.ends_with(".jsonl") && meta.len <= PI_SESSION_MAX_BYTES {
+            let raw = std.sys.Fs.read_text(full) ?? continue
+            if pi_parse_session_summary(full, raw) is .Some(sum) {
+                if !occ_has_str(seen, sum.id) {
+                    seen.push(sum.id.clone())
+                    out.push(sum)
+                }
+            }
+        }
+    }
+}
+
+/// Scan Orlok's managed Pi sessions dir and the user's `~/.pi/agent/sessions`, newest first.
+priv fn pi_scan_sessions(paths: PiPaths) -> Vec<PiSessionSummary> needs { std.sys.Fs } {
+    let seen: Vec<str> = []
+    let out: Vec<PiSessionSummary> = []
+    pi_scan_session_dir(paths.sessions_dir, mut seen, mut out)
+    if paths.user_sessions_dir != paths.sessions_dir {
+        pi_scan_session_dir(paths.user_sessions_dir, mut seen, mut out)
+    }
+    out.sort_by(|a: PiSessionSummary, b: PiSessionSummary| -> std.Ordering {
+        if a.updated_ms != b.updated_ms { std.Ord.cmp(b.updated_ms, a.updated_ms) }
+        else { std.Ord.cmp(a.id, b.id) }
+    })
+    out
+}
+
+/// Filter chat history entries by title, directory, or model (case-insensitive).
+priv fn pi_filter_sessions(sessions: Vec<PiSessionSummary>, query: str) -> Vec<PiSessionSummary> {
+    let q_low = std.text.ascii_lower_str(std.text.trim(query))
+    if q_low.len() == 0 { return sessions.clone() }
+    let out: Vec<PiSessionSummary> = []
+    for s in sessions {
+        let hay = std.text.ascii_lower_str("${s.title} ${s.dir_name} ${s.model}")
+        let ok = for tok in std.text.split(q_low, " ") {
+            if tok.len() > 0 && !hay.contains(tok) { break false }
+        } else {
+            true
+        }
+        if ok { out.push(s.clone()) }
+    }
+    out
+}
+
+/// Convert Pi sessions to `OpenCodeSession` rows so Root search and widgets stay unified.
+priv fn pi_sessions_to_oc_rows(sessions: Vec<PiSessionSummary>) -> Vec<OpenCodeSession> {
+    let out: Vec<OpenCodeSession> = []
+    for s in sessions {
+        out.push(OpenCodeSession {
+            id: s.id.clone(),
+            title: s.title.clone(),
+            dir_name: s.dir_name.clone(),
+            updated_ms: s.updated_ms,
+            status: OcStatus.Idle,
+        })
+    }
+    out
+}
+
+/// Privacy-safe synthetic chat history fixtures for `--demo` mode.
+priv fn pi_demo_sessions() -> Vec<PiSessionSummary> {
+    [
+        PiSessionSummary { id: "demo_pi_1", path: "", title: "Fix window close timer crash", dir_name: "orlok", model: "anthropic/claude-sonnet-4", updated_ms: 1767000000000, turn_count: 3 },
+        PiSessionSummary { id: "demo_pi_2", path: "", title: "Compare SQLite WAL checkpoints", dir_name: "notes", model: "ollama/qwen3:8b", updated_ms: 1766950000000, turn_count: 2 },
+        PiSessionSummary { id: "demo_pi_3", path: "", title: "Draft release checklist", dir_name: "orlok", model: "openai/gpt-5", updated_ms: 1766900000000, turn_count: 4 },
+    ]
+}

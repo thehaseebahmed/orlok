@@ -559,6 +559,10 @@ priv fn app_run_system_action(mut st: LauncherState, mut vs: LauncherViewState, 
         SystemAction.CreateEvent => app_stage_create_event(mut st, mut vs, host, now_ns)
         SystemAction.OpenContacts => if st.platform.is_linux() { app_set_toast(mut st, "Unavailable on Linux", now_ns) } else { app_enter_mode(mut st, mut vs, host, ViewMode.Contacts) }
         SystemAction.OpenChat => app_enter_mode(mut st, mut vs, host, ViewMode.Chat)
+        SystemAction.OpenChatHistory => {
+            app_enter_mode(mut st, mut vs, host, ViewMode.Chat)
+            app_chat_history_open(mut st)
+        }
         SystemAction.OpenAudio => app_enter_mode(mut st, mut vs, host, ViewMode.Audio)
         SystemAction.OpenBluetooth => app_enter_mode(mut st, mut vs, host, ViewMode.Bluetooth)
         SystemAction.AudioToggleMute | SystemAction.AudioVolumeUp | SystemAction.AudioVolumeDown => app_run_audio_command(mut st, host, act, now_ns)

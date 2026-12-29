@@ -352,7 +352,11 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
             if settings_section_from_slug(options.proof_settings_tab) is .Some(sec) {
                 st.panel.settings.tab = settings_effective_tab(sec, st.platform)
             }
-            st.panel.settings.page = proof_settings_page(options.proof_settings_page)
+            st.panel.settings.page = if options.proof_settings_page.starts_with("pi-") {
+                pi_proof_settings_page(options.proof_settings_page)
+            } else {
+                proof_settings_page(options.proof_settings_page)
+            }
             if st.panel.settings.page is SettingsPage.Hyperkey { config: cfg, sel, note, status, .. } {
                 let page = SettingsPage.Hyperkey { config: cfg, sel, note: note.clone(), platform: st.platform, status }
                 st.panel.settings.page = page

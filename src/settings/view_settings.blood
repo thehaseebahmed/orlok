@@ -206,6 +206,20 @@ priv fn view_emit_settings_row(mut vs: LauncherViewState, s: SettingsSnapshot, r
         SettingRow.LinkPreviews => view_emit_widget_switch(mut vs, cy, s.link_previews, clip)
         SettingRow.ClipInSearch => view_emit_widget_switch(mut vs, cy, s.clip_in_search, clip)
         SettingRow.ExtensionsFolder => view_emit_settings_drill(mut vs, cy, view_fit_text(extensions_folder_label(s.platform), 320.0, TYPE_LABEL, 0), is_sel, clip)
+        SettingRow.AiEngine => view_emit_settings_value(mut vs, cy, s.ai_engine.label(), is_sel, clip)
+        SettingRow.PiSetup => {
+            let pill = if s.pi_installed { "Ready" } else { "Setup" }
+            let pw = header_pill_lead_w(pill)
+            let lbl = view_fit_text(s.pi_setup_label, 220.0, TYPE_LABEL, 0)
+            view_emit_settings_drill(mut vs, cy, lbl, is_sel, clip)
+            let lw = view_text_w(lbl, TYPE_LABEL, 0) + 26.0
+            let pr = ui.Rect { x: right - lw - pw, y: cy - HEADER_PILL_H * 0.5, w: pw, h: HEADER_PILL_H }
+            view_emit_header_pill(mut vs, pr, HeaderPill { label: pill, lead: PillLead.Dot { signal: if s.pi_installed { Signal.Ok } else { Signal.Warn } }, ink: Ink.Quiet }, clip)
+        }
+        SettingRow.PiApiKeys => view_emit_settings_drill(mut vs, cy, view_fit_text(s.pi_keys_label, 280.0, TYPE_LABEL, 0), is_sel, clip)
+        SettingRow.PiOAuth => view_emit_settings_drill(mut vs, cy, view_fit_text(s.pi_oauth_label, 280.0, TYPE_LABEL, 0), is_sel, clip)
+        SettingRow.PiLocalModels => view_emit_settings_drill(mut vs, cy, view_fit_text(s.pi_local_label, 280.0, TYPE_LABEL, 0), is_sel, clip)
+        SettingRow.PiMcpConsent => view_emit_settings_drill(mut vs, cy, view_fit_text(s.pi_mcp_label, 280.0, TYPE_LABEL, 0), is_sel, clip)
         SettingRow.OpenCodeUrl => {
             let st_lbl = oc_conn_label(s.opencode_conn)
             let url_lbl = view_fit_text(s.opencode_url_label, if st_lbl.len() > 0 { 220.0 } else { 300.0 }, TYPE_LABEL, 0)
@@ -248,16 +262,13 @@ priv fn view_emit_settings_row(mut vs: LauncherViewState, s: SettingsSnapshot, r
 @budget(max_heap_allocs: 0)
 priv fn settings_enter_label(row: SettingRow) -> str {
     match row {
-        SettingRow.Appearance | SettingRow.Accent | SettingRow.UiScale | SettingRow.LabsFocusedSearch | SettingRow.Glass | SettingRow.ClipRetention | SettingRow.ClipMaxItems | SettingRow.ClipMaxBytes | SettingRow.ClipEnterAction | SettingRow.LabsExpandMotion | SettingRow.WindowGaps => "Next"
-        SettingRow.ClipIgnoredApps | SettingRow.ClipIgnoredPatterns => "Edit"
-        SettingRow.OpenCodeUrl => "Edit"
-        SettingRow.OpenCodePassword | SettingRow.Hyperkey | SettingRow.Aliases | SettingRow.FallbackCommands => "Edit"
+        SettingRow.AiEngine | SettingRow.Appearance | SettingRow.Accent | SettingRow.UiScale | SettingRow.LabsFocusedSearch | SettingRow.Glass | SettingRow.ClipRetention | SettingRow.ClipMaxItems | SettingRow.ClipMaxBytes | SettingRow.ClipEnterAction | SettingRow.LabsExpandMotion | SettingRow.WindowGaps => "Next"
+        SettingRow.ClipIgnoredApps | SettingRow.ClipIgnoredPatterns | SettingRow.PiApiKeys | SettingRow.PiMcpConsent | SettingRow.OpenCodeUrl | SettingRow.OpenCodePassword | SettingRow.Hyperkey | SettingRow.Aliases | SettingRow.FallbackCommands | SettingRow.AiCommandsModel => "Edit"
         SettingRow.OpenCodeCliHint => "Copy"
-        SettingRow.AiCommandsModel => "Edit"
         SettingRow.SummonHotkey => "Change"
         SettingRow.CmdTabSwitcher | SettingRow.LoginItem | SettingRow.DockIcon | SettingRow.MenuBarIcon | SettingRow.MeetingNotifications | SettingRow.SnippetsAutoExpand | SettingRow.ClipboardHistory | SettingRow.LinkPreviews | SettingRow.ClipInSearch | SettingRow.ScreenShare | SettingRow.GlassKnobs | SettingRow.AutoUpdates | SettingRow.LabsHideRowTypes | SettingRow.LabsInlineGhost | SettingRow.LabsGifMode => "Toggle"
         SettingRow.CheckUpdates => "Check"
-        SettingRow.ExtensionsFolder | SettingRow.AppIcon | SettingRow.ImportLauncher | SettingRow.SendFeedback | SettingRow.Widgets | SettingRow.Accessibility | SettingRow.Camera | SettingRow.Calendar | SettingRow.Contacts => "Open"
+        SettingRow.PiSetup | SettingRow.PiOAuth | SettingRow.PiLocalModels | SettingRow.ExtensionsFolder | SettingRow.AppIcon | SettingRow.ImportLauncher | SettingRow.SendFeedback | SettingRow.Widgets | SettingRow.Accessibility | SettingRow.Camera | SettingRow.Calendar | SettingRow.Contacts => "Open"
     }
 }
 

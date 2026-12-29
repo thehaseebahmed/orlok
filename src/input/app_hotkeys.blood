@@ -92,7 +92,7 @@ priv fn system_action_view(act: SystemAction) -> Option<ViewMode> {
         SystemAction.OpenTranslator => Option<ViewMode>.Some(ViewMode.Translate)
         SystemAction.OpenGif => Option<ViewMode>.Some(ViewMode.Gif)
         SystemAction.OpenWidgets => Option<ViewMode>.Some(ViewMode.Widgets)
-        SystemAction.OpenChat => Option<ViewMode>.Some(ViewMode.Chat)
+        SystemAction.OpenChat | SystemAction.OpenChatHistory => Option<ViewMode>.Some(ViewMode.Chat)
         SystemAction.OpenAudio => Option<ViewMode>.Some(ViewMode.Audio)
         SystemAction.OpenBluetooth => Option<ViewMode>.Some(ViewMode.Bluetooth)
         SystemAction.OpenSnippets | SystemAction.CreateSnippet => Option<ViewMode>.Some(ViewMode.Snippets)

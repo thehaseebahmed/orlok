@@ -1,0 +1,135 @@
+/// Pi OAuth subscription sign-in catalog and `auth.json` status inspection.
+/// Never logs or exposes access or refresh tokens in UI snapshots, toasts, or control output.
+namespace switchblade
+
+/// Status of one OAuth subscription plan provider.
+@derive(Eq, Copy)
+pub enum OAuthStatus {
+    NotSignedIn,
+    SignedIn,
+    Expired,
+    InProgress,
+}
+
+@budget(max_heap_allocs: 0)
+pub fn OAuthStatus.label(s: OAuthStatus) -> str {
+    match s {
+        OAuthStatus.NotSignedIn => "Not signed in"
+        OAuthStatus.SignedIn => "Signed in"
+        OAuthStatus.Expired => "Expired"
+        OAuthStatus.InProgress => "Signing in…"
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn OAuthStatus.slug(s: OAuthStatus) -> str {
+    match s {
+        OAuthStatus.NotSignedIn => "not_signed_in"
+        OAuthStatus.SignedIn => "signed_in"
+        OAuthStatus.Expired => "expired"
+        OAuthStatus.InProgress => "in_progress"
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn OAuthStatus.signal(s: OAuthStatus) -> Signal {
+    match s {
+        OAuthStatus.SignedIn => Signal.Ok
+        OAuthStatus.Expired | OAuthStatus.InProgress => Signal.Warn
+        OAuthStatus.NotSignedIn => Signal.Halo
+    }
+}
+
+/// One OAuth subscription plan row rendered in Settings › AI › OAuth Plans.
+@derive(Eq)
+pub struct PiOAuthRow {
+    pub id: str = ""
+    pub name: str = ""
+    pub plan: str = ""
+    pub status: OAuthStatus = OAuthStatus.NotSignedIn
+    pub expires_ms: i64 = 0
+}
+
+priv const PI_OAUTH_PROVIDER_COUNT: u64 = 5
+
+priv const PI_OAUTH_PROVIDERS: [(str, str, str); 5] = [
+    ("anthropic", "Claude Pro / Max", "Anthropic subscription"),
+    ("openai-codex", "ChatGPT Plus / Pro", "OpenAI Codex subscription"),
+    ("github-copilot", "GitHub Copilot", "GitHub subscription"),
+    ("google-gemini-cli", "Google Gemini", "Google account"),
+    ("radius", "Radius", "Pi gateway account"),
+]
+
+priv fn pi_oauth_is_known(id: str) -> bool {
+    let low = std.text.lower(std.text.trim(id))
+    for i: u64 in 0..PI_OAUTH_PROVIDER_COUNT {
+        if PI_OAUTH_PROVIDERS[i].0 == low { return true }
+    }
+    false
+}
+
+priv fn pi_oauth_status_of(entry: std.json.Value, now_ms: i64) -> (OAuthStatus, i64) {
+    if json_str(entry, "type") != "oauth" { return (OAuthStatus.NotSignedIn, 0) }
+    let access = json_str(entry, "access")
+    if access.len() == 0 { return (OAuthStatus.NotSignedIn, 0) }
+    let exp = match json_num_text(entry, "expires") {
+        .Some(txt) => (try std.num.parse_i64(txt)).ok() ?? 0
+        .None => 0
+    }
+    if exp > 0 && now_ms > 0 && exp <= now_ms {
+        (OAuthStatus.Expired, exp)
+    } else {
+        (OAuthStatus.SignedIn, exp)
+    }
+}
+
+/// Build the OAuth plan status list from `<agent_dir>/auth.json` (never exposes tokens).
+priv fn pi_oauth_list_states(auth_raw: str, now_ms: i64, pending_provider: str) -> Vec<PiOAuthRow> {
+    let out: Vec<PiOAuthRow> = []
+    let root = json_parse(auth_raw)
+    let pending_low = std.text.lower(std.text.trim(pending_provider))
+    for i: u64 in 0..PI_OAUTH_PROVIDER_COUNT {
+        let id = PI_OAUTH_PROVIDERS[i].0
+        let (status, expires_ms): (OAuthStatus, i64) = if pending_low.len() > 0 && pending_low == id {
+            (OAuthStatus.InProgress, 0)
+        } else {
+            match root {
+                .Some(r) => match json_get(r, id) {
+                    .Some(entry) => pi_oauth_status_of(entry, now_ms)
+                    .None => (OAuthStatus.NotSignedIn, 0)
+                }
+                .None => (OAuthStatus.NotSignedIn, 0)
+            }
+        }
+        out.push(PiOAuthRow {
+            id,
+            name: PI_OAUTH_PROVIDERS[i].1,
+            plan: PI_OAUTH_PROVIDERS[i].2,
+            status,
+            expires_ms,
+        })
+    }
+    out
+}
+
+/// Extract the first `https://...` authorization URL embedded in an OAuth UI prompt message.
+priv fn pi_extract_https_url(text: str) -> str {
+    let start = find_sub_from(text, "https://", 0) ?? return ""
+    let end = start
+    while end < text.len() {
+        let b = text.byte(end)
+        if b <= ' ' || b == '"' || b == '\'' || b == ')' || b == '>' || b == ']' { break () }
+        end = end + 1
+    }
+    let url = text[start..end].clone()
+    if open_url_allowed(url) { url } else { "" }
+}
+
+/// Summary label for `SettingRow.PiOAuth` (e.g. `"1 signed in"` or `"Not signed in"`).
+priv fn pi_oauth_summary(rows: Vec<PiOAuthRow>) -> str {
+    let n: u64 = 0
+    for r in rows {
+        if r.status is OAuthStatus.SignedIn { n = n + 1 }
+    }
+    if n == 0 { "Not signed in" } else { "$n signed in" }
+}

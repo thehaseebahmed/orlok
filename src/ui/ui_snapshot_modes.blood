@@ -38,6 +38,12 @@ priv fn ui_setting_row_state(snap: SettingsSnapshot, row: SettingRow) -> (UiRole
         SettingRow.LinkPreviews => (UiRole.Switch, "", Option<bool>.Some(snap.link_previews)),
         SettingRow.ClipInSearch => (UiRole.Switch, "", Option<bool>.Some(snap.clip_in_search)),
         SettingRow.ExtensionsFolder => (UiRole.Row, EXTENSIONS_FOLDER_LABEL, Option<bool>.None),
+        SettingRow.AiEngine => (UiRole.Row, snap.ai_engine.label(), Option<bool>.None),
+        SettingRow.PiSetup => (UiRole.Row, snap.pi_setup_label.clone(), Option<bool>.None),
+        SettingRow.PiApiKeys => (UiRole.Row, snap.pi_keys_label.clone(), Option<bool>.None),
+        SettingRow.PiOAuth => (UiRole.Row, snap.pi_oauth_label.clone(), Option<bool>.None),
+        SettingRow.PiLocalModels => (UiRole.Row, snap.pi_local_label.clone(), Option<bool>.None),
+        SettingRow.PiMcpConsent => (UiRole.Row, snap.pi_mcp_label.clone(), Option<bool>.None),
         SettingRow.OpenCodeUrl => (UiRole.Row, snap.opencode_url_label.clone(), Option<bool>.None),
         SettingRow.OpenCodePassword => (UiRole.Row, oc_password_state_label(snap.opencode_password_set), Option<bool>.None),
         SettingRow.OpenCodeCliHint => (UiRole.Row, "$BRAND_CLI ctl opencode-url <url>", Option<bool>.None),
@@ -77,6 +83,7 @@ priv fn ui_emit_settings_page(page: SettingsPage, mod_p: str, redact_clip: bool,
         SettingsPage.AiModel { editor } => {
             els.push(UiElement { ref_id: "settings:ai-model:input", role: UiRole.SearchBox, label: SettingRow.AiCommandsModel.title(), subtitle: editor.note.clone(), value: editor.draft.clone(), rect: settings_page_input_rect() })
         }
+        SettingsPage.PiSetup { .. } | SettingsPage.PiApiKeys { .. } | SettingsPage.PiOAuth { .. } | SettingsPage.PiLocalModels { .. } | SettingsPage.PiMcpConsent { .. } => ui_emit_pi_settings_page(page, mut els)
         SettingsPage.OpenCodePassword { draft, has_existing, note } => {
             els.push(UiElement { ref_id: "settings:password:input", role: UiRole.SearchBox, label: "Password", subtitle: note.clone(), value: oc_password_mask(draft.len()), rect: settings_pw_input_rect(has_existing) })
             if has_existing {

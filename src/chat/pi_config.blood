@@ -1,0 +1,317 @@
+/// Pi AI engine selection, isolated paths, local binary detection, and self-managed install plan.
+/// Never spawns a process during detection; all external execution goes through `PiRpc` / `Shell`.
+namespace switchblade
+
+priv const PI_DOWNLOAD_URL: str = "https://pi.dev/"
+priv const PI_NPM_PACKAGE: str = "@earendil-works/pi-coding-agent"
+priv const PI_INSTALL_SCRIPT_URL: str = "https://pi.dev/install.sh"
+
+/// Active AI backend driving Ask AI, AI commands, and Translator.
+/// `Pi` is the default; `OpenCode` remains selectable for upstream-sync compatibility.
+@derive(Eq, Copy)
+pub enum AiEngine {
+    Pi,
+    OpenCode,
+}
+
+@budget(max_heap_allocs: 0)
+pub fn AiEngine.slug(e: AiEngine) -> str {
+    match e {
+        AiEngine.Pi => "pi"
+        AiEngine.OpenCode => "opencode"
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn AiEngine.label(e: AiEngine) -> str {
+    match e {
+        AiEngine.Pi => "Pi"
+        AiEngine.OpenCode => "OpenCode"
+    }
+}
+
+pub fn AiEngine.from_slug(raw: str) -> Option<AiEngine> {
+    match std.text.lower(std.text.trim(raw)) {
+        "pi" => .Some(AiEngine.Pi)
+        "opencode" | "oc" => .Some(AiEngine.OpenCode)
+        _ => .None
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn AiEngine.toggle(e: AiEngine) -> AiEngine {
+    match e {
+        AiEngine.Pi => AiEngine.OpenCode
+        AiEngine.OpenCode => AiEngine.Pi
+    }
+}
+
+/// Detected local Pi CLI installation (checked purely via filesystem existence).
+@derive(Eq)
+pub enum PiInstallKind {
+    None,
+    Managed { path: str },
+    System { path: str },
+}
+
+pub fn PiInstallKind.path(k: PiInstallKind) -> str {
+    match k {
+        PiInstallKind.None => ""
+        PiInstallKind.Managed { path } | PiInstallKind.System { path } => path.clone()
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn PiInstallKind.is_installed(k: PiInstallKind) -> bool {
+    !(k is PiInstallKind.None)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn PiInstallKind.label(k: PiInstallKind) -> str {
+    match k {
+        PiInstallKind.None => "Not installed"
+        PiInstallKind.Managed { .. } => "Managed"
+        PiInstallKind.System { .. } => "System"
+    }
+}
+
+/// Lifecycle state for self-managed Pi installation.
+@derive(Eq, Copy)
+pub enum PiInstallPhase {
+    Idle,
+    Installing,
+    Ready,
+    Failed,
+}
+
+@budget(max_heap_allocs: 0)
+pub fn PiInstallPhase.label(p: PiInstallPhase) -> str {
+    match p {
+        PiInstallPhase.Idle => "Idle"
+        PiInstallPhase.Installing => "Installing…"
+        PiInstallPhase.Ready => "Ready"
+        PiInstallPhase.Failed => "Failed"
+    }
+}
+
+/// Strategy used when installing Pi automatically.
+@derive(Eq, Copy)
+pub enum PiSetupMethod {
+    NpmManaged,
+    BunManaged,
+    OfficialScript,
+    Manual,
+}
+
+@budget(max_heap_allocs: 0)
+pub fn PiSetupMethod.label(m: PiSetupMethod) -> str {
+    match m {
+        PiSetupMethod.NpmManaged => "Managed via npm"
+        PiSetupMethod.BunManaged => "Managed via bun"
+        PiSetupMethod.OfficialScript => "Official pi.dev installer"
+        PiSetupMethod.Manual => "Manual install"
+    }
+}
+
+/// Environment inputs for Pi path resolution, discovery, and install planning.
+@derive(Eq)
+pub struct PiEnv {
+    pub home: str = ""
+    pub store_home: str = ""
+    pub pi_agent_dir: str = ""
+    pub pi_bin_override: str = ""
+    pub path_env: str = ""
+    pub ollama_host: str = ""
+    pub lmstudio_host: str = ""
+    pub appdata: str = ""
+    pub localappdata: str = ""
+}
+
+/// Resolved filesystem layout for Pi configuration, managed runtime, sessions, and consent files.
+@derive(Eq)
+pub struct PiPaths {
+    pub agent_dir: str = ""
+    pub data_dir: str = ""
+    pub cache_dir: str = ""
+    pub runtime_dir: str = ""
+    pub bin_dir: str = ""
+    pub secrets_dir: str = ""
+    pub auth_json: str = ""
+    pub models_json: str = ""
+    pub mcp_json: str = ""
+    pub sessions_dir: str = ""
+    pub user_sessions_dir: str = ""
+    pub consent_json: str = ""
+    pub consent_ext_js: str = ""
+}
+
+priv fn pi_read_env(store_home: str) -> PiEnv needs { std.sys.Env } {
+    let raw_home = std.os.env("HOME") ?? ""
+    let home = if raw_home.len() == 0 && std.os.windows() { std.os.env("USERPROFILE") ?? "" } else { raw_home }
+    PiEnv {
+        home,
+        store_home: store_home.clone(),
+        pi_agent_dir: std.os.env("PI_CODING_AGENT_DIR") ?? "",
+        pi_bin_override: brand_env("PI_BIN"),
+        path_env: std.os.env("PATH") ?? "",
+        ollama_host: std.os.env("OLLAMA_HOST") ?? "",
+        lmstudio_host: std.os.env("LMSTUDIO_HOST") ?? "",
+        appdata: std.os.env("APPDATA") ?? "",
+        localappdata: std.os.env("LOCALAPPDATA") ?? "",
+    }
+}
+
+priv fn pi_join(base: str, rel: str) -> str {
+    if base.len() == 0 { return rel.clone() }
+    let end = path_trimmed_len(base)
+    let root = base[0..end]
+    let sep = if std.os.windows() && root.contains("\\") { "\\" } else { "/" }
+    if root == "/" { "/$rel" } else { "$root$sep$rel" }
+}
+
+/// Resolve all Pi config, data, cache, and session paths respecting `ORLOK_HOME` isolation.
+priv fn pi_resolve_paths(env: PiEnv) -> PiPaths {
+    let effective_store = if env.store_home.len() > 0 { env.store_home.clone() } else { env.home.clone() }
+    let agent_dir = match store_custom_root(effective_store) {
+        .Some(root) => pi_join(root, "pi/agent")
+        .None => {
+            let custom = trim_trailing_slash(env.pi_agent_dir)
+            if custom.len() > 0 { custom } else if env.home.len() > 0 { pi_join(env.home, ".pi/agent") } else { "" }
+        }
+    }
+    let data_base = host_data_dir(effective_store)
+    let data_dir = if data_base.len() > 0 { pi_join(data_base, "pi") } else { "" }
+    let cache_dir = host_cache_dir(effective_store, "pi")
+    let runtime_dir = if data_dir.len() > 0 { pi_join(data_dir, "runtime") } else { "" }
+    let bin_dir = if data_dir.len() > 0 { pi_join(data_dir, "bin") } else { "" }
+    let secrets_dir = if data_dir.len() > 0 { pi_join(data_dir, "secrets") } else { "" }
+    let sessions_dir = if data_dir.len() > 0 { pi_join(data_dir, "sessions") } else { "" }
+    let user_sessions_dir = if agent_dir.len() > 0 { pi_join(agent_dir, "sessions") } else { "" }
+    let consent_ext_dir = if data_dir.len() > 0 { pi_join(data_dir, "extensions") } else { "" }
+    PiPaths {
+        agent_dir: agent_dir.clone(),
+        data_dir: data_dir.clone(),
+        cache_dir,
+        runtime_dir,
+        bin_dir,
+        secrets_dir,
+        auth_json: if agent_dir.len() > 0 { pi_join(agent_dir, "auth.json") } else { "" },
+        models_json: if agent_dir.len() > 0 { pi_join(agent_dir, "models.json") } else { "" },
+        mcp_json: if agent_dir.len() > 0 { pi_join(agent_dir, "mcp.json") } else { "" },
+        sessions_dir,
+        user_sessions_dir,
+        consent_json: if data_dir.len() > 0 { pi_join(data_dir, "mcp-consent.json") } else { "" },
+        consent_ext_js: if consent_ext_dir.len() > 0 { pi_join(consent_ext_dir, "orlok-mcp-consent.mjs") } else { "" },
+    }
+}
+
+priv fn pi_find_in_dirs(dirs: Vec<str>, names: Vec<str>) -> str needs { std.sys.Fs } {
+    for raw_dir in dirs {
+        let dir = std.text.trim(raw_dir)
+        if dir.len() == 0 { continue }
+        for nm in names {
+            let cand = pi_join(dir, nm)
+            if std.sys.Fs.exists(cand) ?? false { return cand }
+        }
+    }
+    ""
+}
+
+priv fn pi_path_dirs(env: PiEnv) -> Vec<str> {
+    let sep = if std.os.windows() { ";" } else { ":" }
+    let out: Vec<str> = []
+    if env.path_env.len() > 0 {
+        for raw in std.text.split(env.path_env, sep) {
+            let d = std.text.trim(raw)
+            if d.len() > 0 { out.push(d) }
+        }
+    }
+    if env.home.len() > 0 {
+        for rel in [".pi/bin", ".local/bin", ".npm-global/bin", ".volta/bin", ".bun/bin"] {
+            out.push(pi_join(env.home, rel))
+        }
+    }
+    if std.os.windows() {
+        if env.appdata.len() > 0 { out.push(pi_join(env.appdata, "npm")) }
+        if env.localappdata.len() > 0 { out.push(pi_join(env.localappdata, "pi")) }
+    } else {
+        for d in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] { out.push(d.clone()) }
+    }
+    out
+}
+
+priv fn pi_bin_names() -> Vec<str> {
+    if std.os.windows() { ["pi.cmd", "pi.exe", "pi"] } else { ["pi"] }
+}
+
+priv fn pi_find_tool(env: PiEnv, name: str) -> str needs { std.sys.Fs } {
+    let names: Vec<str> = if std.os.windows() { ["$name.cmd", "$name.exe", name.clone()] } else { [name.clone()] }
+    pi_find_in_dirs(pi_path_dirs(env), names)
+}
+
+/// Detect an installed Pi CLI binary without spawning any process.
+priv fn pi_detect_install(env: PiEnv, paths: PiPaths) -> PiInstallKind needs { std.sys.Fs } {
+    let ov = std.text.trim(env.pi_bin_override)
+    if ov.len() > 0 && (std.sys.Fs.exists(ov) ?? false) {
+        return PiInstallKind.System { path: ov }
+    }
+    let names = pi_bin_names()
+    let managed_dirs: Vec<str> = []
+    if paths.bin_dir.len() > 0 { managed_dirs.push(paths.bin_dir.clone()) }
+    if paths.runtime_dir.len() > 0 { managed_dirs.push(pi_join(paths.runtime_dir, "node_modules/.bin")) }
+    let managed = pi_find_in_dirs(managed_dirs, names)
+    if managed.len() > 0 { return PiInstallKind.Managed { path: managed } }
+    let sys_path = pi_find_in_dirs(pi_path_dirs(env), names)
+    if sys_path.len() > 0 { return PiInstallKind.System { path: sys_path } }
+    PiInstallKind.None
+}
+
+/// Build the argv plan to install Pi cleanly (preferring prefix-isolated managed installs).
+priv fn pi_plan_install(env: PiEnv, paths: PiPaths) -> (PiSetupMethod, str, Vec<str>) needs { std.sys.Fs } {
+    let npm = pi_find_tool(env, "npm")
+    if npm.len() > 0 && paths.runtime_dir.len() > 0 {
+        return (
+            PiSetupMethod.NpmManaged,
+            npm,
+            ["install", "--prefix", paths.runtime_dir.clone(), "--no-audit", "--no-fund", "--ignore-scripts", PI_NPM_PACKAGE],
+        )
+    }
+    let bun = pi_find_tool(env, "bun")
+    if bun.len() > 0 && paths.runtime_dir.len() > 0 {
+        return (
+            PiSetupMethod.BunManaged,
+            bun,
+            ["add", "--cwd", paths.runtime_dir.clone(), PI_NPM_PACKAGE],
+        )
+    }
+    if !std.os.windows() {
+        let curl = pi_find_tool(env, "curl")
+        if curl.len() > 0 && (std.sys.Fs.exists("/bin/sh") ?? false) {
+            return (
+                PiSetupMethod.OfficialScript,
+                "/bin/sh",
+                ["-c", "curl -fsSL $PI_INSTALL_SCRIPT_URL | sh"],
+            )
+        }
+    }
+    (PiSetupMethod.Manual, "", [])
+}
+
+/// Build CLI arguments for starting `pi --mode rpc`.
+/// Chat mode persists sessions under `paths.sessions_dir` and loads the MCP consent extension;
+/// pure-text mode disables sessions, tools, and MCP so AI commands/Translator have no side effects.
+priv fn pi_rpc_args(paths: PiPaths, no_tools: bool) -> Vec<str> {
+    if no_tools {
+        return ["--mode", "rpc", "--no-session", "--no-tools", "--no-mcp"]
+    }
+    let args: Vec<str> = ["--mode", "rpc"]
+    if paths.sessions_dir.len() > 0 {
+        args.push("--session-dir")
+        args.push(paths.sessions_dir.clone())
+    }
+    if paths.consent_ext_js.len() > 0 {
+        args.push("-e")
+        args.push(paths.consent_ext_js.clone())
+    }
+    args
+}

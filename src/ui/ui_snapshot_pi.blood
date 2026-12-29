@@ -1,0 +1,38 @@
+/// Semantic UI snapshot helpers for Settings › AI (Pi) rows and sub-pages.
+/// API keys are strictly masked as bullets and never emitted in plaintext.
+namespace switchblade
+
+priv fn ui_emit_pi_settings_page(page: SettingsPage, mut els: Vec<UiElement>) {
+    match page {
+        SettingsPage.PiSetup { editor } => {
+            els.push(UiElement { ref_id: "settings:pi-setup:status", role: UiRole.Row, label: "Pi Runtime", value: editor.install_label.clone(), subtitle: editor.method_label.clone(), rect: settings_page_input_rect() })
+        }
+        SettingsPage.PiApiKeys { editor } => {
+            els.push(UiElement { ref_id: "settings:pi-keys:input", role: UiRole.SearchBox, label: "API Key", value: oc_password_mask(editor.draft.len()), subtitle: editor.note.clone(), rect: settings_page_input_rect() })
+            let (start, shown) = oc_picker_window(editor.rows.len(), editor.sel, 5)
+            for vi: u64 in 0..shown {
+                let r = editor.rows[start + vi]
+                els.push(UiElement { ref_id: "settings:pi-keys:${r.id}", role: UiRole.Row, label: r.name.clone(), value: r.storage.label(), rect: pi_page_row_rect(vi, 168.0), selected: (start + vi) == editor.sel })
+            }
+        }
+        SettingsPage.PiOAuth { editor } => {
+            let (start, shown) = oc_picker_window(editor.rows.len(), editor.sel, PI_PAGE_VISIBLE_ROWS)
+            for vi: u64 in 0..shown {
+                let r = editor.rows[start + vi]
+                els.push(UiElement { ref_id: "settings:pi-oauth:${r.id}", role: UiRole.Row, label: r.name.clone(), value: r.status.label(), rect: pi_page_row_rect(vi, PI_PAGE_LIST_TOP), selected: (start + vi) == editor.sel })
+            }
+        }
+        SettingsPage.PiLocalModels { editor } => {
+            let n = editor.ollama.len() + editor.lmstudio.len()
+            els.push(UiElement { ref_id: "settings:pi-local:summary", role: UiRole.Row, label: "Local Models", value: pi_local_models_summary(editor.ollama.len(), editor.lmstudio.len()), subtitle: if n == 0 { "None detected" } else { "$n ready" }, rect: settings_page_input_rect() })
+        }
+        SettingsPage.PiMcpConsent { editor } => {
+            let (start, shown) = oc_picker_window(editor.servers.len(), editor.sel, PI_PAGE_VISIBLE_ROWS)
+            for vi: u64 in 0..shown {
+                let s = editor.servers[start + vi]
+                els.push(UiElement { ref_id: "settings:pi-mcp:${s.name}", role: UiRole.Row, label: s.name.clone(), value: s.policy.label(), rect: pi_page_row_rect(vi, PI_PAGE_LIST_TOP), selected: (start + vi) == editor.sel })
+            }
+        }
+        _ => ()
+    }
+}

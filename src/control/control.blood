@@ -94,7 +94,8 @@ pub enum ControlOp {
     Status, Inspect, Screenshot, LogsTail, Quit, Show, Hide, Pin, ReloadShaders, Reload, DevSet,
     Mode, Toast, ActiveTab, Search, Run, OpenUrl, Commands,
     QuicklinksList, QuicklinksAdd, QuicklinksRemove, QuicklinksSaveTab,
-    SnippetsList, SnippetsAdd, SnippetsRemove, OpenCodeUrl, OpenCodePassword, AiModel, Unknown,
+    SnippetsList, SnippetsAdd, SnippetsRemove, OpenCodeUrl, OpenCodePassword, AiModel,
+    AiEngine, PiStatus, PiSetup, PiKey, PiOAuth, PiLocal, PiHistory, PiMcp, Unknown,
 }
 
 /// Map a control request's `op` string onto the verb it names; anything else is `Unknown`.
@@ -112,6 +113,14 @@ priv fn control_parse_op(op: str) -> ControlOp {
         "quicklinks.save_tab" => ControlOp.QuicklinksSaveTab, "snippets.list" => ControlOp.SnippetsList,
         "snippets.add" => ControlOp.SnippetsAdd, "snippets.remove" => ControlOp.SnippetsRemove,
         "ai_model" | "ai-model" => ControlOp.AiModel,
+        "ai_engine" | "ai-engine" | "ai.engine" => ControlOp.AiEngine,
+        "pi_status" | "pi-status" | "pi.status" => ControlOp.PiStatus,
+        "pi_setup" | "pi-setup" | "pi.setup" => ControlOp.PiSetup,
+        "pi_key" | "pi-key" | "pi.key" => ControlOp.PiKey,
+        "pi_oauth" | "pi-oauth" | "pi.oauth" => ControlOp.PiOAuth,
+        "pi_local" | "pi-local" | "pi.local" => ControlOp.PiLocal,
+        "pi_history" | "pi-history" | "pi.history" => ControlOp.PiHistory,
+        "pi_mcp" | "pi-mcp" | "pi.mcp" => ControlOp.PiMcp,
         "opencode_url" | "opencode-url" | "opencode.url" => ControlOp.OpenCodeUrl,
         "opencode_password" | "opencode-password" | "opencode.password" => ControlOp.OpenCodePassword,
         _ => ControlOp.Unknown,
@@ -555,6 +564,17 @@ priv fn ctl_dispatch_live(
             }
             reply
         }
+        ControlOp.AiEngine => {
+            let (_, mutated, reply) = ctl_apply_ai_engine(mut st.overrides, req, st.home)
+            if mutated {
+                st.chat.engine = st.overrides.ai_engine
+                st.dirty = true
+            }
+            reply
+        }
+        ControlOp.PiStatus | ControlOp.PiSetup | ControlOp.PiKey | ControlOp.PiOAuth | ControlOp.PiLocal | ControlOp.PiHistory | ControlOp.PiMcp => {
+            ctl_dispatch_pi_live(mut st, host, parsed_op, req, now_ns)
+        }
         ControlOp.Unknown => ctl_err_json("unknown op: $op_str"),
     }
 }
@@ -574,7 +594,7 @@ priv fn ctl_offline_search_rows(home: str, req: std.json.Value, platform: Platfo
 }
 
 /// Offline control fallback when Switchblade.app is not running: config-backed quicklinks/snippets, OpenCode URL/password, active browser tab, and status.
-priv fn ctl_dispatch_offline(home: str, raw_json: str) -> str needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+priv fn ctl_dispatch_offline(home: str, raw_json: str) -> str needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env } {
     let req = json_parse(raw_json) ?? return ctl_err_json("invalid json request")
     let op_str = json_str(req, "op")
     let parsed_op = control_parse_op(op_str)
@@ -601,6 +621,9 @@ priv fn ctl_dispatch_offline(home: str, raw_json: str) -> str needs { AppService
                 ConfigRead.Failed => return ctl_err_json("Could not read overrides")
             }
             ctl_apply_ai_model(mut ov, req, home)
+        }
+        ControlOp.AiEngine | ControlOp.PiStatus | ControlOp.PiSetup | ControlOp.PiKey | ControlOp.PiOAuth | ControlOp.PiLocal | ControlOp.PiHistory | ControlOp.PiMcp => {
+            ctl_dispatch_pi_offline(home, parsed_op, req)
         }
         ControlOp.OpenCodeUrl => {
             let ov = load_override_store(home)

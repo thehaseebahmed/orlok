@@ -1,0 +1,411 @@
+/// Controllers and editor state for Settings › AI sub-pages:
+/// Pi Runtime setup, OS keychain API Keys (masked), OAuth Plans, Local Models, and MCP Tool Consent.
+namespace switchblade
+
+priv const PI_PAGE_LIST_TOP: f32 = 128.0
+priv const PI_PAGE_ROW_H: f32 = 34.0
+priv const PI_PAGE_ROW_PITCH: f32 = 38.0
+priv const PI_PAGE_VISIBLE_ROWS: u64 = 7
+
+/// Snapshot editor state for Settings › AI › Pi Runtime.
+pub struct PiSetupEditor {
+    pub installed: bool = false
+    pub install_label: str = "Not installed"
+    pub install_path: str = ""
+    pub method_label: str = ""
+    pub phase: PiInstallPhase = PiInstallPhase.Idle
+    pub error: str = ""
+    pub running: bool = false
+}
+
+/// Snapshot editor state for Settings › AI › API Keys (draft is masked bullets only on render/snapshot).
+pub struct PiApiKeysEditor {
+    pub rows: Vec<PiApiKeyRow> = []
+    pub sel: u64 = 0
+    pub draft: str = ""
+    pub note: str = ""
+}
+
+/// Snapshot editor state for Settings › AI › OAuth Plans.
+pub struct PiOAuthEditor {
+    pub rows: Vec<PiOAuthRow> = []
+    pub sel: u64 = 0
+    pub note: str = ""
+    pub input_draft: str = ""
+    pub awaiting_input: bool = false
+}
+
+/// Snapshot editor state for Settings › AI › Local Models (Ollama + LM Studio).
+pub struct PiLocalModelsEditor {
+    pub ollama_url: str = "http://127.0.0.1:11434"
+    pub lmstudio_url: str = "http://127.0.0.1:1234"
+    pub ollama: Vec<PiLocalModel> = []
+    pub lmstudio: Vec<PiLocalModel> = []
+    pub scanning: bool = false
+}
+
+/// Snapshot editor state for Settings › AI › MCP Tool Consent.
+pub struct PiMcpConsentEditor {
+    pub servers: Vec<PiMcpServer> = []
+    pub sel: u64 = 0
+    pub note: str = ""
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pi_page_row_rect(vi: u64, top_y: f32) -> ui.Rect {
+    ui.Rect { x: SETTINGS_PAGE_X, y: top_y + vi.to_f32() * PI_PAGE_ROW_PITCH, w: SETTINGS_PAGE_W, h: PI_PAGE_ROW_H }
+}
+
+priv fn app_step_ai_engine(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+    let next = st.overrides.ai_engine.toggle()
+    st.overrides.ai_engine = next
+    st.chat.engine = next
+    let _ = save_override_store(st.home, st.overrides)
+    if next is AiEngine.Pi {
+        st.live.http.pi.inited = false
+        app_pi_init_cached(mut st, host)
+    } else if st.is_live() {
+        app_oc_probe(mut st, host, now_ns, true)
+    }
+    app_set_toast(mut st, "AI Engine · ${next.label()}", now_ns)
+    st.dirty = true
+}
+
+priv fn app_open_pi_setup_page(mut st: LauncherState) needs { std.sys.Fs, std.sys.Clock } {
+    app_pi_refresh_config(mut st)
+    let (env, paths) = app_pi_env_paths(st)
+    let empty_args: Vec<str> = []
+    let (method, _, _) = if st.is_live() { pi_plan_install(env, paths) } else { (PiSetupMethod.NpmManaged, "", empty_args) }
+    st.panel.settings.page = SettingsPage.PiSetup {
+        editor: PiSetupEditor {
+            installed: st.live.http.pi.install.is_installed(),
+            install_label: st.live.http.pi.install.label(),
+            install_path: st.live.http.pi.install.path(),
+            method_label: method.label(),
+            phase: st.live.http.pi.install_phase,
+            error: st.live.http.pi.install_error.clone(),
+            running: st.live.http.pi.rpc_running,
+        },
+    }
+    st.dirty = true
+}
+
+priv fn app_open_pi_api_keys_page(mut st: LauncherState) needs { std.sys.Fs, std.sys.Clock } {
+    app_pi_refresh_config(mut st)
+    st.panel.settings.page = SettingsPage.PiApiKeys {
+        editor: PiApiKeysEditor { rows: st.live.http.pi.api_keys.clone(), sel: 0, draft: "", note: "" },
+    }
+    st.dirty = true
+}
+
+priv fn app_open_pi_oauth_page(mut st: LauncherState) needs { std.sys.Fs, std.sys.Clock } {
+    app_pi_refresh_config(mut st)
+    let awaiting = match st.live.http.pi.pending_ui {
+        .Some(u) => u.is_oauth_input
+        .None => false
+    }
+    st.panel.settings.page = SettingsPage.PiOAuth {
+        editor: PiOAuthEditor {
+            rows: st.live.http.pi.oauth_rows.clone(),
+            sel: 0,
+            note: st.live.http.pi.oauth_note.clone(),
+            input_draft: st.live.http.pi.oauth_input_draft.clone(),
+            awaiting_input: awaiting,
+        },
+    }
+    st.dirty = true
+}
+
+priv fn app_open_pi_local_models_page(mut st: LauncherState) needs { std.sys.Fs, std.sys.Clock } {
+    app_pi_refresh_config(mut st)
+    st.panel.settings.page = SettingsPage.PiLocalModels {
+        editor: PiLocalModelsEditor {
+            ollama_url: st.live.http.pi.ollama_url.clone(),
+            lmstudio_url: st.live.http.pi.lmstudio_url.clone(),
+            ollama: st.live.http.pi.ollama_models.clone(),
+            lmstudio: st.live.http.pi.lmstudio_models.clone(),
+            scanning: st.live.http.pi.local_scanning,
+        },
+    }
+    st.dirty = true
+}
+
+priv fn app_open_pi_mcp_page(mut st: LauncherState) needs { std.sys.Fs, std.sys.Clock } {
+    app_pi_refresh_config(mut st)
+    st.panel.settings.page = SettingsPage.PiMcpConsent {
+        editor: PiMcpConsentEditor { servers: st.live.http.pi.mcp_servers.clone(), sel: 0, note: "" },
+    }
+    st.dirty = true
+}
+
+priv fn app_pi_setup_key(mut st: LauncherState, host: HostHandle, move ed: PiSetupEditor, key: u32, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+    if key == KEY_ESCAPE {
+        app_close_settings_page(mut st)
+    } else if key == KEY_RETURN {
+        if !ed.installed {
+            st.live.http.pi.pending_install = true
+            ed.phase = PiInstallPhase.Installing
+            ed.error = ""
+            app_set_toast(mut st, "Installing Pi…", now_ns)
+            st.panel.settings.page = SettingsPage.PiSetup { editor: ed }
+            st.dirty = true
+        } else if !ed.running {
+            st.live.http.pi.pending_start = true
+            app_set_toast(mut st, "Starting Pi…", now_ns)
+            st.dirty = true
+        } else {
+            let _ = host
+            app_pi_refresh_config(mut st)
+            app_open_pi_setup_page(mut st)
+        }
+    }
+}
+
+priv fn app_pi_keys_key(mut st: LauncherState, host: HostHandle, move ed: PiApiKeysEditor, key: u32, cmd: bool, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+    let n = ed.rows.len()
+    if key == KEY_ESCAPE {
+        app_close_settings_page(mut st)
+        return ()
+    } else if key == KEY_DOWN && n > 0 {
+        ed.sel = if ed.sel + 1 < n { ed.sel + 1 } else { 0 }
+        ed.draft = ""
+        ed.note = ""
+    } else if key == KEY_UP && n > 0 {
+        ed.sel = if ed.sel > 0 { ed.sel - 1 } else { n - 1 }
+        ed.draft = ""
+        ed.note = ""
+    } else if key == KEY_BACKSPACE && cmd && n > 0 {
+        let prov = ed.rows[ed.sel].id.clone()
+        let (_, msg) = app_pi_delete_api_key(mut st, prov)
+        ed.rows = st.live.http.pi.api_keys.clone()
+        ed.draft = ""
+        ed.note = msg.clone()
+        app_set_toast(mut st, msg, now_ns)
+    } else if key == KEY_BACKSPACE {
+        if ed.draft.len() > 0 { ed.draft = ed.draft[0..(ed.draft.len() - 1)].clone() }
+    } else if cmd && key == 'v' {
+        let pasted = std.text.trim(host_read_paste_line(host))
+        if pasted.len() > 0 { ed.draft = oc_password_append(ed.draft, pasted); ed.note = "" }
+    } else if key == KEY_RETURN && n > 0 {
+        if ed.draft.len() == 0 {
+            ed.note = "Type or paste an API key first"
+        } else {
+            let prov = ed.rows[ed.sel].id.clone()
+            let (ok, msg) = app_pi_save_api_key(mut st, prov, ed.draft)
+            ed.rows = st.live.http.pi.api_keys.clone()
+            ed.draft = if ok { "" } else { ed.draft }
+            ed.note = msg.clone()
+            app_set_toast(mut st, msg, now_ns)
+        }
+    }
+    st.panel.settings.page = SettingsPage.PiApiKeys { editor: ed }
+    st.dirty = true
+}
+
+priv fn app_pi_oauth_key(mut st: LauncherState, host: HostHandle, move ed: PiOAuthEditor, key: u32, cmd: bool, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+    let n = ed.rows.len()
+    if key == KEY_ESCAPE {
+        app_close_settings_page(mut st)
+        return ()
+    } else if ed.awaiting_input && key == KEY_RETURN {
+        let _ = pi_net_reply_ui_value(mut st.live.http.pi, ed.input_draft)
+        ed.input_draft = ""
+        ed.awaiting_input = false
+        ed.note = "Submitted sign-in response"
+    } else if ed.awaiting_input && key == KEY_BACKSPACE {
+        if ed.input_draft.len() > 0 { ed.input_draft = ed.input_draft[0..(ed.input_draft.len() - 1)].clone() }
+    } else if key == KEY_DOWN && n > 0 {
+        ed.sel = if ed.sel + 1 < n { ed.sel + 1 } else { 0 }
+    } else if key == KEY_UP && n > 0 {
+        ed.sel = if ed.sel > 0 { ed.sel - 1 } else { n - 1 }
+    } else if cmd && key == KEY_BACKSPACE && n > 0 {
+        let prov = ed.rows[ed.sel].id.clone()
+        let ok = app_pi_oauth_logout(mut st, prov.clone())
+        ed.rows = st.live.http.pi.oauth_rows.clone()
+        ed.note = if ok { "Signed out of $prov" } else { "Could not sign out of $prov" }
+        app_set_toast(mut st, ed.note, now_ns)
+    } else if cmd && key == 't' {
+        let _ = host
+        let bin = st.live.http.pi.install.path()
+        if bin.len() > 0 { Shell.open_in_terminal(path_parent_dir(bin)) }
+        app_set_toast(mut st, "Run `pi` then `/login` in your terminal", now_ns)
+    } else if key == KEY_RETURN && n > 0 {
+        let prov = ed.rows[ed.sel].id.clone()
+        let effs = pi_net_oauth_login(mut st.live.http.pi, prov.clone(), st_user_home(st), st.live.http.pi.pid)
+        app_pi_run_effects(mut st, host, effs)
+        ed.rows = pi_oauth_list_states(std.sys.Fs.read_text(st.live.http.pi.paths.auth_json) ?? "", now_epoch_s() * 1000, prov)
+        ed.note = st.live.http.pi.oauth_note.clone()
+        app_set_toast(mut st, "Starting OAuth sign-in…", now_ns)
+    }
+    st.panel.settings.page = SettingsPage.PiOAuth { editor: ed }
+    st.dirty = true
+}
+
+priv fn app_pi_local_key(mut st: LauncherState, host: HostHandle, move ed: PiLocalModelsEditor, key: u32, now_ns: u64) needs { AppServices, std.sys.Fs } {
+    if key == KEY_ESCAPE {
+        app_close_settings_page(mut st)
+    } else if key == KEY_RETURN {
+        if st.is_live() {
+            let env = st.live.http.pi.env.clone()
+            let effs = pi_net_scan_local(mut st.live.http.pi, pi_ollama_base_url(env), pi_lmstudio_base_url(env))
+            app_pi_run_effects(mut st, host, effs)
+            ed.scanning = true
+            app_set_toast(mut st, "Scanning Ollama and LM Studio…", now_ns)
+        } else {
+            app_set_toast(mut st, "Demo local models shown", now_ns)
+        }
+        st.panel.settings.page = SettingsPage.PiLocalModels { editor: ed }
+        st.dirty = true
+    }
+}
+
+priv fn app_pi_mcp_key(mut st: LauncherState, move ed: PiMcpConsentEditor, key: u32, now_ns: u64) needs { Store } {
+    let n = ed.servers.len()
+    if key == KEY_ESCAPE {
+        app_close_settings_page(mut st)
+        return ()
+    } else if key == KEY_DOWN && n > 0 {
+        ed.sel = if ed.sel + 1 < n { ed.sel + 1 } else { 0 }
+    } else if key == KEY_UP && n > 0 {
+        ed.sel = if ed.sel > 0 { ed.sel - 1 } else { n - 1 }
+    } else if (key == KEY_RETURN || key == KEY_RIGHT || key == KEY_LEFT) && n > 0 {
+        let forward = key != KEY_LEFT
+        let srv = ed.servers[ed.sel].name.clone()
+        let next = ed.servers[ed.sel].policy.step(forward)
+        if app_pi_set_mcp_policy(mut st, srv, next) {
+            ed.servers[ed.sel].policy = next
+            ed.note = "$srv set to ${next.label()}"
+            app_set_toast(mut st, ed.note, now_ns)
+        }
+    }
+    st.panel.settings.page = SettingsPage.PiMcpConsent { editor: ed }
+    st.dirty = true
+}
+
+priv fn app_pi_settings_text(mut st: LauncherState, ch: i32) -> bool {
+    if ch < ' ' || ch > '~' { return false }
+    match st.panel.settings.page {
+        SettingsPage.PiApiKeys { editor } => {
+            let ed = editor.clone()
+            ed.draft = oc_password_append(ed.draft, std.text.from_scalar(ch.to_u32()))
+            ed.note = ""
+            st.panel.settings.page = SettingsPage.PiApiKeys { editor: ed }
+            st.dirty = true
+            true
+        }
+        SettingsPage.PiOAuth { editor } => {
+            if !editor.awaiting_input { return false }
+            let ed = editor.clone()
+            ed.input_draft = oc_password_append(ed.input_draft, std.text.from_scalar(ch.to_u32()))
+            st.panel.settings.page = SettingsPage.PiOAuth { editor: ed }
+            st.dirty = true
+            true
+        }
+        _ => false
+    }
+}
+
+priv fn app_pi_settings_click(mut st: LauncherState, px: f32, py: f32, now_ns: u64) -> bool needs { Store } {
+    match st.panel.settings.page {
+        SettingsPage.PiApiKeys { editor } => {
+            let (start, shown) = oc_picker_window(editor.rows.len(), editor.sel, 5)
+            for vi: u64 in 0..shown {
+                if hit_test_rect(pi_page_row_rect(vi, 168.0), 0.0, px, py) {
+                    let ed = editor.clone()
+                    ed.sel = start + vi
+                    ed.draft = ""
+                    st.panel.settings.page = SettingsPage.PiApiKeys { editor: ed }
+                    st.dirty = true
+                    return true
+                }
+            }
+            false
+        }
+        SettingsPage.PiOAuth { editor } => {
+            let (start, shown) = oc_picker_window(editor.rows.len(), editor.sel, PI_PAGE_VISIBLE_ROWS)
+            for vi: u64 in 0..shown {
+                if hit_test_rect(pi_page_row_rect(vi, PI_PAGE_LIST_TOP), 0.0, px, py) {
+                    let ed = editor.clone()
+                    ed.sel = start + vi
+                    st.panel.settings.page = SettingsPage.PiOAuth { editor: ed }
+                    st.dirty = true
+                    return true
+                }
+            }
+            false
+        }
+        SettingsPage.PiMcpConsent { editor } => {
+            let (start, shown) = oc_picker_window(editor.servers.len(), editor.sel, PI_PAGE_VISIBLE_ROWS)
+            for vi: u64 in 0..shown {
+                if hit_test_rect(pi_page_row_rect(vi, PI_PAGE_LIST_TOP), 0.0, px, py) {
+                    let ed = editor.clone()
+                    let idx = start + vi
+                    ed.sel = idx
+                    let next = ed.servers[idx].policy.step(true)
+                    let srv = ed.servers[idx].name.clone()
+                    if app_pi_set_mcp_policy(mut st, srv, next) {
+                        ed.servers[idx].policy = next
+                        ed.note = "$srv set to ${next.label()}"
+                        app_set_toast(mut st, ed.note, now_ns)
+                    }
+                    st.panel.settings.page = SettingsPage.PiMcpConsent { editor: ed }
+                    st.dirty = true
+                    return true
+                }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+/// Proof/offscreen fixture builder for Settings › AI pages without touching `src/cli_args.blood`.
+priv fn pi_proof_settings_page(name: str) -> SettingsPage {
+    match name {
+        "pi-setup" => SettingsPage.PiSetup {
+            editor: PiSetupEditor {
+                installed: true,
+                install_label: "Managed",
+                install_path: "~/.local/share/orlok/pi/runtime/node_modules/.bin/pi",
+                method_label: "Managed via npm",
+                phase: PiInstallPhase.Ready,
+                running: true,
+            },
+        }
+        "pi-api-keys" => SettingsPage.PiApiKeys {
+            editor: PiApiKeysEditor {
+                rows: [
+                    PiApiKeyRow { id: "anthropic", name: "Anthropic", storage: KeyStorageKind.Keychain, configured: true },
+                    PiApiKeyRow { id: "openai", name: "OpenAI", storage: KeyStorageKind.None, configured: false },
+                    PiApiKeyRow { id: "openrouter", name: "OpenRouter", storage: KeyStorageKind.Keyring, configured: true },
+                ],
+                sel: 0,
+            },
+        }
+        "pi-oauth" => SettingsPage.PiOAuth {
+            editor: PiOAuthEditor {
+                rows: pi_oauth_list_states("", 0, ""),
+                sel: 0,
+                note: "Sign in using your existing subscription plan",
+            },
+        }
+        "pi-local-models" => SettingsPage.PiLocalModels {
+            editor: PiLocalModelsEditor {
+                ollama_url: PI_DEFAULT_OLLAMA_URL,
+                lmstudio_url: PI_DEFAULT_LMSTUDIO_URL,
+                ollama: [PiLocalModel { backend: PiLocalBackend.Ollama, id: "qwen3:8b", name: "qwen3:8b", detail: "qwen3 · 8B", base_url: PI_DEFAULT_OLLAMA_URL }],
+                lmstudio: [],
+            },
+        }
+        "pi-mcp-consent" => SettingsPage.PiMcpConsent {
+            editor: PiMcpConsentEditor {
+                servers: [
+                    PiMcpServer { name: "filesystem", transport: "stdio", target: "npx @modelcontextprotocol/server-filesystem", enabled: true, policy: McpConsentPolicy.Ask },
+                    PiMcpServer { name: "github", transport: "http", target: "https://api.githubcopilot.com/mcp/", enabled: true, policy: McpConsentPolicy.Allow },
+                ],
+                sel: 0,
+            },
+        }
+        _ => SettingsPage.None
+    }
+}

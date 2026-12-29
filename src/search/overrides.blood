@@ -116,7 +116,11 @@ pub struct OverrideStore {
     pub app_icon_blood: bool = false
     pub ui_scale: str = "default"
     pub opencode_url: str = ""
-    /// Settings › OpenCode › Default AI Command Model (`provider/model[#variant]`); "" uses each command's default.
+    /// Active AI engine (`AE` row; defaults to Pi, `OpenCode` kept for upstream-sync compatibility).
+    pub ai_engine: AiEngine = AiEngine.Pi
+    /// Per-server MCP tool consent policies (`MC\t<server>\t<ask|allow|deny>` rows; defaults to Ask).
+    pub mcp_consent: Vec<McpServerConsent> = []
+    /// Settings › AI › Default AI Command Model (`provider/model[#variant]`); "" uses each command's default.
     pub ai_model: str = ""
     pub snippets_auto_expand: bool = true
     pub snippets_auto_expand_set: bool = false
