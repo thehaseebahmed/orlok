@@ -241,7 +241,7 @@ priv fn app_pi_oauth_key(mut st: LauncherState, host: HostHandle, move ed: PiOAu
     st.dirty = true
 }
 
-priv fn app_pi_local_key(mut st: LauncherState, host: HostHandle, move ed: PiLocalModelsEditor, key: u32, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+priv fn app_pi_local_key(mut st: LauncherState, host: HostHandle, move ed: PiLocalModelsEditor, key: u32, now_ns: u64) needs { AppServices, std.sys.Fs } {
     if key == KEY_ESCAPE {
         app_close_settings_page(mut st)
     } else if key == KEY_RETURN {
@@ -272,7 +272,7 @@ priv fn app_pi_mcp_key(mut st: LauncherState, move ed: PiMcpConsentEditor, key: 
         let forward = key != KEY_LEFT
         let srv = ed.servers[ed.sel].name.clone()
         let next = ed.servers[ed.sel].policy.step(forward)
-        if app_pi_set_mcp_policy(mut st, srv.clone(), next) {
+        if app_pi_set_mcp_policy(mut st, srv, next) {
             ed.servers[ed.sel].policy = next
             ed.note = "$srv set to ${next.label()}"
             app_set_toast(mut st, ed.note, now_ns)
@@ -343,7 +343,7 @@ priv fn app_pi_settings_click(mut st: LauncherState, px: f32, py: f32, now_ns: u
                     ed.sel = idx
                     let next = ed.servers[idx].policy.step(true)
                     let srv = ed.servers[idx].name.clone()
-                    if app_pi_set_mcp_policy(mut st, srv.clone(), next) {
+                    if app_pi_set_mcp_policy(mut st, srv, next) {
                         ed.servers[idx].policy = next
                         ed.note = "$srv set to ${next.label()}"
                         app_set_toast(mut st, ed.note, now_ns)

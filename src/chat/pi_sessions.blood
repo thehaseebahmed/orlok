@@ -228,9 +228,10 @@ priv fn pi_filter_sessions(sessions: Vec<PiSessionSummary>, query: str) -> Vec<P
     let out: Vec<PiSessionSummary> = []
     for s in sessions {
         let hay = std.text.ascii_lower_str("${s.title} ${s.dir_name} ${s.model}")
-        let ok = true
-        for tok in std.text.split(q_low, " ") {
-            if tok.len() > 0 && !hay.contains(tok) { ok = false; break () }
+        let ok = for tok in std.text.split(q_low, " ") {
+            if tok.len() > 0 && !hay.contains(tok) { break false }
+        } else {
+            true
         }
         if ok { out.push(s.clone()) }
     }

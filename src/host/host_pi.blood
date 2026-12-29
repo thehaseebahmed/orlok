@@ -320,7 +320,7 @@ priv fn app_pi_oauth_logout(mut st: LauncherState, provider: str) -> bool needs 
 }
 
 /// Pump queued `PiProcCmd` commands, incremental JSONL stdout tails, and process exits in `app_run`.
-priv fn app_pi_pump(mut st: LauncherState, host: HostHandle, mut procs: PiProcHandles, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+priv fn app_pi_pump(mut st: LauncherState, host: HostHandle, mut procs: PiProcHandles, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     if !st.is_live() {
         st.live.http.pi.outbox.clear()
         return ()

@@ -300,7 +300,7 @@ priv fn ctl_dispatch_pi_offline(home: str, op: ControlOp, req: std.json.Value) -
             } else {
                 return ctl_err_json("unknown pi-mcp action: $act")
             }
-            let _ = pi_mcp_set_policy(mut ov.mcp_consent, srv.clone(), pol)
+            let _ = pi_mcp_set_policy(mut ov.mcp_consent, srv, pol)
             if !host_write_config_text(home, "overrides.tsv", OverrideStore.encode_tsv(ov)) {
                 return ctl_err_json("failed to persist overrides")
             }
@@ -346,10 +346,10 @@ priv fn ctl_dispatch_pi_live(mut st: LauncherState, host: HostHandle, op: Contro
             }
             let prov = json_trimmed(req, "provider")
             if act == "set" {
-                let (ok, msg) = app_pi_save_api_key(mut st, prov.clone(), json_str(req, "key"))
+                let (ok, msg) = app_pi_save_api_key(mut st, prov, json_str(req, "key"))
                 if ok { ctl_ok_json("{\"provider\":${jstr(prov)},\"configured\":true,\"message\":${jstr(msg)}}") } else { ctl_err_json(msg) }
             } else if act == "delete" {
-                let (ok, msg) = app_pi_delete_api_key(mut st, prov.clone())
+                let (ok, msg) = app_pi_delete_api_key(mut st, prov)
                 if ok { ctl_ok_json("{\"provider\":${jstr(prov)},\"configured\":false,\"message\":${jstr(msg)}}") } else { ctl_err_json(msg) }
             } else { ctl_err_json("unknown pi-key action: $act") }
         }
@@ -360,11 +360,11 @@ priv fn ctl_dispatch_pi_live(mut st: LauncherState, host: HostHandle, op: Contro
             }
             let prov = json_trimmed(req, "provider")
             if act == "login" {
-                let effs = pi_net_oauth_login(mut st.live.http.pi, prov.clone(), st_user_home(st), st.live.http.pi.pid)
+                let effs = pi_net_oauth_login(mut st.live.http.pi, prov, st_user_home(st), st.live.http.pi.pid)
                 app_pi_run_effects(mut st, host, effs)
                 ctl_ok_json("{\"provider\":${jstr(prov)},\"started\":true}")
             } else if act == "logout" {
-                if app_pi_oauth_logout(mut st, prov.clone()) { ctl_ok_json("{\"provider\":${jstr(prov)},\"signed_in\":false}") } else { ctl_err_json("failed to sign out") }
+                if app_pi_oauth_logout(mut st, prov) { ctl_ok_json("{\"provider\":${jstr(prov)},\"signed_in\":false}") } else { ctl_err_json("failed to sign out") }
             } else { ctl_err_json("unknown pi-oauth action: $act") }
         }
         ControlOp.PiLocal => {
@@ -404,7 +404,7 @@ priv fn ctl_dispatch_pi_live(mut st: LauncherState, host: HostHandle, op: Contro
             let pol = if act == "reset" { McpConsentPolicy.Ask }
                 else if act == "set" { McpConsentPolicy.from_slug(json_trimmed(req, "policy")) ?? return ctl_err_json("invalid policy (expected ask, allow, or deny)") }
                 else { return ctl_err_json("unknown pi-mcp action: $act") }
-            if app_pi_set_mcp_policy(mut st, srv.clone(), pol) {
+            if app_pi_set_mcp_policy(mut st, srv, pol) {
                 ctl_ok_json("{\"server\":${jstr(srv)},\"policy\":${jstr(pol.slug())}}")
             } else { ctl_err_json("invalid MCP server name") }
         }

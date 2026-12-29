@@ -259,7 +259,7 @@ priv fn pi_detect_install(env: PiEnv, paths: PiPaths) -> PiInstallKind needs { s
     let managed_dirs: Vec<str> = []
     if paths.bin_dir.len() > 0 { managed_dirs.push(paths.bin_dir.clone()) }
     if paths.runtime_dir.len() > 0 { managed_dirs.push(pi_join(paths.runtime_dir, "node_modules/.bin")) }
-    let managed = pi_find_in_dirs(managed_dirs, names.clone())
+    let managed = pi_find_in_dirs(managed_dirs, names)
     if managed.len() > 0 { return PiInstallKind.Managed { path: managed } }
     let sys_path = pi_find_in_dirs(pi_path_dirs(env), names)
     if sys_path.len() > 0 { return PiInstallKind.System { path: sys_path } }

@@ -420,6 +420,7 @@ test "apply_batch with Reasoning moves to Streaming without relayout" {
 
 priv fn ocmt_render_empty_state(conn: OcConnState) -> str {
     let chat = ChatState.new(1)
+    chat.engine = AiEngine.OpenCode
     chat.server.conn = conn
     let vs = LauncherViewState.new()
     provide { TextMeasure.Fixed } {

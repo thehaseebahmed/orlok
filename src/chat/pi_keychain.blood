@@ -45,13 +45,6 @@ pub fn KeyStorageKind.slug(k: KeyStorageKind) -> str {
     }
 }
 
-/// One built-in API-key provider shown in Settings › AI › API Keys.
-@derive(Eq)
-pub struct PiKeyProviderMeta {
-    pub id: str = ""
-    pub name: str = ""
-}
-
 /// Status row for one provider (never holds the secret itself).
 @derive(Eq)
 pub struct PiApiKeyRow {
@@ -251,11 +244,6 @@ priv fn pi_auth_json_upsert_key(existing_raw: str, provider: str, key_ref: str) 
     pi_json_obj_rewrite(existing_raw, std.text.lower(std.text.trim(provider)), .Some(entry))
 }
 
-/// Remove a provider entry from `auth.json` while keeping all other entries intact.
-priv fn pi_auth_json_remove(existing_raw: str, provider: str) -> str {
-    pi_json_obj_rewrite(existing_raw, std.text.lower(std.text.trim(provider)), .None)
-}
-
 /// Remove a provider entry only when its `type` matches `want_type` (`"api_key"` or `"oauth"`).
 priv fn pi_auth_json_remove_typed(existing_raw: str, provider: str, want_type: str) -> str {
     let clean = std.text.lower(std.text.trim(provider))
@@ -297,9 +285,10 @@ priv fn pi_list_api_key_rows(auth_raw: str) -> Vec<PiApiKeyRow> {
     if root is .Some(std.json.Value.Object { keys, values }) {
         for i: u64 in 0..keys.len() {
             let k = keys[i]
-            let known = false
-            for j: u64 in 0..PI_KEY_PROVIDER_COUNT {
-                if PI_KEY_PROVIDERS[j].0 == k { known = true; break () }
+            let known = for j: u64 in 0..PI_KEY_PROVIDER_COUNT {
+                if PI_KEY_PROVIDERS[j].0 == k { break true }
+            } else {
+                false
             }
             if known || json_str(values[i], "type") != "api_key" { continue }
             let storage = pi_classify_key_value(json_str(values[i], "key"))

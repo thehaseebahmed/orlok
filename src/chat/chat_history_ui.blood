@@ -36,7 +36,7 @@ priv fn app_chat_history_set_query(mut st: LauncherState, q: str) {
     st.dirty = true
 }
 
-priv fn app_chat_history_resume(mut st: LauncherState, sum: PiSessionSummary, now_ns: u64) needs { Http, std.sys.Fs } {
+priv fn app_chat_history_resume(mut st: LauncherState, sum: PiSessionSummary, now_ns: u64) needs { std.sys.Fs } {
     app_chat_history_close(mut st)
     let raw = if sum.path.len() > 0 { std.sys.Fs.read_text(sum.path) ?? "" } else { "" }
     let turns = pi_parse_session_turns(raw)
@@ -107,7 +107,7 @@ priv fn app_chat_history_text(mut st: LauncherState, ch: i32) -> bool {
     true
 }
 
-priv fn app_chat_history_click(mut st: LauncherState, px: f32, py: f32, now_ns: u64) -> bool needs { Http, std.sys.Fs } {
+priv fn app_chat_history_click(mut st: LauncherState, px: f32, py: f32, now_ns: u64) -> bool needs { std.sys.Fs } {
     if !st.chat.history_picker.open { return false }
     let (start, shown) = oc_picker_window(st.chat.history_picker.items.len(), st.chat.history_picker.sel, CHAT_HISTORY_ROWS)
     let box_r = chat_picker_rect(shown)
@@ -125,7 +125,7 @@ priv fn app_chat_history_click(mut st: LauncherState, px: f32, py: f32, now_ns: 
     true
 }
 
-priv fn chat_emit_history_picker(mut vs: LauncherViewState, chat: ChatState, full_clip: ui.Rect) needs { TextMeasure } {
+priv fn chat_emit_history_picker(mut vs: LauncherViewState, chat: ChatState, full_clip: ui.Rect) {
     let p = chat.history_picker
     let (start, shown) = oc_picker_window(p.items.len(), p.sel, CHAT_HISTORY_ROWS)
     let box_r = chat_picker_rect(shown)

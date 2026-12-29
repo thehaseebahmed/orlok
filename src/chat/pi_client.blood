@@ -2,9 +2,6 @@
 /// persistent session cache, self-managed install lifecycle, and MCP/OAuth UI requests.
 namespace switchblade
 
-priv const PI_INSTALL_TIMEOUT_MS: u64 = 300_000
-priv const PI_RPC_BOOT_GRACE_MS: u64 = 2500
-
 /// Linear-free process command queued by `pi_net_*` for `app_pi_pump` (`src/main.blood`).
 @derive(Eq)
 pub enum PiProcCmd {
@@ -379,23 +376,9 @@ priv fn pi_net_interrupt(mut s: PiNetState) -> Vec<PiEffect> {
 priv fn pi_net_set_model(mut s: PiNetState, sid: str, model_ref: str) -> Vec<PiEffect> {
     let effs: Vec<PiEffect> = []
     if s.rpc_running && model_ref.len() > 0 {
-        pin_send_model_if_set(mut s, model_ref.clone(), mut effs)
+        pin_send_model_if_set(mut s, model_ref, mut effs)
     }
     pin_emit(mut s, OcEvent.ModelSelected { sid: sid.clone(), model: model_ref.clone() })
-    effs
-}
-
-priv fn pi_net_new_session(mut s: PiNetState) -> Vec<PiEffect> {
-    let effs: Vec<PiEffect> = []
-    s.active_session_id = ""
-    s.active_session_file = ""
-    s.active_session_name = ""
-    s.pending_ui = .None
-    if s.rpc_running {
-        let cid = pin_next_id(mut s)
-        s.pending_cmds.push(PiPendingCmd { id: cid.clone(), kind: "new_session" })
-        pin_queue_proc(mut s, PiProcCmd.WriteRpc { gen: s.rpc_gen, line: pi_cmd_new_session(cid) }, mut effs)
-    }
     effs
 }
 
