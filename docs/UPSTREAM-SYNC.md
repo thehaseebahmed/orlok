@@ -16,7 +16,11 @@ To keep `git merge` conflicts minimal and preserve ABI/data compatibility, these
 - **Native ABI & FFI:** `libs/switchblade_host/host.blood`, `libs/switchblade_host/mac/switchblade_abi.h`, `switchblade_mac_*`, `switchblade_win_*`, `SWITCHBLADE_MENU_*`, `SWITCHBLADE_TICK_*`, `SWITCHBLADE_EV_*`, `SWITCHBLADE_KNOWN_*`, `switchblade-runas:`.
 - **CLI arg parser & MCP tool table:** `src/cli_args.blood` and the raw `MCP_TOOLS` table in `src/control/mcp.blood` (rewritten at the output boundary via `brand_cli_text`, `brand_mcp_tool_name`, and `brand_mcp_desc`).
 - **On-disk formats & internal identifiers:** TSV/cache headers (`SWITCHBLADE_CLIP_V2`, `SWITCHBLADE_SNIPPETS_V1`, `SWITCHBLADE_TIMERS_V1`, etc.), `ses_switchblade_*` / `"Switchblade Chat"`, `SWITCHBLADE_VERSION` / `SWITCHBLADE_BUILD_CHANNEL` build identifiers, `switchblade.mark`, `src/switchblade.ico`, `assets/Switchblade.entitlements`, `switchblade.bench.v1` / `switchblade.screens.v1`, `libs/switchblade_host/mac/hot_mac.m`, `kReleaseBundleId` / `kCodeSignRequirement` in `update_mac.m`, and internal `LogRing` messages.
-- **Release workflows:** `.github/` (`.github/workflows/release.yml`, `.github/release/*`) is left untouched during Step 1.
+- **Website deploy workflow:** `.github/workflows/deploy.yml` and the `.github/release/` scripts it uses.
+
+## Replaced by Orlok
+
+`.github/workflows/release.yml` is Orlok's own ([RELEASING.md](RELEASING.md)): upstream's needs Anomaly's runners, signing accounts and release service. When a merge conflicts there, keep Orlok's file and leave the upstream-only `.github/release/` scripts deleted. Check whether upstream's build steps gained a new dependency.
 
 ## Compatibility Fallbacks
 
