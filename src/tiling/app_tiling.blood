@@ -79,13 +79,14 @@ priv fn tiling_parse(text: str) -> Option<TileReport> {
     let head = false
     for line in std.text.split(text, "\n") {
         let f = std.text.split(line, "\t")
-        if f[0] == "TILING_V1" && f.len() >= 6 {
+        if f[0] == "TILING_V1" && f.len() >= 7 {
             head = true
             rep.ack = std.text.parse_u64(f[1]) ?? 0
             rep.mouse_down = f[2] == "1"
             rep.dropped = std.text.parse_u64(f[3]) ?? 0
             rep.focus = std.text.parse_u64(f[4]) ?? 0
             rep.front = f[5] == "1"
+            rep.menu = f[6] == "1"
         } else if f[0] == "DSP" && f.len() >= 10 {
             let frame = tiling_rect(f, 2) ?? continue
             let visible = tiling_rect(f, 6) ?? continue

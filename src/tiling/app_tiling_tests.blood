@@ -1,10 +1,10 @@
 namespace switchblade
 
-priv const AT_REPORT: str = "TILING_V1\t3\t0\t0\t12\t1\nDSP\tA-1\t0.0\t0.0\t1600.0\t1000.0\t0.0\t30.0\t1600.0\t900.0\nWIN\t12\t501\t16\t100.0\t120.0\t500.0\t400.0\tcom.apple.Safari\tSafari\nWIN\t13\t502\t0\t10.5\t20.0\t300.0\t200.0\tcom.apple.finder\tFinder\nWIN\tbroken\n"
+priv const AT_REPORT: str = "TILING_V1\t3\t0\t0\t12\t1\t0\nDSP\tA-1\t0.0\t0.0\t1600.0\t1000.0\t0.0\t30.0\t1600.0\t900.0\nWIN\t12\t501\t16\t100.0\t120.0\t500.0\t400.0\tcom.apple.Safari\tSafari\nWIN\t13\t502\t0\t10.5\t20.0\t300.0\t200.0\tcom.apple.finder\tFinder\nWIN\tbroken\n"
 
 test "a report of windows and displays reads back, and a broken row is left out" {
     let rep = tiling_parse(AT_REPORT) ?? TileReport {}
-    assert rep.ack == 3 && !rep.mouse_down && rep.dropped == 0 && rep.focus == 12 && rep.front
+    assert rep.ack == 3 && !rep.mouse_down && rep.dropped == 0 && rep.focus == 12 && rep.front && !rep.menu
     assert rep.displays.len() == 1 && rep.displays[0].id == "A-1" && rep.displays[0].visible == ui.Rect.new(0.0, 30.0, 1600.0, 900.0)
     assert rep.rows.len() == 2 && rep.rows[0].bundle == "com.apple.Safari" && rep.rows[1].frame.x == 10.5
     assert (rep.rows[0].flags & TILE_FLAG_TILES) != 0 && rep.rows[1].flags == 0

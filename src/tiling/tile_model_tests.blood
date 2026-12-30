@@ -12,6 +12,7 @@ priv struct Desk {
     focus: u64 = 0
     ack: u64 = 0
     mouse: bool = false
+    menu: bool = false
     dropped: u64 = 0
     now: u64 = 10000
     moves: u64 = 0
@@ -49,7 +50,7 @@ priv fn dk_close(mut d: Desk, wid: u64) {
 }
 
 priv fn dk_look(d: Desk) -> TileReport {
-    TileReport { displays: d.displays.clone(), rows: d.rows.clone(), focus: d.focus, ack: d.ack, mouse_down: d.mouse, dropped: d.dropped }
+    TileReport { displays: d.displays.clone(), rows: d.rows.clone(), focus: d.focus, ack: d.ack, mouse_down: d.mouse, menu: d.menu, dropped: d.dropped }
 }
 
 priv fn dk_do(mut d: Desk, moves: Vec<TileMove>, sent: u64) {
@@ -516,4 +517,26 @@ test "the list for after a crash holds each window's place from before tiling" {
     let _ = dk_settle(mut d, mut m)
     // Both windows wait in the corner now, but the list still says where they belong.
     assert tile_ledger(m) == "1\t1\t107\t120\t500\t400\n2\t2\t114\t120\t500\t400\n"
+}
+
+test "opening a menu on an empty workspace stays there, and picking a window still goes to it" {
+    let d = dk_new()
+    dk_open(mut d, 1)
+    let m = dk_start(mut d)
+    assert dk_key(mut d, mut m, TileCommand.Go { space: 4 }) && d.focus == 0
+    // macOS brings the app that owns the menu bar forward, with its hidden window.
+    d.now = d.now + 1000
+    d.focus = 1
+    d.menu = true
+    let _ = dk_settle(mut d, mut m)
+    assert m.active == 4 && dk_hidden(d, 1) && d.focus == 1
+    // The menu closes: the focus leaves the hidden window, so that typing doesn't reach it.
+    d.now = d.now + 1000
+    d.menu = false
+    let _ = dk_settle(mut d, mut m)
+    assert m.active == 4 && dk_hidden(d, 1) && d.focus == 0
+    d.now = d.now + 1000
+    d.focus = 1
+    let _ = dk_settle(mut d, mut m)
+    assert m.active == 0 && !dk_hidden(d, 1)
 }
