@@ -22,6 +22,24 @@ To keep `git merge` conflicts minimal and preserve ABI/data compatibility, these
 
 `.github/workflows/release.yml` is Orlok's own ([RELEASING.md](RELEASING.md)): upstream's needs Anomaly's Mac runners, signing accounts and release service. When a merge conflicts there, keep Orlok's file and leave the upstream-only `.github/release/` scripts deleted. Keep `push-aur.sh` and `push-homebrew.sh`, which are [for later](RELEASING.md#later-homebrew-and-aur). Check whether upstream's build steps gained a new dependency.
 
+## Artwork
+
+These files hold Orlok's artwork under Switchblade's names, so a sync shows a conflict when upstream changes one. Keep Orlok's version:
+
+```sh
+git checkout --ours -- assets/AppIcon-1024.png assets/AppIcon.icns assets/AppIcon.icon assets/Assets.car \
+  assets/icons/vamp.png assets/icons/vamp-blood.png assets/icons/velvet.png assets/icons/velvet-blood.png \
+  assets/switchblade-mark.svg libs/ui/switchblade_mark.h src/switchblade.ico packaging/windows/switchblade.ico
+git rm --ignore-unmatch assets/AppIcon.icon/Assets/Dusk.png assets/AppIcon.icon/Assets/Scoop.svg
+```
+
+- `libs/ui/switchblade_mark.h` draws the `switchblade.mark` symbol on all three systems, and the macOS menu bar icon. Upstream's Linux copy in `libs/gui2/linux/icon_linux_render.c` stays replaced by a call to it.
+- `assets/hicolor/` is Orlok's own: `scripts/package-linux.sh` installs it.
+- `assets/Assets.car` is compiled from `assets/AppIcon.icon`. After changing that, run on a Mac with Xcode 26 or newer:
+  `xcrun actool assets/AppIcon.icon --compile assets --app-icon AppIcon --platform macosx --minimum-deployment-target 15.0 --output-partial-info-plist /tmp/icon.plist`, then restore `assets/AppIcon.icns`, which `actool` also writes.
+- `site/` is Switchblade's own website and keeps its artwork: `deploy.yml` publishes it to Anomaly's addresses only. Orlok's site is `website/`.
+- A sync can bring new pictures. List them with `git diff --name-status ORIG_HEAD -- '*.png' '*.svg' '*.ico' '*.icns' '*.webp' '*.car'` and look at each one.
+
 ## Compatibility Fallbacks
 
 Every user-facing surface prefers Orlok while still accepting legacy Switchblade inputs:

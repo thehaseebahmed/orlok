@@ -70,9 +70,9 @@ case "$machine" in
     ;;
 esac
 
-icon_src="$repo_root/assets/AppIcon-1024.png"
-[ -f "$icon_src" ] || {
-  echo "package-linux.sh: missing icon $icon_src" >&2
+icons_src="$repo_root/assets/hicolor"
+[ -f "$icons_src/1024x1024/apps/orlok.png" ] || {
+  echo "package-linux.sh: missing icons in $icons_src" >&2
   exit 1
 }
 
@@ -82,18 +82,19 @@ trap 'rm -rf "$work"' EXIT
 
 root="$work/root"
 icon="share/icons/hicolor/1024x1024/apps/$BRAND_CLI.png"
-icon_512="share/icons/hicolor/512x512/apps/$BRAND_CLI.png"
 icon_512_2x="share/icons/hicolor/512x512@2/apps/$BRAND_CLI.png"
-icon_512_src="$repo_root/assets/icons/vamp.png"
 desktop="share/applications/$BRAND_CLI.desktop"
 copyright="share/doc/$BRAND_CLI/copyright"
 
 install -Dm755 "$bin" "$root/usr/bin/$BRAND_CLI"
 # hicolor-icon-theme's index.theme lists 512x512 and 512x512@2 (not 1024x1024);
 # keep 1024x1024 as well for compatibility with existing package checks.
-install -Dm644 "$icon_src" "$root/usr/$icon"
-install -Dm644 "$icon_src" "$root/usr/$icon_512_2x"
-[ -f "$icon_512_src" ] && install -Dm644 "$icon_512_src" "$root/usr/$icon_512"
+# Each size has a drawing that reads at that size.
+for src in "$icons_src"/*/apps/orlok.*; do
+  size=$(basename "$(dirname "$(dirname "$src")")")
+  install -Dm644 "$src" "$root/usr/share/icons/hicolor/$size/apps/$BRAND_CLI.${src##*.}"
+done
+install -Dm644 "$icons_src/1024x1024/apps/orlok.png" "$root/usr/$icon_512_2x"
 install -Dm644 "$repo_root/LICENSE" "$root/usr/$copyright"
 printf '\nWebAssembly runtime\n\n' >> "$root/usr/$copyright"
 cat "$repo_root/libs/bwasm/LICENSE" >> "$root/usr/$copyright"
@@ -162,9 +163,7 @@ cp -a "$root/usr" "%{buildroot}/"
 %files
 %license /usr/$copyright
 /usr/bin/$BRAND_CLI
-/usr/$icon
-/usr/$icon_512_2x
-$( [ -f "$icon_512_src" ] && printf '/usr/%s' "$icon_512" )
+/usr/share/icons/hicolor/*/apps/$BRAND_CLI.*
 /usr/$desktop
 
 %post

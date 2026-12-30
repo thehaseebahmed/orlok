@@ -622,6 +622,15 @@ test "Windows onboarding uses the active summon shortcut and skips macOS permiss
     }
 }
 
+test "the Linux desktop host names a drawn app icon for both finishes and none for Thread" {
+    if !std.os.linux() { return }
+    provide { ui.WindowHost, switchblade_host.DesktopHost, Panel.Live } {
+        let paths = host_app_icon_paths()
+        assert paths[0] == "orlok-icon:vamp" && paths[1] == "orlok-icon:velvet"
+        assert paths[2] == "" && paths[3] == ""
+    }
+}
+
 test "the Windows desktop host links the optional icon provider into the UI" {
     if !std.os.windows() { return }
     provide { ui.WindowHost, switchblade_host.DesktopHost, AppTest } {

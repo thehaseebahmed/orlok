@@ -12,7 +12,7 @@ export type State = keyof typeof states;
 
 export const systems = ["macOS", "Windows", "Linux X11", "Linux Wayland"] as const;
 
-export const checked = "29 December 2026";
+export const checked = "30 December 2026";
 
 export const today: { feature: string; on: readonly [State, State, State, State] }[] = [
   { feature: "Find and open apps", on: ["works", "works", "works", "works"] },
@@ -25,19 +25,12 @@ export const today: { feature: string; on: readonly [State, State, State, State]
   { feature: "Storage analyzer and app uninstall", on: ["works", "untried", "untried", "untried"] },
   { feature: "WebAssembly plugins and extensions", on: ["works", "works", "works", "works"] },
   { feature: "CLI control socket and MCP server", on: ["works", "works", "works", "works"] },
+  // On Linux it was driven against the real Pi with a stand-in model; never by hand on macOS or Windows (#4).
+  { feature: "AI chat with Pi", on: ["untried", "untried", "partly", "partly"] },
 ];
 
 /** Roadmap items, kept in sync with README.md. */
 export const next: { feature: string; limit?: string }[] = [
-  {
-    feature: "Full Orlok rebrand and distribution",
-    limit: "orlok binary, ~/.config/orlok, orlok:// links, signed releases and one-line installers",
-  },
-  {
-    feature: "Pi as the AI engine",
-    limit:
-      "self-managed Pi setup, keychain keys, OAuth plans, Ollama/LM Studio, chat history and MCP consent",
-  },
   {
     feature: "Hyprland-style automatic tiling",
     limit: "dynamic tiling tree, workspaces, scratchpad, glides, focus border and crash-safe restore",
