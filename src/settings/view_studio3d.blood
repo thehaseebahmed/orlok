@@ -49,7 +49,7 @@ priv fn view_app_icon_preview(mut vs: LauncherViewState, paths: Vec<str>, slug: 
 }
 
 priv fn studio3d_finish_detail(slug: str) -> str {
-    if normalize_app_icon(slug) == "velvet" { "Red hand on black" } else { "Black hand on red" }
+    if normalize_app_icon(slug) == "velvet" { "Bone coffin on black" } else { "Black coffin on bone" }
 }
 
 priv fn render_studio3d_view(
