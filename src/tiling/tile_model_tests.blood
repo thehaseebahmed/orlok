@@ -319,7 +319,7 @@ test "a sticky window stays in place on every workspace, on top, and doesn't tak
     let raised = d.raised
     assert dk_key(mut d, mut m, TileCommand.Go { space: 1 })
     assert dk_frame(d, 2) == spot && dk_hidden(d, 1) && d.focus == 0 && d.raised > raised
-    assert tile_bar(m) == "oaeee"
+    assert tile_bar(m) == "1o2a"
     dk_open(mut d, 3)
     let _ = dk_settle(mut d, mut m)
     assert dk_frame(d, 3).w == 1584.0 && dk_frame(d, 2) == spot
@@ -384,9 +384,9 @@ test "the menu bar tells the active, the shown, the used and the empty workspace
     dk_open(mut d, 1)
     dk_open(mut d, 2)
     let m = dk_start(mut d)
-    assert tile_bar(m) == "aseee"
+    assert tile_bar(m) == "1a2s"
     assert dk_key(mut d, mut m, TileCommand.Send { space: 3 })
-    assert tile_bar(m) == "oseae"
+    assert tile_bar(m) == "1o2s4a"
     let _ = tile_stop(mut m)
     assert tile_bar(m) == ""
 }
