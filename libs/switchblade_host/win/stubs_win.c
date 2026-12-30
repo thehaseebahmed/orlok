@@ -63,3 +63,34 @@ uint64_t switchblade_mac_storage_trash(uint64_t host, const uint8_t *bytes, uint
     (void)host; (void)bytes; (void)len;
     return 0u;
 }
+
+// Automatic tiling is macOS only for now.
+uint64_t switchblade_mac_tiling_start(uint64_t host, const uint8_t *ledger, uint64_t len) {
+    (void)host; (void)ledger; (void)len;
+    return 0u;
+}
+
+uint64_t switchblade_mac_tiling_read(uint64_t host, uint8_t *buf, uint64_t cap) {
+    (void)host; (void)buf; (void)cap;
+    return 0u;
+}
+
+uint64_t switchblade_mac_tiling_apply(uint64_t host, const uint8_t *moves, uint64_t len) {
+    (void)host; (void)moves; (void)len;
+    return 0u;
+}
+
+uint64_t switchblade_mac_tiling_stop(uint64_t host, uint64_t wait_ms) {
+    (void)host; (void)wait_ms;
+    return 1u;
+}
+
+uint64_t switchblade_mac_tiling_restore(const uint8_t *ledger, uint64_t len, uint64_t owner) {
+    (void)ledger; (void)len; (void)owner;
+    return 0u;
+}
+
+uint64_t switchblade_mac_tiling_guard(uint64_t pid, const uint8_t *ledger, uint64_t len) {
+    (void)pid; (void)ledger; (void)len;
+    return 0u;
+}

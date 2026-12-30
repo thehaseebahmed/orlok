@@ -45,6 +45,8 @@ Package {
                 "mac/summon_keys_mac.m",
                 "mac/hyperkey_mac.m",
                 "mac/windows_mac.m",
+                "mac/tiling_mac.m",
+                "mac/tiling_guard_mac.m",
                 "mac/storage_mac.m",
                 "mac/uninstall_mac.m",
                 "mac/system_mac.m",

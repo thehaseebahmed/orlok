@@ -193,7 +193,7 @@ priv fn abi_seam_files() -> Vec<str> {
     [
         "host_surface.blood", "ui_helpers.blood",
         "http_service.blood", "clipboard_service.blood", "apps_service.blood",
-        "windows_service.blood", "store_service.blood", "notify_service.blood",
+        "windows_service.blood", "tiling_service.blood", "store_service.blood", "notify_service.blood",
         "shell_service.blood", "input_service.blood", "calendar_service.blood",
         "contacts_service.blood", "tabs_service.blood", "devices_service.blood",
         "system_service.blood", "lookup_service.blood", "extensions_service.blood",
@@ -296,6 +296,7 @@ test "switchblade_abi.h mirrors every Menu, Tick and thread kind the host names"
             AbiCode { name: "SWITCHBLADE_MENU_HTTP_READY", code: MENU_HTTP_READY },
             AbiCode { name: "SWITCHBLADE_MENU_CONTACTS_READY", code: MENU_CONTACTS_READY },
             AbiCode { name: "SWITCHBLADE_MENU_APPEARANCE_CHANGED", code: MENU_APPEARANCE_CHANGED },
+            AbiCode { name: "SWITCHBLADE_MENU_TILING_CHANGED", code: MENU_TILING_CHANGED },
             AbiCode { name: "SWITCHBLADE_MENU_AUDIO_READY", code: MENU_AUDIO_READY },
             AbiCode { name: "SWITCHBLADE_MENU_STORAGE_READY", code: MENU_STORAGE_READY },
             AbiCode { name: "SWITCHBLADE_MENU_PASTE_DISPATCHED", code: MENU_PASTE_DISPATCHED },
@@ -354,7 +355,7 @@ test "switchblade_abi.h declares every switchblade_mac symbol the DesktopHost se
         let abi: str = std.sys.Fs.read_text("libs/switchblade_host/mac/switchblade_abi.h")?
         let host: str = std.sys.Fs.read_text("libs/switchblade_host/host.blood")?
         let ops: Vec<AbiSignature> = abi_blood_signatures(host)
-        assert ops.len() == 177
+        assert ops.len() == 183
         for op in ops { assert abi.contains(" ${op.symbol}(") }
     }
 }
@@ -370,7 +371,7 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
         let desktop_m: str = abi_read_host_mac("desktop", true)?
         let c_ops: Vec<AbiSignature> = abi_c_signatures(abi, "switchblade_mac_")
         let blood_ops: Vec<AbiSignature> = abi_blood_signatures(host)
-        assert blood_ops.len() == 177
+        assert blood_ops.len() == 183
         assert std.text.count(host, "= \"switchblade_mac_") == blood_ops.len()
         assert c_ops.len() == blood_ops.len()
         for i in 0..blood_ops.len() {
@@ -407,6 +408,8 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
             "switchblade_mac_windows_request",
             "switchblade_mac_windows_read",
             "switchblade_mac_windows_action",
+            "switchblade_mac_tiling_start", "switchblade_mac_tiling_read", "switchblade_mac_tiling_apply",
+            "switchblade_mac_tiling_stop", "switchblade_mac_tiling_restore", "switchblade_mac_tiling_guard",
             "switchblade_mac_window_metrics_read",
             "switchblade_mac_window_set_frame",
             "switchblade_mac_uninstall_scan",

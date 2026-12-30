@@ -1,0 +1,66 @@
+/// Swappable access to the system's windows for automatic tiling, and its live `DesktopHost` side.
+namespace switchblade
+
+pub service Tiling {
+    /// Watch windows; reports arrive as `MENU_TILING_CHANGED`. The id of this process, or 0 without
+    /// access to other apps.
+    fn start(host: HostHandle, ledger: str) -> u64
+    fn read(host: HostHandle) -> str
+    fn apply(host: HostHandle, moves: str) -> bool
+    /// Stop watching, after the moves asked for or `wait_ms`. True when they were all carried out.
+    fn stop(host: HostHandle, wait_ms: u64) -> bool
+    /// Put windows back that an earlier Orlok left behind.
+    fn restore(ledger: str) -> u64
+}
+
+pub layer Tiling.Live: Tiling needs { switchblade_host.DesktopHost } {
+    fn start(host: HostHandle, ledger: str) -> u64 {
+        if host.raw == 0 { return 0 }
+        let b = std.bytes.of_str(ledger)
+        switchblade_host.DesktopHost.tiling_start(host.raw, b.view_of())
+    }
+
+    fn read(host: HostHandle) -> str {
+        if host.raw == 0 { return "" }
+        HostReadOp.TilingRead.read(host.raw)
+    }
+
+    fn apply(host: HostHandle, moves: str) -> bool {
+        if host.raw == 0 { return false }
+        let b = std.bytes.of_str(moves)
+        switchblade_host.DesktopHost.tiling_apply(host.raw, b.view_of()) != 0
+    }
+
+    fn stop(host: HostHandle, wait_ms: u64) -> bool {
+        if host.raw == 0 { return true }
+        switchblade_host.DesktopHost.tiling_stop(host.raw, wait_ms) != 0
+    }
+
+    fn restore(ledger: str) -> u64 {
+        let b = std.bytes.of_str(ledger)
+        switchblade_host.DesktopHost.tiling_restore(b.view_of(), 0)
+    }
+}
+
+/// Offline tiling that never touches a real window.
+pub layer Tiling.Demo: Tiling {
+    fn start(host: HostHandle, ledger: str) -> u64 { let _ = host; let _ = ledger; 1 }
+    fn read(host: HostHandle) -> str { let _ = host; "" }
+    fn apply(host: HostHandle, moves: str) -> bool { let _ = host; let _ = moves; true }
+    fn stop(host: HostHandle, wait_ms: u64) -> bool { let _ = host; let _ = wait_ms; true }
+    fn restore(ledger: str) -> u64 { let _ = ledger; 0 }
+}
+
+/// `orlok tiling-guard PID LEDGER`: the helper that Orlok starts for itself. It waits for that
+/// process to end and puts its windows back if it couldn't.
+priv fn tiling_try_guard_subcommand(args: Vec<str>) -> Option<u8> needs { switchblade_host.DesktopHost } {
+    let at = for i: u64 in 0..args.len() { if args[i] == TILING_GUARD_WORD { break i } } else { return .None }
+    if at > 1 || at + 2 >= args.len() { return .None }
+    let pid = std.text.parse_u64(args[at + 1]) ?? return .Some(2)
+    let b = std.bytes.of_str(args[at + 2])
+    let _ = switchblade_host.DesktopHost.tiling_guard(pid, b.view_of())
+    .Some(0)
+}
+
+/// Keep in step with `tiling_guard_mac.m`.
+priv const TILING_GUARD_WORD: str = "tiling-guard"

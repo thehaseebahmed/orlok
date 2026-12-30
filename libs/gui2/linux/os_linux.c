@@ -745,6 +745,12 @@ uint64_t switchblade_mac_set_cmd_tab_switcher(uint64_t h, uint64_t e) { (void)h;
 uint64_t switchblade_mac_windows_request(uint64_t h) { (void)h; return 0; }
 uint64_t switchblade_mac_windows_read(uint64_t h, uint8_t *b, uint64_t c) { (void)h;(void)b;(void)c; return 0; }
 uint64_t switchblade_mac_windows_action(uint64_t h, uint64_t w, uint64_t p, uint64_t o) { (void)h;(void)w;(void)p;(void)o; return 0; }
+uint64_t switchblade_mac_tiling_start(uint64_t h, const uint8_t *p, uint64_t l) { (void)h;(void)p;(void)l; return 0; }
+uint64_t switchblade_mac_tiling_read(uint64_t h, uint8_t *b, uint64_t c) { (void)h;(void)b;(void)c; return 0; }
+uint64_t switchblade_mac_tiling_apply(uint64_t h, const uint8_t *p, uint64_t l) { (void)h;(void)p;(void)l; return 0; }
+uint64_t switchblade_mac_tiling_stop(uint64_t h, uint64_t w) { (void)h;(void)w; return 1; }
+uint64_t switchblade_mac_tiling_restore(const uint8_t *p, uint64_t l, uint64_t o) { (void)p;(void)l;(void)o; return 0; }
+uint64_t switchblade_mac_tiling_guard(uint64_t o, const uint8_t *p, uint64_t l) { (void)o;(void)p;(void)l; return 0; }
 uint64_t switchblade_mac_storage_scan(uint64_t h, const uint8_t *p, uint64_t l) { (void)h;(void)p;(void)l; return 0; }
 uint64_t switchblade_mac_import_review(uint64_t h, const uint8_t *p, uint64_t n, uint64_t r, uint64_t s, uint64_t e) {
     (void)h; (void)p; (void)n; (void)r; (void)s; (void)e;

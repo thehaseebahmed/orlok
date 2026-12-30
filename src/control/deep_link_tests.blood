@@ -207,7 +207,7 @@ test "deep_link security policy is fail-closed across every built-in command and
         SystemAction.ToggleMicMute, SystemAction.DismissNotifications, SystemAction.PickColor,
         SystemAction.ScreenOcr, SystemAction.MediaCopyTrack, SystemAction.CopyLatestDownload,
         SystemAction.ToggleSummonHotkey, SystemAction.RestoreSpotlightHotkey,
-        SystemAction.ToggleDockIcon, SystemAction.ToggleMenuBarIcon, SystemAction.JoinNextMeeting,
+        SystemAction.ToggleDockIcon, SystemAction.ToggleTiling, SystemAction.ToggleMenuBarIcon, SystemAction.JoinNextMeeting,
     ]
     for act in staged {
         assert deep_link_action_policy(act) == DeepLinkPolicy.Stage

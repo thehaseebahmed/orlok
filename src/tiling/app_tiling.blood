@@ -1,0 +1,198 @@
+/// Automatic tiling in the app: switching it on and off, its keys, and the round from a report of
+/// the system's windows through the model to the next moves.
+namespace switchblade
+
+pub struct TilingState {
+    pub model: TileModel = TileModel {}
+    /// Watching, and waiting for the first report.
+    pub starting: bool = false
+    /// This process, as the first line of the ledger names it.
+    pub owner: u64 = 0
+    /// The saved list of windows to bring back after a crash.
+    pub ledger: str = ""
+}
+
+/// Hotkey ids from here on belong to tiling: one per entry of `tiling_keys`.
+priv const HOTKEY_TILING_BASE: u64 = 1000
+/// Leaving tiling waits this long for slow apps to take their windows back; the guard does the rest.
+priv const TILING_STOP_MS: u64 = 1500
+
+priv const TILING_MOD_SHIFT: u32 = 2
+/// Control and Option.
+priv const TILING_MODS: u32 = 12
+
+@derive(Copy)
+pub struct TilingKey {
+    pub keycode: u64
+    pub mods: u32
+    pub cmd: TileCommand
+}
+
+/// The number row's key codes, 1 to 9.
+priv const TILING_DIGITS: [u64; 9] = [18, 19, 20, 21, 23, 22, 26, 28, 25]
+
+priv fn tiling_keys(count: u64) -> Vec<TilingKey> {
+    let out: Vec<TilingKey> = []
+    let shifted = TILING_MODS | TILING_MOD_SHIFT
+    let sides: [(TileSide, u64, u64); 4] = [(TileSide.Left, 123, 4), (TileSide.Down, 125, 38), (TileSide.Up, 126, 40), (TileSide.Right, 124, 37)]
+    for (side, arrow, letter) in sides {
+        for keycode: u64 in [arrow, letter] {
+            out.push(TilingKey { keycode, mods: TILING_MODS, cmd: TileCommand.Focus { side } })
+            out.push(TilingKey { keycode, mods: shifted, cmd: TileCommand.Move { side } })
+        }
+    }
+    for space: u64 in 0..count {
+        out.push(TilingKey { keycode: TILING_DIGITS[space], mods: TILING_MODS, cmd: TileCommand.Go { space } })
+        out.push(TilingKey { keycode: TILING_DIGITS[space], mods: shifted, cmd: TileCommand.Send { space } })
+    }
+    out.push(TilingKey { keycode: 27, mods: TILING_MODS, cmd: TileCommand.Shrink })
+    out.push(TilingKey { keycode: 24, mods: TILING_MODS, cmd: TileCommand.Grow })
+    out.push(TilingKey { keycode: 3, mods: TILING_MODS, cmd: TileCommand.Fill })
+    out.push(TilingKey { keycode: 9, mods: TILING_MODS, cmd: TileCommand.Float })
+    out
+}
+
+priv fn tiling_ledger_path(home: str) -> str { "${host_data_dir(home)}/tiling-windows.tsv" }
+
+priv fn tiling_rect(f: Vec<str>, at: u64) -> Option<ui.Rect> {
+    if f.len() < at + 4 { return .None }
+    let x = std.num.parse_f64(f[at]) ?? return .None
+    let y = std.num.parse_f64(f[at + 1]) ?? return .None
+    let w = std.num.parse_f64(f[at + 2]) ?? return .None
+    let h = std.num.parse_f64(f[at + 3]) ?? return .None
+    .Some(ui.Rect.new(x.to_f32(), y.to_f32(), w.to_f32(), h.to_f32()))
+}
+
+/// Read a `TILING_V1` report; rows it can't make sense of are left out.
+priv fn tiling_parse(text: str) -> Option<TileReport> {
+    let rep = TileReport {}
+    let head = false
+    for line in std.text.split(text, "\n") {
+        let f = std.text.split(line, "\t")
+        if f[0] == "TILING_V1" && f.len() >= 6 {
+            head = true
+            rep.ack = std.text.parse_u64(f[1]) ?? 0
+            rep.mouse_down = f[2] == "1"
+            rep.dropped = std.text.parse_u64(f[3]) ?? 0
+            rep.focus = std.text.parse_u64(f[4]) ?? 0
+            rep.front = f[5] == "1"
+        } else if f[0] == "DSP" && f.len() >= 10 {
+            let frame = tiling_rect(f, 2) ?? continue
+            let visible = tiling_rect(f, 6) ?? continue
+            rep.displays.push(TileDisplay { id: f[1].clone(), frame, visible })
+        } else if f[0] == "WIN" && f.len() >= 10 {
+            let frame = tiling_rect(f, 4) ?? continue
+            rep.rows.push(TileRow {
+                wid: std.text.parse_u64(f[1]) ?? continue, pid: std.text.parse_u64(f[2]) ?? continue,
+                flags: std.text.parse_u64(f[3]) ?? 0, frame, bundle: f[8].clone(), app: f[9].clone(),
+            })
+        }
+    }
+    if head { .Some(rep) } else { .None }
+}
+
+priv fn tiling_moves_text(seq: u64, moves: Vec<TileMove>) -> str {
+    let out = "$seq\n"
+    for m in moves {
+        let kind = match m.kind { TileMoveKind.Place => "P", TileMoveKind.Park => "H", TileMoveKind.Focus => "F" }
+        out.push("$kind\t${m.wid}\t${m.pid}\t${m.rect.x}\t${m.rect.y}\t${m.rect.w}\t${m.rect.h}\n")
+    }
+    out
+}
+
+/// Bring the watching in line with the setting and with what macOS allows; safe to call at any time.
+priv fn app_tiling_sync(mut st: LauncherState, host: HostHandle) needs { Tiling, Input } {
+    let running = st.live.tiling.starting || st.live.tiling.model.on
+    if !st.is_live() || !st.platform.is_macos() { return () }
+    let allowed = host_ax_is_trusted()
+    if running && !allowed {
+        // The windows can't be moved any more; the list stays for the next start.
+        st.live.tiling = TilingState {}
+        tiling_drop_keys(host)
+        let _ = Tiling.stop(host, 0)
+        return ()
+    }
+    if running || !allowed || !st.overrides.tiling { return () }
+    let path = tiling_ledger_path(st.home)
+    let _ = Tiling.restore(path)
+    let owner = Tiling.start(host, path)
+    if owner == 0 { return () }
+    st.live.tiling = TilingState { starting: true, owner }
+    let keys = tiling_keys(st.live.tiling.model.count)
+    for i: u64 in 0..keys.len() {
+        let k = keys[i]
+        if !host_register_hotkey(host, k.keycode, k.mods, HOTKEY_TILING_BASE + i) { host_log(mut st.logs, "tiling: a shortcut is taken (key code ${k.keycode})") }
+    }
+}
+
+priv fn tiling_drop_keys(host: HostHandle) needs { Input } {
+    for i: u64 in 0..tiling_keys(TILE_SPACE_MAX).len() { host_unregister_hotkey(host, HOTKEY_TILING_BASE + i) }
+}
+
+/// End tiling with every window back where it was.
+priv fn app_tiling_stop(mut st: LauncherState, host: HostHandle) needs { Tiling, Input, Store } {
+    if !st.live.tiling.starting && !st.live.tiling.model.on { return () }
+    tiling_drop_keys(host)
+    let back = tile_stop(mut st.live.tiling.model)
+    if back.len() > 0 { let _ = Tiling.apply(host, tiling_moves_text(st.live.tiling.model.sent, back)) }
+    // Windows of an app that doesn't answer are still away: keep the list, so that the guard or the
+    // next start brings them back.
+    if Tiling.stop(host, TILING_STOP_MS) { host_unlink_file(tiling_ledger_path(st.home)) }
+    st.live.tiling = TilingState {}
+}
+
+priv fn app_toggle_tiling(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
+    if !st.platform.is_macos() {
+        app_set_toast(mut st, st.platform.unavailable(), now_ns)
+        return ()
+    }
+    st.overrides.tiling = !st.overrides.tiling
+    save_override_store(st.home, st.overrides)
+    if !st.overrides.tiling {
+        app_tiling_stop(mut st, host)
+        app_set_toast(mut st, "Tiling off, windows are back", now_ns)
+        return ()
+    }
+    app_tiling_sync(mut st, host)
+    if host_ax_is_trusted() {
+        app_set_toast(mut st, "Tiling on: ⌃⌥1 to ⌃⌥${st.live.tiling.model.count} switch workspaces", now_ns)
+    } else {
+        // It starts by itself once macOS says yes.
+        host_open_accessibility_settings()
+        app_set_toast(mut st, "Allow $BRAND_NAME in System Settings to start tiling", now_ns)
+    }
+}
+
+priv fn app_tiling_on_report(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Tiling, Store } {
+    if !st.live.tiling.starting && !st.live.tiling.model.on { return () }
+    let rep = tiling_parse(Tiling.read(host)) ?? return ()
+    if st.live.tiling.starting {
+        st.live.tiling.starting = false
+        tile_start(mut st.live.tiling.model, rep)
+    } else {
+        tile_report(mut st.live.tiling.model, rep, now_ns / 1000000)
+    }
+    app_tiling_act(mut st, host)
+}
+
+/// Send the missing moves, after saving where every window came from.
+priv fn app_tiling_act(mut st: LauncherState, host: HostHandle) needs { Tiling, Store } {
+    let moves = tile_plan(mut st.live.tiling.model)
+    let ledger = "${st.live.tiling.owner}\n${tile_ledger(st.live.tiling.model)}"
+    if ledger != st.live.tiling.ledger {
+        // Never hide a window that couldn't be brought back.
+        if !host_write_private_path(tiling_ledger_path(st.home), ledger) { return () }
+        st.live.tiling.ledger = ledger
+    }
+    if moves.len() == 0 { return () }
+    let _ = Tiling.apply(host, tiling_moves_text(st.live.tiling.model.sent, moves))
+}
+
+/// Run the tiling command behind a hotkey. False when the hotkey isn't one of tiling's.
+priv fn app_tiling_hotkey(mut st: LauncherState, host: HostHandle, id: i32, now_ns: u64) -> bool needs { Tiling, Store } {
+    if id < HOTKEY_TILING_BASE.to_i32() { return false }
+    let keys = tiling_keys(st.live.tiling.model.count)
+    let i = id.to_u64() - HOTKEY_TILING_BASE
+    if i < keys.len() && tile_run(mut st.live.tiling.model, keys[i].cmd, now_ns / 1000000) { app_tiling_act(mut st, host) }
+    true
+}

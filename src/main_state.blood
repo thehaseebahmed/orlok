@@ -179,6 +179,7 @@ pub struct LiveWidgetsState {
     pub menu_items: MenuItemsState = MenuItemsState {}
     /// Window-management cycle & per-window restore memory (persists across summons).
     pub win_layout: WindowLayoutState = WindowLayoutState {}
+    pub tiling: TilingState = TilingState {}
     pub np: NowPlayingState = NowPlayingState {}
     /// CoreAudio devices, volume and mute, re-read on summon and in the Audio view.
     pub audio: AudioState = AudioState.new()

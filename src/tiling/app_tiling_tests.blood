@@ -1,0 +1,60 @@
+namespace switchblade
+
+priv const AT_REPORT: str = "TILING_V1\t3\t0\t0\t12\t1\nDSP\tA-1\t0.0\t0.0\t1600.0\t1000.0\t0.0\t30.0\t1600.0\t900.0\nWIN\t12\t501\t16\t100.0\t120.0\t500.0\t400.0\tcom.apple.Safari\tSafari\nWIN\t13\t502\t0\t10.5\t20.0\t300.0\t200.0\tcom.apple.finder\tFinder\nWIN\tbroken\n"
+
+test "a report of windows and displays reads back, and a broken row is left out" {
+    let rep = tiling_parse(AT_REPORT) ?? TileReport {}
+    assert rep.ack == 3 && !rep.mouse_down && rep.dropped == 0 && rep.focus == 12 && rep.front
+    assert rep.displays.len() == 1 && rep.displays[0].id == "A-1" && rep.displays[0].visible == ui.Rect.new(0.0, 30.0, 1600.0, 900.0)
+    assert rep.rows.len() == 2 && rep.rows[0].bundle == "com.apple.Safari" && rep.rows[1].frame.x == 10.5
+    assert (rep.rows[0].flags & TILE_FLAG_TILES) != 0 && rep.rows[1].flags == 0
+    assert tiling_parse("") is .None && tiling_parse("WIN\t1\n") is .None
+}
+
+test "moves are written as the Mac side reads them" {
+    let text = tiling_moves_text(7, [TileMove { kind: TileMoveKind.Park, wid: 12, pid: 501, rect: ui.Rect.new(1599.0, 929.0, 500.0, 400.0) }, TileMove { kind: TileMoveKind.Focus, wid: 0, pid: 0 }])
+    let lines = std.text.split(text, "\n")
+    assert lines[0] == "7" && lines.len() == 4
+    let f = std.text.split(lines[1], "\t")
+    assert f.len() == 7 && f[0] == "H" && f[1] == "12" && f[2] == "501" && (std.num.parse_f64(f[3]) ?? 0.0) == 1599.0
+    assert lines[2].starts_with("F\t0\t0\t")
+}
+
+test "no two tiling shortcuts share a chord, and every workspace has its two" {
+    let keys = tiling_keys(5)
+    assert keys.len() == 16 + 10 + 4
+    for i: u64 in 0..keys.len() {
+        for j: u64 in i + 1..keys.len() { assert keys[i].keycode != keys[j].keycode || keys[i].mods != keys[j].mods }
+    }
+    assert keys[24].keycode == 23 && keys[24].cmd == TileCommand.Go { space: 4 }
+}
+
+test "the shortcuts of others are not taken for tiling's" {
+    provide { AppTest } {
+        let st = test_launcher(ViewMode.Root, true)
+        let host = HostHandle { raw: 0 }
+        assert !app_tiling_hotkey(mut st, host, 1, 0)
+        assert !app_tiling_hotkey(mut st, host, HOTKEY_CUSTOM_BASE.to_i32() + 63, 0)
+        assert app_tiling_hotkey(mut st, host, HOTKEY_TILING_BASE.to_i32(), 0)
+    }
+}
+
+test "tiling is off until it is asked for, and the setting is remembered" {
+    assert !OverrideStore.new().tiling
+    let o = OverrideStore.new()
+    assert !OverrideStore.encode_tsv(o).contains("TI\t")
+    o.tiling = true
+    assert OverrideStore.decode_tsv(OverrideStore.encode_tsv(o)).tiling
+}
+
+test "on other systems the command says that it isn't available and changes nothing" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let st = test_launcher(ViewMode.Root, true)
+            st.platform = Platform.Linux
+            app_toggle_tiling(mut st, HostHandle { raw: 0 }, 1000)
+            assert !st.overrides.tiling && !st.live.tiling.starting
+            assert st.overlay.toast == Platform.Linux.unavailable()
+        }
+    }
+}
