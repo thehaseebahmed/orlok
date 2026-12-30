@@ -70,6 +70,8 @@ pub struct TileWin {
     pub frame: ui.Rect = ui.Rect.zero()
     /// Where a floating window stood before its workspace was hidden.
     pub float_at: ui.Rect = ui.Rect.zero()
+    /// It floats since a rule changed, and goes to `float_at` as soon as it can be seen.
+    pub to_float_at: bool = false
     pub asked: ui.Rect = ui.Rect.zero()
     pub has_asked: bool = false
     pub parked: bool = false
@@ -441,8 +443,8 @@ priv fn tile_set_floats(mut m: TileModel, i: u64, floats: bool) {
         m.spaces[s].focus = focus
         m.wins[i].floats = true
         m.wins[i].float_at = m.wins[i].home
-        // On a workspace that shows, this has it placed there.
-        if tile_display_of(m, s) is .Some { m.wins[i].parked = true }
+        m.wins[i].to_float_at = true
+        m.wins[i].has_asked = false
     } else {
         m.wins[i].floats = false
         m.wins[i].has_asked = false
