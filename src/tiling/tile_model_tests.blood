@@ -325,8 +325,14 @@ test "a sticky window stays in place on every workspace, on top, and doesn't tak
     assert dk_frame(d, 3).w == 1584.0 && dk_frame(d, 2) == spot
     d.focus = 2
     let _ = dk_settle(mut d, mut m)
-    assert dk_key(mut d, mut m, TileCommand.Stick) && dk_key(mut d, mut m, TileCommand.Go { space: 0 })
+    // Let go of it, and it is tiled here, as it was before.
+    assert dk_key(mut d, mut m, TileCommand.Stick)
+    assert dk_frame(d, 2).w == 788.0 && dk_frame(d, 3).w == 788.0
+    assert dk_key(mut d, mut m, TileCommand.Go { space: 0 })
     assert dk_hidden(d, 2) && d.focus == 1
+    // Taking a pinned window to a workspace lets go of it too.
+    assert dk_key(mut d, mut m, TileCommand.Stick) && dk_key(mut d, mut m, TileCommand.Send { space: 1 })
+    assert dk_frame(d, 1).h == 438.0 && dk_sound(d, m) == ""
 }
 
 test "minimized and full-screen windows give up their room and get it back" {
@@ -445,8 +451,8 @@ test "two thousand random steps lose no window, overlap none and always come to 
             dk_open_with(mut d, next, next % 5 + 1, if r % 6 == 0 { 0 } else { TILE_FLAG_TILES }, 0.0)
             next = next + 1
         } else if pick < 8 && d.rows.len() > 0 { dk_close(mut d, d.rows[any].wid) }
-        else if pick < 11 { let _ = tile_run(mut m, TileCommand.Go { space: (r / 23) % 5 }, d.now) }
-        else if pick < 13 { let _ = tile_run(mut m, TileCommand.Send { space: (r / 23) % 5 }, d.now) }
+        else if pick < 11 { let _ = tile_run(mut m, TileCommand.Go { space: (r / 23) % m.count }, d.now) }
+        else if pick < 13 { let _ = tile_run(mut m, TileCommand.Send { space: (r / 23) % m.count }, d.now) }
         else if pick == 13 { let _ = tile_run(mut m, TileCommand.Focus { side }, d.now) }
         else if pick == 14 { let _ = tile_run(mut m, TileCommand.Move { side }, d.now) }
         else if pick == 15 { let _ = tile_run(mut m, TileCommand.Fill, d.now) }
@@ -463,6 +469,11 @@ test "two thousand random steps lose no window, overlap none and always come to 
             assert dk_settle(mut d, mut m) == 0
             d.mouse = false
             d.dropped = d.rows[any].wid
+        } else if pick == 22 {
+            // Save other rules.
+            let kind = match (r / 23) % 4 { 0 => TileRuleKind.Float, 1 => TileRuleKind.Tile, 2 => TileRuleKind.Sticky, _ => TileRuleKind.Space { space: 1 } }
+            let rule = TileRule { app: "app ${(r / 7) % 5 + 1}", kind }
+            tile_set_rules(mut m, TileRules { count: 2 + (r / 11) % 4, rules: [rule] })
         }
         let rounds = dk_settle(mut d, mut m)
         let wrong = if rounds > 4 { "it took ${rounds} rounds to come to rest" } else { dk_sound(d, m) }

@@ -55,6 +55,8 @@ static int test_getpeereid(int fd, uid_t *euid, gid_t *egid) {
 #pragma clang diagnostic pop
 #undef getpeereid
 
+bool ax_allowed_everywhere(void) { return false; }
+
 uint64_t switchblade_desktop_attached_host(uint64_t host) {
     return host;
 }

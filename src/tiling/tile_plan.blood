@@ -33,7 +33,7 @@ priv fn tile_plan(mut m: TileModel) -> Vec<TileMove> {
             if w.space != s || w.out { continue }
             if !seen {
                 if w.parked { continue }
-                if w.floats { m.wins[i].float_at = w.frame }
+                if w.floats && !w.to_float_at { m.wins[i].float_at = w.frame }
                 m.wins[i].parked = true
                 m.wins[i].tries = 0
                 let r = tile_park_at(m, tile_display_for(m, s), w.frame)
@@ -43,7 +43,7 @@ priv fn tile_plan(mut m: TileModel) -> Vec<TileMove> {
                 continue
             }
             let want = if w.floats {
-                if !w.parked { continue }
+                if !w.parked && !w.to_float_at { continue }
                 tile_float_back(m, tile_display_of(m, s) ?? 0, w.float_at)
             } else {
                 let found = for p in places { if p.wid == w.wid { break Option<ui.Rect>.Some(p.rect) } } else { Option<ui.Rect>.None }
@@ -53,6 +53,7 @@ priv fn tile_plan(mut m: TileModel) -> Vec<TileMove> {
             if !fresh && (tile_near(w.frame, want) || w.tries >= TILE_TRIES || !m.settled) { continue }
             m.wins[i].tries = if fresh { 1 } else { w.tries + 1 }
             m.wins[i].parked = false
+            m.wins[i].to_float_at = false
             m.wins[i].asked = want
             m.wins[i].has_asked = true
             if fresh && !w.parked && tile_near(w.frame, want) { continue }
@@ -223,13 +224,7 @@ priv fn tile_run(mut m: TileModel, cmd: TileCommand, now_ms: u64) -> bool {
             let wid = m.wins[i].wid
             m.wins[i].sticky = false
             m.wins[i].by_looks = false
-            if m.wins[i].floats {
-                m.wins[i].floats = false
-                m.wins[i].float_at = m.wins[i].frame
-                m.wins[i].has_asked = false
-                let near = tile_beside_point(m, m.wins[i].frame)
-                tile_insert(mut m.spaces[m.active].tree, wid, near)
-            } else {
+            if m.wins[i].floats { tile_sink(mut m, i) } else {
                 tile_leave(mut m, i)
                 m.spaces[m.active].focus = wid
                 m.wins[i].floats = true
@@ -246,7 +241,10 @@ priv fn tile_run(mut m: TileModel, cmd: TileCommand, now_ms: u64) -> bool {
             let i = tile_current(m) ?? return false
             let wid = m.wins[i].wid
             m.wins[i].sticky = !m.wins[i].sticky
-            if m.wins[i].sticky && !m.wins[i].floats {
+            if !m.wins[i].sticky {
+                if m.wins[i].was_tiled { tile_sink(mut m, i) }
+            } else if !m.wins[i].floats {
+                m.wins[i].was_tiled = true
                 tile_leave(mut m, i)
                 m.spaces[m.active].focus = wid
                 m.wins[i].floats = true
@@ -260,6 +258,16 @@ priv fn tile_run(mut m: TileModel, cmd: TileCommand, now_ms: u64) -> bool {
             true
         }
     }
+}
+
+/// Tile a floating window of the active workspace, beside the one that it is over.
+priv fn tile_sink(mut m: TileModel, i: u64) {
+    m.wins[i].floats = false
+    m.wins[i].was_tiled = false
+    m.wins[i].float_at = m.wins[i].frame
+    m.wins[i].has_asked = false
+    let near = tile_beside_point(m, m.wins[i].frame)
+    tile_insert(mut m.spaces[m.active].tree, m.wins[i].wid, near)
 }
 
 /// Where a window is for finding its neighbours: its place when tiled, its frame when floating.
@@ -279,6 +287,11 @@ priv fn tile_send(mut m: TileModel, i: u64, space: u64, now_ms: u64) {
     let wid = m.wins[i].wid
     m.wins[i].sticky = false
     tile_leave(mut m, i)
+    if m.wins[i].was_tiled {
+        m.wins[i].was_tiled = false
+        m.wins[i].floats = false
+        m.wins[i].has_asked = false
+    }
     tile_join(mut m, i, space)
     m.spaces[space].filled = 0
     m.spaces[space].focus = wid

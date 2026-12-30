@@ -212,13 +212,17 @@ priv fn app_toggle_tiling(mut st: LauncherState, host: HostHandle, now_ns: u64) 
 priv fn app_tiling_on_report(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Tiling, Input, Notify, Store, std.sys.Fs } {
     if !st.live.tiling.starting && !st.live.tiling.model.on { return () }
     let rep = tiling_parse(Tiling.read(host)) ?? return ()
+    let count = st.live.tiling.model.count
+    let new_rules = false
     if st.live.tiling.starting {
         st.live.tiling.starting = false
         tile_start(mut st.live.tiling.model, rep)
     } else {
-        if app_tiling_read_rules(mut st, host, now_ns / 1000000) { app_tiling_take_keys(mut st, host) }
+        new_rules = app_tiling_read_rules(mut st, host, now_ns / 1000000)
         tile_report(mut st.live.tiling.model, rep, now_ns / 1000000)
     }
+    // Another display can bring another workspace, with keys of its own.
+    if new_rules || st.live.tiling.model.count != count { app_tiling_take_keys(mut st, host) }
     app_tiling_act(mut st, host)
 }
 

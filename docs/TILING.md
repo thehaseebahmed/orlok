@@ -32,7 +32,7 @@ Every key works with ⌃⌥ (Control and Option) held.
 | ⌃⌥ − and = | Make the window smaller or larger |
 | ⌃⌥ F | Fill the display with the window, or put it back |
 | ⌃⌥ V | Let the window float over the others, or tile it again |
-| ⌃⌥ P | Pin the window: it stays in place on every workspace |
+| ⌃⌥ P | Pin the window: it stays in place on every workspace. Again to let go of it, and it is tiled as before |
 
 With the mouse, drag a window's edge to resize it and its neighbour, or drop a window on another to
 swap them.

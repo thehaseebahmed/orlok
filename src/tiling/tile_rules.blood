@@ -150,14 +150,18 @@ priv fn tile_rule_space(t: TileRules, w: TileRow) -> Option<u64> {
     .None
 }
 
-/// Whether this window floats: as the rules say, else as it looks.
-priv fn tile_rule_floats(t: TileRules, w: TileRow) -> bool {
+/// Whether the rules have this window float; nothing when they don't say. A sticky one always does.
+priv fn tile_rule_float_of(t: TileRules, w: TileRow) -> Option<bool> {
+    if tile_rule_sticks(t, w) { return .Some(true) }
     for r in t.rules {
-        if (r.kind is TileRuleKind.Float | TileRuleKind.Sticky) && tile_rule_fits(r, w) { return true }
-        if (r.kind is TileRuleKind.Tile) && tile_rule_fits(r, w) { return false }
+        if (r.kind is TileRuleKind.Float) && tile_rule_fits(r, w) { return .Some(true) }
+        if (r.kind is TileRuleKind.Tile) && tile_rule_fits(r, w) { return .Some(false) }
     }
-    (w.flags & TILE_FLAG_TILES) == 0
+    .None
 }
+
+/// Whether this window floats: as the rules say, else as it looks.
+priv fn tile_rule_floats(t: TileRules, w: TileRow) -> bool { tile_rule_float_of(t, w) ?? ((w.flags & TILE_FLAG_TILES) == 0) }
 
 /// Whether the rules keep this window in view on every workspace.
 priv fn tile_rule_sticks(t: TileRules, w: TileRow) -> bool {

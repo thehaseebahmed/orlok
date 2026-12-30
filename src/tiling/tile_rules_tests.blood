@@ -83,3 +83,55 @@ test "fewer workspaces gather the windows of the ones that are gone" {
     assert m.active < 2 && m.wins[0].space < 2 && m.wins[1].space < 2
     assert dk_sound(d, m) == "" && tile_bar(m).len() == 2
 }
+
+test "new float and tile rules reach the windows that are open, and leave the user's own choice alone" {
+    let d = dk_new()
+    for w: u64 in 1..4 { dk_open(mut d, w) }
+    let before = dk_frame(d, 1)
+    let m = dk_start(mut d)
+    d.focus = 3
+    let _ = dk_settle(mut d, mut m)
+    assert dk_key(mut d, mut m, TileCommand.Float)
+    let (rules, _) = tile_rules_parse("[apps]\nfloat = [\"App 1\"]\n")
+    tile_set_rules(mut m, rules)
+    let _ = dk_settle(mut d, mut m)
+    assert m.wins[0].floats && dk_frame(d, 1) == before && dk_frame(d, 2).w == 1584.0
+    assert m.wins[2].floats && dk_sound(d, m) == ""
+    let (tile, _) = tile_rules_parse("[apps]\ntile = [\"App 1\"]\n")
+    tile_set_rules(mut m, tile)
+    let _ = dk_settle(mut d, mut m)
+    assert !m.wins[0].floats && dk_frame(d, 1).w == 788.0 && dk_frame(d, 2).w == 788.0
+    assert m.wins[2].floats && dk_sound(d, m) == ""
+}
+
+test "more displays than workspaces get a workspace each, with keys and a place in the menu bar" {
+    let d = dk_new()
+    d.displays = [dk_display("A", 0.0), dk_display("B", 1600.0), dk_display("C", 3200.0)]
+    dk_open(mut d, 1)
+    let m = TileModel {}
+    let (rules, _) = tile_rules_parse("workspaces = 1\n")
+    tile_set_rules(mut m, rules)
+    tile_start(mut m, dk_look(d))
+    let _ = dk_settle(mut d, mut m)
+    assert m.count == 3 && m.shown == [0, 1, 2] && tile_bar(m) == "ass"
+    tile_set_rules(mut m, tile_rules_parse("workspaces = 2\n").0)
+    let _ = dk_settle(mut d, mut m)
+    assert m.count == 3 && m.shown == [0, 1, 2]
+}
+
+test "a sticky rule wins over a tile rule, in any order, and reaches the windows that are open" {
+    let d = dk_new()
+    dk_open(mut d, 1)
+    dk_open(mut d, 2)
+    let before = dk_frame(d, 1)
+    let m = dk_start(mut d)
+    for text in ["[apps]\ntile = [\"App 1\"]\nsticky = [\"App 1\"]\n", "[apps]\nsticky = [\"App 1\"]\ntile = [\"App 1\"]\n"] {
+        tile_set_rules(mut m, tile_rules_parse(text).0)
+        let _ = dk_settle(mut d, mut m)
+        assert m.wins[0].sticky && m.wins[0].floats && dk_frame(d, 1) == before && dk_sound(d, m) == ""
+    }
+    assert dk_key(mut d, mut m, TileCommand.Go { space: 1 }) && dk_frame(d, 1) == before && dk_hidden(d, 2)
+    tile_set_rules(mut m, TileRules {})
+    let _ = dk_settle(mut d, mut m)
+    assert !m.wins[0].sticky && !m.wins[0].floats && dk_frame(d, 1).w == 1584.0
+}

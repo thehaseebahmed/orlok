@@ -36,7 +36,7 @@ test "the summon key tap stays out of secure input, ignores Switchblade's own ev
         let start = m.find("static CGEventRef sk_tap_cb(")?
         let end = m.find("static bool sk_needed(")?
         let callback = m[start..end].clone()
-        for forbidden in ["IsSecureEventInputEnabled(", "CGEventPost(", "CGEventSourceKeyState(", "CGEventTapEnable(", "CGSessionCopyCurrentDictionary(", "dispatch_sync(", "AXIsProcessTrusted(", "os_log("] {
+        for forbidden in ["IsSecureEventInputEnabled(", "CGEventPost(", "CGEventSourceKeyState(", "CGEventTapEnable(", "CGSessionCopyCurrentDictionary(", "dispatch_sync(", "AXIsProcessTrusted(", "ax_allowed_everywhere(", "os_log("] {
             assert !callback.contains(forbidden)
         }
         assert !m.contains("printf") && !m.contains("NSLog") && !m.contains("CGEventKeyboardGetUnicodeString")
