@@ -204,7 +204,7 @@ static void test_decode_and_guards(const char *dir) {
     unlink(p_wide); unlink(p_mp); unlink(p_svg); unlink(p_gif); unlink(p_gif_big);
 }
 
-// The walkthrough's app icon is drawn, not read: red or black ground, clear margin, no other name accepted.
+// The walkthrough's app icon is drawn, not read: bone or black ground, red active window, clear margin, no other name accepted.
 static void test_own_icon(void) {
     const char *slugs[2] = {"vamp", "velvet"};
     const char *names[2] = {ORLOK_ICON_VAMP, ORLOK_ICON_VELVET};
@@ -213,7 +213,6 @@ static void test_own_icon(void) {
     CHECK(orlok_icon_path(vamp, 10u, path, sizeof(path)) == 0u);
     CHECK(orlok_icon_path(vamp, 4u, path, strlen(ORLOK_ICON_VAMP) - 1u) == 0u);
     CHECK(orlok_icon_path(NULL, 4u, path, sizeof(path)) == 0u && orlok_icon_path(vamp, 4u, NULL, sizeof(path)) == 0u);
-    const uint8_t ground[2][3] = {{0xDCu, 0x1Fu, 0x3Au}, {0x0Du, 0x0Du, 0x0Du}};
     uint16_t ow = 0, oh = 0;
     for (size_t i = 0u; i < 2u; i++) {
         CHECK(orlok_icon_path((const uint8_t *)slugs[i], strlen(slugs[i]), path, sizeof(path)) == strlen(names[i]));
@@ -222,8 +221,10 @@ static void test_own_icon(void) {
             SWITCHBLADE_THUMB_CARD, (const uint8_t *)names[i], strlen(names[i]), 64, 64, 0, 1.0f, &ow, &oh);
         CHECK(px && ow == 64 && oh == 64);
         CHECK(px[(12u * 64u) * 4u + 3u] == 0u);
-        const uint8_t *g = px + (12u * 64u + 48u) * 4u; // right of the arm
-        CHECK(memcmp(g, ground[i], 3u) == 0 && g[3] == 255u);
+        const uint8_t *g = px + (12u * 64u + 50u) * 4u; // the ground right of the lid
+        CHECK(g[3] == 255u && (i == 0u ? g[0] > 200u && g[2] > 200u : g[0] < 64u && g[2] < 64u));
+        const uint8_t *a = px + (22u * 64u + 38u) * 4u; // the active window
+        CHECK(a[0] > 180u && a[1] < 100u && a[2] < 110u && a[3] == 255u);
         free(px);
     }
     const char *other = ORLOK_ICON_PREFIX "blood";
