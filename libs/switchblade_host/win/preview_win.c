@@ -353,8 +353,10 @@ static wchar_t *preview_utf16_to_wide(const uint8_t *buf, size_t got, bool big_e
 }
 
 // Returns false only when the file cannot be opened; *binary reports binary content. Text is
-// capped at SBP_TEXT_BYTES and *truncated records a larger file.
-static bool preview_read_text(const wchar_t *path, wchar_t **out, bool *truncated, bool *binary) {
+// capped at SBP_TEXT_BYTES and *truncated records a larger file. When allow_ansi is true and there
+// is no UTF-8 BOM, non-UTF-8 bytes that pass preview_looks_binary fall back to ansi_cp.
+static bool preview_read_text_cp(const wchar_t *path, bool allow_ansi, UINT ansi_cp,
+                                 wchar_t **out, bool *truncated, bool *binary) {
     *out = NULL;
     *truncated = false;
     *binary = false;
@@ -414,7 +416,8 @@ static bool preview_read_text(const wchar_t *path, wchar_t **out, bool *truncate
         *out = preview_wcsdup(L"");
         return *out != NULL;
     }
-    size_t ulen = (size_t)got - off;
+    size_t raw_len = (size_t)got - off;
+    size_t ulen = raw_len;
     if (*truncated) {
         ulen = sbp_utf8_trim_incomplete_tail(buf + off, ulen);
         if (ulen == 0u) {
@@ -428,8 +431,23 @@ static bool preview_read_text(const wchar_t *path, wchar_t **out, bool *truncate
         free(buf);
         return true;
     }
+    UINT cp = CP_UTF8;
+    size_t dlen = ulen;
     int need = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)buf + off,
-                                   (int)ulen, NULL, 0);
+                                   (int)dlen, NULL, 0);
+    if (need <= 0 && allow_ansi && off == 0u && ansi_cp != 0u && ansi_cp != CP_UTF8) {
+        if (!preview_looks_binary(buf, 0u, raw_len)) {
+            cp = ansi_cp;
+            dlen = raw_len;
+            need = MultiByteToWideChar(cp, MB_ERR_INVALID_CHARS, (const char *)buf,
+                                       (int)dlen, NULL, 0);
+            if (need <= 0 && *truncated && dlen > 1u && IsDBCSLeadByteEx(cp, buf[dlen - 1u])) {
+                dlen--;
+                need = MultiByteToWideChar(cp, MB_ERR_INVALID_CHARS, (const char *)buf,
+                                           (int)dlen, NULL, 0);
+            }
+        }
+    }
     if (need <= 0) {
         *binary = true;
         free(buf);
@@ -440,8 +458,8 @@ static bool preview_read_text(const wchar_t *path, wchar_t **out, bool *truncate
         free(buf);
         return false;
     }
-    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)buf + off,
-                            (int)ulen, w, need) != need) {
+    if (MultiByteToWideChar(cp, MB_ERR_INVALID_CHARS, (const char *)buf + off,
+                            (int)dlen, w, need) != need) {
         free(w);
         free(buf);
         *binary = true;
@@ -859,7 +877,7 @@ static bool preview_load_content(PreviewContent *c, const wchar_t *path,
         wchar_t *text = NULL;
         bool truncated = false;
         bool binary = false;
-        if (preview_read_text(path, &text, &truncated, &binary)) {
+        if (preview_read_text_cp(path, kind == SBP_KIND_TEXT, GetACP(), &text, &truncated, &binary)) {
             if (!binary) {
                 c->kind = SBP_CONTENT_TEXT;
                 c->body = text;
@@ -1512,3 +1530,10 @@ uint64_t switchblade_win_preview_render_offscreen(const uint8_t *path, uint64_t 
                                                   uint64_t width, uint64_t height) {
     return switchblade_win_preview_render_offscreen_dpi(path, path_len, out_png, out_len, width, height, 96u);
 }
+
+#ifdef PREVIEW_WIN_TEST_HOOKS
+bool sbp_test_read_text_cp(const wchar_t *path, bool allow_ansi, UINT ansi_cp,
+                           wchar_t **out, bool *truncated, bool *binary) {
+    return preview_read_text_cp(path, allow_ansi, ansi_cp, out, truncated, binary);
+}
+#endif

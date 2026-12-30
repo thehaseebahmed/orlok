@@ -117,7 +117,8 @@ static bool uninstall_is_removable_app_path(NSString *appPath) {
     NSString *stdPath = [appPath stringByStandardizingPath];
     if (uninstall_path_has_traversal(stdPath)) return false;
     NSString *low = stdPath.lowercaseString;
-    if (![low hasSuffix:@".app"]) return false;
+    // Reject non-apps and apps nested inside another .app (e.g. Xcode's Contents/Applications).
+    if (![low hasSuffix:@".app"] || [low containsString:@".app/"]) return false;
     if ([low hasPrefix:@"/system/"] || [low isEqualToString:@"/system"]
         || [low hasPrefix:@"/usr/"] || [low hasPrefix:@"/bin/"] || [low hasPrefix:@"/sbin/"]
         || [low hasPrefix:@"/library/apple/"] || [low hasPrefix:@"/cores/"]) {
@@ -203,13 +204,23 @@ static NSString *uninstall_display_path(NSString *fullPath, NSString *homeDir) {
     return fullPath;
 }
 
+// Compare a path against realpath() output in canonical NFD: on APFS,
+// fileSystemRepresentation decomposes accents while realpath() preserves
+// the bytes stored on disk (for example NFC "Café Notes.app").
+static bool uninstall_same_canonical_path(NSString *path, const char *resolved) {
+    if (!path.length || !resolved || !resolved[0]) return false;
+    NSString *real = [NSFileManager.defaultManager stringWithFileSystemRepresentation:resolved length:strlen(resolved)];
+    if (!real.length) return false;
+    return [path.decomposedStringWithCanonicalMapping isEqualToString:real.decomposedStringWithCanonicalMapping];
+}
+
 // Refuse symlinked parents as well as leaf links. Bind every row to the
 // filesystem object seen at review, not an unrelated replacement at that path.
 static NSString *uninstall_identity(NSString *path) {
     struct stat st;
     char resolved[PATH_MAX];
     if (uninstall_path_has_traversal(path) || !realpath(path.fileSystemRepresentation, resolved) ||
-        strcmp(path.fileSystemRepresentation, resolved) != 0 ||
+        !uninstall_same_canonical_path(path, resolved) ||
         lstat(path.fileSystemRepresentation, &st) || !(S_ISREG(st.st_mode) || S_ISDIR(st.st_mode))) return nil;
     return [NSString stringWithFormat:@"%d:%llu:%lld:%ld:%lld:%ld:%lld:%ld", st.st_dev, (unsigned long long)st.st_ino,
             (long long)st.st_birthtimespec.tv_sec, st.st_birthtimespec.tv_nsec,
@@ -258,13 +269,12 @@ static NSString *uninstall_info_plist_path(NSString *app, bool *out_wrapped) {
 
     char resolved[PATH_MAX];
     if (!realpath(link.fileSystemRepresentation, resolved)) return nil;
-    const char *wpath = wrapper.fileSystemRepresentation;
-    size_t wlen = wpath ? strlen(wpath) : 0;
-    if (wlen == 0 || strncmp(resolved, wpath, wlen) != 0 || resolved[wlen] != '/') return nil;
-    const char *rel = resolved + wlen + 1;
-    if (rel[0] == '\0' || rel[0] == '.' || strchr(rel, '/') != NULL) return nil;
-
     NSString *target = [NSFileManager.defaultManager stringWithFileSystemRepresentation:resolved length:strlen(resolved)];
+    NSString *targetNorm = target.decomposedStringWithCanonicalMapping;
+    NSString *wrapPrefix = [wrapper.decomposedStringWithCanonicalMapping stringByAppendingString:@"/"];
+    if (!targetNorm.length || ![targetNorm hasPrefix:wrapPrefix]) return nil;
+    NSString *rel = [targetNorm substringFromIndex:wrapPrefix.length];
+    if (!rel.length || [rel hasPrefix:@"."] || [rel containsString:@"/"]) return nil;
     if (![target.lowercaseString hasSuffix:@".app"] ||
         lstat(target.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) return nil;
 

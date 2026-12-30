@@ -102,18 +102,135 @@ test "Storage re-entry reuses cached scans within TTL, preserves trail, and resc
     }
 }
 
-test "Storage hides mid-scan without discarding already cached scans" {
+test "Storage hides mid-scan without cancelling and accepts updates while hidden" {
     provide { std.sys.Host } {
         provide { AppTest } {
             let host = HostHandle { raw: 0 }
-            let st = test_launcher(ViewMode.Storage, true)
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Storage, false)
+            st.headless = false
             let t0: i64 = 1_700_000_000
-            st.storage.cache_put(storage_cache_fixture("/Demo", "Home", 274), false, t0)
-            st.storage.page = StoragePage { path: "/Demo/Movies", title: "Movies", status: .Scanning }
+            st.storage.cache_put(storage_cache_fixture("/Users/fixture", "Home", 274), true, t0)
+            st.storage.page = StoragePage { path: "/Users/fixture/Movies", title: "Movies", status: .Scanning }
             st.storage.request = 9
+            st.storage.awaiting_focus = true
             app_hide(mut st, host)
-            assert !st.visible && st.mode is ViewMode.Root && st.storage.request == 0
-            assert st.storage.cache_get("/Demo", false, t0 + 5) is .Some
+            assert !st.visible && st.mode is ViewMode.Storage && st.storage.request == 9
+            assert !st.storage.awaiting_focus && st.storage.page.path == "/Users/fixture/Movies"
+            assert st.storage.cache_get("/Users/fixture", true, t0 + 5) is .Some
+
+            // Partial snapshot while hidden updates the page without marking dirty or touching hover_row.
+            st.dirty = false
+            vs.ptr_in = true
+            vs.hover_row = .Some(3)
+            app_storage_update_at(mut st, mut vs, "9\tscan\t400\t12\t0\t68000000000\tClips\nrow\t400\t1\tClips\n", t0 + 6)
+            assert st.storage.request == 9 && st.storage.page.status == StorageStatus.Scanning
+            assert st.storage.page.total == 400 && st.storage.page.visited == 12
+            assert !st.dirty && vs.hover_row == Option<u64>.Some(3)
+
+            // Completion snapshot while hidden caches the Ready page and clears request.
+            app_storage_update_at(mut st, mut vs, "9\tdone\t900\t25\t0\t68000000000\t1\nrow\t900\t1\tClips\t11\t30\n", t0 + 10)
+            assert st.storage.request == 0 && st.storage.page.status == StorageStatus.Ready
+            assert st.storage.page.total == 900 && st.storage.page.scanned_at_s == t0 + 10
+            assert !st.dirty && vs.hover_row == Option<u64>.Some(3)
+            assert st.storage.cache_get("/Users/fixture/Movies", true, t0 + 11) is .Some(hit) && hit.total == 900
+
+            // Re-summoning within the grace window resumes Storage and marks dirty.
+            app_summon(mut st, mut vs, host, std.sys.Clock.now())
+            assert st.visible && st.mode is ViewMode.Storage && st.dirty
+            assert st.storage.page.total == 900
+        }
+    }
+}
+
+test "Storage detaches on summon reset to Root, updates without touching Root, and re-attaches cleanly" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Storage, false)
+            st.headless = false
+            let t0: i64 = 1_700_000_000
+            let home = storage_cache_fixture("/Users/fixture", "Home", 500)
+            st.storage.cache_put(home, true, t0)
+            st.storage.parents.push(StorageBack { page: home, query: "", selected: 0, scroll: 0.0 })
+            st.storage.page = StoragePage { path: "/Users/fixture/Library", title: "Library", status: .Scanning }
+            st.storage.request = 15
+            app_storage_update_at(mut st, mut vs, "15\tscan\t200\t4\t0\t68000000000\tCaches\nrow\t200\t1\tCaches\n", t0 + 1)
+
+            // Hide and force a summon reset to Root (same path as expired grace or hotkey-opened view).
+            app_hide(mut st, host)
+            st.panel.reset_to_root_on_show = true
+            app_summon(mut st, mut vs, host, std.sys.Clock.now())
+            assert st.visible && st.mode is ViewMode.Root
+            assert st.storage.request == 15 && st.storage.page.path == "/Users/fixture/Library"
+            assert st.storage.last_path == "/Users/fixture/Library" && st.storage.parents.len() == 1
+
+            // A partial update arriving in Root must not filter with Root's query or touch Root UI state.
+            app_set_query_plain(mut st, "zzz-no-match")
+            st.selected = 2
+            st.scroll_y = 48.0
+            st.overlay.actions.open = true
+            st.dirty = false
+            vs.ptr_in = true
+            vs.hover_row = .Some(1)
+            app_storage_update_at(mut st, mut vs, "15\tscan\t600\t18\t0\t68000000000\tLogs\nrow\t400\t1\tLogs\nrow\t200\t1\tCaches\n", t0 + 2)
+            assert st.query == "zzz-no-match" && st.selected == 2 && st.scroll_y == 48.0
+            assert st.overlay.actions.open && !st.dirty && vs.hover_row == Option<u64>.Some(1)
+            assert st.storage.page.total == 600 && st.storage.page.visible.len() == 2
+
+            // Re-entering Storage re-attaches to the live scan without calling storage_scan (which returns 0 in AppTest).
+            app_enter_mode(mut st, mut vs, host, ViewMode.Storage)
+            assert st.mode is ViewMode.Storage && st.storage.request == 15
+            assert st.storage.page.status == StorageStatus.Scanning && st.storage.page.total == 600
+            assert st.storage.page.visible.len() == 2 && st.storage.parents.len() == 1
+
+            // Detach again and finish while in Root: caches Ready, preserves Root state, and restores on re-entry.
+            app_hide(mut st, host)
+            st.panel.reset_to_root_on_show = true
+            app_summon(mut st, mut vs, host, std.sys.Clock.now())
+            app_set_query_plain(mut st, "safari")
+            st.selected = 1
+            st.scroll_y = 24.0
+            st.overlay.actions.open = true
+            st.dirty = false
+            app_storage_update_at(mut st, mut vs, "15\tdone\t800\t30\t0\t68000000000\t2\nrow\t500\t1\tLogs\nrow\t300\t1\tCaches\n", t0 + 5)
+            assert st.storage.request == 0 && st.storage.page.path == ""
+            assert st.query == "safari" && st.selected == 1 && st.scroll_y == 24.0
+            assert st.overlay.actions.open && !st.dirty
+            assert st.storage.cache_get("/Users/fixture/Library", true, t0 + 6) is .Some(done) && done.total == 800
+
+            st.mode = ViewMode.Storage
+            app_set_query_plain(mut st, "")
+            app_storage_enter_at(mut st, host, t0 + 6)
+            assert st.storage.page.status == StorageStatus.Ready && st.storage.page.total == 800
+            assert st.storage.page.visible.len() == 2 && st.storage.parents.len() == 1
+
+            // Staging Analyze Storage on a different folder cancels a detached scan; same folder re-attaches.
+            st.storage.request = 21
+            st.storage.page = StoragePage { path: "/Users/fixture/Library", title: "Library", status: .Scanning, total: 111 }
+            app_storage_detach(mut st)
+            st.mode = ViewMode.Root
+            app_storage_stage_target(mut st, host, "/Users/fixture/Library", "Library")
+            assert st.storage.request == 21 && st.storage.page.total == 111 && st.storage.parents.len() == 0
+            app_storage_stage_target(mut st, host, "/Users/fixture/Pictures", "Pictures")
+            assert st.storage.request == 0 && st.storage.page.path == "/Users/fixture/Pictures"
+
+            // Opening a different folder or pressing Esc at the Storage root cancels an active scan.
+            st.mode = ViewMode.Storage
+            st.storage.page = StoragePage { path: "/Users/fixture/Pictures", title: "Pictures", status: .Scanning }
+            st.storage.request = 22
+            app_storage_open_at(mut st, host, StoragePage { path: "/Users/fixture/Music", title: "Music" }, t0 + 7)
+            assert st.storage.request == 0 && st.storage.page.path == "/Users/fixture/Music"
+            assert st.storage.page.status == StorageStatus.Failed
+
+            st.storage.request = 23
+            st.storage.page = StoragePage { path: "/Users/fixture/Music", title: "Music", status: .Scanning }
+            st.storage.parents.clear()
+            app_set_query_plain(mut st, "")
+            st.overlay.actions.open = false
+            app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 1000)
+            assert st.mode is ViewMode.Root && st.storage.request == 0
         }
     }
 }

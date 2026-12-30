@@ -1,0 +1,188 @@
+/// Regression tests for link-preview HTML parsing, redirect base hosts, npm version URLs, and count labels.
+namespace switchblade
+
+priv fn lp_head_roundtrip(url: str, head: str) -> LinkPreview {
+    let meta = lp_parse_og_html("<html><head>$head</head></html>", "example.com") ?? LpMeta {}
+    match link_parse_wire_record(lp_format_wire_ok(url, meta), 100) {
+        .Some((_, preview)) => preview
+        .None => LinkPreview {}
+    }
+}
+
+priv fn lp_preview_after_redirect(url: str, location: str, html: str) -> LpMeta {
+    let (dom, provider) = lp_classify_url(url)
+    let job = LpJob {
+        id: 1,
+        url: url.clone(),
+        cache_dir: "/tmp/example",
+        key_hex: link_cache_key_hex(url),
+        dom,
+        provider,
+        phase: LpPhase.FetchPrimary,
+        req_id: 1,
+        current_url: url.clone(),
+    }
+    let lp = LinkPreviewNetState {}
+    if location.len() > 0 {
+        let hop = lp_test_resp(301, "", "location=$location\n", HTTP_RFLAG_METRICS_PRESENT)
+        assert lp_net_decide(mut job, mut lp, hop, 0, 100) is LpAction.Send { .. }
+        assert job.current_url == location
+    }
+    let page = lp_test_resp(200, html, "content-type=text/html\n", HTTP_RFLAG_METRICS_PRESENT)
+    assert lp_net_decide(mut job, mut lp, page, 0, 100) is LpAction.StartMedia
+    job.meta.clone()
+}
+
+priv fn lp_npm_mock_reply(url: str) -> HttpEvent {
+    if url == "https://registry.npmjs.org/react/latest" {
+        lp_test_resp(200, "{\"name\":\"react\",\"version\":\"19.2.0\",\"description\":\"React UI library.\",\"license\":\"MIT\"}", "content-type=application/json\n", HTTP_RFLAG_METRICS_PRESENT)
+    } else if url == "https://registry.npmjs.org/@types/node/latest" {
+        lp_test_resp(200, "{\"name\":\"@types/node\",\"version\":\"22.0.0\",\"description\":\"TypeScript definitions for node.\",\"license\":\"MIT\"}", "content-type=application/json\n", HTTP_RFLAG_METRICS_PRESENT)
+    } else if url.starts_with("https://registry.npmjs.org/") {
+        lp_test_resp(404, "{\"code\":\"ResourceNotFound\"}", "content-type=application/json\n", HTTP_RFLAG_METRICS_PRESENT)
+    } else {
+        lp_test_resp(403, "", "content-type=text/html\n", HTTP_RFLAG_METRICS_PRESENT)
+    }
+}
+
+priv fn lp_run_npm_preview(url: str) -> str {
+    let (dom, provider) = lp_classify_url(url)
+    let (first, _, _) = lp_provider_primary_url(provider, url)
+    let job = LpJob {
+        id: 1,
+        url: url.clone(),
+        cache_dir: "/tmp/example",
+        key_hex: link_cache_key_hex(url),
+        dom,
+        provider,
+        phase: LpPhase.FetchPrimary,
+        req_id: 1,
+        current_url: first.clone(),
+    }
+    let lp = LinkPreviewNetState {}
+    let next = first
+    for _ in 0..4 {
+        match lp_net_decide(mut job, mut lp, lp_npm_mock_reply(next), 0, 100) {
+            LpAction.Send { spec } => { next = spec.url.clone() }
+            LpAction.StartMedia => return job.meta.body.clone()
+            _ => return "failed"
+        }
+    }
+    "failed"
+}
+
+test "quoted > inside meta title and description attributes is preserved" {
+    let url = "https://example.com/p/1"
+    let p = lp_head_roundtrip(url, "<meta property=\"og:title\" content=\"Home > Shoes > Boots\">")
+    assert p.title == "Home > Shoes > Boots"
+    assert link_format_markdown(url, p) == "[Home > Shoes > Boots](https://example.com/p/1)"
+
+    let sq = lp_head_roundtrip(url, "<meta property='og:title' content='A > \"B\" > C'>")
+    assert sq.title == "A > \"B\" > C"
+
+    let mixed = lp_head_roundtrip(url, "<!-- don't stop --><meta property=\"og:title\" content=\"It's a > b\">")
+    assert mixed.title == "It's a > b"
+
+    let desc = lp_head_roundtrip(url, "<title>Sorting</title><meta name=\"description\" content=\"Sorts when a > b and stops.\">")
+    assert desc.body == "Sorts when a > b and stops."
+
+    let ctrl = lp_head_roundtrip(url, "<meta property=\"og:title\" content=\"Home &gt; Shoes &gt; Boots\">")
+    assert ctrl.title == "Home > Shoes > Boots"
+}
+
+test "OG images and fallback site names use the final redirected host and keep www for images" {
+    let html = "<head><title>Winter sale</title><meta property=\"og:image\" content=\"/img/card.png\"></head>"
+    let redir = lp_preview_after_redirect("https://bit.ly/3example", "https://shop.example.com/sale", html)
+    assert redir.thumb_url == "https://shop.example.com/img/card.png"
+    assert redir.site_name == "shop.example.com"
+
+    let www = lp_preview_after_redirect("https://www.example.com/sale", "", html)
+    assert www.thumb_url == "https://www.example.com/img/card.png"
+    assert www.site_name == "example.com"
+
+    let redir_www = lp_preview_after_redirect("https://bit.ly/3example", "https://www.example.com/sale", html)
+    assert redir_www.thumb_url == "https://www.example.com/img/card.png"
+    assert redir_www.site_name == "example.com"
+
+    let direct = lp_preview_after_redirect("https://shop.example.com/sale", "", html)
+    assert direct.thumb_url == "https://shop.example.com/img/card.png"
+    assert direct.site_name == "shop.example.com"
+
+    let abs_html = "<head><title>Sale</title><meta property=\"og:site_name\" content=\"Shop\"><meta property=\"og:image\" content=\"https://cdn.example.com/c.png\"></head>"
+    let abs_m = lp_preview_after_redirect("https://bit.ly/3example", "https://shop.example.com/sale", abs_html)
+    assert abs_m.thumb_url == "https://cdn.example.com/c.png"
+    assert abs_m.site_name == "Shop"
+
+    // OG fallback after a failed provider fetch also uses the final redirected host.
+    let fb_job = lp_test_job(2, 2, "https://www.npmjs.com/package/demo")
+    let lp = LinkPreviewNetState {}
+    assert lp_net_decide(mut fb_job, mut lp, lp_test_resp(500, "", "", HTTP_RFLAG_METRICS_PRESENT), 0, 100) is LpAction.Send { .. }
+    assert fb_job.phase == LpPhase.FetchOgFallback
+    assert lp_net_decide(mut fb_job, mut lp, lp_test_resp(302, "", "location=https://docs.example.com/demo\n", HTTP_RFLAG_METRICS_PRESENT), 0, 100) is LpAction.Send { .. }
+    assert lp_net_decide(mut fb_job, mut lp, lp_test_resp(200, html, "content-type=text/html\n", HTTP_RFLAG_METRICS_PRESENT), 0, 100) is LpAction.StartMedia
+    assert fb_job.meta.thumb_url == "https://docs.example.com/img/card.png"
+    assert fb_job.meta.site_name == "docs.example.com"
+
+    // Unsafe redirect targets remain blocked.
+    let blocked = lp_test_job(3, 3, "https://bit.ly/3example")
+    assert lp_net_decide(mut blocked, mut lp, lp_test_resp(302, "", "location=https://127.0.0.1/secret\n", HTTP_RFLAG_METRICS_PRESENT), 0, 100) is LpAction.FinishError
+}
+
+test "named HTML entities decode accents, typography, and symbols in a single pass" {
+    let mw_url = "https://mathworld.wolfram.com/PoincareConjecture.html"
+    let mw = lp_head_roundtrip(mw_url, "<meta property=\"og:title\" content=\"Poincar&eacute; Conjecture -- from Wolfram MathWorld\">")
+    assert mw.title == "Poincar\u{00e9} Conjecture -- from Wolfram MathWorld"
+    assert link_format_markdown(mw_url, mw) == "[Poincar\u{00e9} Conjecture -- from Wolfram MathWorld]($mw_url)"
+
+    let fr = lp_head_roundtrip("https://example.com/", "<meta property=\"og:title\" content=\"Minist&egrave;re &laquo;Culture&raquo;\">")
+    assert fr.title == "Minist\u{00e8}re \u{00ab}Culture\u{00bb}"
+
+    let typ = lp_head_roundtrip("https://example.com/", "<title>It&rsquo;s &ldquo;here&rdquo;&hellip; &copy; 2026 &euro;5 &rarr; &alpha;</title>")
+    assert typ.title == "It\u{2019}s \u{201c}here\u{201d}\u{2026} \u{00a9} 2026 \u{20ac}5 \u{2192} \u{03b1}"
+
+    // Single-pass decoding, unknown/unclosed entities, and numeric controls.
+    assert lp_html_decode("AT&amp;amp;T &amp;eacute; &unknown; &eacute", 100) == "AT&amp;T &eacute; &unknown; &eacute"
+    assert lp_html_decode("Poincar&#233; &mdash; It&#8217;s here&#x2026;", 100) == "Poincar\u{00e9} \u{2014} It\u{2019}s here\u{2026}"
+    assert lp_html_decode("A &AMP; B &COPY; &TRADE; &OElig; &szlig; &ntilde;", 100) == "A & B \u{00a9} \u{2122} \u{0152} \u{00df} \u{00f1}"
+}
+
+test "npm version links resolve to the package name for unscoped and scoped packages" {
+    assert lp_run_npm_preview("https://www.npmjs.com/package/react/v/18.2.0") == "React UI library."
+    assert lp_run_npm_preview("https://www.npmjs.com/package/react") == "React UI library."
+    assert lp_run_npm_preview("https://www.npmjs.com/package/@types/node/v/20.0.0?activeTab=code") == "TypeScript definitions for node."
+    assert lp_run_npm_preview("https://www.npmjs.com/package/@types/node") == "TypeScript definitions for node."
+
+    assert lp_classify_url("https://www.npmjs.com/package/react/").1 == LpProvider.Npm { pkg: "react" }
+    assert lp_classify_url("https://www.npmjs.com/package/@types").1 == LpProvider.GenericOg
+    assert lp_classify_url("https://www.npmjs.com/package/@types/").1 == LpProvider.GenericOg
+    assert lp_classify_url("https://www.npmjs.com/package/@/node").1 == LpProvider.GenericOg
+    assert lp_classify_url("https://www.npmjs.com/package/@types/..").1 == LpProvider.GenericOg
+    assert lp_classify_url("https://www.npmjs.com/package/@types/.").1 == LpProvider.GenericOg
+
+    let (_, cr_prov) = lp_classify_url("https://crates.io/crates/serde/1.0.0")
+    let (cr_first, _, _) = lp_provider_primary_url(cr_prov, "https://crates.io/crates/serde/1.0.0")
+    assert cr_first == "https://crates.io/api/v1/crates/serde"
+}
+
+test "GitHub and Hacker News cards use singular labels for a count of one" {
+    let i0 = lp_parse_github_json("{\"title\":\"Crash\",\"state\":\"open\",\"comments\":0,\"user\":{\"login\":\"dana\"}}", "a", "b", LP_CARD_GH_ISSUE, "11") ?? { assert false; LpMeta {} }
+    let i1 = lp_parse_github_json("{\"title\":\"Crash\",\"state\":\"open\",\"comments\":1,\"user\":{\"login\":\"dana\"}}", "a", "b", LP_CARD_GH_ISSUE, "12") ?? { assert false; LpMeta {} }
+    let i2 = lp_parse_github_json("{\"title\":\"Crash\",\"state\":\"open\",\"comments\":2,\"user\":{\"login\":\"dana\"}}", "a", "b", LP_CARD_GH_ISSUE, "13") ?? { assert false; LpMeta {} }
+    assert i0.stat_a == "0 comments"
+    assert i1.stat_a == "1 comment"
+    assert i2.stat_a == "2 comments"
+
+    let p0 = lp_parse_github_json("{\"title\":\"Fix\",\"state\":\"open\",\"additions\":0,\"deletions\":0,\"changed_files\":0,\"user\":{\"login\":\"dana\"}}", "a", "b", LP_CARD_GH_PR, "14") ?? { assert false; LpMeta {} }
+    let p1 = lp_parse_github_json("{\"title\":\"Fix\",\"state\":\"open\",\"additions\":1,\"deletions\":1,\"changed_files\":1,\"user\":{\"login\":\"dana\"}}", "a", "b", LP_CARD_GH_PR, "15") ?? { assert false; LpMeta {} }
+    let p2 = lp_parse_github_json("{\"title\":\"Fix\",\"state\":\"open\",\"additions\":1,\"deletions\":1,\"changed_files\":2,\"user\":{\"login\":\"dana\"}}", "a", "b", LP_CARD_GH_PR, "16") ?? { assert false; LpMeta {} }
+    assert p0.stat_c == "0 files"
+    assert p1.stat_c == "1 file"
+    assert p2.stat_c == "2 files"
+
+    let h0 = lp_parse_hn_json("{\"title\":\"Post\",\"by\":\"pg\",\"score\":5,\"descendants\":0}") ?? { assert false; LpMeta {} }
+    let h1 = lp_parse_hn_json("{\"title\":\"Post\",\"by\":\"pg\",\"score\":5,\"descendants\":1}") ?? { assert false; LpMeta {} }
+    let h2 = lp_parse_hn_json("{\"title\":\"Post\",\"by\":\"pg\",\"score\":5,\"descendants\":2}") ?? { assert false; LpMeta {} }
+    assert h0.stat_b == "0 comments"
+    assert h1.stat_b == "1 comment"
+    assert h2.stat_b == "2 comments"
+}

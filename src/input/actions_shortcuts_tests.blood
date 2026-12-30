@@ -1,0 +1,120 @@
+/// Regression tests for Actions menu shortcuts (#1015, #1016) and Processes refresh selection (#1018).
+namespace switchblade
+
+test "Switch Window: Cmd+Q quits the selected app with the Actions menu open or closed" {
+    provide { std.sys.Host, std.os.Libc } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            for menu in [false, true] {
+                let vs = LauncherViewState.new()
+                let st = test_launcher(ViewMode.Root, true)
+                st.visible = true
+                app_enter_mode(mut st, mut vs, host, ViewMode.Windows)
+                if menu {
+                    app_handle_key(mut st, mut vs, host, 'k', MOD_CMD, 100)
+                    assert st.overlay.actions.open
+                    assert actions_find_shortcut(st.overlay.actions, "⌘Q") is .Some
+                }
+                app_handle_key(mut st, mut vs, host, 'q', MOD_CMD, 110)
+                assert !st.should_quit
+                assert !st.overlay.actions.open
+                assert st.overlay.toast == "Quit Terminal"
+            }
+
+            // Filtering out the Quit row in Switch Window still must not quit Switchblade.
+            let fvs = LauncherViewState.new()
+            let fst = test_launcher(ViewMode.Root, true)
+            fst.visible = true
+            app_enter_mode(mut fst, mut fvs, host, ViewMode.Windows)
+            app_handle_key(mut fst, mut fvs, host, 'k', MOD_CMD, 120)
+            app_set_actions_query(mut fst, host, "refresh")
+            app_handle_key(mut fst, mut fvs, host, 'q', MOD_CMD, 130)
+            assert !fst.should_quit && fst.overlay.actions.open
+
+            // Root Cmd+Q still quits Switchblade.
+            let rvs = LauncherViewState.new()
+            let rst = test_launcher(ViewMode.Root, true)
+            rst.visible = true
+            app_handle_key(mut rst, mut rvs, host, 'q', MOD_CMD, 140)
+            assert rst.should_quit
+        }
+    }
+}
+
+test "shortcuts printed in the Actions menu work while it is open" {
+    provide { std.sys.Host, std.os.Libc } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let cases: Vec<(ViewMode, str, u32, u32)> = [
+                (ViewMode.Clipboard, "Open Paste Deck", 'd', MOD_CMD),
+                (ViewMode.Weather, "Switch to Fahrenheit (°F)", 'u', MOD_CMD),
+                (ViewMode.Audio, "Bluetooth Devices", 'b', MOD_CMD),
+                (ViewMode.Storage, "Mark for Trash", 'd', MOD_CMD),
+                (ViewMode.Dictionary, "Copy Etymology", 'y', MOD_CMD | MOD_SHIFT),
+                (ViewMode.Processes, "Sort by Memory", KEY_TAB, 0),
+                (ViewMode.Weather, "Refresh Forecast", 'r', MOD_CMD),
+            ]
+            for (mode, title, key, mods) in cases {
+                let vs = LauncherViewState.new()
+                let st = test_launcher(ViewMode.Root, true)
+                st.platform = Platform.MacOS
+                st.visible = true
+                st.clipboard = ClipboardHistory.demo(1000)
+                app_enter_mode(mut st, mut vs, host, mode)
+                app_handle_key(mut st, mut vs, host, 'k', MOD_CMD, 100)
+                let found = false
+                for a in st.overlay.actions.filtered {
+                    if a.title == title { found = true }
+                }
+                assert found
+                app_handle_key(mut st, mut vs, host, key, mods, 110)
+                assert !st.overlay.actions.open
+                if title == "Open Paste Deck" { assert st.overlay.paste_deck.open }
+                else if title == "Bluetooth Devices" { assert st.mode is ViewMode.Bluetooth }
+                else if title == "Mark for Trash" { assert st.storage.cleanup.marks.len() == 1 }
+                else if title == "Sort by Memory" { assert st.live.proc_by_memory }
+                else { assert st.overlay.toast.len() > 0 }
+            }
+
+            // Plain letters still filter the menu, and Cmd+A selects a non-empty filter query.
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, true)
+            st.platform = Platform.MacOS
+            st.visible = true
+            app_enter_mode(mut st, mut vs, host, ViewMode.Weather)
+            app_handle_key(mut st, mut vs, host, 'k', MOD_CMD, 200)
+            app_handle_text(mut st, mut vs, host, 'r', 210)
+            assert st.overlay.actions.open && st.overlay.actions.query == "r"
+            app_handle_key(mut st, mut vs, host, 'a', MOD_CMD, 220)
+            assert st.overlay.actions.open && st.overlay.actions.query_sel_all
+        }
+    }
+}
+
+test "Refresh Processes keeps the selected process" {
+    provide { std.sys.Host, std.os.Libc } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            for via_menu in [false, true] {
+                let vs = LauncherViewState.new()
+                let st = test_launcher(ViewMode.Root, true)
+                st.platform = Platform.MacOS
+                st.visible = true
+                app_enter_mode(mut st, mut vs, host, ViewMode.Processes)
+                app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 110)
+                app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 111)
+                let before_pid = st.live.procs[st.live.proc_indices[st.selected]].pid
+                let before_name = st.live.procs[st.live.proc_indices[st.selected]].name.clone()
+                if via_menu {
+                    app_handle_key(mut st, mut vs, host, 'k', MOD_CMD, 115)
+                }
+                app_handle_key(mut st, mut vs, host, 'r', MOD_CMD, 120)
+                assert !st.overlay.actions.open
+                let after = st.live.procs[st.live.proc_indices[st.selected]]
+                assert after.pid == before_pid && after.name == before_name
+                app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 130)
+                assert st.overlay.toast.contains(before_name)
+            }
+        }
+    }
+}

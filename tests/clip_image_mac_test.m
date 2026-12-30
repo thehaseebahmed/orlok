@@ -97,6 +97,9 @@ _Atomic(SwitchbladeDesktop *) g_desktop;
 bool switchblade_session_on_console(void) { return true; }
 bool ax_is_password_manager_bundle(NSString *bid) { (void)bid; return false; }
 void *blood_mac_nswindow(uint64_t host) { (void)host; return NULL; }
+void blood_mac_set_file_drop_handler(uint64_t host, UiFileDropFn fn, void *ctx) {
+    (void)host; (void)fn; (void)ctx;
+}
 uint64_t switchblade_desktop_live_host(uint64_t host) { (void)host; return 0; }
 void switchblade_desktop_notify_host(uint64_t host, int32_t menu_a) { (void)host; (void)menu_a; }
 uint64_t desktop_run_paste_back_tx(uint64_t host, SwitchbladeDesktop *d, bool restore_on_fail,

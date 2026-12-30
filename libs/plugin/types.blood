@@ -146,6 +146,8 @@ pub enum Trigger {
     Schedule { name: str }
     Alarm { id: str }
     Notification { id: str, action_id: str, item_id: str }
+    /// Opt-in launcher panel lifecycle hook session (`[hooks]`).
+    Lifecycle
 }
 
 @derive(Eq)
@@ -212,6 +214,7 @@ pub struct HttpResponse {
 pub struct Clip {
     pub text: str = ""
     pub html: str = ""
+    pub image_url: str = ""
     pub concealed: bool = false
 }
 
@@ -267,6 +270,10 @@ pub enum Event {
     SettingsChanged { settings: Vec<SettingEntry> }
     Suspend
     Resume
+    /// Launcher panel became visible (`[hooks] on_show = true`). `mode` is the active view name (for example `"root"`).
+    PanelShow { mode: str }
+    /// Launcher panel is about to hide (`[hooks] on_hide = true`). `mode` is the active view name.
+    PanelHide { mode: str }
 }
 
 /// Returns true when `event` originates from a direct user gesture.
@@ -299,10 +306,14 @@ pub struct EmptyState {
     pub message: str = ""
 }
 
+/// One typed fact in a `ListItem` or `DetailView` metadata table. Build rows with `plugin.meta`,
+/// `plugin.meta_link`, `plugin.meta_tags`, and `plugin.meta_sep`.
 @derive(Eq)
-pub struct MetaRow {
-    pub label: str
-    pub value: str
+pub enum MetaRow {
+    Label { title: str, text: str, icon: str }
+    Link { title: str, text: str, url: str }
+    Tags { title: str, tags: Vec<str> }
+    Separator
 }
 
 @derive(Eq, Copy)
@@ -317,11 +328,14 @@ pub struct ListItem {
     pub title: str
     pub subtitle: str = ""
     pub icon: str = ""
+    pub image: str = ""
     pub tint: str = ""
     pub keywords: Vec<str> = []
     pub completion: str = ""
     pub accessory: str = ""
+    pub accessory_icon: str = ""
     pub detail_md: str = ""
+    pub metadata: Vec<MetaRow> = []
     pub actions: Vec<Action> = []
 }
 
@@ -351,6 +365,7 @@ pub struct GridItem {
     pub title: str = ""
     pub subtitle: str = ""
     pub icon: str = ""
+    pub image: str = ""
     pub tint: str = ""
     pub keywords: Vec<str> = []
     pub actions: Vec<Action> = []

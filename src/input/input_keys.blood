@@ -2,7 +2,7 @@
 /// menu, the ⌘C/⌘⇧C copy chords, Camera keys, Tab, per-mode navigation, and typed characters.
 namespace switchblade
 
-/// Matches `UI_MOD_REPEAT` in `libs/ui/mac/ui_abi.h` and `libs/ui/win/compat/ui_host_abi.h` (held-key auto-repeat).
+/// Matches `UI_MOD_REPEAT` in `libs/ui/mac/ui_abi.h`, `libs/gui2/linux/gui2_linux.h`, and `libs/ui/win/compat/ui_host_abi.h` (held-key auto-repeat).
 priv const MOD_REPEAT: u32 = 16
 
 priv fn app_handle_camera_key(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, key: u32, cmd: bool, now_ns: u64) needs { AppServices, std.sys.Clock } {
@@ -90,6 +90,8 @@ priv fn app_handle_tab(mut st: LauncherState, mut vs: LauncherViewState, host: H
     } else if st.mode is ViewMode.Clipboard {
         st.input.clip_filter = if shift { clip_filter_prev(st.input.clip_filter) } else { clip_filter_next(st.input.clip_filter) }
         app_refresh_results(mut st, mut vs, host)
+    } else if st.mode is ViewMode.Gif {
+        app_gif_set_filter(mut st, host, st.live.gif.filter.step(!shift))
     } else if st.mode is ViewMode.Dictionary {
         app_dict_handle_key(mut st, host, KEY_TAB, KeyMods { shift }, now_ns)
     } else if st.mode is ViewMode.Settings {
@@ -120,8 +122,34 @@ priv fn app_activate_root_row(mut st: LauncherState, mut vs: LauncherViewState, 
 
 priv fn app_refresh_processes(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
     let _ = app_clear_system_confirm(mut st)
+    let prev_sel = st.selected
+    let prev_scroll = st.scroll_y
+    let keep: Option<(u32, str)> = if st.mode is ViewMode.Processes && st.selected < st.live.proc_indices.len() {
+        let p = st.live.procs[st.live.proc_indices[st.selected]]
+        .Some((p.pid, p.name.clone()))
+    } else {
+        .None
+    }
     app_ensure_processes(mut st, host, now_ns, ProcFetch.Force)
     app_refresh_results(mut st, mut vs, host)
+    if st.mode is ViewMode.Processes {
+        let new_len = st.live.proc_indices.len()
+        if new_len > 0 {
+            let target = std.num.min(prev_sel, new_len - 1)
+            if keep is .Some((pid, name)) {
+                for row: u64 in 0..new_len {
+                    let p = st.live.procs[st.live.proc_indices[row]]
+                    if p.pid == pid && p.name == name {
+                        target = row
+                        break
+                    }
+                }
+            }
+            st.selected = target
+            let lv = root_list_viewport(new_len)
+            st.scroll_y = lv.reveal(lv.clamp(prev_scroll), st.selected)
+        }
+    }
     app_set_toast(mut st, "Refreshed processes", now_ns)
 }
 
@@ -206,7 +234,7 @@ priv fn root_selected_kind(st: LauncherState) -> Option<DisplayRowKind> {
 priv fn app_try_global_chord(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, key: u32, m: KeyMods, now_ns: u64) -> bool needs { AppServices, std.sys.Fs, std.sys.Clock } {
     if !m.cmd || m.alt || m.ctrl { return false }
     if !m.shift && key == 'q' {
-        if st.mode is ViewMode.Windows && !st.overlay.actions.open { return false }
+        if st.mode is ViewMode.Windows { return false }
         st.should_quit = true
     } else if m.only_cmd() && key == 'w' && st.platform.is_macos() {
         if st.mode is ViewMode.Tabs | ViewMode.Windows { return false }
@@ -293,15 +321,18 @@ priv fn app_try_cmd_chord(mut st: LauncherState, mut vs: LauncherViewState, host
         st.input.query_sel_all = true
         app_sync_query_metrics(mut st, host)
         st.dirty = true
-    } else if m.only_cmd() && key == 'v' && !st.demo && !(st.mode is ViewMode.SystemMonitor | ViewMode.Speedtest) {
+    } else if m.only_cmd() && key == 'v' && !st.demo && !(st.mode is ViewMode.AppIcon | ViewMode.SystemMonitor | ViewMode.Speedtest | ViewMode.Uninstall) {
         st.live.strip_sel = .None
-        let pasted = host_read_paste_line(host)
+        let multiline = st.mode is ViewMode.Plugin && plugin_form_focused_is_textarea(st.live.plugin)
+        let pasted = if multiline { host_read_paste_text(host) } else { host_read_paste_line(host) }
         if pasted.len() > 0 {
             if st.mode is ViewMode.Plugin && plugin_is_form(st.live.plugin) {
                 app_plugin_form_insert(mut st, host, pasted, now_ns)
             } else if !(st.mode is ViewMode.Plugin) || plugin_has_search(st.live.plugin) {
                 app_commit_query_edit(mut st, mut vs, host, ti_replace_sel(st.query, st.input.query_cursor, st.input.query_anchor, pasted))
             }
+        } else if st.mode is ViewMode.Chat && !st.chat.picker.open {
+            app_chat_paste_image(mut st, host, now_ns)
         }
     } else if m.only_cmd() && key == 'e' && root_selected_kind(st) is .Some(DisplayRowKind.Snippet) {
         let row_i = st.selected
@@ -356,11 +387,13 @@ priv fn app_handle_escape(mut st: LauncherState, mut vs: LauncherViewState, host
     } else if root_has_staged_create_event(st) {
         app_set_query_plain(mut st, "")
         let _ = app_pop_root_pill(mut st, mut vs, host)
+    } else if st.mode is ViewMode.Gif && app_gif_cancel_pending_action(mut st, host) {
+        app_set_toast(mut st, "Cancelled download", now_ns)
     } else if app_cancel_emoji_draft(mut st, mut vs, host) {
         ()
     } else if st.mode is ViewMode.Plugin && st.live.plugin.pending_confirm is .Some && app_plugin_on_escape(mut st, host, now_ns) {
         ()
-    } else if st.query.len() > 0 {
+    } else if st.query.len() > 0 && (!(st.mode is ViewMode.Plugin) || plugin_has_search(st.live.plugin)) {
         if st.mode is ViewMode.Weather { weather_suggest_reset(mut st, host) }
         app_commit_query_edit(mut st, mut vs, host, ("", 0, 0))
     } else if st.panel.opened_via_hotkey && st.mode is ViewMode.Root && st.scope is SearchScope.Files && (st.input.active_arg is .None) {
@@ -378,23 +411,29 @@ priv fn app_handle_escape(mut st: LauncherState, mut vs: LauncherViewState, host
 
 priv fn app_handle_backspace(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, m: KeyMods, is_repeat: bool, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let win = st.platform.is_windows()
-    let win_fresh = !win || !is_repeat
     if st.query.len() == 0 && !is_repeat && m.cmd && !m.shift && !m.ctrl && root_selected_running_app(st) is .Some(row_i) {
         let act = if m.alt { RowActionKind.ForceQuitApp } else { RowActionKind.QuitApp }
         app_exec_root_action(mut st, mut vs, host, row_i, act, now_ns)
     } else if !win && m.ctrl && !m.cmd && !m.alt && !m.shift && root_can_hide_chord(st) {
-        let row_i = st.selected
-        app_exec_root_action(mut st, mut vs, host, row_i, RowActionKind.HideItem, now_ns)
-    } else if win_fresh && m.cmd && !m.alt && !m.ctrl && st.query.len() == 0 && (st.mode is ViewMode.Clipboard || st.mode is ViewMode.Snippets || st.mode is ViewMode.Quicklinks || st.mode is ViewMode.Processes || st.mode is ViewMode.CalcHistory) {
+        if !is_repeat {
+            let row_i = st.selected
+            app_exec_root_action(mut st, mut vs, host, row_i, RowActionKind.HideItem, now_ns)
+        }
+    } else if !is_repeat && m.cmd && !m.alt && !m.ctrl && st.query.len() == 0 && (st.mode is ViewMode.Clipboard || st.mode is ViewMode.Snippets || st.mode is ViewMode.Quicklinks || st.mode is ViewMode.Processes || st.mode is ViewMode.CalcHistory) {
         match st.mode {
             ViewMode.Clipboard => app_exec_clip_action(mut st, host, RowActionKind.DeleteClip, now_ns)
             ViewMode.Snippets => app_exec_snippet_action(mut st, host, RowActionKind.DeleteSnippet, now_ns)
-            ViewMode.Quicklinks => app_quicklinks_delete_selected(mut st, now_ns)
+            ViewMode.Quicklinks => app_quicklinks_delete_selected(mut st, host, now_ns)
             ViewMode.CalcHistory => app_exec_calc_history_action(mut st, host, RowActionKind.CalcHistoryDelete, now_ns)
             _ => app_exec_proc_action(mut st, mut vs, host, RowActionKind.KillForce, now_ns)
         }
+    } else if !is_repeat && st.mode is ViewMode.Plugin && !plugin_is_form(st.live.plugin) && st.query.len() == 0 && (m.cmd || m.alt || m.ctrl) && app_plugin_try_shortcut(mut st, host, KEY_BACKSPACE, m, now_ns) {
+        ()
     } else if st.mode is ViewMode.Plugin && plugin_is_form(st.live.plugin) {
         app_plugin_form_backspace(mut st, host, m, now_ns)
+    } else if st.mode is ViewMode.Chat && st.query.len() == 0 && st.chat.attachments.len() > 0 {
+        let _ = ChatState.pop_attachment(mut st.chat)
+        st.dirty = true
     } else if st.mode is ViewMode.Chat && st.query.len() == 0 && ChatState.is_adopted(st.chat) && st.chat.turns.len() == 0 && !ChatState.is_live(st.chat) {
         app_reset_adopted_chat(mut st)
     } else if st.mode is ViewMode.Chat && st.query.len() == 0 && st.chat.ctx.attached {
@@ -422,6 +461,7 @@ priv fn app_handle_backspace(mut st: LauncherState, mut vs: LauncherViewState, h
 priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, key: u32, mods: u32, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     vs.text_click = .None
     let m = KeyMods.from_bits(mods)
+    let is_repeat = (mods & MOD_REPEAT) != 0
     // On Windows MOD_CTRL is the physical Windows key; never fire macOS/Emacs ctrl bindings for it.
     if st.platform.is_windows() && m.ctrl && !m.cmd { return () }
     if app_pin_drag_key(mut st, mut vs, key, now_ns) { return () }
@@ -430,7 +470,7 @@ priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: H
         return ()
     }
     if app_alias_editor_key(mut st, mut vs, host, key, m, now_ns) { return () }
-    if !st.overlay.actions.open && (app_template_form_key(mut st, mut vs, host, key, m, now_ns) || app_script_output_key(mut st, host, key, m, now_ns) || app_emoji_combo_editor_key(mut st, host, key, m, now_ns) || app_snip_editor_key(mut st, host, key, m, now_ns) || app_win_layout_editor_key(mut st, key, m, now_ns)) {
+    if !st.overlay.actions.open && (app_template_form_key(mut st, mut vs, host, key, m, now_ns) || app_script_output_key(mut st, host, key, m, now_ns) || app_whats_new_key(mut st, host, key, m, now_ns) || app_emoji_combo_editor_key(mut st, host, key, m, now_ns) || app_snip_editor_key(mut st, host, key, m, now_ns) || app_win_layout_editor_key(mut st, key, m, now_ns)) {
         return ()
     }
     if st.mode is ViewMode.Storage && !st.overlay.actions.open {
@@ -449,8 +489,8 @@ priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: H
         return ()
     }
     if st.overlay.actions.open {
-        app_handle_actions_key(mut st, mut vs, host, key, m, now_ns)
-    } else if app_chat_history_key(mut st, key, m, now_ns) || app_chat_picker_key(mut st, host, key, m, now_ns) || app_settings_page_key(mut st, host, key, mods, now_ns) || app_settings_hotkeys_key(mut st, mut vs, host, key, m, now_ns) {
+        app_handle_actions_key(mut st, mut vs, host, key, m, is_repeat, now_ns)
+    } else if app_chat_history_key(mut st, key, m, now_ns) || app_chat_picker_key(mut st, host, key, m, now_ns) || app_settings_page_key(mut st, host, key, mods, now_ns) || (!is_repeat && app_settings_hotkeys_key(mut st, mut vs, host, key, m, now_ns)) {
         ()
     } else if st.mode is ViewMode.Camera {
         app_handle_camera_key(mut st, mut vs, host, key, m.cmd, now_ns)
@@ -462,6 +502,11 @@ priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: H
         if key == KEY_ESCAPE { app_escape_to_root(mut st, mut vs, host) } else { app_handle_mode_nav(mut st, mut vs, host, key, m, now_ns) }
     } else if st.mode is ViewMode.Translate && app_tr_editor_key(mut st, mut vs, host, key, m) {
         ()
+    } else if st.mode is ViewMode.Scratchpad && app_scratchpad_editor_key(mut st, mut vs, host, key, m, now_ns) {
+        ()
+    } else if st.input.preedit.marked.len() > 0 && !m.cmd && !m.ctrl {
+        // Active IME composition owns editing and navigation keys; clear only if Escape fell through.
+        if key == KEY_ESCAPE { app_discard_query_preedit(mut st, host) }
     } else if st.mode is ViewMode.Storage && st.query.len() == 0 && (key == KEY_LEFT || key == KEY_BACKSPACE || key == KEY_ESCAPE) {
         if key == KEY_ESCAPE && !st.storage.cleanup.reviewing && st.storage.parents.len() == 0 {
             app_escape_to_root(mut st, mut vs, host)
@@ -470,13 +515,15 @@ priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: H
         }
     } else if st.mode is ViewMode.Storage && st.query.len() == 0 && key == KEY_RIGHT {
         app_storage_action(mut st, mut vs, host, .Open, now_ns)
+    } else if st.mode is ViewMode.Chat && app_chat_file_picker_key(mut st, host, key, m, now_ns) {
+        ()
     } else if st.mode is ViewMode.Weather && weather_suggest_key(mut st, host, key, m) {
         ()
     } else if st.mode is ViewMode.Weather && weather_scene_key(mut st, key, m) {
         ()
     } else if app_try_query_edit_key(mut st, mut vs, host, key, m, now_ns) {
         ()
-    } else if key == KEY_TAB && !(st.mode is ViewMode.Dictionary || st.mode is ViewMode.Translate || st.mode is ViewMode.Plugin) {
+    } else if key == KEY_TAB && !(st.mode is ViewMode.Dictionary || st.mode is ViewMode.Translate || st.mode is ViewMode.Scratchpad || st.mode is ViewMode.Plugin) {
         if st.mode is ViewMode.Root && !focused_compact(st) && root_uses_stock_card(st.rows, st.live.root_widgets.len() > 0) {
             app_stock_set_range(mut st, mut vs, host, stock_range_step(st.live.stocks.range, m.shift))
         } else {
@@ -486,8 +533,8 @@ priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: H
         ()
     } else if key == KEY_ESCAPE {
         app_handle_escape(mut st, mut vs, host, now_ns)
-    } else if key == KEY_BACKSPACE && !(m.cmd && st.mode is ViewMode.Timers && st.query.len() == 0 && !(st.platform.is_windows() && (mods & MOD_REPEAT) != 0)) {
-        app_handle_backspace(mut st, mut vs, host, m, (mods & MOD_REPEAT) != 0, now_ns)
+    } else if key == KEY_BACKSPACE && !(m.cmd && st.mode is ViewMode.Timers && st.query.len() == 0 && !is_repeat) {
+        app_handle_backspace(mut st, mut vs, host, m, is_repeat, now_ns)
     } else {
         app_handle_mode_nav(mut st, mut vs, host, key, m, now_ns)
     }
@@ -505,7 +552,7 @@ priv fn app_handle_text(mut st: LauncherState, mut vs: LauncherViewState, host: 
             let nq: str = if st.overlay.actions.query_sel_all { "" } else { st.overlay.actions.query.clone() }
             nq.push(std.text.from_scalar(ch.to_u32()))
             app_set_actions_query(mut st, host, nq)
-        } else if app_template_form_text(mut st, ch) || app_script_output_text(st) || app_emoji_combo_editor_text(mut st, ch) || app_snip_editor_text(mut st, ch) || app_win_layout_editor_text(mut st, ch) || app_quicklinks_editor_text(mut st, mut vs, ch) || app_chat_history_text(mut st, ch) || app_chat_picker_text(mut st, ch) || app_settings_page_text(mut st, ch) {
+        } else if app_template_form_text(mut st, ch) || app_script_output_text(st) || app_whats_new_text(mut st, mut vs, host, ch, now_ns) || app_emoji_combo_editor_text(mut st, ch) || app_snip_editor_text(mut st, ch) || app_win_layout_editor_text(mut st, ch) || app_quicklinks_editor_text(mut st, mut vs, ch) || app_chat_history_text(mut st, ch) || app_chat_picker_text(mut st, ch) || app_settings_page_text(mut st, ch) {
             ()
         } else if st.mode is ViewMode.Onboarding {
             app_onboarding_text(mut st, host, ch)

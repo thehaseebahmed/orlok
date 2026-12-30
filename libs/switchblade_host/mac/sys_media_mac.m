@@ -30,6 +30,7 @@
 #include "switchblade_internal.h"
 #include "switchblade_mac_util.h"
 #import "screenshot_search.h"
+#import "screen_capture_mac.h"
 
 @interface Gui2QLItem : NSObject <QLPreviewItem>
 @property (nonatomic, strong) NSURL *previewItemURL;
@@ -766,6 +767,15 @@ uint64_t switchblade_mac_screen_ocr(uint64_t host) {
 uint64_t switchblade_mac_screen_ocr_read(uint64_t host, uint8_t *buf, uint64_t cap) {
     (void)host;
     return g2_tsv_slot_read(&g_screen_ocr_slot, buf, cap, true);
+}
+
+uint64_t switchblade_mac_screen_capture(uint64_t host, uint64_t mode, const uint8_t *dir, uint64_t dir_len) {
+    return sc_capture_start(host, mode, dir, dir_len);
+}
+
+uint64_t switchblade_mac_screen_capture_read(uint64_t host, uint8_t *buf, uint64_t cap) {
+    (void)host;
+    return g2_tsv_slot_read(&g_sc_slot, buf, cap, true);
 }
 
 // Async Spotlight search over kMDItemIsScreenCapture == 1 screenshots on disk; seq == 0 cancels.

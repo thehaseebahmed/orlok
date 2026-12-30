@@ -405,7 +405,37 @@ typedef struct {
     wchar_t aumid[SB_WNAME];
 } SbProc;
 
+#ifdef APPS_WIN_TEST_HOOKS
+static volatile LONG g_sb_proc_snapshot_calls = 0;
+#endif
+
+static bool sb_query_proc_image(DWORD pid, bool with_aumid,
+                                wchar_t *exe, size_t exe_cap,
+                                wchar_t *aumid, size_t aumid_cap) {
+    if (exe && exe_cap > 0u) exe[0] = 0;
+    if (aumid && aumid_cap > 0u) aumid[0] = 0;
+    if (pid == 0u || !exe || exe_cap == 0u) return false;
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) return false;
+    DWORD sz = (DWORD)exe_cap;
+    DWORD err = 0u;
+    if (!QueryFullProcessImageNameW(h, 0, exe, &sz)) {
+        err = GetLastError();
+        exe[0] = 0;
+    }
+    if (with_aumid && aumid && aumid_cap > 0u) {
+        UINT32 alen = (UINT32)aumid_cap;
+        if (GetApplicationUserModelId(h, &alen, aumid) != ERROR_SUCCESS) aumid[0] = 0;
+    }
+    CloseHandle(h);
+    if (!exe[0]) SetLastError(err);
+    return exe[0] != 0;
+}
+
 static size_t sb_proc_snapshot(SbProc **out, bool with_aumid) {
+#ifdef APPS_WIN_TEST_HOOKS
+    InterlockedIncrement(&g_sb_proc_snapshot_calls);
+#endif
     *out = NULL;
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap == INVALID_HANDLE_VALUE) return 0u;
@@ -428,17 +458,9 @@ static size_t sb_proc_snapshot(SbProc **out, bool with_aumid) {
             SbProc *p = &arr[n];
             p->pid = pe.th32ProcessID;
             sb_copy_w(p->name, SB_WNAME, pe.szExeFile);
-            HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, p->pid);
-            if (h) {
-                DWORD sz = (DWORD)SB_WPATH;
-                if (!QueryFullProcessImageNameW(h, 0, p->exe, &sz)) p->exe[0] = 0;
-                if (with_aumid) {
-                    UINT32 alen = SB_WNAME;
-                    if (GetApplicationUserModelId(h, &alen, p->aumid) != ERROR_SUCCESS) p->aumid[0] = 0;
-                }
-                CloseHandle(h);
+            if (!sb_query_proc_image(p->pid, with_aumid, p->exe, SB_WPATH, p->aumid, SB_WNAME)) {
+                sb_copy_w(p->exe, SB_WPATH, p->name);
             }
-            if (!p->exe[0]) sb_copy_w(p->exe, SB_WPATH, p->name);
             n++;
         } while (Process32NextW(snap, &pe));
     }
@@ -449,10 +471,41 @@ static size_t sb_proc_snapshot(SbProc **out, bool with_aumid) {
 
 // HWNDs hidden by Switchblade's own Hide action so Unhide restores only those windows and never
 // surfaces invisible IME/GDI+/DDE helper windows, while hidden apps still count as running.
+// Each hidden window is also tagged with a USER32 window property so a restarted Switchblade can
+// still recognize and unhide it after an update (ExitProcess) or crash (#1050), and clean exit
+// restores windows hidden by this process so quitting never strands them off the taskbar.
+#define SB_HIDDEN_PROP     L"Switchblade.HiddenByApp"
+#define SB_HIDDEN_PROP_VAL ((HANDLE)(uintptr_t)1u)
+// SW_SHOWNA keeps a window's current maximized/minimized/normal state without activating it;
+// SW_SHOWNOACTIVATE behaves like SW_SHOWNORMAL and unmaximizes/unminimizes windows (#1049).
+#define SB_UNHIDE_SHOW_CMD SW_SHOWNA
+
 static HWND *g_hidden_hwnds = NULL;
 static size_t g_hidden_n = 0u;
 static size_t g_hidden_cap = 0u;
+static bool g_hidden_atexit = false;
 static SRWLOCK g_hidden_lock = SRWLOCK_INIT;
+
+static void sb_hidden_restore_on_exit(void) {
+    AcquireSRWLockExclusive(&g_hidden_lock);
+    HWND *list = g_hidden_hwnds;
+    size_t n = g_hidden_n;
+    g_hidden_hwnds = NULL;
+    g_hidden_n = 0u;
+    g_hidden_cap = 0u;
+    ReleaseSRWLockExclusive(&g_hidden_lock);
+    for (size_t i = 0; i < n; i++) {
+        HWND h = list[i];
+        if (!h || !IsWindow(h)) continue;
+        if (GetPropW(h, SB_HIDDEN_PROP) == SB_HIDDEN_PROP_VAL) {
+            (void)RemovePropW(h, SB_HIDDEN_PROP);
+        }
+        if (!IsWindowVisible(h)) {
+            (void)ShowWindowAsync(h, SB_UNHIDE_SHOW_CMD);
+        }
+    }
+    free(list);
+}
 
 static bool sb_hidden_has(HWND hwnd) {
     if (!hwnd) return false;
@@ -462,11 +515,14 @@ static bool sb_hidden_has(HWND hwnd) {
         if (g_hidden_hwnds[i] == hwnd) { hit = true; break; }
     }
     ReleaseSRWLockShared(&g_hidden_lock);
-    return hit;
+    if (hit) return true;
+    return GetPropW(hwnd, SB_HIDDEN_PROP) == SB_HIDDEN_PROP_VAL;
 }
 
 static void sb_hidden_add(HWND hwnd) {
     if (!hwnd) return;
+    (void)SetPropW(hwnd, SB_HIDDEN_PROP, SB_HIDDEN_PROP_VAL);
+    bool reg_atexit = false;
     AcquireSRWLockExclusive(&g_hidden_lock);
     size_t w = 0u;
     bool exists = false;
@@ -484,7 +540,12 @@ static void sb_hidden_add(HWND hwnd) {
         }
         if (g_hidden_n < g_hidden_cap) g_hidden_hwnds[g_hidden_n++] = hwnd;
     }
+    if (!g_hidden_atexit) {
+        g_hidden_atexit = true;
+        reg_atexit = true;
+    }
     ReleaseSRWLockExclusive(&g_hidden_lock);
+    if (reg_atexit) (void)atexit(sb_hidden_restore_on_exit);
 }
 
 static bool sb_hidden_remove(HWND hwnd) {
@@ -499,6 +560,10 @@ static bool sb_hidden_remove(HWND hwnd) {
     }
     g_hidden_n = w;
     ReleaseSRWLockExclusive(&g_hidden_lock);
+    if (GetPropW(hwnd, SB_HIDDEN_PROP) == SB_HIDDEN_PROP_VAL &&
+        RemovePropW(hwnd, SB_HIDDEN_PROP) != NULL) {
+        removed = true;
+    }
     return removed;
 }
 
@@ -647,32 +712,82 @@ static void sb_runset_free(SbRunSet *s) {
     memset(s, 0, sizeof(*s));
 }
 
+typedef bool (*SbProcQueryFn)(DWORD pid, wchar_t *exe, size_t exe_cap,
+                              wchar_t *aumid, size_t aumid_cap, void *ctx);
+
+static bool sb_running_query_proc(DWORD pid, wchar_t *exe, size_t exe_cap,
+                                  wchar_t *aumid, size_t aumid_cap, void *ctx) {
+    (void)ctx;
+    return sb_query_proc_image(pid, true, exe, exe_cap, aumid, aumid_cap);
+}
+
+static void sb_runset_push(SbRunSet *out, const wchar_t *exe, const wchar_t *aumid, bool has_cabinet) {
+    if (!out || out->n >= out->cap || !exe || !exe[0]) return;
+    const wchar_t *base = sb_base_w(exe);
+    // Ghost ApplicationFrameHost windows with no CoreWindow child are not an app.
+    if (_wcsicmp(base, L"ApplicationFrameHost.exe") == 0) return;
+    // File Explorer only counts as running when a folder window (CabinetWClass) is open.
+    if (_wcsicmp(base, L"explorer.exe") == 0 && !has_cabinet) return;
+    sb_copy_lower_w(out->v[out->n].path, SB_WPATH, exe);
+    sb_copy_lower_w(out->v[out->n].aumid, SB_WNAME, aumid ? aumid : L"");
+    out->n++;
+}
+
+// Query only the unique windowed PIDs collected by EnumWindows instead of snapshotting and opening
+// every process on the system.
+static void sb_running_set_from_scan(const SbRunScan *scan, SbProcQueryFn query, void *ctx,
+                                     SbRunSet *out) {
+    memset(out, 0, sizeof(*out));
+    if (!scan || scan->pids.n == 0u || !query) return;
+    out->v = (SbRunApp *)calloc(scan->pids.n, sizeof(SbRunApp));
+    if (!out->v) return;
+    out->cap = scan->pids.n;
+
+    SbPidSet denied;
+    memset(&denied, 0, sizeof(denied));
+    wchar_t exe[SB_WPATH];
+    wchar_t aumid[SB_WNAME];
+    for (size_t i = 0; i < scan->pids.n && out->n < out->cap; i++) {
+        DWORD pid = scan->pids.pids[i];
+        exe[0] = 0;
+        aumid[0] = 0;
+        if (!query(pid, exe, SB_WPATH, aumid, SB_WNAME, ctx)) {
+            if (GetLastError() == ERROR_ACCESS_DENIED) (void)sb_pidset_add(&denied, pid);
+            continue;
+        }
+        sb_runset_push(out, exe, aumid, sb_pidset_has(&scan->cabinet_pids, pid));
+    }
+
+    // Preserve the bare exe-name fallback only when a protected windowed process denied OpenProcess.
+    if (denied.n > 0u && out->n < out->cap) {
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap != INVALID_HANDLE_VALUE) {
+            PROCESSENTRY32W pe;
+            memset(&pe, 0, sizeof(pe));
+            pe.dwSize = sizeof(pe);
+            size_t left = denied.n;
+            if (Process32FirstW(snap, &pe)) {
+                do {
+                    if (!sb_pidset_has(&denied, pe.th32ProcessID)) continue;
+                    sb_runset_push(out, pe.szExeFile, L"",
+                                   sb_pidset_has(&scan->cabinet_pids, pe.th32ProcessID));
+                    if (--left == 0u || out->n >= out->cap) break;
+                } while (Process32NextW(snap, &pe));
+            }
+            CloseHandle(snap);
+        }
+    }
+    free(denied.pids);
+}
+
 static void sb_running_set(SbRunSet *out) {
     memset(out, 0, sizeof(*out));
     SbRunScan scan;
     memset(&scan, 0, sizeof(scan));
     EnumWindows(sb_running_win_cb, (LPARAM)&scan);
-    if (scan.pids.n == 0u) { free(scan.pids.pids); free(scan.cabinet_pids.pids); return; }
-    SbProc *procs = NULL;
-    size_t n = sb_proc_snapshot(&procs, true);
-    out->cap = scan.pids.n;
-    out->v = (SbRunApp *)calloc(out->cap, sizeof(SbRunApp));
-    if (!out->v) { free(scan.pids.pids); free(scan.cabinet_pids.pids); free(procs); return; }
-    for (size_t i = 0; i < n; i++) {
-        if (!sb_pidset_has(&scan.pids, procs[i].pid) || out->n >= out->cap) continue;
-        if (!procs[i].exe[0]) continue;
-        const wchar_t *base = sb_base_w(procs[i].exe);
-        // Ghost ApplicationFrameHost windows with no CoreWindow child are not an app.
-        if (_wcsicmp(base, L"ApplicationFrameHost.exe") == 0) continue;
-        // File Explorer only counts as running when a folder window (CabinetWClass) is open.
-        if (_wcsicmp(base, L"explorer.exe") == 0 && !sb_pidset_has(&scan.cabinet_pids, procs[i].pid)) continue;
-        sb_copy_lower_w(out->v[out->n].path, SB_WPATH, procs[i].exe);
-        sb_copy_lower_w(out->v[out->n].aumid, SB_WNAME, procs[i].aumid);
-        out->n++;
-    }
+    sb_running_set_from_scan(&scan, sb_running_query_proc, NULL, out);
     free(scan.pids.pids);
     free(scan.cabinet_pids.pids);
-    free(procs);
 }
 
 // ============================================================================
@@ -1174,7 +1289,7 @@ static bool sb_msiexec_is_uninstall(const wchar_t *args) {
     return false;
 }
 
-static bool sb_name_is_junk(const wchar_t *name) {
+static bool sb_name_is_junk_ex(const wchar_t *name, bool allow_updater_suffix) {
     if (!name || !name[0]) return false;
     static const wchar_t *any_phrase[] = {
         L"uninstall", L"uninstaller", L"readme", L"read me", L"documentation",
@@ -1188,7 +1303,7 @@ static bool sb_name_is_junk(const wchar_t *name) {
         L"repair", L"remove", L"modify or repair",
     };
     static const wchar_t *suffix_phrase[] = {
-        L"help", L"manual", L"manuals", L"updater", L"support", L"docs",
+        L"help", L"manual", L"manuals", L"support",
         L"on the web", L"web site",
     };
     for (size_t i = 0; i < sizeof(any_phrase) / sizeof(any_phrase[0]); i++) {
@@ -1199,6 +1314,43 @@ static bool sb_name_is_junk(const wchar_t *name) {
     }
     for (size_t i = 0; i < sizeof(suffix_phrase) / sizeof(suffix_phrase[0]); i++) {
         if (sb_ends_phrase_i(name, suffix_phrase[i])) return true;
+    }
+    if (!allow_updater_suffix && sb_ends_phrase_i(name, L"updater")) return true;
+    return false;
+}
+
+static bool sb_name_is_junk(const wchar_t *name) {
+    return sb_name_is_junk_ex(name, false);
+}
+
+static bool sb_has_non_ws_w(const wchar_t *s) {
+    if (!s) return false;
+    for (const wchar_t *q = s; *q; q++) {
+        if (*q != L' ' && *q != L'\t' && *q != L'\r' && *q != L'\n') return true;
+    }
+    return false;
+}
+
+// True when a shortcut launches a script directly or runs a shell/script host with arguments.
+static bool sb_link_runs_script_or_cmd(const wchar_t *target, const wchar_t *args) {
+    if (!target || !target[0] || sb_has_uri_scheme_w(target)) return false;
+    static const wchar_t *script_exts[] = {
+        L".ps1", L".cmd", L".bat", L".vbs", L".vbe", L".js",
+        L".jse", L".wsf", L".py", L".pyw", L".sh", L".ahk",
+    };
+    static const wchar_t *script_hosts[] = {
+        L"powershell.exe", L"pwsh.exe", L"cmd.exe", L"wscript.exe", L"cscript.exe",
+        L"wt.exe", L"bash.exe", L"wsl.exe", L"python.exe", L"pythonw.exe",
+        L"py.exe", L"pyw.exe", L"node.exe", L"bun.exe",
+        L"autohotkey.exe", L"autohotkey64.exe", L"autohotkey32.exe",
+    };
+    const wchar_t *base = sb_base_w(target);
+    for (size_t i = 0; i < sizeof(script_exts) / sizeof(script_exts[0]); i++) {
+        if (sb_ends_i(base, script_exts[i])) return true;
+    }
+    if (!sb_has_non_ws_w(args)) return false;
+    for (size_t i = 0; i < sizeof(script_hosts) / sizeof(script_hosts[0]); i++) {
+        if (_wcsicmp(base, script_hosts[i]) == 0) return true;
     }
     return false;
 }
@@ -1213,7 +1365,8 @@ static bool sb_link_is_junk(const wchar_t *link_path, const wchar_t *target, con
     };
     wchar_t stem[SB_WNAME];
     sb_stem_w(link_path, stem, SB_WNAME);
-    if (sb_name_is_junk(stem)) return true;
+    bool allow_updater = sb_link_runs_script_or_cmd(target, args);
+    if (sb_name_is_junk_ex(stem, allow_updater)) return true;
     if (target && target[0]) {
         const wchar_t *base = sb_base_w(target);
         if (_wcsicmp(base, L"update.exe") == 0) {
@@ -1494,9 +1647,10 @@ static void sb_scan_links_list(
         if (!target[0] && !link.is_msi && !link.has_virtual_pidl) continue;
         if (!target[0]) target = lnk;
 
+        bool allow_updater = sb_link_runs_script_or_cmd(link.target, link.args);
         wchar_t title[SB_WNAME];
         sb_shell_display_name(lnk, parent, ic, title, SB_WNAME);
-        if (!title[0] || sb_name_is_junk(title)) continue;
+        if (!title[0] || sb_name_is_junk_ex(title, allow_updater)) continue;
 
         wchar_t stem[SB_WNAME];
         sb_stem_w(lnk, stem, SB_WNAME);
@@ -1702,6 +1856,54 @@ static bool sb_app_paths_skip_exe(const wchar_t *base) {
     return false;
 }
 
+// Normalize and validate an App Paths (Default) value into an existing local .exe path.
+// Windows allows (Default) to omit the .exe suffix; append it only when the final path
+// component has no extension, and reject non-.exe targets, directories, ADS, and "..".
+static bool sb_resolve_app_paths_exe(const wchar_t *raw, wchar_t *out, size_t cap) {
+    if (!raw || !out || cap == 0u) return false;
+    out[0] = 0;
+    size_t rl = wcslen(raw);
+    if (rl == 0u || rl >= cap) return false;
+    memcpy(out, raw, (rl + 1u) * sizeof(wchar_t));
+
+    sb_trim_w(out);
+    size_t el = wcslen(out);
+    if (el >= 2u && out[0] == L'"' && out[el - 1u] == L'"') {
+        memmove(out, out + 1, (el - 2u) * sizeof(wchar_t));
+        out[el - 2u] = 0;
+        sb_trim_w(out);
+    }
+    sb_normalize_slashes(out);
+    if (!sb_is_drive_abs_w(out) || wcschr(out + 2, L':') != NULL) goto fail;
+
+    for (const wchar_t *p = out + 3; *p; ) {
+        const wchar_t *sep = wcschr(p, L'\\');
+        size_t slen = sep ? (size_t)(sep - p) : wcslen(p);
+        if (slen == 2u && p[0] == L'.' && p[1] == L'.') goto fail;
+        if (!sep) break;
+        p = sep + 1;
+    }
+
+    const wchar_t *base = sb_base_w(out);
+    if (!base[0]) goto fail;
+    if (!sb_ends_i(out, L".exe")) {
+        if (wcschr(base, L'.') != NULL) goto fail;
+        el = wcslen(out);
+        if (el + 4u >= cap) goto fail;
+        memcpy(out + el, L".exe", 5u * sizeof(wchar_t));
+    } else if (wcslen(base) <= 4u) {
+        goto fail;
+    }
+
+    if (sb_contains_i(out, L"\\WindowsApps\\")) goto fail;
+    if (!sb_path_exists_w(out) || sb_path_isdir_w(out)) goto fail;
+    return true;
+
+fail:
+    out[0] = 0;
+    return false;
+}
+
 static void sb_scan_app_paths_hive(SbU8 *b, HKEY root, const SbRunSet *run, SbScanSeen *seen, size_t *found) {
     HKEY hk = NULL;
     if (RegOpenKeyExW(root, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths",
@@ -1713,21 +1915,12 @@ static void sb_scan_app_paths_hive(SbU8 *b, HKEY root, const SbRunSet *run, SbSc
         if (!sb_ends_i(sub, L".exe") || sb_app_paths_skip_exe(sub)) continue;
         HKEY child = NULL;
         if (RegOpenKeyExW(hk, sub, 0, KEY_READ, &child) != ERROR_SUCCESS || !child) continue;
-        wchar_t exe[SB_WPATH] = {0};
-        bool ok = sb_reg_sz(child, NULL, exe, SB_WPATH);
+        wchar_t raw[SB_WPATH] = {0};
+        bool ok = sb_reg_sz(child, NULL, raw, SB_WPATH);
         RegCloseKey(child);
         if (!ok) continue;
-        sb_trim_w(exe);
-        size_t el = wcslen(exe);
-        if (el >= 2u && exe[0] == L'"' && exe[el - 1u] == L'"') {
-            memmove(exe, exe + 1, (el - 2u) * sizeof(wchar_t));
-            exe[el - 2u] = 0;
-            sb_trim_w(exe);
-        }
-        sb_normalize_slashes(exe);
-        if (!sb_is_drive_abs_w(exe) || !sb_ends_i(exe, L".exe")) continue;
-        if (sb_contains_i(exe, L"\\WindowsApps\\")) continue;
-        if (!sb_path_exists_w(exe) || sb_path_isdir_w(exe)) continue;
+        wchar_t exe[SB_WPATH] = {0};
+        if (!sb_resolve_app_paths_exe(raw, exe, SB_WPATH)) continue;
         const wchar_t *base = sb_base_w(exe);
         if (sb_app_paths_skip_exe(base) || sb_link_is_junk(exe, exe, L"")) continue;
         if (sb_wlist_has_i(&seen->targets, exe) || sb_wlist_has_i(&seen->bids, exe)) continue;
@@ -2247,9 +2440,13 @@ static BOOL CALLBACK sb_hide_win_cb(HWND hwnd, LPARAM lp) {
     SbWinAct *a = (SbWinAct *)lp;
     if (!sb_window_owned_by(hwnd, a->pid) || !sb_is_app_window(hwnd)) return TRUE;
     if (a->cabinet_only && !sb_is_cabinet_window(hwnd)) return TRUE;
-    if (IsWindowVisible(hwnd) && ShowWindowAsync(hwnd, SW_HIDE)) {
+    if (IsWindowVisible(hwnd)) {
         sb_hidden_add(hwnd);
-        a->acted++;
+        if (ShowWindowAsync(hwnd, SW_HIDE)) {
+            a->acted++;
+        } else {
+            (void)sb_hidden_remove(hwnd);
+        }
     }
     return TRUE;
 }
@@ -2260,7 +2457,7 @@ static BOOL CALLBACK sb_show_win_cb(HWND hwnd, LPARAM lp) {
     if (a->cabinet_only && !sb_is_cabinet_window(hwnd)) return TRUE;
     if (!sb_hidden_remove(hwnd)) return TRUE;
     if (!IsWindowVisible(hwnd)) {
-        ShowWindowAsync(hwnd, SW_SHOWNOACTIVATE);
+        ShowWindowAsync(hwnd, SB_UNHIDE_SHOW_CMD);
         a->acted++;
     }
     return TRUE;
@@ -3115,10 +3312,20 @@ typedef struct {
     size_t npids;
 } SbRestartJob;
 
+#ifndef SB_RESTART_WAIT_MS
+#define SB_RESTART_WAIT_MS 60000u
+#endif
+#ifndef SB_RESTART_FAST_MS
+#define SB_RESTART_FAST_MS 4000u
+#endif
+#ifndef APPS_WIN_TEST_HOOKS
+extern uint64_t switchblade_win_tray_balloon(const wchar_t *title, const wchar_t *body, const wchar_t *url, bool sound);
+#endif
+
 static DWORD WINAPI sb_restart_thread(LPVOID arg) {
     SbRestartJob *job = (SbRestartJob *)arg;
     bool all_gone = false;
-    for (int step = 0; step <= 80; step++) {
+    for (DWORD elapsed = 0; ; ) {
         bool alive = false;
         for (size_t i = 0; i < job->npids; i++) {
             HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, job->pids[i]);
@@ -3130,13 +3337,21 @@ static DWORD WINAPI sb_restart_thread(LPVOID arg) {
             if (alive) break;
         }
         if (!alive) { all_gone = true; break; }
-        if (step < 80) Sleep(50);
+        if (elapsed >= SB_RESTART_WAIT_MS) break;
+        DWORD step = elapsed < SB_RESTART_FAST_MS ? 50u : 250u;
+        if (elapsed + step > SB_RESTART_WAIT_MS) step = SB_RESTART_WAIT_MS - elapsed;
+        Sleep(step);
+        elapsed += step;
     }
     if (all_gone) {
         SbCom com;
         sb_com_enter(&com);
         (void)sb_launch_spec_ex(job->spec, true);
         sb_com_leave(&com);
+#ifndef APPS_WIN_TEST_HOOKS
+    } else {
+        (void)switchblade_win_tray_balloon(L"Restart timed out", L"The app is still running and was not reopened.", NULL, false);
+#endif
     }
     free(job->pids);
     free(job);
@@ -3417,7 +3632,7 @@ int64_t switchblade_mac_app_lifecycle(const uint8_t *path_or_bid, uint64_t len, 
     if (!signaled) { free(matched); return 0; }
     SbRestartJob *job = (SbRestartJob *)calloc(1, sizeof(SbRestartJob));
     DWORD *jpids = job ? (DWORD *)malloc(nmatched * sizeof(DWORD)) : NULL;
-    if (!job || !jpids) { free(jpids); free(job); free(matched); return 1; }
+    if (!job || !jpids) { free(jpids); free(job); free(matched); return 0; }
     sb_copy_w(job->spec, SB_WPATH, s);
     job->pids = jpids;
     job->npids = nmatched;
@@ -3425,7 +3640,7 @@ int64_t switchblade_mac_app_lifecycle(const uint8_t *path_or_bid, uint64_t len, 
     free(matched);
     HANDLE th = CreateThread(NULL, 0, sb_restart_thread, job, 0, NULL);
     if (th) CloseHandle(th);
-    else { free(job->pids); free(job); }
+    else { free(job->pids); free(job); return 0; }
     return 1;
 }
 
@@ -4267,7 +4482,52 @@ size_t sb_apps_win_test_cpu_count(void) {
 void sb_apps_win_test_hidden_add(HWND h) { sb_hidden_add(h); }
 bool sb_apps_win_test_hidden_has(HWND h) { return sb_hidden_has(h); }
 bool sb_apps_win_test_hidden_remove(HWND h) { return sb_hidden_remove(h); }
+void sb_apps_win_test_hidden_clear_mem(void) {
+    AcquireSRWLockExclusive(&g_hidden_lock);
+    free(g_hidden_hwnds);
+    g_hidden_hwnds = NULL;
+    g_hidden_n = 0u;
+    g_hidden_cap = 0u;
+    ReleaseSRWLockExclusive(&g_hidden_lock);
+}
+int sb_apps_win_test_unhide_show_cmd(void) { return SB_UNHIDE_SHOW_CMD; }
 bool sb_apps_win_test_assoc_key(const wchar_t *file, wchar_t *out, size_t cap, bool *is_dir) {
     return sb_assoc_key_w(file, out, cap, is_dir);
+}
+bool sb_apps_win_test_resolve_app_paths_exe(const wchar_t *raw, wchar_t *out, size_t cap) {
+    return sb_resolve_app_paths_exe(raw, out, cap);
+}
+long sb_apps_win_test_proc_snapshot_calls(void) {
+    return (long)InterlockedCompareExchange(&g_sb_proc_snapshot_calls, 0, 0);
+}
+bool sb_apps_win_test_query_proc_image(DWORD pid, wchar_t *exe, size_t exe_cap,
+                                       wchar_t *aumid, size_t aumid_cap) {
+    return sb_query_proc_image(pid, true, exe, exe_cap, aumid, aumid_cap);
+}
+size_t sb_apps_win_test_running_from_pids(const DWORD *pids, size_t npids,
+                                          const DWORD *cab_pids, size_t ncab,
+                                          SbProcQueryFn query, void *ctx,
+                                          wchar_t *out_tsv, size_t out_cap) {
+    SbRunScan scan;
+    memset(&scan, 0, sizeof(scan));
+    for (size_t i = 0; i < npids; i++) (void)sb_pidset_add(&scan.pids, pids[i]);
+    for (size_t i = 0; i < ncab; i++) (void)sb_pidset_add(&scan.cabinet_pids, cab_pids[i]);
+    SbRunSet run;
+    sb_running_set_from_scan(&scan, query, ctx, &run);
+    if (out_tsv && out_cap > 0u) {
+        size_t pos = 0u;
+        out_tsv[0] = 0;
+        for (size_t i = 0; i < run.n && pos + 1u < out_cap; i++) {
+            int w = swprintf(out_tsv + pos, out_cap - pos, L"%ls\t%ls\n",
+                             run.v[i].path, run.v[i].aumid);
+            if (w <= 0) break;
+            pos += (size_t)w;
+        }
+    }
+    size_t count = run.n;
+    sb_runset_free(&run);
+    free(scan.pids.pids);
+    free(scan.cabinet_pids.pids);
+    return count;
 }
 #endif

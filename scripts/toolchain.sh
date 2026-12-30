@@ -1,22 +1,76 @@
 # Keep the compiler beside the sealed standard library from the same release.
-BLOOD_TAG="0.0.26"
-BLOOD_COMMIT="5e39bf1df33b6f948a10ad29dc8060682bf0233d"
-BLOOD_MACOS_TAR_SHA256="d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028"
-BLOOD_LINUX_TAR_SHA256="48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6"
-BLOOD_LINUX_ARM64_TAR_SHA256="5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870"
-BLOOD_WINDOWS_ZIP_SHA256="99ce754484151e748bb0a02d67c5e2889c25ba56f1b1a805a28bc4d96d3f3cbb"
-BLOOD_MACOS_SHA256="24396022cdd65d8bbf61c8f4d4e3e091847107a4add767a15f679929cf5aef7b"
-BLOOD_LINUX_SHA256="f6f1c44da629d35f7fc79dfb3fe16bbc4ed8aaeaba0877659229b579e2413f40"
-BLOOD_LINUX_ARM64_SHA256="8d0df82d3051b200ef1c2b041ec62920c60455dab84893e99ebab2fb51ef47a0"
-BLOOD_WINDOWS_SHA256="580804f535ec219689eb722b37f3d7e0c6d2265040b2dc7744290341782568a4"
+BLOOD_TAG="0.0.28"
+BLOOD_COMMIT="c3b7430d145ebedb7248e0b92a86780d14c8c211"
+BLOOD_MACOS_TAR_SHA256="67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1"
+BLOOD_LINUX_TAR_SHA256="6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b"
+BLOOD_LINUX_ARM64_TAR_SHA256="657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce"
+BLOOD_WINDOWS_ZIP_SHA256="096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b"
+BLOOD_MACOS_SHA256="b08e3888f5d24aa9f7974c3585361fc6866b51a3793bbb1fc89dbab342969eef"
+BLOOD_LINUX_SHA256="988ce52183d0709b86602a9cc49d8a83282b25a636c196c384806868568cba10"
+BLOOD_LINUX_ARM64_SHA256="352096ddb14ad462c8464e39ce1c2222098fda6a1f8b16ab679fafea10199853"
+BLOOD_WINDOWS_SHA256="e2a1d678905cff4d0b4b49f8431a51142958643cea372db82a0faef96617b911"
+
+_sb_has_std_store() {
+  local bdir store
+  bdir="$(dirname "$1")"
+  if [ -f "$bdir/std-store/sysroot.k2" ]; then
+    store="$bdir/std-store"
+  else
+    store="$bdir/../share/blood/std-store"
+  fi
+  [ -f "$store/sysroot.k2" ] && [ -d "$store/k2-std" ]
+}
+
+_sb_sha256_matches() {
+  local file expected actual
+  file="$1"
+  expected="$2"
+  [ -n "$expected" ] || return 1
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual="$(sha256sum "$file" 2>/dev/null | cut -d' ' -f1)" || return 1
+  elif command -v shasum >/dev/null 2>&1; then
+    actual="$(shasum -a 256 "$file" 2>/dev/null | cut -d' ' -f1)" || return 1
+  else
+    return 1
+  fi
+  [ "$actual" = "$expected" ]
+}
+
+_sb_resolve_blood() {
+  local rel expected local_bin dir cand
+  case "$(uname -s)/$(uname -m)" in
+    Darwin/arm64)                              rel="blood";         expected="$BLOOD_MACOS_SHA256" ;;
+    Linux/x86_64)                              rel="blood";         expected="$BLOOD_LINUX_SHA256" ;;
+    Linux/aarch64|Linux/arm64)                 rel="blood";         expected="$BLOOD_LINUX_ARM64_SHA256" ;;
+    MINGW*/x86_64|MSYS*/x86_64|CYGWIN*/x86_64) rel="bin/blood.exe"; expected="$BLOOD_WINDOWS_SHA256" ;;
+    MINGW*|MSYS*|CYGWIN*)                      rel="bin/blood.exe"; expected="" ;;
+    *)                                         rel="blood";         expected="" ;;
+  esac
+  local_bin="$ROOT/.toolchain/$BLOOD_TAG/$rel"
+  if [ -x "$local_bin" ] || { [ "$rel" = "bin/blood.exe" ] && [ -f "$local_bin" ]; }; then
+    BLOOD="$local_bin"
+    return 0
+  fi
+  # Reuse a shared `blood toolchain install` copy only when its std-store and pinned SHA-256 match.
+  if [ -n "${HOME:-}" ] && [ -n "$expected" ]; then
+    for dir in "$HOME/.blood/toolchains/v$BLOOD_TAG" "$HOME/.blood/toolchains/$BLOOD_TAG"; do
+      cand="$dir/$rel"
+      if { [ -x "$cand" ] || { [ "$rel" = "bin/blood.exe" ] && [ -f "$cand" ]; }; } \
+        && _sb_has_std_store "$cand" \
+        && _sb_sha256_matches "$cand" "$expected"; then
+        BLOOD="$cand"
+        return 0
+      fi
+    done
+  fi
+  BLOOD="$local_bin"
+}
+
 BLOOD_ENV="${ORLOK_BLOOD:-${SWITCHBLADE_BLOOD:-}}"
 if [ -n "$BLOOD_ENV" ]; then
   BLOOD="$BLOOD_ENV"
 else
-  case "$(uname -s)" in
-    MINGW*|MSYS*|CYGWIN*) BLOOD="$ROOT/.toolchain/$BLOOD_TAG/bin/blood.exe" ;;
-    *)                    BLOOD="$ROOT/.toolchain/$BLOOD_TAG/blood" ;;
-  esac
+  _sb_resolve_blood
 fi
 
 ensure_std_store() {

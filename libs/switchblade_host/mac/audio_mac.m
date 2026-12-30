@@ -182,13 +182,16 @@ static bool audio_get_volume(AudioObjectID dev, Float32 *out) {
     return false;
 }
 
-static bool audio_get_mute(AudioObjectID dev) {
+static bool audio_get_mute(AudioObjectID dev, bool has_vol, Float32 vol) {
     AudioObjectPropertyAddress a = audio_addr(kAudioDevicePropertyMute, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain);
-    if (!AudioObjectHasProperty(dev, &a)) return false;
-    UInt32 m = 0;
-    UInt32 size = sizeof(m);
-    if (AudioObjectGetPropertyData(dev, &a, 0, NULL, &size, &m) != noErr) return false;
-    return m != 0;
+    if (AudioObjectHasProperty(dev, &a)) {
+        UInt32 m = 0;
+        UInt32 size = sizeof(m);
+        if (AudioObjectGetPropertyData(dev, &a, 0, NULL, &size, &m) == noErr && m != 0) return true;
+        if (audio_settable(dev, a)) return false;
+    }
+    // Outputs without a settable mute control are muted by driving volume to 0.
+    return has_vol && vol <= 0.0001f;
 }
 
 static bool audio_set_f32(AudioObjectID dev, AudioObjectPropertyAddress a, Float32 v) {
@@ -233,7 +236,7 @@ static NSData *audio_probe_snapshot(void) {
         AudioObjectID def_in = audio_default_device(true);
         Float32 vol = 0.0f;
         bool has_vol = def_out != kAudioObjectUnknown && audio_get_volume(def_out, &vol);
-        bool muted = def_out != kAudioObjectUnknown && audio_get_mute(def_out);
+        bool muted = def_out != kAudioObjectUnknown && audio_get_mute(def_out, has_vol, vol);
         long pct = has_vol ? lroundf(vol * 100.0f) : 0;
         if (pct < 0) pct = 0;
         if (pct > 100) pct = 100;

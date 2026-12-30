@@ -5,7 +5,7 @@
 /// thousands separators (, and _), magnitude suffixes, and natural operator words.
 namespace switchblade
 
-/// Evaluated calculator result ready for display and clipboard copy.
+/// Evaluated calculator result; `formatted` stays plain and ungrouped for clipboard copy.
 @derive(Eq)
 pub struct CalcAnswer { pub expr: str, pub formatted: str, pub raw_value: f64 }
 
@@ -428,6 +428,31 @@ priv fn format_calc_number(v: f64) -> str {
         }
     }
     fmt_decimal_trimmed(v, frac_digits)
+}
+
+/// True when `s` is a plain dot-decimal number (`-?[0-9]+(\.[0-9]+)?`), excluding radix prefixes
+/// (`0x`/`0b`/`0o`), scientific notation, percentage suffixes, and non-numeric strings.
+@budget(max_heap_allocs: 0)
+priv fn calc_is_plain_decimal(s: str) -> bool {
+    let start: u64 = if s.len() > 0 && s.byte(0) == '-' { 1 } else { 0 }
+    let int_end = std.text.skip_bytes(s, start, std.text.is_ascii_digit)
+    if int_end == start { return false }
+    if int_end == s.len() { return true }
+    if s.byte(int_end) != '.' { return false }
+    let frac_start = int_end + 1
+    let frac_end = std.text.skip_bytes(s, frac_start, std.text.is_ascii_digit)
+    frac_end > frac_start && frac_end == s.len()
+}
+
+/// Format a plain-decimal calculator answer for display with `fmt`'s thousands and decimal
+/// separators. Non-decimal and special answers (hex/bin/oct, scientific notation, percentages,
+/// and non-numeric text) stay untouched, and `CalcAnswer.formatted` remains plain for copying.
+priv fn calc_display_in(formatted: str, fmt: LocaleFormat) -> str {
+    if calc_is_plain_decimal(formatted) {
+        locale_group_number(formatted, fmt.numbers)
+    } else {
+        formatted.clone()
+    }
 }
 
 /// Evaluate an inline calculator query; returns None for bare numbers or invalid input.

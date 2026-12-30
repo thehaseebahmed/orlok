@@ -11,6 +11,7 @@ test "the language list finds codes case-insensitively and keeps Detect Language
     assert tr_lang_code(TR_LANG_DETECT) == "auto" && tr_lang_name(TR_LANG_DETECT) == "Detect Language"
     assert tr_lang_find("ES") == Option<u64>.Some(2) && tr_lang_name(2) == "Spanish"
     assert tr_lang_find("zh") == tr_lang_find("zh-cn")
+    assert tr_lang_find("iw") == tr_lang_find("he") && tr_lang_find("IW") == tr_lang_find("he")
     assert tr_lang_find("xx") is .None
     assert tr_lang_name(999) == "Detect Language"
     for i: u64 in 0..TR_LANG_COUNT { assert tr_lang_find(tr_lang_code(i)) == Option<u64>.Some(i) }
@@ -732,5 +733,45 @@ test "Translate preserves two separate Markdown code blocks around prose" {
             let outer = "````"
             assert tr_clean_answer("${outer}md\n$answer\n$outer") == answer
         }
+    }
+}
+
+test "Translate moves and deletes by word on Windows Ctrl and by line on macOS Command" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let win = test_launcher(ViewMode.Root, true)
+        win.platform = Platform.Windows
+        win.visible = true
+        app_enter_mode(mut win, mut vs, host, ViewMode.Translate)
+        app_set_query_plain(mut win, "one two three")
+        app_refresh_results(mut win, mut vs, host)
+        app_handle_key(mut win, mut vs, host, KEY_LEFT, MOD_CMD, 100)
+        assert win.input.query_cursor == 8
+        app_handle_key(mut win, mut vs, host, KEY_RIGHT, MOD_CMD, 110)
+        assert win.input.query_cursor == 13
+        app_handle_key(mut win, mut vs, host, KEY_LEFT, MOD_CMD | MOD_SHIFT, 120)
+        assert win.input.query_cursor == 8 && win.input.query_anchor == 13
+        app_set_query_plain(mut win, "first line\none two three")
+        app_refresh_results(mut win, mut vs, host)
+        app_handle_key(mut win, mut vs, host, KEY_BACKSPACE, MOD_CMD, 200)
+        assert win.query == "first line\none two "
+        app_handle_key(mut win, mut vs, host, KEY_HOME, 0, 210)
+        assert win.input.query_cursor == 11
+        app_handle_key(mut win, mut vs, host, KEY_RIGHT, MOD_CMD, 220)
+        assert win.input.query_cursor == 14
+
+        let mac = test_launcher(ViewMode.Root, true)
+        mac.platform = Platform.MacOS
+        mac.visible = true
+        app_enter_mode(mut mac, mut vs, host, ViewMode.Translate)
+        app_set_query_plain(mut mac, "first line\none two three")
+        app_refresh_results(mut mac, mut vs, host)
+        app_handle_key(mut mac, mut vs, host, KEY_LEFT, MOD_CMD, 300)
+        assert mac.input.query_cursor == 11
+        app_handle_key(mut mac, mut vs, host, KEY_RIGHT, MOD_CMD, 310)
+        assert mac.input.query_cursor == 24
+        app_handle_key(mut mac, mut vs, host, KEY_BACKSPACE, MOD_CMD, 320)
+        assert mac.query == "first line\n"
     }
 }

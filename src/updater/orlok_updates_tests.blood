@@ -104,7 +104,7 @@ test "no build, setting or leftover value reaches Switchblade's service" {
     }
     // build_info.blood is written again for every release.
     provide { std.sys.FsSys, std.sys.SystemFs } {
-        for path in ["src/build_info.blood", "scripts/write-build-info.sh"] {
+        for path in ["src/build_info.blood", "tools/write_build_info.blood"] {
             let text: str = std.sys.Fs.read_text(path)?
             assert !text.contains("anoma.ly") && text.contains(SWITCHBLADE_RELEASE_SERVICE)
         }

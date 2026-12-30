@@ -83,9 +83,13 @@ priv fn gif_trim_zeros(s: str) -> str {
     s[0..end].clone()
 }
 
-/// Quote a filter option value for ffmpeg's filtergraph parser.
+/// Escape and quote a filter option value for both layers of ffmpeg's filtergraph parser:
+/// first `\`, `:` and `'` for the option parser, then single quotes for the graph parser.
 priv fn gif_ff_quote(s: str) -> str {
-    "'${std.text.replace(s, "'", "'\\''")}'"
+    let esc = std.text.replace(s, "\\", "\\\\")
+    esc = std.text.replace(esc, ":", "\\:")
+    esc = std.text.replace(esc, "'", "\\'")
+    "'${std.text.replace(esc, "'", "'\\''")}'"
 }
 
 /// The two-pass palette filtergraph at `level`, with the caption burned in when `caption_file` is set.
@@ -170,7 +174,7 @@ priv fn GifJob.step(mut j: GifJob, tool: GifTool, argv: Vec<str>) -> Option<GifS
 priv fn GifJob.download(mut j: GifJob, url: str) -> Option<GifStep> {
     j.stage = .Downloading
     j.input = "${j.work_dir}/source.media"
-    GifJob.step(mut j, GifTool.Curl, ["curl", "-fsSL", "--max-time", "240", "--max-filesize", "209715200", "-A", BRAND_NAME, "-o", j.input.clone(), url.clone()])
+    GifJob.step(mut j, GifTool.Curl, ["curl", "-fsSL", "--proto", "=https,http", "--proto-redir", "=https,http", "--max-redirs", "5", "--max-time", "240", "--max-filesize", "209715200", "-A", BRAND_NAME, "-o", j.input.clone(), url.clone()])
 }
 
 priv fn GifJob.encode(mut j: GifJob) -> Option<GifStep> {
@@ -199,7 +203,7 @@ pub fn GifJob.begin(mut j: GifJob, req: GifRequest, work_dir: str, target: u64, 
     match req.source {
         GifSource.XPost { user, id, .. } => {
             j.stage = .Fetching
-            GifJob.step(mut j, GifTool.Curl, ["curl", "-sSL", "--max-time", "30", "-A", BRAND_NAME, "-o", j.post_json(), gif_fxtwitter_url(user, id)])
+            GifJob.step(mut j, GifTool.Curl, ["curl", "-sSL", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "5", "--max-time", "30", "-A", BRAND_NAME, "-o", j.post_json(), gif_fxtwitter_url(user, id)])
         }
         GifSource.Direct { url } => GifJob.download(mut j, url)
         GifSource.Site { url } => {
@@ -228,7 +232,12 @@ pub fn GifJob.advance(mut j: GifJob, exit_code: u32, output: str, post_json: str
             }
             FxPick.Failed { reason } => GifJob.fail(mut j, reason)
         }
-        GifStage.Downloading => GifJob.encode(mut j)
+        GifStage.Downloading => {
+            if j.tool is GifTool.YtDlp && gif_ytdlp_too_large(output) {
+                return GifJob.fail(mut j, GIF_TOO_LARGE_ERROR)
+            }
+            GifJob.encode(mut j)
+        }
         GifStage.Encoding => {
             j.size = out_size
             if out_size == 0 { return GifJob.fail(mut j, "ffmpeg didn’t write a GIF.") }
@@ -258,15 +267,6 @@ pub fn GifJob.status(j: GifJob) -> str {
         GifStage.Failed => j.error.clone()
         GifStage.Idle => ""
     }
-}
-
-/// Logical screen width from a GIF87a/GIF89a header (bytes 6..8, little-endian), or 0 if invalid.
-@budget(max_heap_allocs: 0)
-priv fn gif_header_width(head: [u8]) -> u64 {
-    if head.len() < 10 { return 0 }
-    if head[0] != 'G' || head[1] != 'I' || head[2] != 'F' || head[3] != '8' { return 0 }
-    if (head[4] != '7' && head[4] != '9') || head[5] != 'a' { return 0 }
-    head[6].to_u64() + head[7].to_u64() * 256
 }
 
 /// `1.4 MB · 480px · 15 fps · 256 colors`, plus a warning when even the smallest setting is over target.

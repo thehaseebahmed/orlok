@@ -19,12 +19,27 @@ priv fn root_has_secret(st: LauncherState) -> bool {
     (st.mode is ViewMode.Root) && st.rows.any(|r: DisplayRow| -> bool { (r.sensitive && !(r.kind is DisplayRowKind.Extension)) || row_transform_pastes(r) })
 }
 
+/// True for Root widget kinds whose card text carries live user content.
+@budget(max_heap_allocs: 0)
+priv fn ui_widget_redacts(kind: WidgetKind) -> bool {
+    match kind {
+        WidgetKind.Clipboard | WidgetKind.Schedule | WidgetKind.OpenCode
+        | WidgetKind.NowPlaying | WidgetKind.Timer | WidgetKind.Plugin
+        | WidgetKind.Price | WidgetKind.Weather => true
+    }
+}
+
+priv fn ui_redact_text(redact: bool, text: str) -> str {
+    if redact { REDACTED_CLIP } else { text.clone() }
+}
+
 priv fn ui_redacted_query(st: LauncherState, redact: bool) -> str {
     if !redact || st.query.len() == 0 { return st.query.clone() }
     if st.mode is ViewMode.Contacts || root_has_contact(st) {
         REDACTED_CONTACT
-    } else if st.mode is ViewMode.Clipboard || st.mode is ViewMode.Translate || st.mode is ViewMode.Snippets
+    } else if st.mode is ViewMode.Clipboard || st.mode is ViewMode.Translate || st.mode is ViewMode.Scratchpad || st.mode is ViewMode.Snippets
         || st.mode is ViewMode.Chat || st.mode is ViewMode.Schedule || st.mode is ViewMode.Storage
+        || st.mode is ViewMode.CalcHistory || st.mode is ViewMode.Timers || st.mode is ViewMode.Weather
         || (st.mode is ViewMode.Plugin && st.live.plugin.grants.sensitive)
         || root_has_clipboard(st) || root_has_snippet(st) || root_has_secret(st)
         || root_has_staged_create_event(st) || template_form_open(st) || script_output_open(st) || st.overlay.dev_inspect.open {
@@ -204,7 +219,7 @@ priv fn ui_emit_chrome(
         }
         return ()
     }
-    if template_form_open(st) || script_output_open(st) || emoji_combo_editor_open(st) || snip_editor_open(st) || win_layout_editor_open(st) {
+    if template_form_open(st) || script_output_open(st) || whats_new_open(st) || emoji_combo_editor_open(st) || snip_editor_open(st) || win_layout_editor_open(st) {
         els.push(UiElement { ref_id: "chrome:back", role: UiRole.Button, label: "Back", shortcut: "Escape", rect: BACK_BTN_RECT })
         return ()
     }
@@ -423,7 +438,7 @@ priv fn build_ui_snapshot(st: LauncherState, vs: LauncherViewState) -> UiSnapsho
     let redact_clip = st.redacts_private()
     let els: Vec<UiElement> = []
     ui_emit_chrome(st, vs, max_scroll, mut els)
-    if template_form_open(st) { ui_emit_template_form(st, redact_clip, vs, mut els) } else if script_output_open(st) { ui_emit_script_output(st, vs, mut els) } else { ui_emit_mode_elements(st, vs, redact_clip, crisp_vp, mut els) }
+    if template_form_open(st) { ui_emit_template_form(st, redact_clip, vs, mut els) } else if script_output_open(st) { ui_emit_script_output(st, vs, mut els) } else if whats_new_open(st) { ui_emit_whats_new(vs, mut els) } else { ui_emit_mode_elements(st, vs, redact_clip, crisp_vp, mut els) }
     // The mode can already contain a modal (Paste Deck) and a nested preview.
     // Actions and panel cards draw above them and receive input first.
     let overlay_start = els.len()
@@ -455,10 +470,11 @@ priv fn build_ui_snapshot(st: LauncherState, vs: LauncherViewState) -> UiSnapsho
     let advs = ui_measure_runs(vs)
     let warnings: Vec<ui.AuditWarning> = []
     let cfg = ui.AuditConfig {
-        viewport: ui.Rect.new(0.0, 0.0, PANEL_W, if template_form_open(st) || script_output_open(st) { PANEL_H } else { app_target_panel_height(st) }),
+        viewport: ui.Rect.new(0.0, 0.0, PANEL_W, if template_form_open(st) || script_output_open(st) || whats_new_open(st) { PANEL_H } else { app_target_panel_height(st) }),
         list_viewport: list_vp,
         crisp_viewport: crisp_vp,
-        scroll_y,
+        // A plugin's detail pane scrolls apart from its list.
+        scroll_y: std.num.max(scroll_y, vs.plugin_pane.y),
         // Row-local clips are hard masks. The only top feather on Storage
         // is an explicit scroll pass, which is absent at rest.
         top_fade_h: if st.mode is ViewMode.Storage { 0.0 } else { SCROLL_FADE_TOP },

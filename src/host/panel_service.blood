@@ -14,6 +14,7 @@ pub service Panel {
     fn start_drag(host: HostHandle) -> bool
     fn reset_position(host: HostHandle) -> bool
     fn present_icons(host: HostHandle, mut fb: ui.FrameBuffers, mut icons: Vec<ui.IconRun>, mut text: std.bytes.Bytes, flags: u64)
+    fn present_diag(host: HostHandle) -> str
     fn render_screenshot(host: HostHandle, mut fb: ui.FrameBuffers, mut icons: Vec<ui.IconRun>, mut text: std.bytes.Bytes, path: str) -> bool
     fn sync_glass(host: HostHandle, g: GlassConfig, slots: GlassSlots)
     fn read_glass(host: HostHandle, fallback: GlassConfig) -> GlassConfig
@@ -29,6 +30,8 @@ pub service Panel {
     fn ime_text(host: HostHandle, commit: bool, marked_len: u32) -> str
     fn confetti_viewport(host: HostHandle) -> (f32, f32)
     fn confetti_fire(host: HostHandle, particles: [switchblade_host.ConfettiParticle], uniforms: [switchblade_host.ConfettiUniforms]) -> bool
+    fn upload_image(host: HostHandle, id: u64, rgba: [u8], w: u64, h: u64) -> u64
+    fn release_image(host: HostHandle, id: u64)
     fn app_icon_path(slug: str) -> str
 }
 
@@ -80,6 +83,15 @@ pub layer Panel.Live: Panel needs { ui.WindowHost, switchblade_host.DesktopHost 
             fb.quads.view_of(), fb.tris.view_of(), icons.view_of(), fb.runs.view_of(), text.view_of(),
             fb.strokes.view_of(), fb.images.view_of(), fb.clips.view_of(), flags, 0,
         )
+    }
+
+    fn present_diag(host: HostHandle) -> str {
+        if host.raw == 0 || !std.os.windows() { return "" }
+        provide { Arena } {
+            let buf: [u8] = std.slice.new<u8>(256, 0)
+            let n = switchblade_host.DesktopHost.present_diag(host.raw, mut buf)
+            host_bytes_to_str(buf, n, false)
+        }
     }
 
     fn render_screenshot(host: HostHandle, mut fb: ui.FrameBuffers, mut icons: Vec<ui.IconRun>, mut text: std.bytes.Bytes, path: str) -> bool {
@@ -186,6 +198,14 @@ pub layer Panel.Live: Panel needs { ui.WindowHost, switchblade_host.DesktopHost 
     fn confetti_fire(host: HostHandle, particles: [switchblade_host.ConfettiParticle], uniforms: [switchblade_host.ConfettiUniforms]) -> bool {
         if host.raw == 0 || particles.len() == 0 || particles.len() > switchblade_host.CONFETTI_MAX_PARTICLES || uniforms.len() == 0 { return false }
         switchblade_host.DesktopHost.confetti_fire(host.raw, particles, uniforms) != 0
+    }
+
+    fn upload_image(host: HostHandle, id: u64, rgba: [u8], w: u64, h: u64) -> u64 {
+        if host.raw == 0 { 0 } else { ui.WindowHost.image(host.raw, id, rgba, w, h) }
+    }
+
+    fn release_image(host: HostHandle, id: u64) {
+        if host.raw != 0 && id != 0 { let _ = ui.WindowHost.release_image(host.raw, id) }
     }
 
     fn app_icon_path(slug: str) -> str {

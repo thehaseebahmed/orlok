@@ -83,3 +83,36 @@ test "macOS clipboard changeCount watcher compiles under -Werror and passes with
         }
     }
 }
+test "macOS file watcher harness compiles under -Werror and passes root, rename, and drop checks" {
+    provide { std.sys.Host } {
+        let harness = std.sys.Fs.read_text("tests/watch_mac_test.m")?
+        assert harness.contains("test_dropped_events") && harness.contains("test_case_only_rename")
+        if Platform.detect().is_macos() {
+            let pid = std.sys.Process.pid()
+            let bin_path = "/tmp/switchblade_watch_mac_test_${pid}.bin"
+            let ccmd = std.sys.command("xcrun")
+            for a: str in [
+                "clang", "-std=c23", "-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Werror",
+                "-Ilibs/switchblade_host/mac", "-Ilibs/ui/mac",
+                "-framework", "Cocoa", "-framework", "CoreServices",
+                "tests/watch_mac_test.m",
+                "-o", bin_path.clone(),
+            ] {
+                std.sys.arg(mut ccmd, a)
+            }
+            let cout = std.sys.Process.run_status(ccmd)?
+            if !(cout.status is std.sys.Exit.Code { code: 0 }) {
+                let rm_fail = std.sys.command("rm")
+                for a: str in ["-f", bin_path.clone()] { std.sys.arg(mut rm_fail, a) }
+                let _ = std.sys.Process.run_status(rm_fail)?
+                assert false
+            }
+            let rcmd = std.sys.command(bin_path)
+            let rout = std.sys.Process.run_status(rcmd)?
+            let rm_cmd = std.sys.command("rm")
+            for a: str in ["-f", bin_path] { std.sys.arg(mut rm_cmd, a) }
+            let _ = std.sys.Process.run_status(rm_cmd)?
+            assert rout.status is std.sys.Exit.Code { code: 0 }
+        }
+    }
+}

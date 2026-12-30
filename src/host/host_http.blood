@@ -68,9 +68,12 @@ pub enum HttpOwner {
     WeatherSuggest { seq: u64 },
     Stock { seq: u64 },
     Translate { seq: u64 },
+    GifSearch { seq: u64 },
+    GifMedia { seq: u64 },
     Plugin { instance_id: u64, plugin_req_id: u64 },
     PiOllama { seq: u64 },
     PiLmStudio { seq: u64 },
+    PluginImage { seq: u64 },
 }
 
 /// Active request ID mapped to its owning subsystem.
@@ -275,11 +278,12 @@ priv fn http_url_encode(s: str) -> str {
     bytes_into_str(out)
 }
 
-/// Open an OpenCode session via its `opencode://session/<sid>` deep link, or on Linux CLI-only
+/// Open an OpenCode session via its `opencode://session/<sid>` deep link, or on Linux/macOS CLI-only
 /// installs via `opencode --session <sid>` in a terminal. Returns false when nothing could launch.
 priv fn oc_open_session(sid: str) -> bool needs { Shell } {
     if !oc_sid_is_valid(sid) { return false }
     if host_is_linux() { return oc_open_session_linux(sid) }
+    if std.os.macos() { return oc_open_session_macos(sid) }
     open_url_opened("opencode://session/$sid")
 }
 
@@ -617,7 +621,7 @@ priv fn app_oc_ask(mut st: LauncherState, host: HostHandle, req: OcPrompt) -> bo
         let (ok, _) = pi_net_ask(mut st.live.http.pi, req, st_user_home(st), st.live.http.pi.pid)
         return ok
     }
-    if host.raw == 0 || req.sid.len() == 0 || req.prompt.len() == 0 { return false }
+    if host.raw == 0 || req.sid.len() == 0 || (req.prompt.len() == 0 && req.files.len() == 0) { return false }
     let env = app_oc_env_for(st)
     let effs = oc_net_ask(mut st.live.http.oc, req, env)
     let had_eff = effs.len() > 0
@@ -765,6 +769,8 @@ priv fn app_http_on_ready(mut st: LauncherState, mut vs: LauncherViewState, host
                         app_tr_apply_google(mut st, rec)
                     }
                 }
+                HttpOwner.GifSearch { seq } => app_gif_on_search_http(mut st, host, seq, events[i], now_ns)
+                HttpOwner.GifMedia { seq } => app_gif_on_media_http(mut st, host, seq, events[i], now_ns)
                 HttpOwner.Plugin { instance_id, plugin_req_id } => {
                     app_plugin_on_http(mut st, host, instance_id, plugin_req_id, events[i], now_ns)
                 }
@@ -776,6 +782,7 @@ priv fn app_http_on_ready(mut st: LauncherState, mut vs: LauncherViewState, host
                     let effs = pi_net_on_local_http(mut st.live.http.pi, PiLocalBackend.LmStudio, seq, events[i])
                     app_pi_run_effects(mut st, host, effs)
                 }
+                HttpOwner.PluginImage { seq } => app_plugin_image_on_http(mut st, host, seq, events[i], now_ns)
             }
         }
     }

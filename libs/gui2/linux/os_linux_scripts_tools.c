@@ -18,8 +18,17 @@ static uint64_t spawn_detached_pactl(const char *subcmd, const char *arg1, const
     return gui2_linux_spawn_detached(argv) ? 1u : 0u;
 }
 
+static bool run_pactl(const char *subcmd, const char *arg1, const char *arg2) {
+    char *argv[5] = { (char *)"pactl", (char *)subcmd, (char *)arg1, (char *)arg2, NULL };
+    Gui2LinuxChildOpts opts = { .timeout_ms = 200, .merge_stderr = false, .drain_to_eof = false, .force_c_locale = true };
+    char out[64] = { 0 };
+    int code = 127;
+    (void)gui2_linux_run_child(argv, &opts, out, sizeof(out), &code);
+    return code == 0;
+}
+
 uint64_t switchblade_mac_audio_set_default(uint64_t id, uint64_t inp) {
-    if (!os_lin_has_cmd("pactl")) return 0;
+    if (id == 0 || id > UINT32_MAX || !os_lin_has_cmd("pactl")) return 0;
     const char *name = NULL;
     for (uint32_t i = 0; i < g_audio_dev_count; i++) {
         if (g_audio_devs[i].id == id && g_audio_devs[i].is_input == (inp != 0)) {
@@ -35,7 +44,10 @@ uint64_t switchblade_mac_audio_set_volume(uint64_t pct) {
     if (!os_lin_has_cmd("pactl")) return 0;
     if (pct > 100) pct = 100;
     char arg[32]; snprintf(arg, sizeof(arg), "%llu%%", (unsigned long long)pct);
-    return spawn_detached_pactl("set-sink-volume", "@DEFAULT_SINK@", arg);
+    // Wait for the volume write so unmuting never precedes it (and the caller's reload sees both).
+    if (!run_pactl("set-sink-volume", "@DEFAULT_SINK@", arg)) return 0;
+    if (pct > 0) (void)run_pactl("set-sink-mute", "@DEFAULT_SINK@", "0");
+    return 1u;
 }
 
 uint64_t switchblade_mac_audio_set_mute(uint64_t m) {
@@ -48,12 +60,7 @@ uint64_t switchblade_mac_audio_set_mute(uint64_t m) {
 uint64_t switchblade_mac_system_command(uint64_t op) {
     if (op != SWITCHBLADE_SYS_OP_MIC_MUTE_TOGGLE) return 0;
     if (!os_lin_has_cmd("pactl")) return 0;
-    char *argv[5] = { (char *)"pactl", (char *)"set-source-mute", (char *)"@DEFAULT_SOURCE@", (char *)"toggle", NULL };
-    Gui2LinuxChildOpts opts = { .timeout_ms = 200, .merge_stderr = false, .drain_to_eof = false, .force_c_locale = true };
-    char out[64] = { 0 };
-    int code = 127;
-    (void)gui2_linux_run_child(argv, &opts, out, sizeof(out), &code);
-    if (code != 0) return 0;
+    if (!run_pactl("set-source-mute", "@DEFAULT_SOURCE@", "toggle")) return 0;
     char mute_s[128] = { 0 };
     if (!read_pactl_one_line_argv("get-source-mute", "@DEFAULT_SOURCE@", mute_s, sizeof(mute_s), NULL)) return 0;
     if (strstr(mute_s, "yes")) return 2uLL;
@@ -118,16 +125,17 @@ static void *color_pick_thread(void *arg) {
     bool is_wl = (wl && wl[0]) || (st && strcmp(st, "wayland") == 0);
     bool is_gnome = de && (strcasestr(de, "GNOME") || strcasestr(de, "Unity") ||
                            strcasestr(de, "Pantheon") || strcasestr(de, "Budgie"));
-    typedef struct { char *const *argv; bool exit1_is_cancel; } PickerCand;
+    typedef struct { char *const *argv; int cancel_code; } PickerCand;
     PickerCand cands[6];
     size_t nc = 0;
-    if (color_pick_is_hyprland(is_wl)) cands[nc++] = (PickerCand){ argv_hp, false };
-    if (!is_wl && x11 && x11[0]) cands[nc++] = (PickerCand){ argv_xc, true };
-    if (is_gnome) cands[nc++] = (PickerCand){ argv_zn, true };
-    cands[nc++] = (PickerCand){ argv_kd, true };
-    cands[nc++] = (PickerCand){ argv_kc, true };
-    if (!is_gnome) cands[nc++] = (PickerCand){ argv_zn, true };
-    cands[nc++] = (PickerCand){ argv_gp, true };
+    // hyprpicker >= 0.4.6 exits 2 on Escape (older releases exit 0) and 1 on errors.
+    if (color_pick_is_hyprland(is_wl)) cands[nc++] = (PickerCand){ argv_hp, 2 };
+    if (!is_wl && x11 && x11[0]) cands[nc++] = (PickerCand){ argv_xc, 1 };
+    if (is_gnome) cands[nc++] = (PickerCand){ argv_zn, 1 };
+    cands[nc++] = (PickerCand){ argv_kd, 1 };
+    cands[nc++] = (PickerCand){ argv_kc, 1 };
+    if (!is_gnome) cands[nc++] = (PickerCand){ argv_zn, 1 };
+    cands[nc++] = (PickerCand){ argv_gp, 1 };
 
     Gui2LinuxChildOpts opts = { .timeout_ms = 120000, .merge_stderr = false, .drain_to_eof = true };
     for (size_t i = 0; i < nc; i++) {
@@ -143,9 +151,9 @@ static void *color_pick_thread(void *arg) {
                 return NULL;
             }
         }
-        // Stop on user cancel (exit 0 with no color, or exit 1 for dialog pickers) and timeout;
+        // Stop on user cancel (exit 0 with no color, or the picker's cancel exit code) and timeout;
         // fall through when hyprpicker or a broken backend fails to run.
-        if (code == 0 || code == 124 || (code == 1 && cands[i].exit1_is_cancel)) break;
+        if (code == 0 || code == 124 || (cands[i].cancel_code > 0 && code == cands[i].cancel_code)) break;
     }
     gui2_linux_shell_post_menu(host, GUI2_MENU_COLOR_CANCELLED, 0);
     return NULL;
@@ -275,7 +283,7 @@ static SocrCapStatus socr_run_tool(SocrTool t, const char *png_path, char *err, 
     return SOCR_ERR;
 }
 
-static SocrCapStatus socr_capture_region(const char *png_path, char *err, size_t err_sz) {
+static SocrCapStatus socr_capture_region_for(const char *png_path, const char *label, char *err, size_t err_sz) {
     const char *wl = getenv("WAYLAND_DISPLAY");
     const char *st = getenv("XDG_SESSION_TYPE");
     const char *x11 = getenv("DISPLAY");
@@ -283,7 +291,7 @@ static SocrCapStatus socr_capture_region(const char *png_path, char *err, size_t
     bool is_wl = (wl && wl[0]) || (st && strcmp(st, "wayland") == 0);
     bool is_x11 = !is_wl && x11 && x11[0];
     if (!is_wl && !is_x11) {
-        snprintf(err, err_sz, "Screen OCR needs an active Wayland or X11 display");
+        snprintf(err, err_sz, "%s needs an active Wayland or X11 display", label[0] == 's' ? "Screen capture" : label);
         return SOCR_ERR;
     }
     bool is_kde = de && strcasestr(de, "KDE") != NULL;
@@ -306,10 +314,10 @@ static SocrCapStatus socr_capture_region(const char *png_path, char *err, size_t
         if (rc != SOCR_ERR) return rc;
     }
     if (!tried) {
-        if (is_x11) snprintf(err, err_sz, "Install maim, scrot, or flameshot for Screen OCR");
-        else if (is_kde) snprintf(err, err_sz, "Install spectacle or flameshot for Screen OCR");
-        else if (is_gnome) snprintf(err, err_sz, "Install gnome-screenshot or flameshot for Screen OCR");
-        else snprintf(err, err_sz, "Install grim and slurp (or spectacle/gnome-screenshot) for Screen OCR");
+        if (is_x11) snprintf(err, err_sz, "Install maim, scrot, or flameshot for %s", label);
+        else if (is_kde) snprintf(err, err_sz, "Install spectacle or flameshot for %s", label);
+        else if (is_gnome) snprintf(err, err_sz, "Install gnome-screenshot or flameshot for %s", label);
+        else snprintf(err, err_sz, "Install grim and slurp (or spectacle/gnome-screenshot) for %s", label);
     }
     return SOCR_ERR;
 }
@@ -336,7 +344,7 @@ static void *screen_ocr_thread(void *arg) {
     snprintf(png_path, sizeof(png_path), "%s/crop.png", tmp_dir);
 
     char err[256] = { 0 };
-    SocrCapStatus cap_rc = socr_capture_region(png_path, err, sizeof(err));
+    SocrCapStatus cap_rc = socr_capture_region_for(png_path, "Screen OCR", err, sizeof(err));
     if (cap_rc != SOCR_OK) {
         unlink(png_path);
         rmdir(tmp_dir);
@@ -379,6 +387,17 @@ uint64_t switchblade_mac_screen_ocr_read(uint64_t host, uint8_t *b, uint64_t c) 
     g_socr_len = 0;
     pthread_mutex_unlock(&g_socr_mu);
     return (uint64_t)n;
+}
+
+#include "os_linux_capture.h"
+
+uint64_t switchblade_mac_screen_capture(uint64_t host, uint64_t mode, const uint8_t *dir, uint64_t dir_len) {
+    return scap_start(host, mode, dir, dir_len);
+}
+
+uint64_t switchblade_mac_screen_capture_read(uint64_t host, uint8_t *b, uint64_t c) {
+    (void)host;
+    return scap_read(b, c);
 }
 
 // ============================================================================

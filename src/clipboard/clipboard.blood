@@ -4,7 +4,9 @@
 namespace switchblade
 
 priv const CLIP_MAX_BYTES: u64 = 262_144
-pub const CLIP_POLL_CAP: u64 = 262_145
+/// Poll buffer size: `CLIP_MAX_BYTES` plus 4 bytes so a trailing multi-byte UTF-8 scalar past the
+/// limit is not floored below it, plus 1 byte for a native NUL terminator on Linux and Windows.
+pub const CLIP_POLL_CAP: u64 = 262_149
 priv const CLIP_MAX_TOTAL_BYTES: u64 = 536_870_912
 priv const CLIP_DECODE_MAX_ROWS: u64 = 20_000
 
@@ -73,6 +75,8 @@ pub struct ClipboardHistory {
     pub enter_action: ClipEnterAction = ClipEnterAction.Paste
     /// Non-header, non-empty rows rejected or omitted past the decode cap (blocks orphan cache sweep).
     pub skipped_rows: u64 = 0
+    /// True when an existing `clipboard.tsv` could not be read (blocks saves and orphan cache sweep).
+    pub read_failed: bool = false
 }
 
 priv fn clip_kind_label(k: ClipKind) -> str {
@@ -246,11 +250,11 @@ priv fn clip_make_entry(id: ClipId, text: str, now_s: i64) -> ClipEntry {
     }
 }
 
-priv fn clip_image_lower(img_w: u32, img_h: u32, image_path: str, ocr_text: str) -> str {
+priv fn clip_image_lower(img_w: u32, img_h: u32, ocr_text: str) -> str {
     if ocr_text.len() > 0 {
-        std.text.lower("image ${img_w}x${img_h} $image_path $ocr_text")
+        std.text.lower("image ${img_w}x${img_h} $ocr_text")
     } else {
-        std.text.lower("image ${img_w}x${img_h} $image_path")
+        std.text.lower("image ${img_w}x${img_h}")
     }
 }
 
@@ -268,7 +272,7 @@ priv fn clip_make_image_entry(id: ClipId, image_path: str, img_w: u32, img_h: u3
         id,
         text: image_path.clone(),
         preview: "Image (${img_w}×${img_h})",
-        lower: clip_image_lower(img_w, img_h, image_path, ""),
+        lower: clip_image_lower(img_w, img_h, ""),
         copied_at_s: now_s,
         char_count: 0,
         line_count: 0,
@@ -452,7 +456,7 @@ priv fn clip_record_image(mut h: ClipboardHistory, image_path: str, img_w: u32, 
         h.items[idx].img_h = img_h
         if image_bytes > 0 { h.items[idx].image_bytes = image_bytes }
         h.items[idx].preview = "Image (${img_w}×${img_h})"
-        h.items[idx].lower = clip_image_lower(img_w, img_h, h.items[idx].image_path, h.items[idx].ocr_text)
+        h.items[idx].lower = clip_image_lower(img_w, img_h, h.items[idx].ocr_text)
         clip_move_to_front(mut h.items, idx, now_s)
     } else {
         let id = clip_next_id(mut h)
@@ -532,7 +536,7 @@ pub fn ClipboardHistory.set_image_ocr(mut h: ClipboardHistory, image_path: str, 
     let idx = clip_find_image(h.items, image_path) ?? return false
     h.items[idx].ocr_text = ocr_text.clone()
     h.items[idx].ocr_done = true
-    h.items[idx].lower = clip_image_lower(h.items[idx].img_w, h.items[idx].img_h, h.items[idx].image_path, ocr_text)
+    h.items[idx].lower = clip_image_lower(h.items[idx].img_w, h.items[idx].img_h, ocr_text)
     true
 }
 
@@ -554,13 +558,19 @@ pub fn ClipboardHistory.toggle_pin(mut h: ClipboardHistory, id: ClipId) -> bool 
     true
 }
 
-/// Attach a resolved or failed `LinkPreview` to a matching link clip and refresh its search blob.
+/// Attach a resolved or failed `LinkPreview` to matching link clips (ignoring outer whitespace
+/// and `https://` scheme case) and refresh their search blobs.
 pub fn ClipboardHistory.set_link_preview(mut h: ClipboardHistory, url: str, meta: LinkPreview) -> bool {
-    let idx = clip_find_text(h.items, url) ?? return false
-    if !(h.items[idx].kind is ClipKind.Link) { return false }
-    h.items[idx].link_meta = meta.clone()
-    h.items[idx].lower = clip_link_lower(h.items[idx].text, h.items[idx].link_meta)
-    true
+    let target = lp_normalize_fetch_url(url)
+    let updated = false
+    for i: u64 in 0..h.items.len() {
+        if (h.items[i].kind is ClipKind.Link) && lp_normalize_fetch_url(h.items[i].text) == target {
+            h.items[i].link_meta = meta.clone()
+            h.items[i].lower = clip_link_lower(h.items[i].text, h.items[i].link_meta)
+            updated = true
+        }
+    }
+    updated
 }
 
 /// Removes `id` from history; queues any cached image/preview files for deletion.

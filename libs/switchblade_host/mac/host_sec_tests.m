@@ -52,6 +52,7 @@ static uint32_t test_crc32(const void *data, size_t len) {
 }
 
 uint64_t switchblade_mac_ax_is_trusted(void) { return 0; }
+_Atomic(SwitchbladeDesktop *) g_desktop = NULL;
 bool switchblade_desktop_is_headless(void) { return true; }
 uint64_t switchblade_desktop_attached_host(uint64_t host) { (void)host; return 0uLL; }
 uint64_t switchblade_mac_ctl_stop(uint64_t host) { (void)host; return 1uLL; }

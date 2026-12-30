@@ -17,6 +17,7 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include <xcb/xcb.h>
 
 // Minimal link stubs for os_linux_wm.c (non-headless so window_set_frame reaches IPC).
 bool gui2_linux_shell_is_headless(uint64_t host) { (void)host; return false; }
@@ -311,10 +312,383 @@ static void test_legacy_and_lua_ipc(void) {
     fake_hypr_stop(&srv);
 }
 
+typedef struct {
+    int             listen_fd;
+    pthread_t       thread;
+    pthread_mutex_t mu;
+    bool            stop;
+    uint8_t         raw_reply[MAX_MSG];
+    size_t          raw_len;
+    uint32_t        last_type;
+    char            last_req[MAX_MSG];
+    size_t          req_count;
+    char            base_dir[128];
+    char            sock_path[192];
+} FakeSway;
+
+static bool read_exact_fd(int fd, void *buf, size_t n) {
+    uint8_t *p = (uint8_t *)buf;
+    size_t off = 0;
+    while (off < n) {
+        ssize_t r = read(fd, p + off, n - off);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) return false;
+        off += (size_t)r;
+    }
+    return true;
+}
+
+static void *fake_sway_main(void *arg) {
+    FakeSway *s = (FakeSway *)arg;
+    for (;;) {
+        int cfd = accept(s->listen_fd, NULL, NULL);
+        if (cfd < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        pthread_mutex_lock(&s->mu);
+        bool stopping = s->stop;
+        pthread_mutex_unlock(&s->mu);
+        if (stopping) {
+            close(cfd);
+            break;
+        }
+        uint8_t hdr[14];
+        if (read_exact_fd(cfd, hdr, sizeof(hdr)) && memcmp(hdr, "i3-ipc", 6) == 0) {
+            uint32_t plen = 0, ptype = 0;
+            memcpy(&plen, hdr + 6, 4);
+            memcpy(&ptype, hdr + 10, 4);
+            char req[MAX_MSG];
+            if (plen < sizeof(req) && read_exact_fd(cfd, req, plen)) {
+                req[plen] = '\0';
+                uint8_t rep[MAX_MSG];
+                size_t rlen = 0;
+                pthread_mutex_lock(&s->mu);
+                s->last_type = ptype;
+                memcpy(s->last_req, req, plen + 1u);
+                s->req_count++;
+                rlen = s->raw_len;
+                if (rlen > 0) memcpy(rep, s->raw_reply, rlen);
+                pthread_mutex_unlock(&s->mu);
+                size_t off = 0;
+                while (off < rlen) {
+                    ssize_t w = send(cfd, rep + off, rlen - off, MSG_NOSIGNAL);
+                    if (w < 0 && errno == EINTR) continue;
+                    if (w <= 0) break;
+                    off += (size_t)w;
+                }
+            }
+        }
+        close(cfd);
+    }
+    return NULL;
+}
+
+static void fake_sway_start(FakeSway *s) {
+    memset(s, 0, sizeof(*s));
+    assert(pthread_mutex_init(&s->mu, NULL) == 0);
+    snprintf(s->base_dir, sizeof(s->base_dir), "/tmp/sb-sway-test-XXXXXX");
+    assert(mkdtemp(s->base_dir) != NULL);
+    snprintf(s->sock_path, sizeof(s->sock_path), "%s/sway.sock", s->base_dir);
+    s->listen_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    assert(s->listen_fd >= 0);
+    struct sockaddr_un sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sun_family = AF_UNIX;
+    assert(strlen(s->sock_path) < sizeof(sa.sun_path));
+    memcpy(sa.sun_path, s->sock_path, strlen(s->sock_path) + 1u);
+    assert(bind(s->listen_fd, (struct sockaddr *)&sa, sizeof(sa)) == 0);
+    assert(listen(s->listen_fd, 8) == 0);
+    unsetenv("HYPRLAND_INSTANCE_SIGNATURE");
+    unsetenv("DISPLAY");
+    assert(setenv("SWAYSOCK", s->sock_path, 1) == 0);
+    assert(pthread_create(&s->thread, NULL, fake_sway_main, s) == 0);
+}
+
+static void fake_sway_set_frame(FakeSway *s, const char *magic, uint32_t type,
+                                const char *payload, size_t plen) {
+    pthread_mutex_lock(&s->mu);
+    assert(14u + plen <= sizeof(s->raw_reply));
+    uint32_t len32 = (uint32_t)plen;
+    memcpy(s->raw_reply, magic, 6);
+    memcpy(s->raw_reply + 6, &len32, 4);
+    memcpy(s->raw_reply + 10, &type, 4);
+    if (plen > 0) memcpy(s->raw_reply + 14, payload, plen);
+    s->raw_len = 14u + plen;
+    pthread_mutex_unlock(&s->mu);
+}
+
+static void fake_sway_set_reply(FakeSway *s, const char *json) {
+    fake_sway_set_frame(s, "i3-ipc", 0u, json, strlen(json));
+}
+
+static void fake_sway_stop(FakeSway *s) {
+    pthread_mutex_lock(&s->mu);
+    s->stop = true;
+    pthread_mutex_unlock(&s->mu);
+    int wake = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (wake >= 0) {
+        struct sockaddr_un sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sun_family = AF_UNIX;
+        memcpy(sa.sun_path, s->sock_path, strlen(s->sock_path) + 1u);
+        (void)connect(wake, (struct sockaddr *)&sa, sizeof(sa));
+        close(wake);
+    }
+    shutdown(s->listen_fd, SHUT_RDWR);
+    close(s->listen_fd);
+    assert(pthread_join(s->thread, NULL) == 0);
+    pthread_mutex_destroy(&s->mu);
+    unlink(s->sock_path);
+    rmdir(s->base_dir);
+    unsetenv("SWAYSOCK");
+}
+
+static void test_sway_ipc(void) {
+    FakeSway srv;
+    fake_sway_start(&srv);
+    const uint64_t con_id = 42u;
+    const uint64_t other_pid = (uint64_t)getpid() + 1000u;
+
+    // 1. Rejected command fails closed across SET_FRAME, ENTER_FS, and EXIT_FS.
+    const char *rejected = "[{\"success\":false,\"error\":\"No matching node.\"}]";
+    fake_sway_set_reply(&srv, rejected);
+    assert(switchblade_mac_window_set_frame(1u, con_id, other_pid, 0.0f, 0.0f, 960.0f, 1080.0f, WM_OP_SET_FRAME) == 0u);
+    assert(srv.last_type == 0u);
+    assert(strcmp(srv.last_req, "[con_id=42] floating enable, resize set width 960 px height 1080 px, move absolute position 0 px 0 px") == 0);
+    assert(switchblade_mac_window_set_frame(1u, con_id, other_pid, 0.0f, 0.0f, 0.0f, 0.0f, WM_OP_ENTER_FS) == 0u);
+    assert(strcmp(srv.last_req, "[con_id=42] fullscreen enable") == 0);
+    assert(switchblade_mac_window_set_frame(1u, con_id, other_pid, 0.0f, 0.0f, 0.0f, 0.0f, WM_OP_EXIT_FS) == 0u);
+    assert(strcmp(srv.last_req, "[con_id=42] fullscreen disable") == 0);
+
+    // 2. Accepted single- and multi-command replies (including whitespace and extra fields) return 1.
+    const char *good[] = {
+        "[{\"success\":true}]",
+        " [ { \"success\" : true } , { \"success\" : true } , { \"success\" : true } ] \n",
+        "[{\"parse_error\":false,\"success\":true,\"note\":\"\\\"success\\\":false\"}]",
+    };
+    for (size_t i = 0; i < sizeof(good) / sizeof(good[0]); i++) {
+        fake_sway_set_reply(&srv, good[i]);
+        assert(switchblade_mac_window_set_frame(1u, con_id, other_pid, 0.0f, 0.0f, 960.0f, 1080.0f, WM_OP_SET_FRAME) == 1u);
+    }
+    fake_sway_set_reply(&srv, "[{\"success\":true}]");
+    assert(switchblade_mac_window_set_frame(1u, con_id, other_pid, 0.0f, 0.0f, 0.0f, 0.0f, WM_OP_ENTER_FS) == 1u);
+    assert(switchblade_mac_window_set_frame(1u, con_id, other_pid, 0.0f, 0.0f, 0.0f, 0.0f, WM_OP_EXIT_FS) == 1u);
+
+    // 3. Mixed, empty, and malformed JSON replies all fail closed.
+    const char *bad[] = {
+        "",
+        "   ",
+        "[]",
+        "[{}]",
+        "{\"success\":true}",
+        "[true]",
+        "[{\"success\":true},{\"success\":false,\"error\":\"boom\"}]",
+        "[{\"success\":false},{\"success\":true},{\"success\":true}]",
+        "[{\"success\":true},{\"success\":true},{\"success\":false,\"parse_error\":true}]",
+        "[{\"success\":\"true\"}]",
+        "[{\"success\":1}]",
+        "[{\"success\":null}]",
+        "[{\"success\":trueish}]",
+        "[{\"success\":true,\"success\":false}]",
+        "[{\"success\":false,\"success\":true}]",
+        "[{\"meta\":{\"success\":true}}]",
+        "[{\"error\":\"missing success\"}]",
+        "[{\"success\":true,}]",
+        "[{\"success\":true},]",
+        "[{\"success\":true}{\"success\":true}]",
+        "[{\"success\" true}]",
+        "[{\"success\":true,\"error\":}]",
+        "[{\"success\":true}",
+        "[{\"success\":true}] trailing",
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        fake_sway_set_reply(&srv, bad[i]);
+        assert(switchblade_mac_window_set_frame(1u, con_id, other_pid, 0.0f, 0.0f, 960.0f, 1080.0f, WM_OP_SET_FRAME) == 0u);
+    }
+
+    // 4. Embedded NUL, wrong IPC reply type, bad magic, and truncated frame fail closed.
+    const char nul_tail[] = "[{\"success\":true}]\0";
+    fake_sway_set_frame(&srv, "i3-ipc", 0u, nul_tail, sizeof(nul_tail) - 1u);
+    assert(switchblade_mac_window_set_frame(1u, con_id, other_pid, 0.0f, 0.0f, 960.0f, 1080.0f, WM_OP_SET_FRAME) == 0u);
+
+    fake_sway_set_frame(&srv, "i3-ipc", 4u, "[{\"success\":true}]", 18u);
+    assert(switchblade_mac_window_set_frame(1u, con_id, other_pid, 0.0f, 0.0f, 960.0f, 1080.0f, WM_OP_SET_FRAME) == 0u);
+
+    fake_sway_set_frame(&srv, "xx-ipc", 0u, "[{\"success\":true}]", 18u);
+    assert(switchblade_mac_window_set_frame(1u, con_id, other_pid, 0.0f, 0.0f, 960.0f, 1080.0f, WM_OP_SET_FRAME) == 0u);
+
+    pthread_mutex_lock(&srv.mu);
+    srv.raw_len = 0; // immediate EOF
+    pthread_mutex_unlock(&srv.mu);
+    assert(switchblade_mac_window_set_frame(1u, con_id, other_pid, 0.0f, 0.0f, 960.0f, 1080.0f, WM_OP_SET_FRAME) == 0u);
+
+    fake_sway_stop(&srv);
+}
+
+// ---- #1052: X11 wm_x11_apply syncs with a round-trip before xcb_disconnect ----
+typedef struct {
+    int      step;
+    int      send_count;
+    int      last_send_step;
+    int      sync_req_step;
+    int      sync_rep_step;
+    int      disconnect_step;
+    int      sync_mode; // 0 = ok, 1 = NULL reply, 2 = X error
+    uint32_t managed_win;
+    uint32_t next_seq;
+    uint32_t last_atom_seq;
+    xcb_atom_t seq_atom[64];
+    xcb_atom_t seq_prop[64];
+} FakeXcb;
+
+static FakeXcb g_fxcb;
+static int g_fxcb_conn_sentinel;
+static xcb_setup_t g_fxcb_setup;
+static xcb_screen_t g_fxcb_screen = { .root = 0x100u };
+
+enum {
+    FX_ATOM_CLIENT_LIST = 10,
+    FX_ATOM_STATE = 11,
+    FX_ATOM_FS = 12,
+    FX_ATOM_MAX_V = 13,
+    FX_ATOM_MAX_H = 14,
+    FX_ATOM_EXTENTS = 15,
+    FX_ATOM_MOVERESIZE = 16,
+};
+
+xcb_connection_t *xcb_connect(const char *displayname, int *screenp) {
+    (void)displayname;
+    if (screenp) *screenp = 0;
+    return (xcb_connection_t *)&g_fxcb_conn_sentinel;
+}
+int xcb_connection_has_error(xcb_connection_t *c) { (void)c; return 0; }
+const xcb_setup_t *xcb_get_setup(xcb_connection_t *c) { (void)c; return &g_fxcb_setup; }
+xcb_screen_iterator_t xcb_setup_roots_iterator(const xcb_setup_t *r) {
+    (void)r;
+    return (xcb_screen_iterator_t){ .data = &g_fxcb_screen, .rem = 1, .index = 0 };
+}
+void xcb_screen_next(xcb_screen_iterator_t *i) { if (i && i->rem > 0) i->rem--; }
+
+xcb_intern_atom_cookie_t xcb_intern_atom(xcb_connection_t *c, uint8_t only_if_exists,
+                                         uint16_t name_len, const char *name) {
+    (void)c; (void)only_if_exists;
+    uint32_t seq = ++g_fxcb.next_seq;
+    xcb_atom_t a = XCB_ATOM_NONE;
+    if (name_len == 16 && memcmp(name, "_NET_CLIENT_LIST", 16) == 0) a = FX_ATOM_CLIENT_LIST;
+    else if (name_len == 13 && memcmp(name, "_NET_WM_STATE", 13) == 0) a = FX_ATOM_STATE;
+    else if (name_len == 24 && memcmp(name, "_NET_WM_STATE_FULLSCREEN", 24) == 0) a = FX_ATOM_FS;
+    else if (name_len == 28 && memcmp(name, "_NET_WM_STATE_MAXIMIZED_VERT", 28) == 0) a = FX_ATOM_MAX_V;
+    else if (name_len == 28 && memcmp(name, "_NET_WM_STATE_MAXIMIZED_HORZ", 28) == 0) a = FX_ATOM_MAX_H;
+    else if (name_len == 18 && memcmp(name, "_NET_FRAME_EXTENTS", 18) == 0) a = FX_ATOM_EXTENTS;
+    else if (name_len == 22 && memcmp(name, "_NET_MOVERESIZE_WINDOW", 22) == 0) a = FX_ATOM_MOVERESIZE;
+    g_fxcb.seq_atom[seq & 63u] = a;
+    return (xcb_intern_atom_cookie_t){ .sequence = seq };
+}
+xcb_intern_atom_reply_t *xcb_intern_atom_reply(xcb_connection_t *c, xcb_intern_atom_cookie_t ck,
+                                               xcb_generic_error_t **e) {
+    (void)c;
+    if (e) *e = NULL;
+    xcb_intern_atom_reply_t *r = (xcb_intern_atom_reply_t *)calloc(1, sizeof(*r));
+    assert(r != NULL);
+    r->atom = g_fxcb.seq_atom[ck.sequence & 63u];
+    return r;
+}
+xcb_get_property_cookie_t xcb_get_property(xcb_connection_t *c, uint8_t del, xcb_window_t w,
+                                           xcb_atom_t prop, xcb_atom_t type, uint32_t off, uint32_t len) {
+    (void)c; (void)del; (void)w; (void)type; (void)off; (void)len;
+    uint32_t seq = ++g_fxcb.next_seq;
+    g_fxcb.seq_prop[seq & 63u] = prop;
+    return (xcb_get_property_cookie_t){ .sequence = seq };
+}
+xcb_get_property_reply_t *xcb_get_property_reply(xcb_connection_t *c, xcb_get_property_cookie_t ck,
+                                                 xcb_generic_error_t **e) {
+    (void)c;
+    if (e) *e = NULL;
+    xcb_atom_t prop = g_fxcb.seq_prop[ck.sequence & 63u];
+    if (prop == FX_ATOM_CLIENT_LIST && g_fxcb.managed_win != 0u) {
+        xcb_get_property_reply_t *r = (xcb_get_property_reply_t *)calloc(1, sizeof(*r) + sizeof(uint32_t));
+        assert(r != NULL);
+        r->format = 32;
+        r->value_len = 1;
+        memcpy(r + 1, &g_fxcb.managed_win, sizeof(uint32_t));
+        return r;
+    }
+    return NULL;
+}
+void *xcb_get_property_value(const xcb_get_property_reply_t *r) { return (void *)(r + 1); }
+int xcb_get_property_value_length(const xcb_get_property_reply_t *r) { return (int)(r->value_len * 4u); }
+
+xcb_void_cookie_t xcb_send_event(xcb_connection_t *c, uint8_t prop, xcb_window_t dest,
+                                 uint32_t mask, const char *event) {
+    (void)c; (void)prop; (void)dest; (void)mask; (void)event;
+    g_fxcb.send_count++;
+    g_fxcb.last_send_step = ++g_fxcb.step;
+    return (xcb_void_cookie_t){ .sequence = ++g_fxcb.next_seq };
+}
+int xcb_flush(xcb_connection_t *c) { (void)c; return 1; }
+xcb_get_input_focus_cookie_t xcb_get_input_focus(xcb_connection_t *c) {
+    (void)c;
+    g_fxcb.sync_req_step = ++g_fxcb.step;
+    return (xcb_get_input_focus_cookie_t){ .sequence = ++g_fxcb.next_seq };
+}
+xcb_get_input_focus_reply_t *xcb_get_input_focus_reply(xcb_connection_t *c,
+                                                       xcb_get_input_focus_cookie_t ck,
+                                                       xcb_generic_error_t **e) {
+    (void)c; (void)ck;
+    g_fxcb.sync_rep_step = ++g_fxcb.step;
+    if (g_fxcb.sync_mode == 1) { if (e) *e = NULL; return NULL; }
+    if (g_fxcb.sync_mode == 2) {
+        if (e) *e = (xcb_generic_error_t *)calloc(1, sizeof(xcb_generic_error_t));
+        return NULL;
+    }
+    if (e) *e = NULL;
+    return (xcb_get_input_focus_reply_t *)calloc(1, sizeof(xcb_get_input_focus_reply_t));
+}
+void xcb_disconnect(xcb_connection_t *c) {
+    (void)c;
+    g_fxcb.disconnect_step = ++g_fxcb.step;
+}
+
+static void test_x11_apply_syncs_before_disconnect(void) {
+    unsetenv("HYPRLAND_INSTANCE_SIGNATURE");
+    unsetenv("SWAYSOCK");
+    unsetenv("WAYLAND_DISPLAY");
+    unsetenv("XDG_SESSION_TYPE");
+    setenv("DISPLAY", ":99", 1);
+    uint64_t other_pid = (uint64_t)getpid() + 1u;
+    const uint64_t ops[] = { WM_OP_SET_FRAME, WM_OP_ENTER_FS, WM_OP_EXIT_FS };
+    for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
+        memset(&g_fxcb, 0, sizeof(g_fxcb));
+        g_fxcb.managed_win = 0x200u;
+        assert(switchblade_mac_window_set_frame(1u, 0x200u, other_pid, 0.0f, 0.0f, 800.0f, 1000.0f, ops[i]) == 1u);
+        assert(g_fxcb.send_count >= 1);
+        assert(g_fxcb.last_send_step < g_fxcb.sync_req_step);
+        assert(g_fxcb.sync_req_step < g_fxcb.sync_rep_step);
+        assert(g_fxcb.sync_rep_step < g_fxcb.disconnect_step);
+    }
+    // Sync failure (NULL reply or X error) fails closed instead of reporting ok.
+    for (int mode = 1; mode <= 2; mode++) {
+        memset(&g_fxcb, 0, sizeof(g_fxcb));
+        g_fxcb.managed_win = 0x200u;
+        g_fxcb.sync_mode = mode;
+        assert(switchblade_mac_window_set_frame(1u, 0x200u, other_pid, 0.0f, 0.0f, 800.0f, 1000.0f, WM_OP_ENTER_FS) == 0u);
+        assert(g_fxcb.sync_rep_step < g_fxcb.disconnect_step);
+    }
+    // Unmanaged window is never touched.
+    memset(&g_fxcb, 0, sizeof(g_fxcb));
+    g_fxcb.managed_win = 0x200u;
+    assert(switchblade_mac_window_set_frame(1u, 0x999u, other_pid, 0.0f, 0.0f, 800.0f, 1000.0f, WM_OP_ENTER_FS) == 0u);
+    assert(g_fxcb.send_count == 0 && g_fxcb.sync_req_step == 0 && g_fxcb.disconnect_step > 0);
+    unsetenv("DISPLAY");
+}
+
 int main(void) {
     test_reply_validation_unit();
     test_format_unit();
     test_legacy_and_lua_ipc();
+    test_sway_ipc();
+    test_x11_apply_syncs_before_disconnect();
     printf("wm_linux_test: ok\n");
     return 0;
 }

@@ -15,7 +15,7 @@ priv fn mode_list(move lv: ListViewport, count: u64) -> Option<ModeListInfo> {
 /// The list the active mode shows, if it has one (Camera, Weather and Chat do not; Chat scrolls its
 /// transcript through `ChatState`, and Dictionary and Timers scroll themselves).
 priv fn app_mode_list_info(st: LauncherState) -> Option<ModeListInfo> {
-    if snip_editor_open(st) || template_form_open(st) || script_output_open(st) { return .None }
+    if snip_editor_open(st) || template_form_open(st) || script_output_open(st) || whats_new_open(st) { return .None }
     match st.mode {
         ViewMode.Root => mode_list(root_viewport(st), root_visible_count(st))
         ViewMode.Widgets => { let n = widget_row_count(st); mode_list(widgets_list_viewport(n), n) }
@@ -33,7 +33,7 @@ priv fn app_mode_list_info(st: LauncherState) -> Option<ModeListInfo> {
         } else if st.overlay.ql_editor.editing { .None }
         else { mode_list(ql_list_viewport(st.catalog.quicklink_indices.len()), st.catalog.quicklink_indices.len()) }
         ViewMode.Settings => if settings_has_page(st) { .None } else { let lv = settings_state_viewport(st); let n = lv.count; mode_list(lv, n) }
-        ViewMode.Gif => mode_list(gif_grid_viewport(st.live.gif.hits.len()), st.live.gif.hits.len())
+        ViewMode.Gif => mode_list(gif_grid_viewport(st.live.gif.layout.content_h), st.live.gif.hits.len())
         ViewMode.Tabs => mode_list(tabs_list_viewport(st.live.tabs.filtered.len()), st.live.tabs.filtered.len())
         ViewMode.Storage => if st.storage.cleanup.reviewing {
             let n = st.storage.cleanup.marks.len()
@@ -48,7 +48,7 @@ priv fn app_mode_list_info(st: LauncherState) -> Option<ModeListInfo> {
             let n = plugin_row_count(st.live.plugin)
             if n > 0 { mode_list(plugin_list_viewport(st.live.plugin), n) } else { .None }
         }
-        ViewMode.SystemMonitor | ViewMode.Speedtest | ViewMode.Camera | ViewMode.Weather | ViewMode.Chat | ViewMode.Dictionary | ViewMode.Timers | ViewMode.AppIcon | ViewMode.Translate | ViewMode.Onboarding => .None
+        ViewMode.SystemMonitor | ViewMode.Speedtest | ViewMode.Camera | ViewMode.Weather | ViewMode.Chat | ViewMode.Dictionary | ViewMode.Timers | ViewMode.AppIcon | ViewMode.Translate | ViewMode.Scratchpad | ViewMode.Onboarding => .None
     }
 }
 
@@ -121,6 +121,8 @@ priv fn root_row_same(a: DisplayRow, b: DisplayRow) -> bool {
         DisplayRowKind.PluginInline => a.plugin_uri == b.plugin_uri && a.plugin_item_id == b.plugin_item_id
         DisplayRowKind.Quicklink => a.quicklink_takes_arg == b.quicklink_takes_arg && a.quicklink_key == b.quicklink_key && a.url == b.url
         DisplayRowKind.Bookmark => a.url == b.url && a.title == b.title
+        DisplayRowKind.SshHost => a.title == b.title && a.subtitle == b.subtitle
+        DisplayRowKind.RecentProject => a.uri_key == b.uri_key && a.copy_text == b.copy_text
         DisplayRowKind.Command => a.cmd_id == b.cmd_id && a.ask_prompt == b.ask_prompt && a.files_query == b.files_query
         DisplayRowKind.Clipboard => a.clip_id == b.clip_id && a.copy_text == b.copy_text
         DisplayRowKind.Snippet => a.snippet_id == b.snippet_id && a.copy_text == b.copy_text
@@ -154,6 +156,49 @@ priv fn app_refresh_root_selection(mut st: LauncherState, host: HostHandle, uri:
     let limit = root_visible_count(st)
     st.selected = if limit == 0 { 0 } else { root_back_find_row(st.rows, limit, uri, false, 0) }
     st.scroll_y = if limit == 0 { 0.0 } else { root_viewport(st).reveal(st.scroll_y, root_viewport_row(st, st.selected)) }
+    st.dirty = true
+}
+
+/// Rebuild Root rows after an async result, keeping the selected row by its stable key (or row
+/// identity) and keeping an open Actions menu only while its backing target row is unchanged.
+priv fn app_rebuild_root_keeping_selection(mut st: LauncherState, host: HostHandle) needs { AppServices, std.sys.Clock } {
+    let keep_act = app_capture_root_action_target(st)
+    let prev_sel = st.selected
+    let prev_row = if st.live.strip_sel is .None && prev_sel < root_visible_count(st) {
+        Option<DisplayRow>.Some(st.rows[prev_sel].clone())
+    } else {
+        Option<DisplayRow>.None
+    }
+    app_rebuild_rows(mut st, host)
+    if !(keep_act is RootActionTarget.Inactive) {
+        app_restore_root_action_target(mut st, host, keep_act, true)
+        if st.overlay.actions.open { return () }
+    }
+    if st.live.strip_sel is .Some {
+        st.scroll_y = root_viewport(st).clamp(st.scroll_y)
+        return ()
+    }
+    let limit = root_visible_count(st)
+    if limit == 0 {
+        st.selected = 0
+        st.scroll_y = 0.0
+        return ()
+    }
+    if prev_row is .Some(row) {
+        let (key, transient) = root_row_back_key(row)
+        let next_sel = if key.len() > 0 {
+            root_back_find_row(st.rows, limit, key, transient, prev_sel)
+        } else if root_find_same_row(st.rows, prev_sel, row) is .Some(idx) && idx < limit {
+            idx
+        } else {
+            std.num.min(prev_sel, limit - 1)
+        }
+        st.selected = next_sel
+        let lv = root_viewport(st)
+        st.scroll_y = if next_sel != prev_sel { lv.reveal(st.scroll_y, root_viewport_row(st, next_sel)) } else { lv.clamp(st.scroll_y) }
+    } else {
+        st.scroll_y = root_viewport(st).clamp(st.scroll_y)
+    }
     st.dirty = true
 }
 
@@ -291,6 +336,7 @@ priv fn sched_event_same(a: ScheduleEvent, b: ScheduleEvent) -> bool {
         && a.tz_offset_s == b.tz_offset_s
         && a.end_tz_offset_s == b.end_tz_offset_s
         && a.is_birthday == b.is_birthday
+        && a.from_birthday_cal == b.from_birthday_cal
         && a.cal_name == b.cal_name
         && a.title == b.title
         && a.video_provider == b.video_provider
@@ -395,7 +441,7 @@ priv fn app_apply_schedule_ready(mut st: LauncherState, mut vs: LauncherViewStat
     }
 }
 
-/// Snapshot of the Browser Tabs target owned by an open ⌘K menu across `TabsReady`.
+/// Snapshot of the highlighted Browser Tabs row across `TabsReady` (also guards an open ⌘K menu).
 pub enum TabsActionTarget {
     Inactive
     Empty
@@ -461,9 +507,9 @@ priv fn tabs_find_same_row(tabs: TabsState, want: BrowserTab, prev_dup: u64) -> 
     }
 }
 
-/// Capture the selected tab before `tabs_on_ready` when `⌘K` is open in Browser Tabs.
+/// Capture the selected tab before `tabs_on_ready` while in Browser Tabs.
 priv fn app_capture_tabs_action_target(st: LauncherState) -> TabsActionTarget {
-    if !(st.mode is ViewMode.Tabs) || !st.overlay.actions.open { return TabsActionTarget.Inactive }
+    if !(st.mode is ViewMode.Tabs) { return TabsActionTarget.Inactive }
     match tabs_selected_tab(st.live.tabs) {
         .Some(tab) => {
             let dup_count: u64 = if tab.stable_id { 1 } else { tabs_count_matching(st.live.tabs, tab) }
@@ -473,8 +519,9 @@ priv fn app_capture_tabs_action_target(st: LauncherState) -> TabsActionTarget {
     }
 }
 
-/// Sync `st.selected` and `st.scroll_y` after `tabs_on_ready`, keeping an open ⌘K menu on the same
-/// tab when unambiguously preserved and closing it otherwise.
+/// Sync `st.selected` and `st.scroll_y` after `tabs_on_ready`, keeping the highlighted tab (and any
+/// open ⌘K menu) on the same tab when unambiguously preserved, closing a stale ⌘K menu otherwise,
+/// and keeping the highlighted row in view.
 priv fn app_finish_tabs_ready(mut st: LauncherState, host: HostHandle, target: TabsActionTarget) needs { Input } {
     if !(st.mode is ViewMode.Tabs) { return () }
     match target {
@@ -490,17 +537,17 @@ priv fn app_finish_tabs_ready(mut st: LauncherState, host: HostHandle, target: T
         TabsActionTarget.Tab { prev_sel, tab, dup_count } => {
             let hit = tabs_find_same_row(st.live.tabs, tab, dup_count)
             let cnt = st.live.tabs.filtered.len()
+            let lv = tabs_list_viewport(cnt)
             match hit {
                 .Some(idx) => {
                     st.live.tabs.selected = idx
                     st.selected = idx
-                    let lv = tabs_list_viewport(cnt)
                     st.scroll_y = if idx != prev_sel { lv.reveal(st.scroll_y, idx) } else { lv.clamp(st.scroll_y) }
                 }
                 .None => {
                     app_close_stale_actions(mut st, host)
                     st.selected = st.live.tabs.selected
-                    st.scroll_y = 0.0
+                    st.scroll_y = lv.reveal(st.scroll_y, st.selected)
                 }
             }
         }

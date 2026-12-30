@@ -49,6 +49,7 @@ typedef struct SwitchbladeDesktop {
     float              scale;
     NSRect             automatic_frame;
     _Atomic uint64_t   last_show_ns;
+    DesktopPermGuard   perm_guard;
     uint64_t           summon_gen;
     // Bumped by every show and hide, so a focus check queued for an earlier show never posts.
     uint64_t           focus_check_gen;

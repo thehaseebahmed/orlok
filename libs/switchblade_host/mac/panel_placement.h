@@ -30,3 +30,10 @@ static inline NSRect panel_placement(NSRect work, NSSize logical, CGFloat scale,
 static inline void panel_placement_reset(NSRect *automatic) {
     *automatic = NSZeroRect;
 }
+
+// AppKit screen frames are unflipped (bottom-left origin) and [NSEvent mouseLocation]
+// reports y == NSMaxY(frame) on a display's top row. NSMouseInRect(..., NO) includes
+// the top edge and excludes the bottom edge, unlike NSPointInRect.
+static inline BOOL panel_screen_contains_mouse(NSPoint mouse, NSRect frame) {
+    return NSMouseInRect(mouse, frame, NO);
+}

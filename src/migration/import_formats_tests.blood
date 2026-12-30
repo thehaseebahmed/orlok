@@ -178,6 +178,38 @@ test "TextExpander XML plist imports plain-text snippets, maps safe macros, and 
     assert lf == ImportFormat.TextExpander && lb.items.len() == 1 && lb.items[0].keyword == ";old"
 }
 
+test "TextExpander XML plist converts supported date/time macros and skips unsupported ones" {
+    let te = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>snippetPlists</key><array>\n<dict><key>abbreviation</key><string>ddate</string><key>label</key><string>Date</string><key>plainText</key><string>%Y-%m-%d</string><key>snippetType</key><integer>0</integer></dict>\n<dict><key>abbreviation</key><string>ttime</string><key>label</key><string>Time</string><key>plainText</key><string>%H:%M</string><key>snippetType</key><integer>0</integer></dict>\n<dict><key>abbreviation</key><string>ddue</string><key>label</key><string>Long date</string><key>plainText</key><string>%date:yyyy-MM-dd%</string><key>snippetType</key><integer>0</integer></dict>\n<dict><key>abbreviation</key><string>dpretty</string><key>label</key><string>Pretty</string><key>plainText</key><string>%A, %B %e, %Y at %1I:%M %p</string><key>snippetType</key><integer>0</integer></dict>\n<dict><key>abbreviation</key><string>duts</string><key>label</key><string>Custom UTS</string><key>plainText</key><string>%date:MMM d, yyyy 'at' HH:mm:ss%</string><key>snippetType</key><integer>0</integer></dict>\n<dict><key>abbreviation</key><string>dsec</string><key>label</key><string>Seconds</string><key>plainText</key><string>%H:%M:%S</string><key>snippetType</key><integer>0</integer></dict>\n<dict><key>abbreviation</key><string>dlit</string><key>label</key><string>Literal</string><key>plainText</key><string>50% off, 100%%, %%Y, https://example.com/a%20b</string><key>snippetType</key><integer>0</integer></dict>\n<dict><key>abbreviation</key><string>ffill</string><key>label</key><string>Fill-in</string><key>plainText</key><string>Dear %filltext:name=who%, hi</string><key>snippetType</key><integer>0</integer></dict>\n<dict><key>abbreviation</key><string>dmath</string><key>label</key><string>Tomorrow</string><key>plainText</key><string>%@+1D%Y-%m-%d</string><key>snippetType</key><integer>0</integer></dict>\n<dict><key>abbreviation</key><string>dtz</string><key>label</key><string>Zone</string><key>plainText</key><string>%H:%M %Z</string><key>snippetType</key><integer>0</integer></dict>\n<dict><key>abbreviation</key><string>dbaduts</string><key>label</key><string>Bad UTS</string><key>plainText</key><string>%date:yyyy-MM-dd zzz%</string><key>snippetType</key><integer>0</integer></dict>\n<dict><key>abbreviation</key><string>dunclosed</string><key>label</key><string>Unclosed</string><key>plainText</key><string>%date:yyyy-MM-dd</string><key>snippetType</key><integer>0</integer></dict>\n<dict><key>abbreviation</key><string>dlowp</string><key>label</key><string>Lower AM/PM</string><key>plainText</key><string>%1I:%M %1p</string><key>snippetType</key><integer>0</integer></dict>\n</array></dict></plist>"
+    let b = import_textexpander_decode(te)
+    assert b.issue.len() == 0
+    assert b.items.len() == 7 && b.rejected == 6
+    assert b.warnings.len() == 1 && b.warnings[0].contains("Skipped 6 TextExpander snippets")
+    for item in b.items { assert item.warning.len() == 0 }
+
+    assert b.items[0].value == "{date}"
+    assert b.items[1].value == "{time}"
+    assert b.items[2].value == "{date}"
+    assert b.items[5].value == "{time format=\"HH:mm:ss\"}"
+    assert b.items[6].value == "50% off, 100%, %Y, https://example.com/a%20b"
+
+    // 2026-11-28 14:05:09 UTC (Saturday)
+    let ctx = SnippetExpandContext { now_s: 1795874709, tz_offset_s: 0 }
+    assert snippet_expand(b.items[0].value, ctx) == "2026-11-28"
+    assert snippet_expand(b.items[1].value, ctx) == "14:05"
+    assert snippet_expand(b.items[2].value, ctx) == "2026-11-28"
+    assert snippet_expand(b.items[3].value, ctx) == "Saturday, November 28, 2026 at 2:05 PM"
+    assert snippet_expand(b.items[4].value, ctx) == "Nov 28, 2026 at 14:05:09"
+    assert snippet_expand(b.items[5].value, ctx) == "14:05:09"
+
+    assert b.skips.len() == 6
+    assert b.skips[0].contains("Fill-in")
+    assert b.skips[1].contains("Tomorrow")
+    assert b.skips[2].contains("Zone")
+    assert b.skips[3].contains("Bad UTS")
+    assert b.skips[4].contains("Unclosed")
+    assert b.skips[5].contains("Lower AM/PM")
+}
+
 test "Auto-detection, Tinycast quicklinks JSON, import_items, and T-framed decoding work together" {
     let tiny = "{\"version\":1,\"quicklinks\":[{\"id\":\"00000000-0000-0000-0000-000000000001\",\"name\":\"Example\",\"link\":\"https://example.org/?q={argument}\",\"isEnabled\":true}]}"
     let (tf, tb) = import_decode_text(tiny, "quicklinks.json", ImportFormat.Auto)
@@ -261,4 +293,52 @@ test "Framed C and V imports preserve CSV and TSV hints for headerless files" {
     let plain_t = launcher_import_decode_framed(std.bytes.of_str("T\n;hi,Hello\n").view_of())
     let bt = import_items(plain_t)
     assert bt.items.len() == 0 && bt.rejected == 0 && bt.issue.len() == 0
+}
+
+test "TextExpander XML plist skips cursor, selection, delimiter, and unnamed fill-in codes" {
+    let te = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>snippetPlists</key><array>\n<dict><key>abbreviation</key><string>llink</string><key>label</key><string>Link</string><key>plainText</key><string>&lt;b&gt;&lt;/b&gt;%&lt;%&lt;%&lt;%&lt;</string><key>snippetType</key><integer>0</integer></dict>\n<dict><key>abbreviation</key><string>ddear</string><key>label</key><string>Greeting</string><key>plainText</key><string>Dear %filltext%,</string><key>snippetType</key><integer>0</integer></dict>\n<dict><key>abbreviation</key><string>sselect</string><key>label</key><string>Select</string><key>plainText</key><string>Hi %|NAME%\\, thanks</string><key>snippetType</key><integer>0</integer></dict>\n<dict><key>abbreviation</key><string>oomw</string><key>label</key><string>On my way</string><key>plainText</key><string>On my way%-</string><key>snippetType</key><integer>0</integer></dict>\n<dict><key>abbreviation</key><string>nnamed</string><key>label</key><string>Named fill-in</string><key>plainText</key><string>Dear %filltext:name=who%,</string><key>snippetType</key><integer>0</integer></dict>\n<dict><key>abbreviation</key><string>rright</string><key>label</key><string>Right</string><key>plainText</key><string>a%&gt;b</string><key>snippetType</key><integer>0</integer></dict>\n<dict><key>abbreviation</key><string>uup</string><key>label</key><string>Up</string><key>plainText</key><string>a%^b</string><key>snippetType</key><integer>0</integer></dict>\n<dict><key>abbreviation</key><string>ddown</string><key>label</key><string>Down</string><key>plainText</key><string>a%vb</string><key>snippetType</key><integer>0</integer></dict>\n<dict><key>abbreviation</key><string>kkeep</string><key>label</key><string>Keep</string><key>plainText</key><string>hi%+</string><key>snippetType</key><integer>0</integer></dict>\n<dict><key>abbreviation</key><string>aarea</string><key>label</key><string>Area</string><key>plainText</key><string>%fillarea%</string><key>snippetType</key><integer>0</integer></dict>\n<dict><key>abbreviation</key><string>ppop</string><key>label</key><string>Popup</string><key>plainText</key><string>%fillpopup%</string><key>snippetType</key><integer>0</integer></dict>\n<dict><key>abbreviation</key><string>eesc</string><key>label</key><string>Escaped</string><key>plainText</key><string>100%% and %%&lt; %%- %%\\ %%filltext%%</string><key>snippetType</key><integer>0</integer></dict>\n</array></dict></plist>"
+    let b = import_textexpander_decode(te)
+    assert b.issue.len() == 0
+    assert b.items.len() == 1 && b.rejected == 11
+    assert b.items[0].keyword == "eesc"
+    assert b.items[0].value == "100% and %< %- %\\ %filltext%"
+    assert b.warnings.len() == 1 && b.warnings[0].contains("Skipped 11 TextExpander snippets")
+    assert b.skips.len() == 11
+    let names = ["Link", "Greeting", "Select", "On my way", "Named fill-in", "Right", "Up", "Down", "Keep", "Area", "Popup"]
+    for idx: u64 in 0..names.len() {
+        assert b.skips[idx].contains(names[idx])
+    }
+}
+
+test "Espanso YAML imports multi-line flow scalars and braced flow mappings" {
+    let yaml = "matches:\n  - trigger: \":addr\"\n    replace: \"12 Main Street,\n      Springfield\"\n  - trigger: \":plain\"\n    replace: 12 Main Street,\n      Springfield\n  - {trigger: \":flow\", replace: \"flow entry\"}\n  - trigger: \":one\"\n    replace: \"12 Main Street, Springfield\"\n"
+    let b = import_espanso_decode(yaml)
+    assert b.issue.len() == 0 && b.rejected == 0 && b.warnings.len() == 0
+    assert b.items.len() == 4
+    assert b.items[0].keyword == ":addr" && b.items[0].value == "12 Main Street, Springfield"
+    assert b.items[1].keyword == ":plain" && b.items[1].value == "12 Main Street, Springfield"
+    assert b.items[2].keyword == ":flow" && b.items[2].value == "flow entry"
+    assert b.items[3].keyword == ":one" && b.items[3].value == "12 Main Street, Springfield"
+
+    let more = "matches:\n  - trigger: \":sq\"\n    replace: 'It''s on\n      two lines'\n  - trigger: \":para\"\n    replace: \"first   \n\n      second\"\n  - trigger: \":join\"\n    replace: \"ab\\\n      cd\"\n  - trigger: \":ppara\"\n    replace: alpha\n\n      beta # stop\n  - trigger: \":next\"\n    replace:\n      \"Note: ok\"\n  - {\n      \"triggers\": [\":f1\", \":f2\"],\n      'label': 'Flow',\n      replace: \"a, b: {c} {{date}}\",\n      vars: [],\n    } # trailing comment\n  -\n    {trigger: :bare, replace: hello\n      world}\n"
+    let m = import_espanso_decode(more)
+    assert m.issue.len() == 0 && m.rejected == 0 && m.warnings.len() == 0
+    assert m.items.len() == 8
+    assert m.items[0].value == "It's on two lines"
+    assert m.items[1].value == "first\nsecond"
+    assert m.items[2].value == "abcd"
+    assert m.items[3].value == "alpha\nbeta"
+    assert m.items[4].value == "Note: ok"
+    assert m.items[5].keyword == ":f1" && m.items[5].name == "Flow (:f1)" && m.items[5].value == "a, b: {c} {date}"
+    assert m.items[6].keyword == ":f2" && m.items[6].name == "Flow (:f2)"
+    assert m.items[7].keyword == ":bare" && m.items[7].value == "hello world"
+}
+
+test "Espanso YAML still rejects malformed or unsafe flow scalars and flow mappings" {
+    let bad = "matches:\n  - trigger: \":unclosed\"\n    replace: \"never ends\n  - {trigger: \":nocomma\" replace: \"x\"}\n  - {trigger: \":open\", replace: \"x\"\n  - {trigger: \":extra\", replace: \"x\"} junk\n  - {trigger: \":nokey\", : \"x\"}\n  - {trigger: \":alias\", replace: *ref}\n  - {trigger: \":vars\", replace: \"x\", vars: [{name: out, type: shell}]}\n  - {trigger: \":tail\", replace: \"x\"}\n    label: stray\n  - trigger: \":colon\"\n    replace: hello\n      bad: value\n  - trigger: \":ok\"\n    replace: \"still works\"\n"
+    let b = import_espanso_decode(bad)
+    assert b.issue.len() == 0
+    assert b.items.len() == 1 && b.items[0].keyword == ":ok" && b.items[0].value == "still works"
+    assert b.rejected == 9
+    assert b.warnings.len() == 1 && b.warnings[0].contains("Skipped 1 Espanso match")
 }

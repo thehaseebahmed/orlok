@@ -147,10 +147,10 @@ priv fn vm_emit_clip_preview_pane(mut vs: LauncherViewState, clip: ClipEntry, he
     } else if clip.kind is ClipKind.Code {
         let cols: u64 = 48
         let fsz: f32 = 11.5
-        let code_lines = syntax_highlight_lines(clip.text, 10, cols)
-        let ly: f32 = CLIP_LIST_TOP + 12.0
         let x0: f32 = px + 12.0
         let text_right: f32 = px + pw - 12.0
+        let code_lines = syntax_highlight_lines_w(clip.text, 10, cols, text_right - x0, fsz)
+        let ly: f32 = CLIP_LIST_TOP + 12.0
         let code_clip = card_r.inset_xy(8.0, 6.0)
         for cl in code_lines {
             if cl.text.len() > 0 {
@@ -161,11 +161,12 @@ priv fn vm_emit_clip_preview_pane(mut vs: LauncherViewState, clip: ClipEntry, he
         view_emit_split_more_lines(mut vs, card_r, clip.text, code_lines.len(), 10, cols)
     } else {
         let cols: u64 = 52
-        let lines = clip_preview_lines(clip.text, 10, cols)
+        let text_w: f32 = pw - 24.0
+        let lines = clip_preview_lines_w(clip.text, 10, cols, text_w, TYPE_UI, 0)
         let ly: f32 = CLIP_LIST_TOP + 12.0
         for ln in lines {
             if ln.len() > 0 {
-                view_ink_text(mut vs, ui.Rect { x: px + 12.0, y: ly, w: pw - 24.0, h: 18.0 }, card_r, ln, TYPE_UI, 0, 0, Ink.Text, State.Rest)
+                view_ink_text(mut vs, ui.Rect { x: px + 12.0, y: ly, w: text_w, h: 18.0 }, card_r, ln, TYPE_UI, 0, 0, Ink.Text, State.Rest)
             }
             ly = ly + 18.0
         }
@@ -189,7 +190,7 @@ priv fn vm_emit_clip_preview_pane(mut vs: LauncherViewState, clip: ClipEntry, he
         if !clip.ocr_done && next_y + 17.0 <= LIST_BOTTOM {
             vm_emit_clip_meta_row(mut vs, next_y, "Text", "Scanning…", full_clip)
         } else if clip.ocr_text.len() > 0 && next_y + 17.0 <= LIST_BOTTOM {
-            let ocr_lines = clip_preview_lines(clip.ocr_text, 3, 46)
+            let ocr_lines = clip_preview_lines_w(clip.ocr_text, 3, 46, SPLIT_DETAIL_W, TYPE_MICRO, 0)
             if ocr_lines.len() == 1 && view_text_w(ocr_lines[0], TYPE_MICRO, 0) <= SPLIT_DETAIL_W - 108.0 {
                 vm_emit_clip_meta_row(mut vs, next_y, "Text", ocr_lines[0], full_clip)
             } else if ocr_lines.len() > 0 {

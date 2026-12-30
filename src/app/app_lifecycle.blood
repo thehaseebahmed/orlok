@@ -49,6 +49,22 @@ priv fn app_lifecycle_toast(verb: AppLifecycleVerb, app_title: str) -> str {
     }
 }
 
+priv fn app_lifecycle_failed_toast(verb: AppLifecycleVerb, app_title: str) -> str {
+    match verb {
+        AppLifecycleVerb.Quit => "Couldn’t quit $app_title"
+        AppLifecycleVerb.Restart => "Couldn’t restart $app_title"
+        AppLifecycleVerb.ForceQuit => "Couldn’t force quit $app_title"
+        AppLifecycleVerb.Hide => "Couldn’t hide $app_title"
+        AppLifecycleVerb.Uninstall => "Couldn’t uninstall $app_title"
+    }
+}
+
+priv fn app_set_lifecycle_failure(mut st: LauncherState, msg: str, now_ns: u64) {
+    app_set_toast(mut st, msg, now_ns)
+    st.overlay.feedback.phase = ToastPhase.Failure
+    st.overlay.feedback.announce = true
+}
+
 @budget(max_heap_allocs: 0)
 priv fn app_lifecycle_uri_slug(verb: AppLifecycleVerb) -> str {
     match verb {
@@ -203,6 +219,7 @@ priv fn rank_root_app_lifecycle(
     if limit == 0 { return 0 }
     let verb = parsed.verb
     if verb is AppLifecycleVerb.Uninstall && !ctx.platform.is_macos() { return 0 }
+    if verb is AppLifecycleVerb.Hide && ctx.platform.is_linux() { return 0 }
     let f_trim = std.text.trim(parsed.filter)
     if f_trim.len() == 0 {
         let hits: u64 = 0
@@ -302,8 +319,15 @@ priv fn app_exec_app_lifecycle_row(
         ""
     }
     if app_path_is_self(target, app_title) { return () }
+    if verb is AppLifecycleVerb.Hide && st.platform.is_linux() {
+        app_set_lifecycle_failure(mut st, st.platform.unavailable(), now_ns)
+        return ()
+    }
     if st.is_live() {
-        let _ = host_app_lifecycle(target, verb)
+        if !host_app_lifecycle(target, verb) {
+            app_set_lifecycle_failure(mut st, app_lifecycle_failed_toast(verb, app_title), now_ns)
+            return ()
+        }
         host_haptic(host, HapticKind.Alignment)
         if !st.rt.synthetic_catalog { host_refresh_running_apps(mut st.catalog.cat) }
     }
