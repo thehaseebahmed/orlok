@@ -1,6 +1,7 @@
 // Core Linux process/spawn utilities, thread-safe string rings, private file I/O, and macOS stubs.
 #define _GNU_SOURCE
 #include "os_linux_internal.h"
+#include "orlok_icon.h"
 #include "os_linux_motion.h"
 #include "os_linux_theme.h"
 
@@ -711,7 +712,11 @@ uint64_t switchblade_mac_set_spotlight_cmd_space(uint64_t enabled) { (void)enabl
 uint64_t switchblade_mac_open_keyboard_shortcuts(void) { return 0; }
 uint64_t switchblade_mac_set_panel_height(uint64_t host, uint64_t h_pt, uint64_t sync_tx) { return gui2_linux_shell_set_panel_height(host, h_pt, sync_tx != 0uLL); }
 uint64_t switchblade_mac_set_app_icon(const uint8_t *slug, uint64_t len) { (void)slug; (void)len; return 0; }
-uint64_t switchblade_mac_app_icon_path(const uint8_t *slug, uint64_t slug_len, uint8_t *out, uint64_t out_cap) { (void)slug; (void)slug_len; (void)out; (void)out_cap; return 0; }
+// Orlok's icon is drawn, not read (orlok_icon.h): the "path" names the drawing. Only macOS and Windows switch icons,
+// so Linux has no Thread variants, and the caller falls back to the plain ones.
+uint64_t switchblade_mac_app_icon_path(const uint8_t *slug, uint64_t slug_len, uint8_t *out, uint64_t out_cap) {
+    return orlok_icon_path(slug, slug_len, out, out_cap);
+}
 uint64_t switchblade_mac_camera_start(uint64_t h) { (void)h; return 0; }
 uint64_t switchblade_mac_camera_stop(uint64_t h) { (void)h; return 0; }
 uint64_t switchblade_mac_camera_switch(uint64_t h) { (void)h; return 0; }

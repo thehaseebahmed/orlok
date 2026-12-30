@@ -112,7 +112,8 @@ test("the build scripts and roadmap match README.md", () => {
     expect(scripts.length).toBeGreaterThan(0);
     for (const cmd of scripts) expect(readme).toContain(cmd);
   }
-  for (const { feature } of next) expect(readme).toContain(feature);
+  const roadmap = [...readme.matchAll(/^\| \d+ \| \*\*(.+?)\*\*/gm)].map(([, feature]) => feature);
+  expect(roadmap).toEqual(next.map(({ feature }) => feature));
 });
 
 test("the page has no Tinycast references", async ({ page }) => {

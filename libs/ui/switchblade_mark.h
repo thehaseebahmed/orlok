@@ -1,22 +1,29 @@
 #pragma once
 
-// assets/switchblade-mark.svg, on a 24 pt grid. Draw with the caller's
-// current fill so the same path serves the template and both icon atlases.
+// Orlok's mark, the shadow hand over a key: assets/switchblade-mark.svg is the small-size
+// drawing, in the same 1024 units.
+// Draw with the caller's current fill so the same path serves the template and both icon atlases.
+// The names stay Switchblade's to keep upstream merges small (docs/UPSTREAM-SYNC.md).
+#define SB_MARK_SPAN (1024.0 / 0.9) // the drawing takes 90% of the box
+#define SB_MARK_CX 497.0
+#define SB_MARK_CY 480.0
+#define SB_MARK_FINE_PX 28.0 // from here up the hand has all its fingers; below, one fewer and thicker
+#include <math.h>
+#include <stdbool.h>
 #ifdef __APPLE__
 static inline void switchblade_mark(CGContextRef ctx, CGFloat w, CGFloat h) {
-    const CGFloat s = (w < h ? w : h) / 24.0;
+    const CGFloat s = (w < h ? w : h) / SB_MARK_SPAN;
+    const CGSize px = CGContextConvertSizeToDeviceSpace(ctx, CGSizeMake(w < h ? w : h, 0));
+    const bool fine = hypot(px.width, px.height) >= SB_MARK_FINE_PX;
     CGContextSaveGState(ctx);
-    CGContextTranslateCTM(ctx, w / 2 + 0.16 * s, h / 2 + 0.16 * s);
+    CGContextTranslateCTM(ctx, w / 2, h / 2);
     CGContextScaleCTM(ctx, s, -s);
-    CGContextRotateCTM(ctx, -M_PI_4);
+    CGContextTranslateCTM(ctx, -SB_MARK_CX, -SB_MARK_CY);
     CGContextBeginPath(ctx);
 #define SB_MOVE(...) CGContextMoveToPoint(ctx, __VA_ARGS__)
 #define SB_LINE(...) CGContextAddLineToPoint(ctx, __VA_ARGS__)
-#define SB_CURVE(...) CGContextAddCurveToPoint(ctx, __VA_ARGS__)
 #define SB_CLOSE() CGContextClosePath(ctx)
 #elif defined(_WIN32)
-#include <math.h>
-#include <stdbool.h>
 #include <stdint.h>
 
 typedef struct {
@@ -25,21 +32,15 @@ typedef struct {
     uint32_t sub_len[4];
     uint32_t nsub;
     uint32_t npts;
-    double cx, cy;
     double tx, ty, sc;
 } SbWinMarkPath;
 
 static inline void sb_win_mark_push(SbWinMarkPath *p, double x, double y) {
     if (p->nsub == 0u || p->npts >= 256u) return;
-    const double k = 0.7071067811865475244; // cos(-pi/4) = k, sin(-pi/4) = -k
-    double rx = (x + y) * k;
-    double ry = (-x + y) * k;
-    p->pts[p->npts * 2u] = p->tx + rx * p->sc;
-    p->pts[p->npts * 2u + 1u] = p->ty + ry * p->sc;
+    p->pts[p->npts * 2u] = p->tx + x * p->sc;
+    p->pts[p->npts * 2u + 1u] = p->ty + y * p->sc;
     p->npts++;
     p->sub_len[p->nsub - 1u]++;
-    p->cx = x;
-    p->cy = y;
 }
 
 static inline void sb_win_mark_move(SbWinMarkPath *p, double x, double y) {
@@ -50,69 +51,79 @@ static inline void sb_win_mark_move(SbWinMarkPath *p, double x, double y) {
     sb_win_mark_push(p, x, y);
 }
 
-static inline void sb_win_mark_curve(SbWinMarkPath *p, double x1, double y1,
-                                     double x2, double y2, double x3, double y3) {
-    double x0 = p->cx, y0 = p->cy;
-    const uint32_t steps = 16u;
-    for (uint32_t i = 1u; i <= steps; i++) {
-        double t = (double)i / (double)steps;
-        double u = 1.0 - t;
-        double x = u * u * u * x0 + 3.0 * u * u * t * x1 + 3.0 * u * t * t * x2 + t * t * t * x3;
-        double y = u * u * u * y0 + 3.0 * u * u * t * y1 + 3.0 * u * t * t * y2 + t * t * t * y3;
-        sb_win_mark_push(p, x, y);
-    }
-}
-
 static inline void switchblade_mark(uint8_t *dst_rgba, uint32_t w, uint32_t h) {
     if (!dst_rgba || w == 0u || h == 0u) return;
-    const double s = (double)(w < h ? w : h) / 24.0;
+    const double s = (double)(w < h ? w : h) / SB_MARK_SPAN;
+    const bool fine = (double)(w < h ? w : h) >= SB_MARK_FINE_PX;
     SbWinMarkPath mp;
     mp.nsub = 0u;
     mp.npts = 0u;
-    mp.cx = 0.0;
-    mp.cy = 0.0;
-    mp.tx = (double)w * 0.5 + 0.16 * s;
-    mp.ty = (double)h * 0.5 - 0.16 * s;
+    mp.tx = (double)w * 0.5 - SB_MARK_CX * s;
+    mp.ty = (double)h * 0.5 - SB_MARK_CY * s;
     mp.sc = s;
 #define SB_MOVE(x, y) sb_win_mark_move(&mp, (x), (y))
 #define SB_LINE(x, y) sb_win_mark_push(&mp, (x), (y))
-#define SB_CURVE(x1, y1, x2, y2, x3, y3) sb_win_mark_curve(&mp, (x1), (y1), (x2), (y2), (x3), (y3))
 #define SB_CLOSE() ((void)0)
 #else
+// The caller has set up a 24 x 24 grid.
 static inline void switchblade_mark(cairo_t *ctx) {
+    double px_x = 24.0, px_y = 0.0;
+    cairo_user_to_device_distance(ctx, &px_x, &px_y);
+    const bool fine = hypot(px_x, px_y) >= SB_MARK_FINE_PX;
     cairo_save(ctx);
-    cairo_translate(ctx, 12.16, 11.84);
-    cairo_rotate(ctx, -0.7853981633974483);
+    cairo_translate(ctx, 12.0, 12.0);
+    cairo_scale(ctx, 24.0 / SB_MARK_SPAN, 24.0 / SB_MARK_SPAN);
+    cairo_translate(ctx, -SB_MARK_CX, -SB_MARK_CY);
     cairo_set_fill_rule(ctx, CAIRO_FILL_RULE_EVEN_ODD);
 #define SB_MOVE(...) cairo_move_to(ctx, __VA_ARGS__)
 #define SB_LINE(...) cairo_line_to(ctx, __VA_ARGS__)
-#define SB_CURVE(...) cairo_curve_to(ctx, __VA_ARGS__)
 #define SB_CLOSE() cairo_close_path(ctx)
 #endif
-    SB_MOVE(-12.5, -1.78);
-    SB_LINE(-11.82, -2.46);
-    SB_LINE(-3.78, -2.46);
-    SB_LINE(-3.11, -3.07);
-    SB_LINE(-0.52, -3.07);
-    SB_LINE(0.1, -2.46);
-    SB_LINE(0.1, 1.78);
-    SB_LINE(-0.58, 2.46);
-    SB_LINE(-11.82, 2.46);
-    SB_LINE(-12.5, 1.78);
-    SB_CLOSE();
-    SB_MOVE(1.42, -1.99);
-    SB_LINE(3.58, -1.99);
-    SB_CURVE(3.926667, -0.916667, 4.6, -0.38, 5.6, -0.38);
-    SB_CURVE(6.6, -0.38, 7.273333, -0.916667, 7.62, -1.99);
-    SB_LINE(8, -1.99);
-    SB_CURVE(10.35, -1.99, 12.35, -1.05, 14.1, 0);
-    SB_CURVE(12.35, 1.05, 10.35, 1.99, 7.8, 1.99);
-    SB_LINE(1.42, 1.99);
-    SB_CLOSE();
+    if (fine) {
+        SB_MOVE(203, 171); SB_LINE(275, 337); SB_LINE(276, 340); SB_LINE(275, 343); SB_LINE(173, 501);
+        SB_LINE(169, 508); SB_LINE(167, 517); SB_LINE(157, 656); SB_LINE(159, 664); SB_LINE(162, 670);
+        SB_LINE(240, 770); SB_LINE(244, 772); SB_LINE(248, 771); SB_LINE(252, 768); SB_LINE(252, 763);
+        SB_LINE(208, 652); SB_LINE(234, 537); SB_LINE(348, 409); SB_LINE(350, 407); SB_LINE(353, 407);
+        SB_LINE(369, 408); SB_LINE(373, 410); SB_LINE(377, 420); SB_LINE(380, 427); SB_LINE(488, 585);
+        SB_LINE(545, 780); SB_LINE(578, 780); SB_LINE(554, 563); SB_LINE(552, 555); SB_LINE(477, 406);
+        SB_LINE(477, 402); SB_LINE(480, 399); SB_LINE(493, 397); SB_LINE(497, 398); SB_LINE(695, 506);
+        SB_LINE(746, 617); SB_LINE(765, 742); SB_LINE(767, 745); SB_LINE(770, 747); SB_LINE(774, 747);
+        SB_LINE(777, 745); SB_LINE(779, 741); SB_LINE(795, 613); SB_LINE(795, 608); SB_LINE(754, 465);
+        SB_LINE(749, 458); SB_LINE(743, 452); SB_LINE(578, 340); SB_LINE(577, 338); SB_LINE(576, 335);
+        SB_LINE(578, 325); SB_LINE(578, 314); SB_LINE(580, 311); SB_LINE(583, 310); SB_LINE(744, 292);
+        SB_LINE(747, 292); SB_LINE(856, 348); SB_LINE(920, 450); SB_LINE(924, 453); SB_LINE(928, 453);
+        SB_LINE(930, 452); SB_LINE(932, 449); SB_LINE(933, 447); SB_LINE(933, 444); SB_LINE(894, 322);
+        SB_LINE(892, 318); SB_LINE(888, 314); SB_LINE(770, 231); SB_LINE(765, 228); SB_LINE(759, 226);
+        SB_LINE(752, 225); SB_LINE(498, 231); SB_LINE(491, 232); SB_LINE(482, 234); SB_LINE(423, 221);
+        SB_LINE(421, 220); SB_LINE(321, 106); SB_LINE(286, 0); SB_LINE(89, 0); SB_CLOSE();
+        SB_MOVE(403, 850); SB_LINE(395, 852); SB_LINE(390, 856); SB_LINE(386, 862); SB_LINE(384, 869);
+        SB_LINE(384, 943); SB_LINE(386, 949); SB_LINE(389, 953); SB_LINE(394, 957); SB_LINE(399, 959);
+        SB_LINE(404, 960); SB_LINE(749, 960); SB_LINE(755, 959); SB_LINE(761, 955); SB_LINE(765, 950);
+        SB_LINE(767, 945); SB_LINE(768, 940); SB_LINE(768, 867); SB_LINE(766, 861); SB_LINE(763, 857);
+        SB_LINE(758, 853); SB_LINE(753, 851); SB_LINE(748, 850); SB_CLOSE();
+    } else {
+        SB_MOVE(188, 147); SB_LINE(274, 287); SB_LINE(144, 445); SB_LINE(139, 454); SB_LINE(136, 464);
+        SB_LINE(124, 608); SB_LINE(125, 619); SB_LINE(129, 629); SB_LINE(204, 749); SB_LINE(210, 755);
+        SB_LINE(215, 758); SB_LINE(222, 760); SB_LINE(229, 760); SB_LINE(234, 758); SB_LINE(239, 755);
+        SB_LINE(244, 749); SB_LINE(247, 744); SB_LINE(248, 737); SB_LINE(248, 732); SB_LINE(246, 727);
+        SB_LINE(197, 606); SB_LINE(217, 490); SB_LINE(356, 344); SB_LINE(473, 537); SB_LINE(539, 768);
+        SB_LINE(602, 768); SB_LINE(552, 508); SB_LINE(549, 500); SB_LINE(463, 333); SB_LINE(480, 331);
+        SB_LINE(490, 329); SB_LINE(503, 324); SB_LINE(513, 317); SB_LINE(727, 340); SB_LINE(827, 455);
+        SB_LINE(849, 647); SB_LINE(852, 653); SB_LINE(856, 658); SB_LINE(862, 662); SB_LINE(867, 664);
+        SB_LINE(874, 664); SB_LINE(881, 662); SB_LINE(887, 659); SB_LINE(891, 654); SB_LINE(895, 647);
+        SB_LINE(896, 640); SB_LINE(898, 440); SB_LINE(896, 430); SB_LINE(895, 425); SB_LINE(891, 419);
+        SB_LINE(782, 275); SB_LINE(773, 266); SB_LINE(764, 261); SB_LINE(756, 259); SB_LINE(523, 217);
+        SB_LINE(512, 206); SB_LINE(503, 200); SB_LINE(497, 197); SB_LINE(410, 169); SB_LINE(314, 72);
+        SB_LINE(292, 0); SB_LINE(96, 0); SB_CLOSE();
+        SB_MOVE(384, 960); SB_LINE(832, 960); SB_LINE(832, 832); SB_LINE(384, 832); SB_CLOSE();
+    }
 #undef SB_MOVE
 #undef SB_LINE
-#undef SB_CURVE
 #undef SB_CLOSE
+#undef SB_MARK_SPAN
+#undef SB_MARK_CX
+#undef SB_MARK_CY
+#undef SB_MARK_FINE_PX
 #ifdef __APPLE__
     CGContextEOFillPath(ctx);
     CGContextRestoreGState(ctx);

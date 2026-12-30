@@ -129,14 +129,14 @@ int main(void) {
         uint32_t w = 0u, h = 0u;
         assert(switchblade_win_icon_extract_rgba((const uint8_t *)vamp, (uint64_t)strlen(vamp),
                                                  64u, 64u, false, &rgba, &w, &h));
-        // Sample the handle/blade region (~39%, 58%).
+        // Sample the red ground between the thumb and the first finger (~39%, 58%).
         const uint8_t *p = rgba + (37u * 64u + 25u) * 4u;
         printf("  vamp.png@64 (25,37) RGBA=(%u,%u,%u,%u)\n", p[0], p[1], p[2], p[3]);
         assert(p[0] > 180u && p[2] < 100u && p[3] > 200u);
         switchblade_win_icon_free(rgba);
     }
 
-    // 3. Brand mark points top-right (handle bottom-left, blade top-right, NOT Y-flipped).
+    // 3. Brand mark reaches down from the top left to a key at the bottom right (NOT flipped either way).
     {
         uint8_t buf[64 * 64 * 4];
         sbw_dw_clear_mask(buf, 64u, 64u);
@@ -152,7 +152,7 @@ int main(void) {
             }
         }
         printf("  brand mark quadrants: tl=%zu tr=%zu bl=%zu br=%zu\n", tl, tr, bl, br);
-        assert(tr > 40u && bl > 40u && tl == 0u && br == 0u);
+        assert(tl > 2u * tr && br > 2u * bl);
     }
 
     // 4. All 37 custom sb.* icons render non-empty white-RGB tintable masks.

@@ -24,13 +24,11 @@ A small, sharp keyboard launcher for macOS, Linux and Windows, written in [Blood
 
 | Priority | Feature | Summary | Status |
 | --- | --- | --- | --- |
-| 1 | **Full Orlok rebrand and distribution** | Rename binary, packages, config paths (`~/.config/orlok`), and `orlok://` deep links; publish signed macOS, Linux, and Windows releases with one-line installers | In progress |
-| 2 | **Pi as the AI engine** | Built-in [Pi](https://pi.dev/) integration with self-managed setup, OS keychain/keyring API keys, OAuth plan sign-in, Ollama/LM Studio discovery, chat history, and per-server MCP tool consent | Done |
-| 3 | **Hyprland-style automatic tiling** | Dynamic tiling tree, workspaces, scratchpad, smooth glides, focus border, crash-safe restore, and native Hyprland/Sway delegation | Planned |
-| 4 | **GNOME and KDE Wayland desktop bridge** | GNOME Shell extension and KWin script for window management, automatic tiling, clipboard paste-back, and automatic row shortcuts on Wayland | Planned |
-| 5 | **P2P clipboard and notification sync** | Serverless Tailscale sync (6-digit HMAC-SHA256 pairing, HLC ordering) for live clipboard sync, Android-to-desktop notification mirroring, and the Blood Android arm64 companion app | Planned |
-| 6 | **Local Markdown notes** | `Search Notes` and `Create Note` over a plain local Markdown folder | Planned |
-| 7 | **Non-Latin script search and polish** | Transliteration for Cyrillic/kana app names, selected-text AI quick actions, and optional extra visual styles alongside Liquid Glass | Planned |
+| 1 | **Hyprland-style automatic tiling** | Dynamic tiling tree, workspaces, scratchpad, smooth glides, focus border, crash-safe restore, and native Hyprland/Sway delegation | Planned |
+| 2 | **GNOME and KDE Wayland desktop bridge** | GNOME Shell extension and KWin script for window management, automatic tiling, clipboard paste-back, and automatic row shortcuts on Wayland | Planned |
+| 3 | **P2P clipboard and notification sync** | Serverless Tailscale sync (6-digit HMAC-SHA256 pairing, HLC ordering) for live clipboard sync, Android-to-desktop notification mirroring, and the Blood Android arm64 companion app | Planned |
+| 4 | **Local Markdown notes** | `Search Notes` and `Create Note` over a plain local Markdown folder | Planned |
+| 5 | **Non-Latin script search and polish** | Transliteration for Cyrillic/kana app names, selected-text AI quick actions, and optional extra visual styles alongside Liquid Glass | Planned |
 
 ## Build
 
