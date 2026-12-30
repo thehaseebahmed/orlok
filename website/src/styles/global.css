@@ -414,7 +414,7 @@ h3 {
 .stage-views button[aria-pressed="true"] {
   border-color: var(--blood);
   background: var(--blood);
-  color: var(--blood-ink);
+  color: #fff;
 }
 .stage-views button:disabled {
   opacity: 0.5;

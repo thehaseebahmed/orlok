@@ -5,10 +5,13 @@ const noGpu = 'This browser can’t run the Orlok launcher because WebGPU isn’
 function unavailable(stage, message) {
   const slot = stage.querySelector('[data-stage-launcher]')
   const note = stage.querySelector('[data-stage-fallback]')
+  const hint = stage.querySelector('.stage-hint')
   if (slot) slot.hidden = true
+  if (hint) hint.hidden = true
   if (note) {
     note.textContent = message
     note.hidden = false
+    note.focus({ preventScroll: true })
   }
   for (const button of stage.querySelectorAll('[data-view]')) button.disabled = true
   return { focus() {} }

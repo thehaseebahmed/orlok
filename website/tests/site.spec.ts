@@ -61,6 +61,14 @@ test("accessibility checks pass", async ({ page }) => {
   expect(violations.map(({ id, nodes }) => [id, nodes.map((n) => n.html.slice(0, 90))])).toEqual([]);
 });
 
+test("accessibility checks pass with the launcher open", async ({ page }) => {
+  await page.getByRole("button", { name: "Press it & Try" }).click();
+  await expect(page.locator("#stage .field")).toBeFocused();
+  await expect(page.locator("#launcher-feedback")).toContainText("Notes");
+  const { violations } = await new AxeBuilder({ page }).analyze();
+  expect(violations.map(({ id, nodes }) => [id, nodes.map((n) => n.html.slice(0, 90))])).toEqual([]);
+});
+
 test("the page has no Works today section or drawn demo", async ({ page }) => {
   const key = page.getByRole("button", { name: "Press it & Try" });
   await expect(key).toBeVisible();
@@ -104,6 +112,32 @@ test("typing a sum answers in the launcher", async ({ page }) => {
   const feedback = page.locator("#launcher-feedback");
   await expect(feedback).toContainText("120");
   await expect(feedback).toContainText("1 of 1");
+});
+
+test("System Settings has no dead ink switch", async ({ page }) => {
+  await page.getByRole("button", { name: "Press it & Try" }).click();
+  const field = page.locator("#stage .field");
+  await expect(field).toBeFocused();
+  await page.keyboard.type("System Settings");
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "System Settings" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).not.toContainText("Ink in the water");
+  await expect(dialog).toContainText("Reduce motion");
+});
+
+test("without WebGPU the stage says so", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(Navigator.prototype, "gpu", { configurable: true, get: () => undefined });
+  });
+  await page.goto("./");
+  await page.getByRole("button", { name: "Press it & Try" }).click();
+  const fallback = page.locator("#stage .stage-fallback");
+  await expect(fallback).toBeVisible();
+  await expect(fallback).toContainText("WebGPU");
+  await expect(fallback).toHaveAttribute("role", "status");
+  await expect(fallback).toBeFocused();
+  await expect(page.locator("#stage .stage-hint")).toBeHidden();
 });
 
 test("the launcher switches views and opens an app window", async ({ page }) => {

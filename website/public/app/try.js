@@ -139,7 +139,6 @@ export async function boot({ stage, adapter, lost }) {
     touch: () => touch.matches,
     settings: {
       motion: { get: () => quiet, set(on) { quiet = on; wasm.settle(on); act() } },
-      ink: { get: () => !document.documentElement.hasAttribute('data-dry'), set: on => document.documentElement.toggleAttribute('data-dry', !on) },
     },
     stats: () => ({ bytes: wasm.bytes, ms: spent / Math.max(1, turns), busy: spent, frames: wasm.frames }),
     copy: text => copy(text, false),

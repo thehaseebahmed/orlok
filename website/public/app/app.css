@@ -1,9 +1,4 @@
 /* The live launcher, and the small windows it opens. Loaded with the launcher itself. */
-.shots>.live{visibility:visible;opacity:0;z-index:2;outline:0;transition:none;touch-action:manipulation;-webkit-user-select:none;user-select:none;cursor:default}
-.shots.live-on>.live{opacity:1}
-.shots.live-on>img{visibility:hidden!important;opacity:0!important}
-.shots.live-on::before{border-radius:2.94% / 4.79%;background:#0F0F0F;filter:none;
-  box-shadow:0 0 0 1px rgba(0,0,0,.88),0 14px 32px rgba(0,0,0,.48),0 38px 84px rgba(0,0,0,.68)}
 .live canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 .live .frost{position:absolute;pointer-events:none;-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px)}
 .live .frost.edge{-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px);-webkit-mask:linear-gradient(transparent,#000 45%);mask:linear-gradient(transparent,#000 45%)}
@@ -19,11 +14,6 @@
 .live:has(.field:focus)::before{opacity:1;background:linear-gradient(180deg,rgba(255,255,255,.32),rgba(255,255,255,.16) 30%,rgba(255,255,255,.11) 76%,rgba(255,255,255,.16))}
 .live:has(.field:focus)::after{box-shadow:0 0 0 1px rgba(255,255,255,.05),0 0 36px -12px rgba(255,255,255,.1)}
 .live.key-focus:has(.field:focus)::after{box-shadow:0 0 0 1px rgba(255,255,255,.28),0 0 0 4px rgba(255,255,255,.08)}
-.again{color:#CFCCCE;text-decoration:underline;text-decoration-color:rgba(255,255,255,.22);text-underline-offset:3px;transition:text-decoration-color .15s}
-.again:hover{text-decoration-color:currentColor}
-.ask{letter-spacing:inherit;text-align:left;transition:color .15s}
-.ask:hover{color:var(--ink)}
-[data-dry] .ink{display:none}
 
 /* windows */
 .desk{position:fixed;inset:0;z-index:20;pointer-events:none;overflow:clip}

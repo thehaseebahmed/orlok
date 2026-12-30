@@ -313,7 +313,6 @@ function preferences({ settings }) {
   }
   return {
     body: el('div', { className: 'prefs' },
-      row('Ink in the water', 'The red behind the top of this page', settings.ink),
       row('Reduce motion', 'Springs in the launcher and these windows', settings.motion)),
   }
 }
