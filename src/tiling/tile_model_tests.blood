@@ -1,0 +1,479 @@
+/// The tiling model against a pretend Mac: moves come out of the model, a small desktop carries them
+/// out the way macOS does (with windows that refuse to shrink), and its next report goes back in.
+namespace switchblade
+
+priv const DK_MINIMIZED: u64 = 1
+
+priv struct Desk {
+    rows: Vec<TileRow> = []
+    /// Smallest width each app accepts, by position in `rows`.
+    min_w: Vec<f32> = []
+    displays: Vec<TileDisplay> = []
+    focus: u64 = 0
+    ack: u64 = 0
+    mouse: bool = false
+    dropped: u64 = 0
+    now: u64 = 10000
+    moves: u64 = 0
+}
+
+priv fn dk_display(id: str, x: f32) -> TileDisplay {
+    TileDisplay { id: id.clone(), frame: ui.Rect.new(x, 0.0, 1600.0, 1000.0), visible: ui.Rect.new(x, 30.0, 1600.0, 900.0) }
+}
+
+priv fn dk_new() -> Desk { Desk { displays: [dk_display("one", 0.0)] } }
+
+priv fn dk_open_with(mut d: Desk, wid: u64, pid: u64, flags: u64, min_w: f32) {
+    d.rows.push(TileRow { wid, pid, bundle: "app.${pid}", app: "App ${pid}", frame: ui.Rect.new(100.0 + wid.to_f32() * 7.0, 120.0, 500.0, 400.0), flags })
+    d.min_w.push(min_w)
+    d.focus = wid
+}
+
+priv fn dk_open(mut d: Desk, wid: u64) { dk_open_with(mut d, wid, wid, TILE_FLAG_TILES, 0.0) }
+
+priv fn dk_at(d: Desk, wid: u64) -> u64 {
+    for i: u64 in 0..d.rows.len() { if d.rows[i].wid == wid { return i } }
+    0
+}
+
+priv fn dk_close(mut d: Desk, wid: u64) {
+    let i = dk_at(d, wid)
+    let last = d.rows.len() - 1
+    d.rows[i] = d.rows[last].clone()
+    d.min_w[i] = d.min_w[last]
+    let _ = d.rows.pop() ?? TileRow {}
+    let _ = d.min_w.pop() ?? 0.0
+    // macOS hands the focus to whichever window comes first, on any workspace.
+    if d.focus == wid { d.focus = if d.rows.len() > 0 { d.rows[0].wid } else { 0 } }
+}
+
+priv fn dk_look(d: Desk) -> TileReport {
+    TileReport { displays: d.displays.clone(), rows: d.rows.clone(), focus: d.focus, ack: d.ack, mouse_down: d.mouse, dropped: d.dropped }
+}
+
+priv fn dk_do(mut d: Desk, moves: Vec<TileMove>, sent: u64) {
+    for m in moves {
+        if m.kind == TileMoveKind.Focus {
+            d.focus = m.wid
+            continue
+        }
+        let i = dk_at(d, m.wid)
+        d.rows[i].frame = if m.kind == TileMoveKind.Park { ui.Rect.new(m.rect.x, m.rect.y - 20.0, m.rect.w, m.rect.h) }
+        else { ui.Rect.new(m.rect.x, m.rect.y, std.num.max(m.rect.w, d.min_w[i]), m.rect.h) }
+        d.moves = d.moves + 1
+    }
+    d.ack = sent
+}
+
+/// Report and move until nothing is left to do; the number of rounds that moved anything.
+priv fn dk_settle(mut d: Desk, mut m: TileModel) -> u64 {
+    let rounds: u64 = 0
+    for _ in 0..12 {
+        d.now = d.now + 20
+        tile_report(mut m, dk_look(d), d.now)
+        d.dropped = 0
+        let moves = tile_plan(mut m)
+        if moves.len() == 0 { return rounds }
+        dk_do(mut d, moves, m.sent)
+        rounds = rounds + 1
+    }
+    99
+}
+
+priv fn dk_start(mut d: Desk) -> TileModel {
+    let m = TileModel {}
+    tile_start(mut m, dk_look(d))
+    let _ = dk_settle(mut d, mut m)
+    d.now = d.now + 1000
+    m
+}
+
+priv fn dk_key(mut d: Desk, mut m: TileModel, cmd: TileCommand) -> bool {
+    d.now = d.now + 1000
+    let did = tile_run(mut m, cmd, d.now)
+    let _ = dk_settle(mut d, mut m)
+    did
+}
+
+priv fn dk_frame(d: Desk, wid: u64) -> ui.Rect { d.rows[dk_at(d, wid)].frame }
+
+priv fn dk_hidden(d: Desk, wid: u64) -> bool { dk_frame(d, wid).y > 900.0 }
+
+test "switching on tiles the open windows, switching off puts each back where it was" {
+    let d = dk_new()
+    for w: u64 in 1..4 { dk_open(mut d, w) }
+    let before = d.rows.clone()
+    let m = dk_start(mut d)
+    assert dk_frame(d, 1) == ui.Rect.new(8.0, 38.0, 788.0, 884.0)
+    assert dk_frame(d, 2) == ui.Rect.new(804.0, 38.0, 788.0, 438.0)
+    assert d.focus == 3 && m.active == 0
+    let back = tile_stop(mut m)
+    dk_do(mut d, back, m.sent)
+    for i: u64 in 0..before.len() { assert d.rows[i].frame == before[i].frame }
+    assert !m.on
+}
+
+test "a workspace hides its windows with a sliver left on screen and brings them back in place" {
+    let d = dk_new()
+    dk_open(mut d, 1)
+    dk_open(mut d, 2)
+    let m = dk_start(mut d)
+    let was = dk_frame(d, 2)
+    assert dk_key(mut d, mut m, TileCommand.Go { space: 1 })
+    assert dk_hidden(d, 1) && dk_hidden(d, 2)
+    assert dk_frame(d, 2).x == 1599.0
+    assert d.focus == 0
+    dk_open(mut d, 3)
+    let _ = dk_settle(mut d, mut m)
+    assert dk_frame(d, 3) == ui.Rect.new(8.0, 38.0, 1584.0, 884.0)
+    assert dk_key(mut d, mut m, TileCommand.Go { space: 0 })
+    assert dk_frame(d, 2) == was && dk_hidden(d, 3) && d.focus == 2
+    assert !tile_run(mut m, TileCommand.Go { space: 0 }, d.now)
+}
+
+test "sending a window takes you along, and going back finds the rest" {
+    let d = dk_new()
+    dk_open(mut d, 1)
+    dk_open(mut d, 2)
+    let m = dk_start(mut d)
+    assert dk_key(mut d, mut m, TileCommand.Send { space: 4 })
+    assert m.active == 4 && d.focus == 2 && dk_hidden(d, 1)
+    assert dk_frame(d, 2) == ui.Rect.new(8.0, 38.0, 1584.0, 884.0)
+    assert dk_key(mut d, mut m, TileCommand.Go { space: 0 })
+    assert dk_frame(d, 1) == ui.Rect.new(8.0, 38.0, 1584.0, 884.0) && d.focus == 1
+}
+
+test "closing the last window here doesn't drag you to another workspace" {
+    let d = dk_new()
+    dk_open(mut d, 1)
+    let m = dk_start(mut d)
+    let _ = dk_key(mut d, mut m, TileCommand.Go { space: 1 })
+    dk_open(mut d, 2)
+    let _ = dk_settle(mut d, mut m)
+    d.now = d.now + 1000
+    dk_close(mut d, 2)
+    assert d.focus == 1
+    let _ = dk_settle(mut d, mut m)
+    assert m.active == 1 && dk_hidden(d, 1)
+}
+
+test "Command-Tab to a hidden window brings its workspace up" {
+    let d = dk_new()
+    dk_open(mut d, 1)
+    let m = dk_start(mut d)
+    let _ = dk_key(mut d, mut m, TileCommand.Go { space: 2 })
+    d.now = d.now + 1000
+    d.focus = 1
+    let _ = dk_settle(mut d, mut m)
+    assert m.active == 0 && !dk_hidden(d, 1)
+}
+
+test "a window that won't shrink is asked twice, then the others make room" {
+    let d = dk_new()
+    dk_open(mut d, 1)
+    dk_open_with(mut d, 2, 2, TILE_FLAG_TILES, 1000.0)
+    let m = dk_start(mut d)
+    assert dk_frame(d, 2).w == 1000.0
+    assert dk_frame(d, 1).x + dk_frame(d, 1).w + 8.0 == dk_frame(d, 2).x
+    let moves = d.moves
+    assert dk_settle(mut d, mut m) == 0
+    assert d.moves == moves && moves <= 6
+}
+
+test "a window that jumps back by itself is not fought over" {
+    let d = dk_new()
+    dk_open(mut d, 1)
+    dk_open(mut d, 2)
+    let m = dk_start(mut d)
+    let moved: u64 = 0
+    for _ in 0..10 {
+        d.rows[0].frame = ui.Rect.new(300.0, 300.0, 700.0, 500.0)
+        d.now = d.now + 20
+        tile_report(mut m, dk_look(d), d.now)
+        let moves = tile_plan(mut m)
+        moved = moved + moves.len()
+        dk_do(mut d, moves, m.sent)
+    }
+    assert moved <= 4
+}
+
+test "a drag onto another window trades places, a pulled edge resizes both, nothing moves meanwhile" {
+    let d = dk_new()
+    dk_open(mut d, 1)
+    dk_open(mut d, 2)
+    let m = dk_start(mut d)
+    let left = dk_frame(d, 1)
+    let right = dk_frame(d, 2)
+    d.mouse = true
+    d.rows[0].frame = ui.Rect.new(right.x + 40.0, right.y + 30.0, left.w, left.h)
+    assert dk_settle(mut d, mut m) == 0
+    d.mouse = false
+    d.dropped = 1
+    let _ = dk_settle(mut d, mut m)
+    assert dk_frame(d, 1) == right && dk_frame(d, 2) == left
+    d.mouse = true
+    d.rows[1].frame = ui.Rect.new(left.x, left.y, left.w + 200.0, left.h)
+    assert dk_settle(mut d, mut m) == 0
+    d.mouse = false
+    d.dropped = 2
+    let _ = dk_settle(mut d, mut m)
+    assert (dk_frame(d, 2).w - (left.w + 200.0)).abs() <= 2.0
+    assert dk_frame(d, 1).x == dk_frame(d, 2).x + dk_frame(d, 2).w + 8.0
+}
+
+test "a native tab that comes to the front takes over the place of the one before" {
+    let d = dk_new()
+    dk_open_with(mut d, 1, 5, TILE_FLAG_TILES, 0.0)
+    dk_open(mut d, 2)
+    let m = dk_start(mut d)
+    let spot = dk_frame(d, 1)
+    let _ = dk_key(mut d, mut m, TileCommand.Focus { side: TileSide.Left })
+    d.rows[0].wid = 9
+    d.focus = 9
+    let moves = d.moves
+    let _ = dk_settle(mut d, mut m)
+    assert m.wins.len() == 2 && dk_frame(d, 9) == spot && d.moves == moves
+    assert m.focus == 9
+}
+
+test "going back to the first tab keeps the place too" {
+    let d = dk_new()
+    dk_open_with(mut d, 1, 5, TILE_FLAG_TILES, 0.0)
+    dk_open(mut d, 2)
+    let m = dk_start(mut d)
+    let spot = dk_frame(d, 1)
+    dk_open_with(mut d, 9, 5, TILE_FLAG_TILES, 0.0)
+    d.rows[2].frame = spot
+    d.rows[0].flags = TILE_FLAG_TILES | TILE_FLAG_AWAY
+    let _ = dk_settle(mut d, mut m)
+    assert m.wins.len() == 2 && dk_frame(d, 9) == spot && tile_has(m.spaces[0].tree, 9)
+    d.rows[0].flags = TILE_FLAG_TILES
+    d.rows[2].flags = TILE_FLAG_TILES | TILE_FLAG_AWAY
+    d.focus = 1
+    let _ = dk_settle(mut d, mut m)
+    assert m.wins.len() == 2 && dk_frame(d, 1) == spot && tile_has(m.spaces[0].tree, 1)
+}
+
+test "leaving for a full-screen window doesn't pull the focus back" {
+    let d = dk_new()
+    dk_open(mut d, 1)
+    dk_open(mut d, 2)
+    let m = dk_start(mut d)
+    d.rows[1].flags = TILE_FLAG_TILES | TILE_FLAG_FULLSCREEN
+    d.rows[0].flags = TILE_FLAG_TILES | TILE_FLAG_AWAY
+    let _ = dk_settle(mut d, mut m)
+    assert d.focus == 2
+    d.rows[0].flags = TILE_FLAG_TILES
+    d.rows[1].flags = TILE_FLAG_TILES
+    let _ = dk_settle(mut d, mut m)
+    assert dk_frame(d, 1).w == 788.0 && dk_frame(d, 2).w == 788.0
+}
+
+test "an app that doesn't answer is not taken for one that refuses to shrink" {
+    let d = dk_new()
+    dk_open(mut d, 1)
+    dk_open(mut d, 2)
+    d.rows[1].flags = TILE_FLAG_TILES | TILE_FLAG_STUCK
+    d.min_w[1] = 1200.0
+    let m = dk_start(mut d)
+    assert m.wins[1].min_w == 0.0 && dk_frame(d, 1).w == 788.0
+}
+
+test "a window found in a hiding corner goes home to the middle of the display" {
+    let d = dk_new()
+    dk_open(mut d, 1)
+    d.rows[0].frame = ui.Rect.new(1599.0, 910.0, 500.0, 400.0)
+    let m = dk_start(mut d)
+    let back = tile_stop(mut m)
+    dk_do(mut d, back, m.sent)
+    assert dk_frame(d, 1) == ui.Rect.new(550.0, 280.0, 500.0, 400.0)
+}
+
+test "dialogs float where their app puts them, and come back there after a switch" {
+    let d = dk_new()
+    dk_open(mut d, 1)
+    let m = dk_start(mut d)
+    dk_open_with(mut d, 2, 1, 0, 0.0)
+    let at = dk_frame(d, 2)
+    let _ = dk_settle(mut d, mut m)
+    assert dk_frame(d, 2) == at && dk_frame(d, 1) == ui.Rect.new(8.0, 38.0, 1584.0, 884.0)
+    let _ = dk_key(mut d, mut m, TileCommand.Go { space: 1 })
+    assert dk_hidden(d, 2)
+    let _ = dk_key(mut d, mut m, TileCommand.Go { space: 0 })
+    assert dk_frame(d, 2) == at && d.focus == 2
+}
+
+test "minimized and full-screen windows give up their room and get it back" {
+    let d = dk_new()
+    for w: u64 in 1..4 { dk_open(mut d, w) }
+    let m = dk_start(mut d)
+    let was = dk_frame(d, 2)
+    d.rows[1].flags = TILE_FLAG_TILES | DK_MINIMIZED
+    let _ = dk_settle(mut d, mut m)
+    assert dk_frame(d, 3).h == 884.0
+    d.rows[1].flags = TILE_FLAG_TILES
+    let _ = dk_settle(mut d, mut m)
+    assert dk_frame(d, 2) == was && dk_frame(d, 3).h == 438.0
+}
+
+test "the keys: focus, move, fill, float" {
+    let d = dk_new()
+    for w: u64 in 1..4 { dk_open(mut d, w) }
+    let m = dk_start(mut d)
+    assert dk_key(mut d, mut m, TileCommand.Focus { side: TileSide.Left }) && d.focus == 1
+    assert !dk_key(mut d, mut m, TileCommand.Focus { side: TileSide.Left })
+    assert dk_key(mut d, mut m, TileCommand.Move { side: TileSide.Right }) && dk_frame(d, 1).x == 804.0 && d.focus == 1
+    assert dk_key(mut d, mut m, TileCommand.Fill) && dk_frame(d, 1) == ui.Rect.new(0.0, 30.0, 1600.0, 900.0)
+    assert dk_key(mut d, mut m, TileCommand.Fill) && dk_frame(d, 1).x == 804.0
+    assert dk_key(mut d, mut m, TileCommand.Float)
+    assert dk_frame(d, 1).w == 1056.0 && dk_frame(d, 2).h == 884.0
+    assert dk_key(mut d, mut m, TileCommand.Float) && tile_order(m.spaces[0].tree).len() == 3
+}
+
+test "a second display shows its own workspace and gives it back when it is unplugged" {
+    let d = dk_new()
+    d.displays.push(dk_display("two", 1600.0))
+    dk_open(mut d, 1)
+    dk_open(mut d, 2)
+    d.rows[1].frame = ui.Rect.new(1700.0, 100.0, 500.0, 400.0)
+    let m = dk_start(mut d)
+    assert m.shown[0] == 0 && m.shown[1] == 1 && m.active == 1
+    assert dk_frame(d, 2) == ui.Rect.new(1608.0, 38.0, 1584.0, 884.0)
+    let _ = dk_key(mut d, mut m, TileCommand.Focus { side: TileSide.Left })
+    assert d.focus == 1 && m.active == 0
+    // The right corner belongs to the other display, so windows here wait at the left one.
+    let _ = dk_key(mut d, mut m, TileCommand.Go { space: 2 })
+    assert dk_frame(d, 1).x + dk_frame(d, 1).w == 1.0
+    let _ = d.displays.pop() ?? TileDisplay {}
+    let _ = dk_settle(mut d, mut m)
+    assert m.shown.len() == 1 && dk_hidden(d, 2)
+    d.displays.push(dk_display("two", 1600.0))
+    let _ = dk_settle(mut d, mut m)
+    assert m.shown[1] == 1 && dk_frame(d, 2) == ui.Rect.new(1608.0, 38.0, 1584.0, 884.0)
+}
+
+test "many windows spread over the workspaces when tiling starts" {
+    let d = dk_new()
+    for w: u64 in 1..11 { dk_open(mut d, w) }
+    let m = dk_start(mut d)
+    assert tile_order(m.spaces[0].tree).len() == 4
+    assert tile_order(m.spaces[1].tree).len() == 4
+    assert tile_order(m.spaces[2].tree).len() == 2
+    assert m.active == 0
+}
+
+/// What must hold after anything the user or an app does.
+priv fn dk_sound(d: Desk, m: TileModel) -> str {
+    if m.wins.len() != d.rows.len() { return "a window was lost or counted twice" }
+    for i: u64 in 0..m.wins.len() {
+        let w = m.wins[i]
+        let seen: u64 = 0
+        for s in m.spaces { if tile_has(s.tree, w.wid) { seen = seen + 1 } }
+        if seen != (if w.floats { 0 } else { 1 }) { return "window ${w.wid} is in ${seen} trees" }
+        if w.out { continue }
+        let shown = tile_display_of(m, w.space) is .Some
+        if shown == dk_hidden(d, w.wid) { return "window ${w.wid} is hidden on a workspace that shows, or the other way round" }
+    }
+    for s in m.shown {
+        if m.spaces[s].filled != 0 { continue }
+        let places = tile_places(m, s)
+        for a: u64 in 0..places.len() {
+            let ra = dk_frame(d, places[a].wid)
+            for b: u64 in a + 1..places.len() {
+                let rb = dk_frame(d, places[b].wid)
+                let x = std.num.min(ra.x + ra.w, rb.x + rb.w) - std.num.max(ra.x, rb.x)
+                let y = std.num.min(ra.y + ra.h, rb.y + rb.h) - std.num.max(ra.y, rb.y)
+                if x > 1.0 && y > 1.0 { return "windows ${places[a].wid} and ${places[b].wid} overlap" }
+            }
+        }
+    }
+    ""
+}
+
+test "two thousand random steps lose no window, overlap none and always come to rest" {
+    let d = dk_new()
+    let m = dk_start(mut d)
+    let r: u64 = 7919
+    let next: u64 = 1
+    for step: u64 in 0..2000 {
+        r = (r * 48271) % 2147483647
+        let pick = r % 23
+        let any = if d.rows.len() > 0 { (r / 23) % d.rows.len() } else { 0 }
+        let side = match (r / 7) % 4 { 0 => TileSide.Left, 1 => TileSide.Right, 2 => TileSide.Up, _ => TileSide.Down }
+        d.now = d.now + 700
+        if pick < 5 && d.rows.len() < 14 {
+            dk_open_with(mut d, next, next % 5 + 1, if r % 6 == 0 { 0 } else { TILE_FLAG_TILES }, 0.0)
+            next = next + 1
+        } else if pick < 8 && d.rows.len() > 0 { dk_close(mut d, d.rows[any].wid) }
+        else if pick < 11 { let _ = tile_run(mut m, TileCommand.Go { space: (r / 23) % 5 }, d.now) }
+        else if pick < 13 { let _ = tile_run(mut m, TileCommand.Send { space: (r / 23) % 5 }, d.now) }
+        else if pick == 13 { let _ = tile_run(mut m, TileCommand.Focus { side }, d.now) }
+        else if pick == 14 { let _ = tile_run(mut m, TileCommand.Move { side }, d.now) }
+        else if pick == 15 { let _ = tile_run(mut m, TileCommand.Fill, d.now) }
+        else if pick == 16 { let _ = tile_run(mut m, TileCommand.Float, d.now) }
+        else if pick == 17 { let _ = tile_run(mut m, TileCommand.Grow, d.now) }
+        else if pick == 18 && d.rows.len() > 0 { d.focus = d.rows[any].wid }
+        else if pick == 19 && d.rows.len() > 0 { d.rows[any].flags = d.rows[any].flags ^ DK_MINIMIZED }
+        else if pick == 20 {
+            if d.displays.len() == 1 { d.displays.push(dk_display("two", 1600.0)) } else { let _ = d.displays.pop() ?? TileDisplay {} }
+        } else if pick == 21 && d.rows.len() > 0 && !dk_hidden(d, d.rows[any].wid) {
+            // Drag a window somewhere and let go.
+            d.mouse = true
+            d.rows[any].frame = ui.Rect.new((r % 1300).to_f32(), (r % 500).to_f32() + 30.0, d.rows[any].frame.w, d.rows[any].frame.h)
+            assert dk_settle(mut d, mut m) == 0
+            d.mouse = false
+            d.dropped = d.rows[any].wid
+        }
+        let rounds = dk_settle(mut d, mut m)
+        let wrong = if rounds > 4 { "it took ${rounds} rounds to come to rest" } else { dk_sound(d, m) }
+        let note = if wrong.len() > 0 { "step ${step}, action ${pick}: ${wrong}" } else { "" }
+        assert note == ""
+    }
+}
+
+test "a wide window in a narrow place pushes the split above it" {
+    let d = dk_new()
+    d.displays = [TileDisplay { id: "one", frame: ui.Rect.new(0.0, 0.0, 1920.0, 1080.0), visible: ui.Rect.new(0.0, 31.0, 1920.0, 959.0) }]
+    dk_open(mut d, 94)
+    dk_open_with(mut d, 89, 9, TILE_FLAG_TILES, 900.0)
+    dk_open(mut d, 88)
+    dk_open(mut d, 83)
+    let m = dk_start(mut d)
+    let g = dk_frame(d, 94)
+    let y = dk_frame(d, 89)
+    let o = dk_frame(d, 88)
+    assert y.w == 900.0
+    assert g.w == 788.0 && y.x == 804.0 && o.x == 1712.0 && o.w == 200.0
+    assert dk_sound(d, m) == ""
+    // Its left edge still follows the mouse, and the one beside it gives way.
+    d.rows[1].frame = ui.Rect.new(704.0, y.y, 1000.0, y.h)
+    d.dropped = 89
+    let _ = dk_settle(mut d, mut m)
+    assert dk_frame(d, 94).w == 688.0 && dk_frame(d, 89).w == 1000.0
+}
+
+test "a window that couldn't be tiled while a dialog was over it is tiled afterwards" {
+    let d = dk_new()
+    dk_open(mut d, 1)
+    dk_open_with(mut d, 2, 2, 0, 0.0)
+    let m = dk_start(mut d)
+    assert dk_frame(d, 2).w == 500.0
+    d.rows[1].flags = TILE_FLAG_TILES
+    let _ = dk_settle(mut d, mut m)
+    assert dk_frame(d, 2).w == 788.0
+    // One that the user made float stays afloat.
+    assert dk_key(mut d, mut m, TileCommand.Float)
+    let _ = dk_settle(mut d, mut m)
+    assert m.wins[1].floats
+}
+
+test "the list for after a crash holds each window's place from before tiling" {
+    let d = dk_new()
+    dk_open(mut d, 1)
+    dk_open(mut d, 2)
+    let m = dk_start(mut d)
+    assert dk_key(mut d, mut m, TileCommand.Go { space: 1 })
+    let _ = dk_settle(mut d, mut m)
+    // Both windows wait in the corner now, but the list still says where they belong.
+    assert tile_ledger(m) == "1\t1\t107\t120\t500\t400\n2\t2\t114\t120\t500\t400\n"
+}

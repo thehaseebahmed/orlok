@@ -1,0 +1,247 @@
+/// What tiling asks of the system, and what the user asks of tiling: the moves that bring the windows
+/// to where the model has them, the way back when tiling ends, and the commands behind the keys.
+namespace switchblade
+
+/// Where a hidden window waits: one point inside a lower corner of its display. macOS keeps the title
+/// bar above the Dock and never lets a window leave completely. The right corner, unless another
+/// display begins there and the left one is free.
+priv fn tile_park_at(m: TileModel, display: u64, size: ui.Rect) -> ui.Rect {
+    let f = m.displays[display].frame
+    let v = m.displays[display].visible
+    let y = v.y + v.h - 1.0
+    let right_taken = false
+    let left_taken = false
+    for d: u64 in 0..m.displays.len() {
+        if d == display { continue }
+        if tile_holds(m.displays[d].frame, f.x + f.w + 8.0, y) { right_taken = true }
+        if tile_holds(m.displays[d].frame, f.x - 8.0, y) { left_taken = true }
+    }
+    let x = if right_taken && !left_taken { f.x - size.w + 1.0 } else { f.x + f.w - 1.0 }
+    ui.Rect.new(x, y, size.w, size.h)
+}
+
+/// The moves still missing, each asked at most `TILE_TRIES` times. Nothing while the mouse is down.
+priv fn tile_plan(mut m: TileModel) -> Vec<TileMove> {
+    let out: Vec<TileMove> = []
+    if !m.on || m.displays.len() == 0 || m.mouse_down { return out }
+    for s: u64 in 0..m.spaces.len() {
+        let seen = tile_display_of(m, s) is .Some
+        let places = if seen { tile_places(m, s) } else { [] }
+        for i: u64 in 0..m.wins.len() {
+            let w = m.wins[i].clone()
+            if w.space != s || w.out { continue }
+            if !seen {
+                if w.parked { continue }
+                if w.floats { m.wins[i].float_at = w.frame }
+                m.wins[i].parked = true
+                m.wins[i].tries = 0
+                let r = tile_park_at(m, tile_display_for(m, s), w.frame)
+                m.wins[i].asked = r
+                m.wins[i].has_asked = true
+                out.push(TileMove { kind: TileMoveKind.Park, wid: w.wid, pid: w.pid, rect: r })
+                continue
+            }
+            let want = if w.floats {
+                if !w.parked { continue }
+                tile_float_back(m, tile_display_of(m, s) ?? 0, w.float_at)
+            } else {
+                let found = for p in places { if p.wid == w.wid { break Option<ui.Rect>.Some(p.rect) } } else { Option<ui.Rect>.None }
+                found ?? continue
+            }
+            let fresh = !w.has_asked || w.parked || !tile_near(w.asked, want)
+            if !fresh && (tile_near(w.frame, want) || w.tries >= TILE_TRIES || !m.settled) { continue }
+            m.wins[i].tries = if fresh { 1 } else { w.tries + 1 }
+            m.wins[i].parked = false
+            m.wins[i].asked = want
+            m.wins[i].has_asked = true
+            if fresh && !w.parked && tile_near(w.frame, want) { continue }
+            out.push(TileMove { kind: TileMoveKind.Place, wid: w.wid, pid: w.pid, rect: want })
+        }
+    }
+    if m.want_focus is .Some(wid) {
+        m.want_focus = .None
+        let pid = if tile_find(m, wid) is .Some(i) { m.wins[i].pid } else { 0 }
+        out.push(TileMove { kind: TileMoveKind.Focus, wid, pid })
+        m.focus = wid
+    }
+    if out.len() > 0 {
+        m.sent = m.sent + 1
+        m.settled = false
+    }
+    out
+}
+
+/// Where a floating window returns to: its own spot when that is on `display`, else the middle of it.
+priv fn tile_float_back(m: TileModel, display: u64, at: ui.Rect) -> ui.Rect {
+    let f = m.displays[display].frame
+    if tile_holds(f, at.x + at.w * 0.5, at.y + at.h * 0.5) { return at }
+    let v = m.displays[display].visible
+    ui.Rect.new((v.x + (v.w - at.w) * 0.5).round(), (v.y + (v.h - at.h) * 0.5).round(), at.w, at.h)
+}
+
+/// End tiling: every window goes back to where it was before.
+priv fn tile_stop(mut m: TileModel) -> Vec<TileMove> {
+    let out: Vec<TileMove> = []
+    if !m.on { return out }
+    for w in m.wins {
+        if !tile_near(w.frame, w.home) || w.parked { out.push(TileMove { wid: w.wid, pid: w.pid, rect: w.home }) }
+    }
+    m.on = false
+    m.wins = []
+    m.sent = m.sent + 1
+    out
+}
+
+/// One line per window with the place it goes back to, for the file that survives a crash.
+priv fn tile_ledger(m: TileModel) -> str {
+    let out: str = ""
+    for w in m.wins {
+        let h = w.home
+        out.push("${w.wid}\t${w.pid}\t${h.x.round().to_i64()}\t${h.y.round().to_i64()}\t${h.w.round().to_i64()}\t${h.h.round().to_i64()}\n")
+    }
+    out
+}
+
+@derive(Eq, Copy)
+pub enum TileCommand {
+    Focus { side: TileSide },
+    Move { side: TileSide },
+    Go { space: u64 },
+    Send { space: u64 },
+    Grow,
+    Shrink,
+    Fill,
+    Float,
+}
+
+/// The display next to `from` on `side`.
+priv fn tile_display_beside(m: TileModel, from: u64, side: TileSide) -> Option<u64> {
+    let all: Vec<TilePlace> = []
+    for d: u64 in 0..m.displays.len() { all.push(TilePlace { wid: d + 1, rect: m.displays[d].frame }) }
+    match tile_beside(all, m.displays[from].frame, from + 1, side) {
+        .Some(d) => .Some(d - 1)
+        .None => .None
+    }
+}
+
+/// The focused window's index when it is on the active workspace, else that workspace's best window.
+priv fn tile_current(m: TileModel) -> Option<u64> {
+    if tile_find(m, m.focus) is .Some(i) && m.wins[i].space == m.active && !m.wins[i].out { return .Some(i) }
+    tile_find(m, tile_best_focus(m, m.active))
+}
+
+/// Every window of `space` where the user sees it, floating ones included.
+priv fn tile_seen(m: TileModel, space: u64) -> Vec<TilePlace> {
+    let out = tile_places(m, space)
+    for w in m.wins { if w.space == space && w.floats && !w.out { out.push(TilePlace { wid: w.wid, rect: w.frame }) } }
+    out
+}
+
+/// Carry out a command. False when there was nothing to do.
+priv fn tile_run(mut m: TileModel, cmd: TileCommand, now_ms: u64) -> bool {
+    if !m.on || m.displays.len() == 0 { return false }
+    match cmd {
+        .Go { space } => {
+            if space >= TILE_SPACE_MAX || space == m.active { return false }
+            tile_show(mut m, space)
+            tile_refocus(mut m, now_ms)
+            true
+        }
+        .Send { space } => {
+            let i = tile_current(m) ?? return false
+            if space >= TILE_SPACE_MAX || space == m.wins[i].space { return false }
+            tile_send(mut m, i, space, now_ms)
+            true
+        }
+        .Focus { side } => {
+            let here = tile_display_of(m, m.active) ?? 0
+            if tile_current(m) is .Some(i) {
+                let from = tile_spot(m, i)
+                if tile_beside(tile_seen(m, m.active), from, m.wins[i].wid, side) is .Some(wid) {
+                    m.want_focus = .Some(wid)
+                    m.spaces[m.active].focus = wid
+                    m.quiet_until_ms = now_ms + TILE_QUIET_MS
+                    return true
+                }
+            }
+            let d = tile_display_beside(m, here, side) ?? return false
+            m.active = m.shown[d]
+            tile_refocus(mut m, now_ms)
+            true
+        }
+        .Move { side } => {
+            let i = tile_current(m) ?? return false
+            if m.wins[i].floats { return false }
+            let from = tile_spot(m, i)
+            if tile_beside(tile_places(m, m.active), from, m.wins[i].wid, side) is .Some(wid) {
+                m.spaces[m.active].filled = 0
+                tile_swap(mut m.spaces[m.active].tree, m.wins[i].wid, wid)
+                return true
+            }
+            let d = tile_display_beside(m, tile_display_of(m, m.active) ?? 0, side) ?? return false
+            tile_send(mut m, i, m.shown[d], now_ms)
+            true
+        }
+        .Grow | .Shrink => {
+            let i = tile_current(m) ?? return false
+            if m.wins[i].floats { return false }
+            let area = tile_area(m, tile_display_of(m, m.active) ?? 0)
+            let limits = tile_limits(m, m.active)
+            tile_grow(mut m.spaces[m.active].tree, m.wins[i].wid, if cmd is TileCommand.Grow { 0.05 } else { -0.05 }, area, m.gap, limits)
+            true
+        }
+        .Fill => {
+            let i = tile_current(m) ?? return false
+            if m.wins[i].floats { return false }
+            let wid = m.wins[i].wid
+            m.spaces[m.active].filled = if m.spaces[m.active].filled == wid { 0 } else { wid }
+            true
+        }
+        .Float => {
+            let i = tile_current(m) ?? return false
+            let wid = m.wins[i].wid
+            m.wins[i].by_looks = false
+            if m.wins[i].floats {
+                m.wins[i].floats = false
+                m.wins[i].float_at = m.wins[i].frame
+                m.wins[i].has_asked = false
+                let near = tile_beside_point(m, m.wins[i].frame)
+                tile_insert(mut m.spaces[m.active].tree, wid, near)
+            } else {
+                tile_leave(mut m, i)
+                m.spaces[m.active].focus = wid
+                m.wins[i].floats = true
+                // It pops out over the others at two thirds of the display, unless it floated before.
+                let v = m.displays[tile_display_of(m, m.active) ?? 0].visible
+                let w = (v.w * 0.66).round()
+                let h = (v.h * 0.66).round()
+                m.wins[i].float_at = ui.Rect.new((v.x + (v.w - w) * 0.5).round(), (v.y + (v.h - h) * 0.5).round(), w, h)
+                m.wins[i].parked = true
+            }
+            true
+        }
+    }
+}
+
+/// Where a window is for finding its neighbours: its place when tiled, its frame when floating.
+priv fn tile_spot(m: TileModel, i: u64) -> ui.Rect {
+    if !m.wins[i].floats { for p in tile_places(m, m.wins[i].space) { if p.wid == m.wins[i].wid { return p.rect } } }
+    m.wins[i].frame
+}
+
+/// The tiled window under the middle of `r`, 0 for none.
+priv fn tile_beside_point(m: TileModel, r: ui.Rect) -> u64 {
+    for p in tile_places(m, m.active) { if tile_holds(p.rect, r.x + r.w * 0.5, r.y + r.h * 0.5) { return p.wid } }
+    0
+}
+
+/// Send a window to a workspace and go there with it, as Hyprland's movetoworkspace does.
+priv fn tile_send(mut m: TileModel, i: u64, space: u64, now_ms: u64) {
+    let wid = m.wins[i].wid
+    tile_leave(mut m, i)
+    tile_join(mut m, i, space)
+    m.spaces[space].filled = 0
+    m.spaces[space].focus = wid
+    tile_show(mut m, space)
+    tile_refocus(mut m, now_ms)
+}
