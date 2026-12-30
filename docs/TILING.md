@@ -32,7 +32,7 @@ Every key works with ⌥ (Option) held.
 | ⌥ − and = | Make the window smaller or larger |
 | ⌥ F | Fill the display with the window, or put it back |
 | ⌥ V | Let the window float over the others, or tile it again |
-| ⌥ P | Pin the window: it stays in place on every workspace |
+| ⌥ P | Pin the window: it stays in place on every workspace. Again to let go of it, and it is tiled as before |
 
 ⌥ with an arrow still goes through text by word. The characters that ⌥ types with the keys above are
 gone while tiling is on, such as € or # on some keyboard layouts. If you need them, set another `mod`

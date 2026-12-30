@@ -156,7 +156,7 @@ test "menu_items_mac.m walks the AX menu bar and presses via AXPress without log
     provide { std.sys.Host } {
         let m: str = std.sys.Fs.read_text("libs/switchblade_host/mac/menu_items_mac.m")?
         for needle in [
-            "AXIsProcessTrusted()",
+            "ax_allowed_everywhere()",
             "kAXMenuBarAttribute",
             "kAXPressAction",
             "blood_ui_hide_to_app",

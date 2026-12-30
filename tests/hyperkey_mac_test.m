@@ -84,7 +84,6 @@ static pid_t fakeWait(pid_t pid, int *status, int opts) {
 static uint64_t now = 10 * NSEC_PER_SEC;
 #define clock_gettime_nsec_np(kind) now
 #define usleep(us) ((void)(now += (us) * 1000ULL))
-#define AXIsProcessTrusted() trusted
 #define IOHIDEventSystemClientCreateSimpleClient(allocator) fakeClient()
 #define IOHIDEventSystemClientCopyServices(client) ((void)(client), CFBridgingRetain(!keyboard ? @[] : second ? (@[@"first", @"second"]) : @[@"first"]))
 #define IOHIDServiceClientConformsTo(svc, page, usage) ((void)(svc), true)
@@ -95,6 +94,8 @@ static uint64_t now = 10 * NSEC_PER_SEC;
 #define kill(pid, sig) fakeKill(pid, sig)
 #define waitpid(pid, status, opts) fakeWait(pid, status, opts)
 #include "hyperkey_mac.m"
+
+bool ax_allowed_everywhere(void) { return trusted; }
 
 bool switchblade_desktop_is_headless(void) { return false; }
 bool switchblade_session_on_console(void) { return onConsole; }

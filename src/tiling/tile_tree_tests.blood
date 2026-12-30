@@ -53,6 +53,14 @@ test "a window that refuses to get small gets its room from the other side" {
     assert tt_rect(p, 1).w == 290.0
 }
 
+test "two windows that can't both fit share the room as their smallest sizes compare" {
+    let t = tt_tree(2)
+    let limits: Vec<TileLimit> = [TileLimit { wid: 1, shown: true, min_w: 1500.0, min_h: 0.0 }, TileLimit { wid: 2, shown: true, min_w: 200.0, min_h: 0.0 }]
+    let p = tile_layout(t, tt_area(), 10.0, limits)
+    assert tt_rect(p, 1).w == 874.0
+    assert tt_rect(p, 2) == ui.Rect.new(884.0, 0.0, 116.0, 600.0)
+}
+
 test "swapping, renaming and growing windows" {
     let t = tt_tree(3)
     let was = tile_layout(t, tt_area(), 10.0, [])

@@ -651,7 +651,7 @@ uint64_t switchblade_mac_snippets_pending(uint64_t host) {
 
     @autoreleasepool {
         if (atomic_load_explicit(&g_snip_epoch, memory_order_acquire) != epoch ||
-            !AXIsProcessTrusted() || !snip_target_is_safe(pid)) {
+            !ax_allowed_everywhere() || !snip_target_is_safe(pid)) {
             pthread_mutex_lock(&g_snip_mu);
             if (g_snip_pending.active && g_snip_pending.epoch == epoch) {
                 snip_clear_pending_locked();
@@ -714,7 +714,7 @@ uint64_t switchblade_mac_snippets_take(uint64_t host, uint8_t *buf, uint64_t cap
 
     @autoreleasepool {
         if (atomic_load_explicit(&g_snip_epoch, memory_order_acquire) != epoch ||
-            !AXIsProcessTrusted() || !snip_target_is_safe(pid)) {
+            !ax_allowed_everywhere() || !snip_target_is_safe(pid)) {
             pthread_mutex_lock(&g_snip_mu);
             if (g_snip_in_flight.active && g_snip_in_flight.epoch == epoch) {
                 snip_clear_in_flight_locked();

@@ -104,7 +104,7 @@ static void ctl_ax_scan_browser(AXUIElementRef el, int depth, AxBrowserScan *sca
 }
 
 static BOOL ctl_read_tab_via_ax(pid_t pid, NSString **urlOut, NSString **titleOut, NSString **omniboxOut) {
-    if (pid <= 0 || !AXIsProcessTrusted()) return NO;
+    if (pid <= 0 || !ax_allowed_everywhere()) return NO;
     AXUIElementRef app_el = AXUIElementCreateApplication(pid);
     if (!app_el) return NO;
     AXUIElementSetMessagingTimeout(app_el, 0.15f);

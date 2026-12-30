@@ -66,6 +66,8 @@ pub struct TileWin {
     pub by_looks: bool = false
     /// Stays where it is when the workspace changes. Such a window floats, over the tiled ones.
     pub sticky: bool = false
+    /// It is tiled again when the user, who pinned it, lets go of it.
+    pub was_tiled: bool = false
     /// Minimized, full screen, hidden with its app, or on another macOS Space.
     pub out: bool = false
     /// Where it was before tiling; it goes back there when tiling ends.
@@ -74,6 +76,8 @@ pub struct TileWin {
     pub frame: ui.Rect = ui.Rect.zero()
     /// Where a floating window stood before its workspace was hidden.
     pub float_at: ui.Rect = ui.Rect.zero()
+    /// It floats since a rule changed, and goes to `float_at` as soon as it can be seen.
+    pub to_float_at: bool = false
     pub asked: ui.Rect = ui.Rect.zero()
     pub has_asked: bool = false
     pub parked: bool = false
@@ -183,7 +187,8 @@ priv fn tile_places(m: TileModel, space: u64) -> Vec<TilePlace> {
 }
 
 /// Give every display a workspace. A display that stays keeps its own; one that returns gets back
-/// what it was showing; a new one takes the first workspace that nobody shows.
+/// what it was showing; a new one takes the first workspace that nobody shows. With more displays than
+/// workspaces there are more workspaces, so that the keys and the menu bar reach every display.
 priv fn tile_set_displays(mut m: TileModel, now: Vec<TileDisplay>) {
     if now.len() == 0 { return () }
     let same = now.len() == m.displays.len()
@@ -192,6 +197,7 @@ priv fn tile_set_displays(mut m: TileModel, now: Vec<TileDisplay>) {
         m.displays = now.clone()
         return ()
     }
+    m.count = std.num.max(m.count, std.num.min(now.len(), TILE_SPACE_MAX))
     let shown: Vec<u64> = std.Vec.filled<u64>(now.len(), TILE_NONE)
     for d: u64 in 0..m.displays.len() {
         let kept = false
@@ -205,7 +211,7 @@ priv fn tile_set_displays(mut m: TileModel, now: Vec<TileDisplay>) {
     }
     for i: u64 in 0..now.len() {
         if shown[i] != TILE_NONE { continue }
-        for s: u64 in 0..TILE_SPACE_MAX {
+        for s: u64 in 0..m.count {
             if m.spaces[s].was_shown && m.spaces[s].display == now[i].id {
                 for j: u64 in 0..shown.len() { if shown[j] == s { shown[j] = TILE_NONE } }
                 shown[i] = s
@@ -215,13 +221,13 @@ priv fn tile_set_displays(mut m: TileModel, now: Vec<TileDisplay>) {
     }
     for i: u64 in 0..now.len() {
         if shown[i] != TILE_NONE { continue }
-        for s: u64 in 0..TILE_SPACE_MAX {
+        for s: u64 in 0..m.count {
             if !shown.contains(s) && (m.spaces[s].display.len() == 0 || m.spaces[s].display == now[i].id) {
                 shown[i] = s
                 break
             }
         }
-        for s: u64 in 0..TILE_SPACE_MAX {
+        for s: u64 in 0..m.count {
             if shown[i] != TILE_NONE { break }
             if !shown.contains(s) { shown[i] = s }
         }
@@ -327,6 +333,7 @@ priv fn tile_start(mut m: TileModel, rep: TileReport) {
     for _ in 0..TILE_SPACE_MAX { m.spaces.push(TileSpace {}) }
     m.displays = []
     m.shown = []
+    m.count = m.rules.count
     m.active = 0
     m.focus = rep.focus
     m.settled = true
@@ -418,10 +425,12 @@ priv fn tile_report(mut m: TileModel, rep: TileReport, now_ms: u64) {
 /// The workspace a new window opens on.
 priv fn tile_space_for(m: TileModel, row: TileRow) -> u64 { tile_rule_space(m.rules, row) ?? m.active }
 
-/// Take over changed rules: the windows that they place somewhere else move there now.
+/// Take over changed rules: the windows that they place somewhere else move there now, and those that
+/// they newly float or tile do so. A window whose rules stay the same keeps what the user chose for it.
 pub fn tile_set_rules(mut m: TileModel, rules: TileRules) {
+    let old = m.rules.clone()
     m.rules = rules.clone()
-    m.count = rules.count
+    m.count = std.num.max(rules.count, std.num.min(m.displays.len(), TILE_SPACE_MAX))
     m.gap = rules.gap
     if !m.on { return () }
     for i: u64 in 0..m.wins.len() {
@@ -433,13 +442,41 @@ pub fn tile_set_rules(mut m: TileModel, rules: TileRules) {
             tile_leave(mut m, i)
             tile_join(mut m, i, to)
         }
+        let sticks = tile_rule_sticks(m.rules, row)
+        if sticks != tile_rule_sticks(old, row) { m.wins[i].sticky = sticks }
+        let now = tile_rule_float_of(m.rules, row)
+        if now != tile_rule_float_of(old, row) {
+            let floats = now ?? w.by_looks
+            // One that the user pinned stays so, and follows the new rule once they let go of it.
+            m.wins[i].was_tiled = m.wins[i].sticky && !floats
+            tile_set_floats(mut m, i, floats || m.wins[i].sticky)
+        }
     }
     for d: u64 in 0..m.shown.len() {
         if m.shown[d] < m.count { continue }
         let gone = m.shown[d]
-        let next = for s: u64 in 0..TILE_SPACE_MAX { if !m.shown.contains(s) && s < m.count { break s } } else { gone }
+        let next = for s: u64 in 0..m.count { if !m.shown.contains(s) { break s } } else { gone }
         m.shown[d] = next
         if m.active == gone { m.active = next }
+    }
+}
+
+/// Tile a floating window, or float a tiled one where it was before tiling.
+priv fn tile_set_floats(mut m: TileModel, i: u64, floats: bool) {
+    if m.wins[i].floats == floats { return () }
+    let s = m.wins[i].space
+    let focus = m.spaces[s].focus
+    if floats {
+        tile_leave(mut m, i)
+        m.spaces[s].focus = focus
+        m.wins[i].floats = true
+        m.wins[i].float_at = m.wins[i].home
+        m.wins[i].to_float_at = true
+        m.wins[i].has_asked = false
+    } else {
+        m.wins[i].floats = false
+        m.wins[i].has_asked = false
+        tile_join(mut m, i, s)
     }
 }
 
@@ -469,6 +506,8 @@ priv fn tile_take_frame(mut m: TileModel, i: u64, row: TileRow) {
 /// link) brings its workspace up; one that macOS picked after a window closed does not. Nor does one
 /// whose app came forward for its menu: on an empty workspace the menu bar is still the last app's.
 priv fn tile_take_focus(mut m: TileModel, rep: TileReport, lost_focus: bool, now_ms: u64) {
+    // The menu is closed and the focus went elsewhere: the next time that window has it, it is meant.
+    if !rep.menu && rep.focus != m.menu_focus { m.menu_focus = 0 }
     if lost_focus {
         m.focus = 0
         // Leave the focus alone when it went to an app that isn't tiled, to a full-screen window, or
