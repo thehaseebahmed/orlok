@@ -24,8 +24,9 @@ pub struct TileRules {
     pub rules: Vec<TileRule> = []
 }
 
-/// Control and Option.
-priv const TILE_MODS_DEFAULT: u32 = 12
+/// Option by itself: one thumb, and few apps use it.
+priv const TILE_MODS_DEFAULT: u32 = TILE_MODS_OPTION
+pub const TILE_MODS_OPTION: u32 = 4
 priv const TILE_GAP_MAX: u64 = 64
 
 /// What the "Edit Tiling Rules" command writes when there is no file yet. Everything in it is a
@@ -33,9 +34,9 @@ priv const TILE_GAP_MAX: u64 = 64
 priv const TILE_CONFIG_TEMPLATE: str = """
 # Orlok tiling. Save this file and switch to another window to apply it.
 
-# workspaces = 5          # 1 to 9
+# workspaces = 9          # 1 to 9
 # gap = 8                 # points between windows
-# mod = "ctrl+alt"        # the keys held for every tiling shortcut: ctrl, alt, cmd
+# mod = "alt"             # the keys held for every tiling shortcut, such as "ctrl+alt" or "alt+cmd"
 
 # Names for sets of apps, to use below with an @ in front.
 [groups]
@@ -62,8 +63,8 @@ priv fn tile_rules_mods(raw: str) -> Option<u32> {
             _ => return .None
         }
     }
-    // One key alone would take ⌘1 or ⌥1 away from every app.
-    if mods == 1 || mods == 4 || mods == 8 { .None } else { .Some(mods) }
+    // By themselves these would take keys like ⌘V and ⌃F away from every app.
+    if mods == 1 || mods == 8 { .None } else { .Some(mods) }
 }
 
 priv fn tile_rules_push(mut out: TileRules, mut problems: Vec<str>, groups: Map<str, Vec<str>>, line: u32, names: Vec<str>, kind: TileRuleKind) {

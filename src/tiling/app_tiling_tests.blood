@@ -27,6 +27,10 @@ test "no two tiling shortcuts share a chord, and every workspace has its two" {
         for j: u64 in i + 1..keys.len() { assert keys[i].keycode != keys[j].keycode || keys[i].mods != keys[j].mods }
     }
     assert keys[24].keycode == 23 && keys[24].cmd == TileCommand.Go { space: 4 }
+    // By itself ⌥ keeps its arrows: they go through text by word.
+    let bare = tiling_keys(9, TILE_MODS_OPTION)
+    assert bare.len() == 8 + 18 + 5
+    for k in bare { assert k.keycode < 123 }
 }
 
 test "the shortcuts of others are not taken for tiling's" {

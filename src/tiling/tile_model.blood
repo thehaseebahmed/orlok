@@ -4,7 +4,7 @@
 namespace switchblade
 
 pub const TILE_SPACE_MAX: u64 = 9
-priv const TILE_SPACE_DEFAULT: u64 = 5
+priv const TILE_SPACE_DEFAULT: u64 = 9
 priv const TILE_GAP_DEFAULT: f32 = 8.0
 /// How many windows one workspace takes when tiling is switched on; the rest go to the next ones.
 priv const TILE_START_MAX: u64 = 4
