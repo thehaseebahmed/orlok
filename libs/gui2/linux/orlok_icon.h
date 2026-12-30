@@ -1,7 +1,8 @@
 #pragma once
 
 // Orlok's app icon as shapes, so the walkthrough shows it from any binary with no file to find.
-// The same drawing as assets/icons/vamp.png and velvet.png, tile margin included, in 1024 units.
+// The same drawing as assets/icons/vamp.png and velvet.png, tile margin included, in 1024 units, without
+// their soft shadow.
 #include <cairo/cairo.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -10,59 +11,40 @@
 
 #define ORLOK_ICON_PREFIX "orlok-icon:"
 
-static const int16_t orlok_icon_key_edge[][2] = {
-    {403, 783}, {394, 806}, {390, 817}, {387, 841}, {377, 876}, {374, 900}, {366, 936}, {366, 948}, {371, 957}, {379, 964},
-    {390, 967}, {450, 970}, {511, 967}, {559, 969}, {595, 967}, {620, 967}, {644, 970}, {656, 970}, {692, 968}, {717, 968},
-    {741, 967}, {765, 969}, {776, 966}, {784, 957}, {787, 945}, {784, 934}, {781, 910}, {781, 897}, {779, 885}, {774, 862},
-    {771, 850}, {766, 838}, {749, 768}, {743, 757}, {732, 751}, {720, 750}, {696, 750}, {660, 753}, {635, 753}, {623, 752},
-    {575, 753}, {502, 751}, {478, 749}, {466, 750}, {441, 753}, {419, 755}, {410, 761}, {405, 771},
+static const int16_t orlok_icon_left[][2] = {
+    {379, 141}, {373, 144}, {360, 155}, {213, 349}, {206, 364}, {205, 371}, {205, 385}, {336, 854}, {338, 858},
+    {348, 874}, {356, 879}, {374, 886}, {379, 886}, {477, 886}, {484, 884}, {489, 879}, {491, 872}, {491, 152},
+    {489, 145}, {484, 140}, {477, 138}, {396, 138},
 };
-static const int16_t orlok_icon_key_face[][2] = {
-    {698, 760}, {674, 763}, {662, 762}, {638, 758}, {613, 758}, {601, 759}, {577, 763}, {553, 764}, {541, 763}, {517, 759},
-    {493, 758}, {481, 759}, {445, 764}, {435, 770}, {428, 779}, {424, 789}, {424, 801}, {419, 837}, {418, 861}, {420, 873},
-    {426, 885}, {436, 893}, {448, 896}, {484, 895}, {520, 897}, {593, 899}, {617, 896}, {653, 897}, {665, 896}, {690, 892},
-    {701, 892}, {712, 890}, {722, 885}, {730, 875}, {733, 864}, {735, 839}, {734, 827}, {734, 815}, {730, 791}, {726, 780},
-    {720, 770}, {710, 763},
+static const int16_t orlok_icon_active[][2] = {
+    {818, 388}, {819, 371}, {818, 364}, {811, 349}, {662, 153}, {651, 144}, {645, 141}, {628, 138}, {547, 138},
+    {540, 140}, {535, 145}, {533, 152}, {533, 456}, {535, 463}, {540, 468}, {547, 470}, {784, 470}, {793, 467},
+    {798, 460},
 };
-static const int16_t orlok_icon_hand[][2] = {
-    {71, 0}, {87, 24}, {94, 33}, {111, 50}, {118, 60}, {138, 90}, {164, 116}, {180, 134}, {186, 145}, {206, 175},
-    {212, 185}, {215, 197}, {221, 221}, {225, 232}, {230, 243}, {242, 264}, {262, 308}, {269, 319}, {266, 332}, {248, 363},
-    {221, 417}, {213, 426}, {201, 447}, {196, 458}, {189, 469}, {171, 485}, {163, 494}, {160, 505}, {156, 541}, {157, 553},
-    {157, 577}, {151, 601}, {150, 613}, {153, 637}, {161, 660}, {171, 695}, {176, 705}, {191, 724}, {209, 740}, {217, 749},
-    {229, 771}, {243, 772}, {244, 759}, {238, 748}, {219, 703}, {215, 692}, {211, 681}, {213, 656}, {212, 645}, {216, 623},
-    {215, 610}, {219, 586}, {233, 553}, {241, 517}, {246, 506}, {255, 497}, {265, 490}, {275, 483}, {291, 465}, {300, 457},
-    {309, 449}, {317, 440}, {324, 430}, {330, 420}, {339, 410}, {350, 410}, {361, 413}, {368, 421}, {374, 431}, {391, 448},
-    {399, 458}, {417, 489}, {426, 498}, {436, 505}, {445, 513}, {452, 523}, {463, 545}, {467, 555}, {473, 578}, {478, 589},
-    {483, 600}, {502, 644}, {522, 701}, {525, 713}, {529, 724}, {545, 757}, {549, 768}, {551, 780}, {557, 803}, {562, 817},
-    {578, 819}, {583, 805}, {581, 781}, {581, 769}, {584, 745}, {583, 720}, {575, 685}, {572, 661}, {569, 625}, {567, 613},
-    {557, 578}, {552, 556}, {547, 545}, {529, 514}, {519, 493}, {512, 483}, {500, 462}, {495, 449}, {501, 437}, {513, 442},
-    {534, 454}, {567, 468}, {599, 485}, {621, 496}, {638, 513}, {646, 522}, {652, 533}, {663, 555}, {670, 565}, {686, 582},
-    {700, 602}, {716, 621}, {723, 631}, {732, 653}, {734, 666}, {736, 690}, {742, 725}, {742, 737}, {749, 746}, {759, 739},
-    {760, 714}, {763, 702}, {771, 680}, {774, 668}, {775, 655}, {772, 619}, {769, 607}, {764, 596}, {758, 585}, {745, 551},
-    {729, 519}, {725, 508}, {721, 483}, {715, 472}, {705, 463}, {661, 443}, {643, 427}, {615, 404}, {598, 388}, {591, 381},
-    {597, 375}, {609, 375}, {621, 375}, {645, 377}, {669, 382}, {693, 383}, {704, 385}, {715, 390}, {734, 405}, {751, 422},
-    {761, 430}, {771, 436}, {782, 442}, {793, 446}, {804, 452}, {814, 458}, {834, 473}, {850, 492}, {856, 503}, {864, 526},
-    {867, 550}, {870, 562}, {875, 574}, {887, 578}, {890, 568}, {889, 557}, {892, 533}, {892, 521}, {887, 485}, {881, 474},
-    {868, 455}, {862, 445}, {854, 436}, {841, 416}, {830, 393}, {823, 384}, {815, 375}, {796, 359}, {781, 341}, {769, 336},
-    {746, 333}, {723, 325}, {677, 313}, {654, 304}, {609, 292}, {610, 282}, {620, 278}, {644, 274}, {656, 270}, {678, 259},
-    {689, 255}, {701, 255}, {724, 259}, {736, 263}, {761, 264}, {772, 266}, {795, 276}, {806, 280}, {830, 285}, {840, 292},
-    {850, 300}, {858, 308}, {879, 338}, {894, 357}, {905, 364}, {915, 355}, {905, 333}, {889, 287}, {884, 276}, {863, 261},
-    {835, 239}, {825, 232}, {803, 223}, {792, 217}, {772, 204}, {761, 198}, {740, 189}, {728, 186}, {716, 187}, {681, 195},
-    {669, 195}, {645, 199}, {598, 208}, {586, 208}, {562, 213}, {551, 216}, {527, 219}, {515, 219}, {491, 223}, {479, 228},
-    {470, 235}, {459, 232}, {427, 219}, {410, 203}, {382, 179}, {374, 171}, {344, 133}, {318, 107}, {308, 84}, {299, 49},
-    {292, 26}, {286, 0},
+static const int16_t orlok_icon_lower[][2] = {
+    {645, 886}, {650, 886}, {668, 879}, {676, 874}, {686, 858}, {688, 854}, {778, 530}, {779, 524}, {776, 518},
+    {771, 514}, {764, 512}, {547, 512}, {540, 514}, {535, 519}, {533, 527}, {533, 872}, {535, 879}, {540, 884},
+    {547, 886},
 };
 
-static inline void orlok_icon_shape(cairo_t *cr, const int16_t (*p)[2], size_t n, uint32_t rgb) {
+// Fill the current path, or paint everywhere for a ground, from one color at y0 down to another at y1.
+static inline void orlok_icon_shade(cairo_t *cr, double y0, double y1, uint32_t top, uint32_t bottom, bool ground) {
+    cairo_pattern_t *p = cairo_pattern_create_linear(0.0, y0, 0.0, y1);
+    cairo_pattern_add_color_stop_rgb(p, 0.0, (double)(top >> 16) / 255.0, (double)((top >> 8) & 255u) / 255.0, (double)(top & 255u) / 255.0);
+    cairo_pattern_add_color_stop_rgb(p, 1.0, (double)(bottom >> 16) / 255.0, (double)((bottom >> 8) & 255u) / 255.0, (double)(bottom & 255u) / 255.0);
+    cairo_set_source(cr, p);
+    if (ground) cairo_paint(cr); else cairo_fill(cr);
+    cairo_pattern_destroy(p);
+}
+
+static inline void orlok_icon_outline(cairo_t *cr, const int16_t (*p)[2], size_t n) {
     cairo_move_to(cr, p[0][0], p[0][1]);
     for (size_t i = 1u; i < n; i++) cairo_line_to(cr, p[i][0], p[i][1]);
     cairo_close_path(cr);
-    cairo_set_source_rgb(cr, (double)(rgb >> 16) / 255.0, (double)((rgb >> 8) & 255u) / 255.0, (double)(rgb & 255u) / 255.0);
-    cairo_fill(cr);
 }
 
-#define ORLOK_ICON_VAMP ORLOK_ICON_PREFIX "vamp"     // black hand on red
-#define ORLOK_ICON_VELVET ORLOK_ICON_PREFIX "velvet" // red hand on black
+#define ORLOK_ICON_VAMP ORLOK_ICON_PREFIX "vamp"     // black coffin on bone
+#define ORLOK_ICON_VELVET ORLOK_ICON_PREFIX "velvet" // bone coffin on black
 
 static inline bool orlok_icon_known(const char *name) {
     return strcmp(name, ORLOK_ICON_VAMP) == 0 || strcmp(name, ORLOK_ICON_VELVET) == 0;
@@ -83,7 +65,6 @@ static inline uint64_t orlok_icon_path(const uint8_t *slug, uint64_t slug_len, u
 // Draw a known icon, px wide and high, at the origin.
 static inline void orlok_icon_draw(cairo_t *cr, const char *name, uint32_t px) {
     const bool velvet = strcmp(name, ORLOK_ICON_VELVET) == 0;
-    const uint32_t red = 0xDC1F3Au, ink = 0x0D0D0Du;
     const double pi = 3.141592653589793, r = 230.0, s = (double)px / 1024.0 * 0.8047;
     cairo_save(cr);
     cairo_translate(cr, (double)px * 0.5, (double)px * 0.5);
@@ -96,13 +77,13 @@ static inline void orlok_icon_draw(cairo_t *cr, const char *name, uint32_t px) {
     cairo_arc(cr, r, r, r, pi, pi * 1.5);
     cairo_close_path(cr);
     cairo_clip(cr);
-    const uint32_t ground = velvet ? ink : red;
-    cairo_set_source_rgb(cr, (double)(ground >> 16) / 255.0, (double)((ground >> 8) & 255u) / 255.0, (double)(ground & 255u) / 255.0);
-    cairo_paint(cr);
-#define ORLOK_SHAPE(p, rgb) orlok_icon_shape(cr, p, sizeof(p) / sizeof(p[0]), rgb)
-    ORLOK_SHAPE(orlok_icon_key_edge, 0xA39F95u);
-    ORLOK_SHAPE(orlok_icon_key_face, 0xEDECE7u);
-    ORLOK_SHAPE(orlok_icon_hand, velvet ? red : ink);
+    orlok_icon_shade(cr, 0.0, 1024.0, velvet ? 0x2B2A2Eu : 0xF7F5EFu, velvet ? 0x0B0A0Cu : 0xD3CFC3u, true);
+#define ORLOK_SHAPE(p) orlok_icon_outline(cr, p, sizeof(p) / sizeof(p[0]))
+    ORLOK_SHAPE(orlok_icon_left);
+    ORLOK_SHAPE(orlok_icon_lower);
+    orlok_icon_shade(cr, 138.0, 886.0, velvet ? 0xFFFFFFu : 0x343338u, velvet ? 0xDDDAD0u : 0x121114u, false);
+    ORLOK_SHAPE(orlok_icon_active);
+    orlok_icon_shade(cr, 138.0, 470.0, 0xF23A52u, 0xBE1230u, false);
 #undef ORLOK_SHAPE
     cairo_restore(cr);
 }
