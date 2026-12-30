@@ -1,0 +1,6 @@
+hyperkey: simulated HID, tap, child timeout, hotplug and crash recovery passed
+hyperkey 0
+Accessibility: posting guard, grant, revoke, console switching, listener reinstall and tap teardown passed
+ax-access 0
+ctl_mac_test: ok
+ctl 0

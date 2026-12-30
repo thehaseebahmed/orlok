@@ -1,0 +1,143 @@
+ProductName:		macOS
+ProductVersion:		26.7.3
+BuildVersion:		25G342
+orlok 0.1.0 (local)
+2026-12-30 11:49:30.844 system_profiler[5869:19457] Device PreExisted [00000001000002ef] Apple Paravirtual device
+Graphics/Displays:
+
+    Apple Paravirtualized Graphics Device:
+
+      Chipset Model: Apple Paravirtualized Graphics Device
+      Type: GPU
+      VRAM (Total): 64 MB
+      Vendor: Apple (0x106b)
+      Device ID: 0xeeee
+      Revision ID: 0x0000
+      Metal Support: Metal 2
+      Displays:
+switchblade: catalog 13 apps, indexed 6 files in 1ms (apps 0ms, files 0ms)
+switchblade: hotkey = Headless (none)
+try.sh: line 4:  5875 Alarm clock: 14         perl -e 'alarm shift; exec @ARGV' "$@"
+ls: root.png: No such file or directory
+open: 0
+up after 1 s
+ 6986 S    /Users/runner/work/orlok/orlok/app-x86_64/Orlok.app/Contents/MacOS/orlok
+== 1-on
+front: AppC
+AppA #74 L0  1919,958 520x413
+AppA #75 L0  1712,515 200x467
+AppB #80 L0  1712,39 200x468
+AppB #81 L0  804,39 900x943
+AppC #86 L0  8,39 788x943
+AppC #87 L0  290,523 320x212
+AppC #88 L3  1500,368 320x212
+on 5
+AppA 1919,958 AppA 1919,958 AppB 1919,958 AppB 1919,958 AppC 1919,958 AppC 1919,958 AppC 1500,368 
+front: Orlok
+== apple: click at 18
+    108 front=Orlok menubar=AppC
+    811 front=AppC menubar=AppC
+clicked 18,12
+   1186 front=AppC menubar=AppC [AppC L101 262x305]
+   4282 front=AppC menubar=AppC
+   4892 front=Orlok menubar=AppC
+AppA 1919,958 AppA 1919,958 AppB 1919,958 AppB 1919,958 AppC 1919,958 AppC 1919,958 AppC 1500,368 
+front: Orlok
+AppA #74 L0  355,310 520x413
+AppA #75 L0  415,260 520x413
+AppB #80 L0  130,423 520x412
+AppB #81 L0  190,373 520x412
+AppC #86 L0  230,373 520x412
+AppC #87 L0  290,523 320x212
+AppC #88 L3  1500,368 320x212
+== rules: 
+front: AppB
+AppA #74 L0  1919,958 520x413
+AppA #75 L0  1712,515 200x467
+AppB #80 L0  1712,39 200x468
+AppB #81 L0  804,39 900x943
+AppC #86 L0  8,39 788x943
+AppC #87 L0  290,523 320x212
+AppC #88 L3  1500,368 320x212
+== rules: float = ["AppA"]
+front: AppB
+AppA #74 L0  1919,958 520x413
+AppA #75 L0  415,260 520x413
+AppB #80 L0  1712,39 200x943
+AppB #81 L0  804,39 900x943
+AppC #86 L0  8,39 788x943
+AppC #87 L0  290,523 320x212
+AppC #88 L3  1500,368 320x212
+== rules: tile = ["AppA"]
+front: AppB
+AppA #74 L0  1919,958 520x413
+AppA #75 L0  8,515 788x467
+AppB #80 L0  1712,39 200x943
+AppB #81 L0  804,39 900x943
+AppC #86 L0  8,39 788x468
+AppC #87 L0  290,523 320x212
+AppC #88 L3  1500,368 320x212
+== rules: sticky = ["AppA"]
+front: AppB
+AppA #74 L0  355,310 520x413
+AppA #75 L0  415,260 520x413
+AppB #80 L0  1712,39 200x943
+AppB #81 L0  804,39 900x943
+AppC #86 L0  8,39 788x943
+AppC #87 L0  290,523 320x212
+AppC #88 L3  1500,368 320x212
+on 5, AppA stays
+AppA #74 L0  355,310 520x413
+AppA #75 L0  415,260 520x413
+AppB #80 L0  1919,958 200x943
+AppB #81 L0  1919,958 900x943
+AppC #86 L0  1919,958 788x943
+AppC #87 L0  1919,958 320x212
+AppC #88 L3  1500,368 320x212
+== rules: 
+front: AppB
+AppA #74 L0  596,515 900x467
+AppA #75 L0  1504,39 200x943
+AppB #80 L0  1712,39 200x943
+AppB #81 L0  596,39 900x468
+AppC #86 L0  8,39 580x943
+AppC #87 L0  290,523 320x212
+AppC #88 L3  1500,368 320x212
+== pin and let go
+front: AppB
+AppA #74 L0  964,39 470x468
+AppA #75 L0  964,515 470x467
+AppB #80 L0  1442,39 470x943
+AppB #81 L0  1284,671 900x332
+AppC #86 L0  8,39 948x943
+AppC #87 L0  290,523 320x212
+AppC #88 L3  1500,368 320x212
+AppA #74 L0  804,39 200x468
+AppA #75 L0  804,515 200x467
+AppB #80 L0  1012,39 900x468
+AppB #81 L0  1012,515 900x467
+AppC #86 L0  8,39 788x943
+AppC #87 L0  290,523 320x212
+AppC #88 L3  1500,368 320x212
+== crash on 5
+tiling-windows.tsv
+AppA 1919,958 AppA 1919,958 AppB 1919,958 AppB 1919,958 AppC 1919,958 AppC 1919,958 AppC 1500,368 
+AppA 355,310 AppA 415,260 AppB 130,423 AppB 190,373 AppC 230,373 AppC 290,523 AppC 1500,368 
+list gone
+== crash and a new start at once
+open: 0
+up after 1 s
+Sampling process 8285 for 1 second with 1 millisecond of run time between samples
+Sampling completed, processing symbols...
+Sample analysis of process 8285 written to file hang-1.txt
+ 8285 S    /Users/runner/work/orlok/orlok/app-x86_64/Orlok.app/Contents/MacOS/orlok
+AppA 355,310 AppA 415,260 AppB 130,423 AppB 190,373 AppC 230,373 AppC 290,523 AppC 1500,368 
+AppA 355,310 AppA 415,260 AppB 130,423 AppB 190,373 AppC 230,373 AppC 290,523 AppC 1500,368 
+open: 0
+up after 5 s
+try.sh: line 4:  9343 Alarm clock: 14         perl -e 'alarm shift; exec @ARGV' "$@"
+Sampling process 8801 for 1 second with 1 millisecond of run time between samples
+Sampling completed, processing symbols...
+Sample analysis of process 8801 written to file hang-2.txt
+ 8801 S    /Users/runner/work/orlok/orlok/app-x86_64/Orlok.app/Contents/MacOS/orlok
+AppA 355,310 AppA 415,260 AppB 130,423 AppB 190,373 AppC 230,373 AppC 290,523 AppC 1500,368 

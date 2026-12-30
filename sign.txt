@@ -1,0 +1,35 @@
+== throwaway
+Identifier=com.thehaseebahmed.orlok
+CDHash=215fe572431de172b107dd1923a11cf115806a10
+Signature=adhoc
+# designated => cdhash H"215fe572431de172b107dd1923a11cf115806a10"
+older/Orlok.app: replacing existing signature
+== older build
+Identifier=com.thehaseebahmed.orlok
+CDHash=878edeb285a5ef1aded06029613cfef3ec394239
+Signature size=1711
+Authority=Orlok Signing
+designated => identifier "com.thehaseebahmed.orlok" and certificate leaf = H"c2b95b3e5ee2839625b1d9ec6841d75648036900"
+app-arm64/Orlok.app: replacing existing signature
+app-arm64/Orlok.app: valid on disk
+app-arm64/Orlok.app: satisfies its Designated Requirement
+== arm64
+Identifier=com.thehaseebahmed.orlok
+CDHash=c2542c5269cd6abdb56e7b3ad81e34b5858b005a
+Signature size=1711
+Authority=Orlok Signing
+designated => identifier "com.thehaseebahmed.orlok" and certificate leaf = H"c2b95b3e5ee2839625b1d9ec6841d75648036900"
+app-x86_64/Orlok.app: valid on disk
+app-x86_64/Orlok.app: satisfies its Designated Requirement
+== x86_64
+Identifier=com.thehaseebahmed.orlok
+CDHash=de73635af1a17716eda3bd8bcb7f419a49d7ff8b
+Signature size=1711
+Authority=Orlok Signing
+designated => identifier "com.thehaseebahmed.orlok" and certificate leaf = H"c2b95b3e5ee2839625b1d9ec6841d75648036900"
+total 16
+drwxr-xr-x   5 runner  staff  160 Dec 30 11:49 .
+drwxr-xr-x  24 runner  staff  768 Dec 30 11:49 ..
+drwxr-xr-x   3 runner  staff   96 Dec 30 11:49 Orlok.app
+-rw-r--r--   1 runner  staff   80 Dec 30 11:49 req.bin
+-rw-r--r--   1 runner  staff  105 Dec 30 11:49 req.txt
