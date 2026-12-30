@@ -181,7 +181,7 @@ priv fn view_emit_root_footer(
     } else if tab_target is RootTabTarget.DictionaryEnter { tab } {
         let fh = FooterHint { label: dict_tab_root_label(tab), keys: ["⇥"], primary: true }
         if has_sel { [fh, footer_actions_hint()] } else { [fh] }
-    } else if tab_target is RootTabTarget.PluginComplete && has_sel {
+    } else if (tab_target is RootTabTarget.PluginComplete || tab_target is RootTabTarget.PathComplete) && has_sel {
         [FooterHint { label: row_primary_label(rows[selected]), keys: ["↵"], primary: true }, FooterHint { label: "Complete", keys: ["⇥"] }, footer_actions_hint()]
     } else if is_dev_inspect_tab && has_sel {
         [FooterHint { label: row_primary_label(rows[selected]), keys: ["↵"], primary: true }, FooterHint { label: "Inspect", keys: ["⇥"] }, footer_actions_hint()]
@@ -206,6 +206,41 @@ priv fn view_emit_root_footer(
 @budget(max_heap_allocs: 0)
 priv fn root_uses_stock_card(rows: Vec<DisplayRow>, has_widgets: bool) -> bool {
     !has_widgets && rows.len() > 0 && rows[0].kind is DisplayRowKind.Stock
+}
+
+/// True when an overflowing Root row title middle-truncates so its trailing distinguishing name and
+/// extension stay visible (files, folders, screenshots, and direct-path rows).
+@budget(max_heap_allocs: 0)
+priv fn root_row_middle_truncates(row: DisplayRow) -> bool {
+    row.kind is DisplayRowKind.Entry || (row.kind is DisplayRowKind.Command && row.uri_key == DIRECT_PATH_URI_KEY)
+}
+
+/// Floor for a Root row title when a subtitle competes for width, matching the prior fixed cap.
+priv const ROOT_TITLE_MIN_LIMIT: f32 = 340.0
+/// Minimum width a Root row subtitle needs before it is drawn at all.
+priv const ROOT_SUBTITLE_MIN_W: f32 = 40.0
+/// Maximum width reserved for a Root row subtitle ahead of a long title.
+priv const ROOT_SUBTITLE_RESERVE: f32 = 120.0
+
+/// Title width limit passed to `view_emit_alias_title` for a Root row ending at `meta_l`.
+/// Uses the full available room when no subtitle is drawn; otherwise reserves room for the
+/// subtitle (capped at `ROOT_SUBTITLE_RESERVE`) without shrinking the title below
+/// `ROOT_TITLE_MIN_LIMIT` when space permits.
+priv fn root_row_title_limit(row: DisplayRow, alias: str, hide_row_types: bool, meta_l: f32) -> f32 needs { TextMeasure } {
+    let room = std.num.max(meta_l - ROOT_TEXT_X - ALIAS_GAP, 0.0)
+    if !root_row_show_subtitle(row, hide_row_types) { return room }
+    let badge_w = if alias.len() > 0 { view_text_w(alias, TYPE_CHIP, 1) + 2.0 * PAD_INNER } else { 0.0 }
+    let will_tag = badge_w > 0.0 && room >= badge_w + ALIAS_GAP + 80.0
+    if will_tag && alias == alias_normalize(row.subtitle) { return room }
+    let title_room = if will_tag { room - badge_w - ALIAS_GAP } else { room }
+    // `view_emit_alias_title` pads an untagged title rect by 4 pt before the 6 pt subtitle gap;
+    // a tagged row ends at `badge.right()` before an 8 pt subtitle gap. `room` already drops the
+    // trailing 8 pt (`ALIAS_GAP`) before `meta_l`.
+    let sub_gap: f32 = if will_tag { 8.0 } else { 10.0 }
+    let sub_w = view_text_w(row.subtitle, TYPE_BODY, 0)
+    let sub_reserve = std.num.clamp(sub_w + 1.0, ROOT_SUBTITLE_MIN_W + 1.0, ROOT_SUBTITLE_RESERVE)
+    let floor = std.num.min(ROOT_TITLE_MIN_LIMIT, title_room)
+    std.num.max(title_room - sub_reserve - sub_gap, floor)
 }
 
 /// One Root row whose top edge is `ry`: its hover surface, icon, title, subtitle, hotkey caps, pin
@@ -253,7 +288,7 @@ priv fn view_emit_root_row(
         if row_takes_hotkey(row) && OverrideStore.get_hotkey(st.overrides, row.uri_key) is .Some(hk) {
             view_emit_mini_keycaps(mut vs, badge_l - 10.0, line_y + 9.0, app_hotkey_label(st, hk.label), list_clip, layer, is_sel)
         } else {
-            std.num.min(badge_l - 10.0, PANEL_W - 130.0)
+            badge_l - 10.0
         }
     } else {
         let show_kind = root_row_show_kind_label(row, hide_row_types)
@@ -269,30 +304,31 @@ priv fn view_emit_root_row(
             )
         }
         if show_kind {
-            view_text(mut vs, ui.Rect { x: right_edge - 104.0, y: line_y + 8.0, w: 104.0, h: 20.0 }, list_clip, row.kind_label, size: TYPE_UI, align: 2 | ov, ink: if is_sel { Ink.Quiet } else { Ink.Faint })
+            let kind_box_w = kind_w + 4.0
+            view_text(mut vs, ui.Rect { x: right_edge - kind_box_w, y: line_y + 8.0, w: kind_box_w, h: 20.0 }, list_clip, row.kind_label, size: TYPE_UI, align: 2 | ov, ink: if is_sel { Ink.Quiet } else { Ink.Faint })
         }
         let right_taken = kind_w + pin_w
         let hk_right = if right_taken > 0.0 { right_edge - right_taken - 10.0 } else { right_edge }
         if row_takes_hotkey(row) && OverrideStore.get_hotkey(st.overrides, row.uri_key) is .Some(hk) {
             view_emit_mini_keycaps(mut vs, hk_right, line_y + 9.0, app_hotkey_label(st, hk.label), list_clip, layer, is_sel)
-        } else if right_taken > 0.0 {
-            std.num.min(hk_right, PANEL_W - 130.0)
         } else {
-            right_edge
+            hk_right
         }
     }
     let alias = root_row_alias(st, row)
     let (end, tagged) = if row.answer_from.len() > 0 || row_is_answer(row) {
         (view_emit_answer_title(mut vs, row, ROOT_TEXT_X, PANEL_W - 130.0, line_y, is_sel, ov, list_clip) + 2.0, false)
     } else {
-        view_emit_alias_title(mut vs, row.title, alias, row.hl_mask64, line_y, meta_l, 340.0, is_sel, layer, list_clip, ROOT_TEXT_X)
+        let title_limit = root_row_title_limit(row, alias, hide_row_types, meta_l)
+        view_emit_alias_title_fit(mut vs, row.title, alias, row.hl_mask64, line_y, meta_l, title_limit, is_sel, layer, list_clip, ROOT_TEXT_X, root_row_middle_truncates(row))
     }
     if tagged { vs.alias_rows.push(row_idx) }
     if root_row_show_subtitle(row, hide_row_types) && !(tagged && alias == alias_normalize(row.subtitle)) {
         let dir_x = end + (if tagged { 8.0 } else { 6.0 })
         let dir_w = meta_l - 8.0 - dir_x
-        if dir_w > 40.0 {
-            view_text(mut vs, ui.Rect { x: dir_x, y: line_y + 8.0, w: dir_w, h: 20.0 }, list_clip, row.subtitle, size: TYPE_BODY, align: ov, ink: if is_sel { Ink.Quiet } else { Ink.Faint })
+        if dir_w > ROOT_SUBTITLE_MIN_W {
+            let sub = view_fit_text(row.subtitle, dir_w, TYPE_BODY, 0)
+            view_text(mut vs, ui.Rect { x: dir_x, y: line_y + 8.0, w: dir_w, h: 20.0 }, list_clip, sub, size: TYPE_BODY, align: ov, ink: if is_sel { Ink.Quiet } else { Ink.Faint })
         }
     }
 }
@@ -333,7 +369,7 @@ priv fn view_emit_flip_rows(
             view_emit_selection_surface(mut vs, glass, ui.Rect { x: ROW_PILL_X, y: sel_y, w: pill_w, h: lv.row_height(selected) }, RADIUS_PILL, list_clip)
         }
     }
-    for i: u64 in 0..rows.len() {
+    for i: u64 in 0..lv.count {
         let ry = lv.row_y(scroll_y, i) + RootRowFlip.row_offset(vs.row_flip, i, flip_f)
         if i != hero && root_row_shows(ry, lv.row_height(i), list_clip) {
             view_emit_root_row(mut vs, st, rows[i], i, ry, lv.row_height(i), !strip_focused && i == selected, grouped, actions_open, cmd_held, hide_row_types, glass, LAYER_BASE, list_clip)
@@ -341,12 +377,18 @@ priv fn view_emit_flip_rows(
     }
     if hero < rows.len() {
         let hy = lv.row_y(scroll_y, hero) + RootRowFlip.row_offset(vs.row_flip, hero, flip_f)
-        if root_row_shows(hy, lv.row_height(hero), list_clip) {
+        // A dropped card may still hang past the list's edge, where the drag drew it whole.
+        let hero_clip = if vs.row_flip.held { ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: vs.panel_h } } else { list_clip }
+        if root_row_shows(hy, lv.row_height(hero), hero_clip) {
             let hero_sel = !strip_focused && hero == selected
             let pill = ui.Rect { x: ROW_PILL_X, y: hy, w: pill_w, h: lv.row_height(hero) }
-            view_emit_flip_lift(mut vs, pill, flip_f, list_clip)
-            if hero_sel { view_emit_selection_surface_on(mut vs, glass, pill, RADIUS_PILL, list_clip, 4) }
-            view_emit_root_row(mut vs, st, rows[hero], hero, hy, lv.row_height(hero), hero_sel, grouped, actions_open, cmd_held, hide_row_types, glass, LAYER_OV, list_clip)
+            if vs.row_flip.held {
+                view_emit_held_card(mut vs, glass, pill, hero_clip, flip_f, hero_sel)
+            } else {
+                view_emit_flip_lift(mut vs, pill, flip_f, list_clip)
+                if hero_sel { view_emit_selection_surface_on(mut vs, glass, pill, RADIUS_PILL, list_clip, 4) }
+            }
+            view_emit_root_row(mut vs, st, rows[hero], hero, hy, lv.row_height(hero), hero_sel, grouped, actions_open, cmd_held, hide_row_types, glass, LAYER_OV, hero_clip)
         }
     }
 }
@@ -380,7 +422,10 @@ priv fn view_emit_root_body(
     if opts.active_ql_name.len() > 0 {
         let in_x = view_emit_scope_pill(mut vs, opts.active_ql_symbol, opts.active_ql_name, full_clip)
         let ph = if opts.active_arg_placeholder.len() > 0 { opts.active_arg_placeholder.clone() } else { "Search ${opts.active_ql_name}…" }
-        view_emit_search_input(mut vs, query, query_w_pt, ph, in_x, PANEL_W - in_x - SPINE_X, sopts, full_clip)
+        let ss_on = screenshots_is_active(st)
+        let right = if ss_on { screenshots_search_right() } else { PANEL_W - SPINE_X }
+        view_emit_search_input(mut vs, query, query_w_pt, ph, in_x, std.num.max(right - in_x, 40.0), sopts, full_clip)
+        if ss_on { view_emit_screenshots_view_toggle(mut vs, st.overrides.screenshots_grid, full_clip) }
     } else if opts.scope is SearchScope.Files {
         let in_x = view_emit_scope_pill(mut vs, "folder.fill", "Files", full_clip)
         view_emit_search_input(mut vs, query, query_w_pt, "Search files…", in_x, PANEL_W - in_x - SPINE_X, sopts, full_clip)
@@ -402,23 +447,22 @@ priv fn view_emit_root_body(
         view_emit_calendar_preview(mut vs, preview, st, full_clip)
         return false
     }
+    if compact { return false }
     let has_widgets = widgets.len() > 0
     let strip_focused = match strip_sel {
         .Some(si) => si < widgets.len()
         .None => false
     }
-    let show_list = !compact || lv.count > 0
-    if (show_list || has_widgets) && cur_h > HEADER_H + 4.0 {
+    if cur_h > HEADER_H + 4.0 {
         let raw_clip = lv.ink_clip(vs, scroll_y, PANEL_W)
         let clip_bot = if cur_h < PANEL_H - 0.5 {
             std.num.min(raw_clip.bottom(), std.num.min(LIST_BOTTOM, cur_h - 6.0))
         } else { raw_clip.bottom() }
         let list_clip = raw_clip.with_h(std.num.max(clip_bot - raw_clip.y, 0.0))
         if has_widgets && root_widget_y(scroll_y) + lv.leading_h > list_clip.y {
-            let strip_rule = show_list && lv.sections.len() == 0
+            let strip_rule = lv.sections.len() == 0
             view_emit_widget_strip(mut vs, widgets, strip_sel, glass, WidgetStripOptions { y_override: root_widget_y(scroll_y), actions_open: actions.open, show_rule: strip_rule }, now_s, list_clip)
         }
-        if !show_list { return false }
         if rows.len() == 0 {
             let q_trim = std.text.trim(query)
             let es = if screenshots_is_active(st) { screenshots_empty_state(st.screenshots, query) } else if opts.active_ql_name.len() > 0 {
@@ -429,20 +473,29 @@ priv fn view_emit_root_body(
                 EmptyState { symbol: "network", headline: "Nothing listening on $q_trim", message: "Try another port or open Processes to inspect live sockets" }
             } else if q_trim.len() > 0 {
                 let q_disp = if q_trim.len() <= 36 { q_trim } else { "${q_trim[0..utf8_floor(q_trim, 35)]}…" }
-                let tab_k = if opts.platform.is_windows() { "Tab" } else { "⇥" }
-                EmptyState { symbol: "magnifyingglass", headline: "No results for “$q_disp”", message: "Check your spelling or press $tab_k to ask OpenCode" }
+                let msg = if tab_target == RootTabTarget.AskSubmit || tab_target == RootTabTarget.AskStage {
+                    let tab_k = if opts.platform.is_windows() { "Tab" } else { "⇥" }
+                    "Check your spelling or press $tab_k to ask OpenCode"
+                } else {
+                    "Check your spelling or try a different path"
+                }
+                EmptyState { symbol: "magnifyingglass", headline: "No results for “$q_disp”", message: msg }
             } else {
                 EmptyState { symbol: "magnifyingglass", headline: "No matching results", message: "Search for an app, file, or command above" }
             }
             view_emit_empty_state(mut vs, es, full_clip)
-        } else if !compact && root_uses_stock_card(rows, has_widgets) {
+        } else if root_uses_stock_card(rows, has_widgets) {
             view_emit_stock_card(mut vs, glass, rows[0], stock_q, stock_range, full_clip)
+        } else if screenshots_is_grid(st) {
+            view_emit_screenshots_grid(mut vs, st, rows, lv, selected, scroll_y, glass, actions.open, full_clip)
         } else {
             let grouped = root_groups_pins(lv)
             let (flip_f, flip_moving) = RootRowFlip.eval(mut vs.row_flip, t_ns)
             moving = flip_moving
             let show_cmd_held = opts.cmd_held && !opts.knobs_open
-            if flip_moving && !compact {
+            if vs.pin_drag.dragging() {
+                moving = view_emit_pin_drag(mut vs, st, rows, lv, glass, opts.hide_row_types, scroll_y, list_clip, full_clip, t_ns)
+            } else if flip_moving {
                 view_emit_flip_sections(mut vs, lv, scroll_y, flip_f, list_clip)
                 view_emit_flip_rows(mut vs, st, rows, lv, glass, selected, strip_focused, scroll_y, flip_f, actions.open, show_cmd_held, opts.hide_row_types, list_clip)
             } else {
@@ -457,12 +510,10 @@ priv fn view_emit_root_body(
                     view_emit_root_row(mut vs, st, rows[row_idx], row_idx, lv.row_y(scroll_y, row_idx), lv.row_height(row_idx), is_sel, grouped, actions.open, show_cmd_held, opts.hide_row_types, glass, LAYER_BASE, list_clip)
                 }
             }
-            if !compact {
-                view_emit_list_scrollbar(mut vs, lv, mode_scrollbar_x(opts.mode), scroll_y, vs.sb_alpha, full_clip)
-            }
+            view_emit_list_scrollbar(mut vs, lv, mode_scrollbar_x(opts.mode), scroll_y, vs.sb_alpha, full_clip)
         }
     }
-    if !compact && cur_h >= 440.0 {
+    if cur_h >= 440.0 {
         let footer_alpha = clamp_unit((cur_h - 440.0) / 20.0)
         let prev_fade = vs.fade
         let prev_hint = vs.hint_alpha
@@ -488,22 +539,29 @@ priv fn render_launcher(
     vs.text.clear()
     vs.hover_rects.clear()
     vs.footer_hits.clear()
+    vs.scrollbar_hits.clear()
     vs.settings_tabs.clear()
     vs.alias_rows.clear()
     vs.actions_open = st.overlay.actions.open
     let t_s = t_ns.to_f64() / 1000000000.0
-    let (cur_h, panel_moving) = view_drive_panel_height(mut vs, if template_form_open(st) { PANEL_H } else { app_target_panel_height(st) }, options.expand_spring, options, t_s)
+    let (cur_h, panel_moving) = view_drive_panel_height(mut vs, if template_form_open(st) || script_output_open(st) { PANEL_H } else { app_target_panel_height(st) }, options.expand_spring, options, t_s)
     let full_clip = ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: cur_h }
     vs.th = Palette { mode: if options.mode is ViewMode.Camera { Theme.Dark } else { glass_theme(st.panel.glass) }, accent: st.overrides.accent }
     vs.fade = 1.0
     vs.query_caret_x = st.input.query_caret_x
     vs.query_sel_x0 = st.input.query_sel_x0
     vs.query_sel_x1 = st.input.query_sel_x1
-    vs.sb_alpha = scrollbar_alpha(ScrollbarState { scroll_last_ns: st.input.scroll_last_ns, hover: vs.hover_scrollbar, headless: options.headless }, t_ns)
+    let sb_dragging = app_scrollbar_drag_valid(st, vs)
+    if !sb_dragging && vs.sb_drag is .Some { vs.sb_drag = .None }
+    vs.sb_alpha = scrollbar_alpha(ScrollbarState { scroll_last_ns: st.input.scroll_last_ns, hover: vs.hover_scrollbar, dragging: sb_dragging, headless: options.headless }, t_ns)
     let backed = options.headless || (st.platform.is_windows() && (st.panel.glass.backdrop is GlassBackdrop.Auto | GlassBackdrop.None))
     view_emit_glass_card(mut vs, st.panel.glass, backed, panel_corner_radius(st.platform, st.panel.glass.backdrop), full_clip)
     let (mode_a, _, mode_moving) = view_drive_mode_fade(mut vs, vs.frame_snap, t_s)
-    widget_motion_frame(mut vs, options.mode, st.live.root_widgets, t_s)
+    if focused_compact(st) {
+        if vs.widget_motion.ready { vs.widget_motion = WidgetMotion {} }
+    } else {
+        widget_motion_frame(mut vs, options.mode, st.live.root_widgets, t_s)
+    }
     let pop_moving = view_drive_actions_popover(mut vs, st.overlay.actions.open, options, t_s)
     let card_open = !(st.overlay.card is PanelCard.None)
     vs.card_open = card_open
@@ -514,10 +572,13 @@ priv fn render_launcher(
     if !(options.mode is ViewMode.Timers) && (vs.timer_roll.id != 0 || (vs.timer_roll.wheel is .Some)) { vs.timer_roll = TimerRoll {} }
     if !(options.mode is ViewMode.Audio) { view_reset_audio_volume(mut vs) }
     if !(options.mode is ViewMode.Storage) && vs.storage.time != 0.0 { vs.storage = StorageMotion {} }
-    let sy = snap_half_pt(st.scroll_y)
+    let sy = snap_half_pt(view_step_pin_drag(mut vs, st, t_ns))
     vs.fade = mode_a
     let body_moving = if template_form_open(st) {
         render_template_form_view(mut vs, st, now_s, full_clip)
+        false
+    } else if script_output_open(st) {
+        render_script_output_view(mut vs, st, full_clip)
         false
     } else {
         match options.mode {
@@ -551,7 +612,7 @@ priv fn render_launcher(
             if st.overlay.combo_ed.open {
                 render_emoji_combo_editor_view(mut vs, st.overlay.combo_ed, st.overlay.toast, full_clip)
             } else {
-                render_emoji_view(mut vs, st.catalog.emojis, st.catalog.emoji_hits, st.query, st.input.query_w, options.query_sel_all, st.selected, sy, st.panel.glass, st.overlay.actions, st.overlay.toast, st.overlay.combo_draft, full_clip)
+                render_emoji_view(mut vs, st.catalog.emojis, st.catalog.emoji_hits, emoji_fav_section_count(st), st.query, st.input.query_w, options.query_sel_all, st.selected, sy, st.panel.glass, st.overlay.actions, st.overlay.toast, st.overlay.combo_draft, st.overrides.emoji_skin_tone, full_clip)
             }
             false
         }
@@ -627,7 +688,7 @@ priv fn render_launcher(
             render_chat_view(mut vs, st.chat, st.query, st.input.query_w, options, st.overlay.actions, st.overlay.toast, ChatClock { t_ns, motion: !options.headless && !options.reduced_motion }, full_clip)
         }
         ViewMode.Widgets => {
-            render_widgets_view(mut vs, st, now_s, full_clip)
+            render_widgets_view(mut vs, st, sy, now_s, full_clip)
             false
         }
         ViewMode.Snippets => {
@@ -670,6 +731,8 @@ priv fn render_launcher(
     } else if st.overlay.actions.open || vs.pop_p > 0.01 {
         view_emit_actions_popover(mut vs, st.overlay.actions, full_clip)
     }
-    let sb_fading = !options.headless && !vs.hover_scrollbar && scrollbar_animating(st.input.scroll_last_ns, t_ns)
+    if vs.text_drag is .Some && !app_text_drag_valid(st, vs) { vs.text_drag = .None }
+    if vs.text_click is .Some(c) && !app_text_target_matches(st, c.target, c.mode, c.settings_tab) { vs.text_click = .None }
+    let sb_fading = !options.headless && !vs.hover_scrollbar && (vs.sb_drag is .None) && scrollbar_animating(st.input.scroll_last_ns, t_ns)
     vs.any_active = vs.any_active || body_moving || pop_moving || sb_fading || panel_moving || mode_moving
 }

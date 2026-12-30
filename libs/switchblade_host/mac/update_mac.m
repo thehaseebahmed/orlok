@@ -21,6 +21,7 @@
 #include <pthread.h>
 #include <spawn.h>
 #include <stdio.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -489,7 +490,7 @@ static BOOL upd_relaunch_and_exit(NSString *dest_app, NSString **err_out) {
     };
     posix_spawnattr_t attr;
     posix_spawnattr_init(&attr);
-    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT);
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
     posix_spawn_file_actions_addopen(&fa, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
@@ -503,6 +504,8 @@ static BOOL upd_relaunch_and_exit(NSString *dest_app, NSString **err_out) {
         if (err_out) *err_out = [NSString stringWithFormat:@"could not start relaunch helper (%s)", strerror(sp)];
         return NO;
     }
+    // Close and unlink the control socket before exiting; the helper waits for our PID to exit.
+    (void)switchblade_mac_ctl_stop(0);
     _exit(0);
 }
 
@@ -589,9 +592,32 @@ static BOOL upd_display_sleep_prevented(void) {
     return prevented;
 }
 
+// Reading a Developer ID signature can evaluate its certificate chain. Publish
+// once from the updater queue. An unsigned build is a completed, empty result.
+static NSString *upd_running_team(void) {
+    static dispatch_once_t once;
+    static NSString *team;
+    static _Atomic bool ready;
+    dispatch_once(&once, ^{
+        dispatch_async(upd_queue(), ^{
+            @autoreleasepool {
+                team = g2_running_team_id();
+                atomic_store(&ready, true);
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    uint64_t host = switchblade_desktop_live_host(0);
+                    if (host) switchblade_desktop_notify_host(host, SWITCHBLADE_MENU_UPDATE_READY);
+                });
+            }
+        });
+    });
+    return atomic_load(&ready) ? team : nil;
+}
+
 uint64_t switchblade_mac_update_env(uint8_t *buf, uint64_t cap) {
     if (!buf || cap == 0) return 0;
     @autoreleasepool {
+        NSString *team = upd_running_team();
+        if (!team) return g2_copy_utf8_out(@"\t\t0\t0\t0\t\t\t0\t1", buf, cap, true);
         NSString *bundle = upd_running_bundle_path();
         if (bundle.length > 0 && upd_has_healthy_uptime()) {
             NSString *prev = upd_previous_bundle_path(bundle);
@@ -608,7 +634,7 @@ uint64_t switchblade_mac_update_env(uint8_t *buf, uint64_t cap) {
         BOOL repOk = upd_check_replaceable(bundle, &repErr);
         const char *envSvc = brand_getenv("ORLOK_UPDATE_SERVICE", "SWITCHBLADE_UPDATE_SERVICE");
         NSString *rec = [NSString stringWithFormat:@"%@\t%@\t%d\t%llu\t%d\t%@\t%@\t%d",
-            g2_tsv_escape(g2_running_team_id()),
+            g2_tsv_escape(team),
             g2_tsv_escape(bundle),
             [[NSUserDefaults standardUserDefaults] boolForKey:@"DisableUpdates"] ? 1 : 0,
             (unsigned long long)idle_s,

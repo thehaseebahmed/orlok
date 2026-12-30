@@ -16,6 +16,9 @@ if [[ "$(uname -s)" == Darwin ]]; then
   "$CC" -fobjc-arc -Wall -Wextra -Werror -I"$ROOT/libs/switchblade_host/mac" -I"$ROOT/libs/ui/mac" \
     -framework Cocoa -framework IOKit "$ROOT/tests/hyperkey_mac_test.m" -o "$TMP/hyperkey"
   "$TMP/hyperkey"
+  "$CC" -fobjc-arc -Wall -Wextra -Werror -I"$ROOT/libs/switchblade_host/mac" -I"$ROOT/libs/ui/mac" \
+    -framework Cocoa -framework Carbon -framework ApplicationServices "$ROOT/tests/ax_access_mac_test.m" -o "$TMP/ax-access"
+  "$TMP/ax-access"
 fi
 "$CC" "${WARN[@]}" -O1 -g -pthread -fsanitize=address,undefined -fno-sanitize-recover=all "$SRC" -o "$TMP/asan"
 "$TMP/asan"

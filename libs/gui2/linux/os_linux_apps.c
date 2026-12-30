@@ -5,25 +5,86 @@
 // ============================================================================
 // URL / App launching & .desktop scanning + /proc processes
 // ============================================================================
-// Parse a Freedesktop Desktop Entry Exec= line directly into argv[] (no Bourne shell).
-static size_t parse_desktop_exec_argv(const char *exec_line, char *pool, size_t pool_sz, char **argv, size_t max_args) {
-    size_t argc = 0;
-    size_t p = 0;
-    size_t i = 0;
-    while (exec_line[i] && argc + 1 < max_args) {
-        while (exec_line[i] == ' ' || exec_line[i] == '\t') i++;
-        if (!exec_line[i]) break;
+// Undo the Freedesktop Desktop Entry general string-value escapes (\s, \n, \t, \r, \\).
+// Unknown \x sequences are kept verbatim so non-conforming single-escaped Exec lines still parse.
+size_t os_lin_unescape_desktop_string(const char *src, char *dst, size_t dst_sz) {
+    if (!dst || dst_sz == 0u) return 0u;
+    if (!src) { dst[0] = '\0'; return 0u; }
+    size_t o = 0u;
+    for (size_t i = 0u; src[i] && o + 1u < dst_sz; ) {
+        if (src[i] == '\\' && src[i + 1u]) {
+            char n = src[i + 1u];
+            char rep = 0;
+            if (n == 's') rep = ' ';
+            else if (n == 'n') rep = '\n';
+            else if (n == 't') rep = '\t';
+            else if (n == 'r') rep = '\r';
+            else if (n == '\\') rep = '\\';
+            if (rep != 0) {
+                dst[o++] = rep;
+                i += 2u;
+                continue;
+            }
+        }
+        dst[o++] = src[i++];
+    }
+    dst[o] = '\0';
+    return o;
+}
+
+static bool is_desktop_drop_field_code(char c) {
+    return c == 'f' || c == 'F' || c == 'u' || c == 'U' ||
+           c == 'd' || c == 'D' || c == 'n' || c == 'N' ||
+           c == 'v' || c == 'm';
+}
+
+static void exec_pool_append(char *pool, size_t pool_sz, size_t *p, const char *s) {
+    for (size_t k = 0u; s[k] && *p + 1u < pool_sz; k++) pool[(*p)++] = s[k];
+}
+
+// Parse a raw Freedesktop Desktop Entry Exec= value directly into argv[] (no Bourne shell).
+// Applies the spec's general string-value unescaping first, then Exec quoting and field codes.
+size_t os_lin_parse_desktop_exec_argv_ex(
+    const char *exec_line, const char *name, const char *icon, const char *desktop_path,
+    char *pool, size_t pool_sz, char **argv, size_t max_args
+) {
+    if (!argv || max_args == 0u) return 0u;
+    argv[0] = NULL;
+    if (!exec_line || !pool || pool_sz == 0u) return 0u;
+
+    char stack_buf[2048];
+    char *heap_buf = NULL;
+    size_t raw_len = strlen(exec_line);
+    char *line = stack_buf;
+    size_t line_sz = sizeof(stack_buf);
+    if (raw_len + 1u > sizeof(stack_buf)) {
+        heap_buf = (char *)malloc(raw_len + 1u);
+        if (!heap_buf) return 0u;
+        line = heap_buf;
+        line_sz = raw_len + 1u;
+    }
+    (void)os_lin_unescape_desktop_string(exec_line, line, line_sz);
+
+    size_t argc = 0u;
+    size_t p = 0u;
+    size_t i = 0u;
+    while (line[i] && argc + 1u < max_args) {
+        while (line[i] == ' ' || line[i] == '\t') i++;
+        if (!line[i]) break;
         size_t tok_start = p;
         char quote = 0;
-        bool has_field_code = false;
-        while (exec_line[i]) {
-            char c = exec_line[i];
+        bool drop_tok = false;
+        bool has_literal = false;
+        bool emit_icon = false;
+        while (line[i]) {
+            char c = line[i];
             if (quote) {
-                if (quote == '"' && c == '\\' && exec_line[i + 1]) {
-                    char next = exec_line[i + 1];
+                if (quote == '"' && c == '\\' && line[i + 1u]) {
+                    char next = line[i + 1u];
                     if (next == '"' || next == '`' || next == '$' || next == '\\') {
-                        if (p + 1 < pool_sz) pool[p++] = next;
-                        i += 2;
+                        if (p + 1u < pool_sz) pool[p++] = next;
+                        has_literal = true;
+                        i += 2u;
                         continue;
                     }
                 }
@@ -31,26 +92,68 @@ static size_t parse_desktop_exec_argv(const char *exec_line, char *pool, size_t 
             } else {
                 if (c == ' ' || c == '\t') break;
                 if (c == '"' || c == '\'') { quote = c; i++; continue; }
-                if (c == '\\' && exec_line[i + 1]) {
-                    if (p + 1 < pool_sz) pool[p++] = exec_line[i + 1];
-                    i += 2;
+                if (c == '\\' && line[i + 1u]) {
+                    if (p + 1u < pool_sz) pool[p++] = line[i + 1u];
+                    has_literal = true;
+                    i += 2u;
                     continue;
                 }
             }
-            if (c == '%' && exec_line[i + 1]) {
-                if (exec_line[i + 1] == '%') {
-                    if (p + 1 < pool_sz) pool[p++] = '%';
-                    i += 2;
+            if (c == '%' && line[i + 1u]) {
+                char fc = line[i + 1u];
+                if (fc == '%') {
+                    if (p + 1u < pool_sz) pool[p++] = '%';
+                    has_literal = true;
+                    i += 2u;
                     continue;
                 }
-                has_field_code = true;
-                i += 2;
-                continue;
+                if (fc == 'i') {
+                    char after = line[i + 2u];
+                    if (icon && icon[0] && !quote && !has_literal &&
+                        (after == '\0' || after == ' ' || after == '\t')) {
+                        emit_icon = true;
+                    } else {
+                        drop_tok = true;
+                    }
+                    i += 2u;
+                    continue;
+                }
+                if (fc == 'c') {
+                    if (name && name[0]) { exec_pool_append(pool, pool_sz, &p, name); has_literal = true; }
+                    else drop_tok = true;
+                    i += 2u;
+                    continue;
+                }
+                if (fc == 'k') {
+                    if (desktop_path && desktop_path[0]) { exec_pool_append(pool, pool_sz, &p, desktop_path); has_literal = true; }
+                    else drop_tok = true;
+                    i += 2u;
+                    continue;
+                }
+                if (is_desktop_drop_field_code(fc)) {
+                    drop_tok = true;
+                    i += 2u;
+                    continue;
+                }
             }
-            if (p + 1 < pool_sz) pool[p++] = c;
+            if (p + 1u < pool_sz) pool[p++] = c;
+            has_literal = true;
             i++;
         }
-        if (has_field_code) {
+        if (emit_icon) {
+            p = tok_start;
+            size_t ilen = strlen(icon);
+            if (argc + 2u < max_args && p + 7u + ilen + 1u <= pool_sz) {
+                memcpy(pool + p, "--icon", 7u);
+                argv[argc++] = pool + p;
+                p += 7u;
+                memcpy(pool + p, icon, ilen + 1u);
+                argv[argc++] = pool + p;
+                p += ilen + 1u;
+            }
+            continue;
+        }
+        if (drop_tok) {
             p = tok_start;
             continue;
         }
@@ -59,7 +162,12 @@ static size_t parse_desktop_exec_argv(const char *exec_line, char *pool, size_t 
         argv[argc++] = pool + tok_start;
     }
     argv[argc] = NULL;
+    free(heap_buf);
     return argc;
+}
+
+size_t os_lin_parse_desktop_exec_argv(const char *exec_line, char *pool, size_t pool_sz, char **argv, size_t max_args) {
+    return os_lin_parse_desktop_exec_argv_ex(exec_line, NULL, NULL, NULL, pool, pool_sz, argv, max_args);
 }
 
 static bool linux_desktop_argv_ok(char *const *argv, size_t argc) {
@@ -228,9 +336,17 @@ static bool linux_spawn_detached_watched(char *const argv[], const char *work_di
     return ok == 1u;
 }
 
+// Match macOS and Windows: reject empty, NUL-containing, truncated-UTF-8, or >=4096-byte URLs
+// instead of silently shortening them before passing to xdg-open / gio.
+#define OS_LIN_OPEN_URL_MAX_BYTES 4096u
+
 uint64_t switchblade_mac_open_url(const uint8_t *url, uint64_t url_len) {
-    char u[1024]; os_lin_cstr_from_slice(u, sizeof(u), url, url_len);
-    if (!u[0]) return 0u;
+    if (!url || url_len == 0 || url_len >= OS_LIN_OPEN_URL_MAX_BYTES) return 0u;
+    if (memchr(url, '\0', (size_t)url_len) != NULL) return 0u;
+    if (gui2_linux_utf8_floor(url, (size_t)url_len, (size_t)url_len) != (size_t)url_len) return 0u;
+    char u[OS_LIN_OPEN_URL_MAX_BYTES];
+    memcpy(u, url, (size_t)url_len);
+    u[url_len] = '\0';
     if (os_lin_debug_on()) fprintf(stderr, "[" BRAND_CLI "] open_url: %s\n", u);
     if (os_lin_has_cmd("xdg-open")) {
         char *argv[] = { (char *)"xdg-open", u, NULL };
@@ -249,6 +365,8 @@ uint64_t switchblade_mac_open_app_url(const uint8_t *path, uint64_t path_len) {
     char exec_line[1024] = { 0 };
     char try_exec[512] = { 0 };
     char work_dir[1024] = { 0 };
+    char app_name[256] = { 0 };
+    char app_icon[256] = { 0 };
     bool in_terminal = false;
     size_t plen = strlen(p);
     if (plen > 8 && strcmp(p + plen - 8, ".desktop") == 0) {
@@ -267,6 +385,10 @@ uint64_t switchblade_mac_open_app_url(const uint8_t *path, uint64_t path_len) {
                 snprintf(try_exec, sizeof(try_exec), "%s", line + 8);
             } else if (strncmp(line, "Path=", 5) == 0 && !work_dir[0]) {
                 snprintf(work_dir, sizeof(work_dir), "%s", line + 5);
+            } else if (strncmp(line, "Name=", 5) == 0 && !app_name[0]) {
+                (void)os_lin_unescape_desktop_string(line + 5, app_name, sizeof(app_name));
+            } else if (strncmp(line, "Icon=", 5) == 0 && !app_icon[0]) {
+                (void)os_lin_unescape_desktop_string(line + 5, app_icon, sizeof(app_icon));
             } else if (strcmp(line, "Terminal=true") == 0) {
                 in_terminal = true;
             }
@@ -283,7 +405,7 @@ uint64_t switchblade_mac_open_app_url(const uint8_t *path, uint64_t path_len) {
         if (exec_line[0]) {
             char pool[1024];
             char *argv[64];
-            size_t argc = parse_desktop_exec_argv(exec_line, pool, sizeof(pool), argv, 64u);
+            size_t argc = os_lin_parse_desktop_exec_argv_ex(exec_line, app_name, app_icon, p, pool, sizeof(pool), argv, 64u);
             if (!linux_desktop_argv_ok(argv, argc)) return 0u;
             if (in_terminal && !os_lin_has_terminal()) return 0u;
             return os_lin_spawn_detached_exec(NULL, argv, work_dir, in_terminal, argc) ? 1u : 0u;
@@ -309,21 +431,70 @@ uint64_t switchblade_mac_open_app_url(const uint8_t *path, uint64_t path_len) {
     return linux_spawn_detached_watched(xdg_argv, NULL, 350) ? 1u : 0u;
 }
 
-typedef struct {
-    char dir[512];
-    int  prio;
-} LinuxAppsDir;
-
-static void linux_apps_add_dir(LinuxAppsDir *dirs, int *nd, int max_d, const char *dir, int prio) {
-    if (!dir || !dir[0] || *nd >= max_d) return;
-    struct stat st;
-    if (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode)) return;
+static void linux_apps_add_dir(Gui2LinuxAppDir *dirs, int *nd, int max_d,
+                               const char *dir, int prio, bool existing_only) {
+    if (!dir || dir[0] != '/' || *nd >= max_d) return;
+    if (strlen(dir) >= sizeof(dirs[0].dir)) return;
+    if (existing_only) {
+        struct stat st;
+        if (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode)) return;
+    }
     for (int i = 0; i < *nd; i++) {
         if (strcmp(dirs[i].dir, dir) == 0) return;
     }
     snprintf(dirs[*nd].dir, sizeof(dirs[*nd].dir), "%s", dir);
     dirs[*nd].prio = prio;
     (*nd)++;
+}
+
+static void linux_apps_add_joined(Gui2LinuxAppDir *dirs, int *nd, int max_d,
+                                  const char *base, size_t base_len, const char *suffix,
+                                  int prio, bool existing_only) {
+    if (!base || base_len == 0 || base[0] != '/') return;
+    while (base_len > 1u && base[base_len - 1u] == '/') base_len--;
+    char tmp[1024];
+    int w = (base_len == 1u)
+        ? snprintf(tmp, sizeof(tmp), "/%s", suffix)
+        : snprintf(tmp, sizeof(tmp), "%.*s/%s", (int)base_len, base, suffix);
+    if (w <= 0 || (size_t)w >= sizeof(tmp)) return;
+    linux_apps_add_dir(dirs, nd, max_d, tmp, prio, existing_only);
+}
+
+int gui2_linux_collect_app_dirs(const char *home_override, bool existing_only,
+                                Gui2LinuxAppDir *dirs, int max_dirs) {
+    if (!dirs || max_dirs <= 0) return 0;
+    int nd = 0;
+    const char *home = (home_override && home_override[0]) ? home_override : getenv("HOME");
+    const char *xdg_home = getenv("XDG_DATA_HOME");
+    if (xdg_home && xdg_home[0] == '/') {
+        linux_apps_add_joined(dirs, &nd, max_dirs, xdg_home, strlen(xdg_home), "applications", 3, existing_only);
+    } else if (home && home[0] == '/') {
+        linux_apps_add_joined(dirs, &nd, max_dirs, home, strlen(home), ".local/share/applications", 3, existing_only);
+    }
+    const char *xdg_dirs = getenv("XDG_DATA_DIRS");
+    if (!xdg_dirs || !xdg_dirs[0]) xdg_dirs = "/usr/local/share:/usr/share";
+    const char *xp = xdg_dirs;
+    while (*xp) {
+        const char *col = strchr(xp, ':');
+        size_t l = col ? (size_t)(col - xp) : strlen(xp);
+        if (l > 0 && xp[0] == '/') {
+            linux_apps_add_joined(dirs, &nd, max_dirs, xp, l, "applications", 2, existing_only);
+        }
+        if (!col) break;
+        xp = col + 1;
+    }
+    if (xdg_home && xdg_home[0] == '/') {
+        linux_apps_add_joined(dirs, &nd, max_dirs, xdg_home, strlen(xdg_home),
+                              "flatpak/exports/share/applications", 2, existing_only);
+    } else if (home && home[0] == '/') {
+        linux_apps_add_joined(dirs, &nd, max_dirs, home, strlen(home),
+                              ".local/share/flatpak/exports/share/applications", 2, existing_only);
+    }
+    linux_apps_add_dir(dirs, &nd, max_dirs, "/var/lib/flatpak/exports/share/applications", 2, existing_only);
+    linux_apps_add_dir(dirs, &nd, max_dirs, "/usr/local/share/applications", 2, existing_only);
+    linux_apps_add_dir(dirs, &nd, max_dirs, "/usr/share/applications", 1, existing_only);
+    linux_apps_add_dir(dirs, &nd, max_dirs, "/var/lib/snapd/desktop/applications", 1, existing_only);
+    return nd;
 }
 
 // One TSV field: tabs/CR/LF become spaces (the wire format is line oriented), and Keywords=';'
@@ -345,7 +516,7 @@ static size_t linux_apps_append(
     uint8_t *buf, size_t cap, size_t off,
     const char *full, const char *canon, const char *parent, const char *desktop_id,
     const char *name, const char *generic, const char *keywords, int prio,
-    bool has_icon, long long mtime_s
+    bool has_icon, bool is_running, long long mtime_s
 ) {
     if (off >= cap) return off;
     char f_name[512], f_generic[512], f_kws[1024];
@@ -353,8 +524,9 @@ static size_t linux_apps_append(
     linux_tsv_field(f_generic, sizeof(f_generic), generic, false);
     linux_tsv_field(f_kws, sizeof(f_kws), keywords, true);
     int w = snprintf(
-        (char *)buf + off, cap - off, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%d\t0\t%lld\n",
-        full, canon, parent, desktop_id, f_name, f_generic, f_kws, prio, has_icon ? 1 : 0, mtime_s
+        (char *)buf + off, cap - off, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%d\t%d\t%lld\n",
+        full, canon, parent, desktop_id, f_name, f_generic, f_kws, prio,
+        has_icon ? 1 : 0, is_running ? 1 : 0, mtime_s
     );
     if (w > 0 && (size_t)w < cap - off) return off + (size_t)w;
     return off;
@@ -375,125 +547,175 @@ static bool desktop_list_matches(const char *list, const char *cur) {
     return false;
 }
 
+typedef struct {
+    dev_t dev;
+    ino_t ino;
+} DesktopDirIno;
+
+static bool walk_desktop_rec(
+    const char *dir, const char *prefix, int depth,
+    DesktopDirIno *anc, int *dirs_left,
+    OsLinDesktopVisitFn fn, void *ctx
+) {
+    DIR *d = opendir(dir);
+    if (!d) return true;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (de->d_name[0] == '.') continue;
+        char full[1024];
+        int fl = snprintf(full, sizeof(full), "%s/%s", dir, de->d_name);
+        if (fl <= 0 || (size_t)fl >= sizeof(full)) continue;
+        char rel_id[512];
+        int rl = prefix[0]
+            ? snprintf(rel_id, sizeof(rel_id), "%s-%s", prefix, de->d_name)
+            : snprintf(rel_id, sizeof(rel_id), "%s", de->d_name);
+        if (rl <= 0 || (size_t)rl >= sizeof(rel_id)) continue;
+        struct stat st;
+        if (stat(full, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (depth >= OS_LIN_APP_SCAN_MAX_DEPTH || *dirs_left <= 0) continue;
+            bool loop = false;
+            for (int k = 0; k <= depth; k++) {
+                if (anc[k].dev == st.st_dev && anc[k].ino == st.st_ino) { loop = true; break; }
+            }
+            if (loop) continue;
+            (*dirs_left)--;
+            anc[depth + 1] = (DesktopDirIno){ .dev = st.st_dev, .ino = st.st_ino };
+            if (!walk_desktop_rec(full, rel_id, depth + 1, anc, dirs_left, fn, ctx)) {
+                closedir(d);
+                return false;
+            }
+            continue;
+        }
+        size_t nl = strlen(de->d_name);
+        if (S_ISREG(st.st_mode) && nl > 8u && strcmp(de->d_name + nl - 8u, ".desktop") == 0) {
+            if (!fn(full, rel_id, (size_t)rl, &st, ctx)) {
+                closedir(d);
+                return false;
+            }
+        }
+    }
+    closedir(d);
+    return true;
+}
+
+// Recursively visits .desktop files under an XDG applications/ directory up to
+// OS_LIN_APP_SCAN_MAX_DEPTH, skipping symlink loops and forming the Freedesktop
+// desktop-file ID by replacing '/' with '-' (e.g. wine/Programs/Foo.desktop -> wine-Programs-Foo.desktop).
+bool os_lin_walk_desktop_dir(const char *root_dir, OsLinDesktopVisitFn fn, void *ctx) {
+    if (!root_dir || !root_dir[0] || !fn) return true;
+    struct stat rst;
+    if (stat(root_dir, &rst) != 0 || !S_ISDIR(rst.st_mode)) return true;
+    DesktopDirIno anc[OS_LIN_APP_SCAN_MAX_DEPTH + 1];
+    anc[0] = (DesktopDirIno){ .dev = rst.st_dev, .ino = rst.st_ino };
+    int dirs_left = OS_LIN_APP_SCAN_MAX_DIRS;
+    return walk_desktop_rec(root_dir, "", 0, anc, &dirs_left, fn, ctx);
+}
+
+typedef struct {
+    uint8_t             *buf;
+    size_t               cap;
+    size_t               off;
+    uint32_t             found;
+    const char          *root_dir;
+    int                  prio;
+    const char          *cur_desktop;
+    const OsLinProcName *procs;
+    size_t               nprocs;
+    uint64_t            *seen_ids;
+    uint32_t             seen_n;
+} AppScanCtx;
+
+static bool scan_app_visit(const char *full, const char *file_id, size_t file_id_len,
+                           const struct stat *st, void *ud) {
+    AppScanCtx *c = (AppScanCtx *)ud;
+    uint64_t id_hash = os_lin_fnv1a_bytes((const uint8_t *)file_id, file_id_len);
+    for (uint32_t si = 0; si < c->seen_n; si++) {
+        if (c->seen_ids[si] == id_hash) return true;
+    }
+    if (c->seen_n < 2048u) c->seen_ids[c->seen_n++] = id_hash;
+    FILE *f = fopen(full, "r");
+    if (!f) return true;
+    char line[1024];
+    char name[256] = { 0 }, generic[256] = { 0 }, keywords[1024] = { 0 }, icon[256] = { 0 }, try_exec[256] = { 0 };
+    char only_in[256] = { 0 }, not_in[256] = { 0 }, exec_line[512] = { 0 }, wm_class[128] = { 0 };
+    bool nodisp = false, has_exec = false, bad_type = false, in_entry = false;
+    while (fgets(line, sizeof(line), f)) {
+        size_t ll = strlen(line);
+        while (ll > 0 && (line[ll - 1] == '\n' || line[ll - 1] == '\r')) line[--ll] = 0;
+        if (line[0] == '[') { in_entry = (strcmp(line, "[Desktop Entry]") == 0); continue; }
+        if (!in_entry) continue;
+        if (strncmp(line, "Name=", 5) == 0 && !name[0]) snprintf(name, sizeof(name), "%s", line + 5);
+        else if (strncmp(line, "GenericName=", 12) == 0 && !generic[0]) snprintf(generic, sizeof(generic), "%s", line + 12);
+        else if (strncmp(line, "Keywords=", 9) == 0 && !keywords[0]) snprintf(keywords, sizeof(keywords), "%s", line + 9);
+        else if (strncmp(line, "Icon=", 5) == 0 && !icon[0]) snprintf(icon, sizeof(icon), "%s", line + 5);
+        else if (strncmp(line, "Exec=", 5) == 0 && line[5]) {
+            has_exec = true;
+            if (!exec_line[0]) snprintf(exec_line, sizeof(exec_line), "%s", line + 5);
+        }
+        else if (strncmp(line, "StartupWMClass=", 15) == 0 && !wm_class[0]) snprintf(wm_class, sizeof(wm_class), "%s", line + 15);
+        else if (strncmp(line, "TryExec=", 8) == 0 && !try_exec[0]) snprintf(try_exec, sizeof(try_exec), "%s", line + 8);
+        else if (strncmp(line, "OnlyShowIn=", 11) == 0 && !only_in[0]) snprintf(only_in, sizeof(only_in), "%s", line + 11);
+        else if (strncmp(line, "NotShowIn=", 10) == 0 && !not_in[0]) snprintf(not_in, sizeof(not_in), "%s", line + 10);
+        else if (strncmp(line, "Type=", 5) == 0 && strcmp(line + 5, "Application") != 0) bad_type = true;
+        else if (strcmp(line, "NoDisplay=true") == 0 || strcmp(line, "Hidden=true") == 0) nodisp = true;
+    }
+    fclose(f);
+    if (nodisp || bad_type || !name[0] || !has_exec) return true;
+    if (c->cur_desktop && c->cur_desktop[0]) {
+        if (only_in[0] && !desktop_list_matches(only_in, c->cur_desktop)) return true;
+        if (not_in[0] && desktop_list_matches(not_in, c->cur_desktop)) return true;
+    }
+    if (try_exec[0] && !(try_exec[0] == '/' ? access(try_exec, X_OK) == 0 : os_lin_has_cmd(try_exec))) return true;
+
+    char desktop_id[256];
+    size_t dl = file_id_len - 8u;
+    if (dl >= sizeof(desktop_id)) dl = sizeof(desktop_id) - 1u;
+    memcpy(desktop_id, file_id, dl);
+    desktop_id[dl] = 0;
+
+    char canon[4096];
+    if (!realpath(full, canon)) snprintf(canon, sizeof(canon), "%s", full);
+
+    long long mtime_s = st ? (long long)st->st_mtime : 0LL;
+    bool is_running = false;
+    if (c->nprocs > 0u) {
+        OsLinAppTarget tgt;
+        os_lin_parse_exec_target(exec_line, wm_class, &tgt);
+        is_running = os_lin_any_proc_matches_target(c->procs, c->nprocs, &tgt);
+    }
+    c->off = linux_apps_append(
+        c->buf, c->cap, c->off, full, canon, c->root_dir, desktop_id,
+        name, generic, keywords, c->prio, icon[0] != 0, is_running, mtime_s
+    );
+    c->found++;
+    return c->off + 1024u < c->cap;
+}
+
 // Scans XDG_DATA_HOME, XDG_DATA_DIRS, flatpak, and snap .desktop directories into the 11-column TSV:
 //   full\tcanon\tparent\tdesktop_id\tname\tgeneric\tkeywords\tprio\thas_icon\trunning\tmtime
 uint64_t gui2_linux_scan_apps_buf(uint8_t *buf, uint64_t cap) {
     if (!buf || cap == 0) return 0;
-    LinuxAppsDir dirs[24];
-    int nd = 0;
-    char tmp[1024];
-    const char *home = getenv("HOME");
-    const char *xdg_home = getenv("XDG_DATA_HOME");
-    if (xdg_home && xdg_home[0] == '/') {
-        snprintf(tmp, sizeof(tmp), "%s/applications", xdg_home);
-        linux_apps_add_dir(dirs, &nd, 24, tmp, 3);
-    } else if (home && home[0]) {
-        snprintf(tmp, sizeof(tmp), "%s/.local/share/applications", home);
-        linux_apps_add_dir(dirs, &nd, 24, tmp, 3);
-    }
-    const char *xdg_dirs = getenv("XDG_DATA_DIRS");
-    if (!xdg_dirs || !xdg_dirs[0]) xdg_dirs = "/usr/local/share:/usr/share";
-    const char *xp = xdg_dirs;
-    while (*xp) {
-        const char *col = strchr(xp, ':');
-        size_t l = col ? (size_t)(col - xp) : strlen(xp);
-        if (l > 0 && l + 16 < sizeof(tmp)) {
-            while (l > 1 && xp[l - 1] == '/') l--;
-            memcpy(tmp, xp, l);
-            strcpy(tmp + l, "/applications");
-            linux_apps_add_dir(dirs, &nd, 24, tmp, 2);
-        }
-        if (!col) break;
-        xp = col + 1;
-    }
-    if (xdg_home && xdg_home[0] == '/') {
-        snprintf(tmp, sizeof(tmp), "%s/flatpak/exports/share/applications", xdg_home);
-        linux_apps_add_dir(dirs, &nd, 24, tmp, 2);
-    } else if (home && home[0]) {
-        snprintf(tmp, sizeof(tmp), "%s/.local/share/flatpak/exports/share/applications", home);
-        linux_apps_add_dir(dirs, &nd, 24, tmp, 2);
-    }
-    linux_apps_add_dir(dirs, &nd, 24, "/var/lib/flatpak/exports/share/applications", 2);
-    linux_apps_add_dir(dirs, &nd, 24, "/usr/local/share/applications", 2);
-    linux_apps_add_dir(dirs, &nd, 24, "/usr/share/applications", 1);
-    linux_apps_add_dir(dirs, &nd, 24, "/var/lib/snapd/desktop/applications", 1);
+    Gui2LinuxAppDir dirs[GUI2_LINUX_MAX_APP_DIRS];
+    int nd = gui2_linux_collect_app_dirs(NULL, true, dirs, GUI2_LINUX_MAX_APP_DIRS);
 
-    const char *cur_desktop = getenv("XDG_CURRENT_DESKTOP");
+    OsLinProcName *procs = (OsLinProcName *)malloc(512u * sizeof(OsLinProcName));
+    size_t nprocs = procs ? os_lin_collect_running_procs("/proc", geteuid(), getpid(), procs, 512u) : 0u;
+
     // Track seen desktop-file-ids in precedence order so a user Hidden=true/NoDisplay=true masks system entries.
     uint64_t seen_ids[2048];
-    uint32_t seen_n = 0;
-    size_t off = 0;
-    uint32_t found = 0;
+    AppScanCtx ctx = {
+        .buf = buf, .cap = (size_t)cap, .cur_desktop = getenv("XDG_CURRENT_DESKTOP"),
+        .procs = procs, .nprocs = nprocs, .seen_ids = seen_ids,
+    };
     for (int di = 0; di < nd; di++) {
-        DIR *d = opendir(dirs[di].dir);
-        if (!d) continue;
-        struct dirent *de;
-        while ((de = readdir(d)) != NULL) {
-            size_t nl = strlen(de->d_name);
-            if (nl <= 8u || de->d_name[0] == '.' || strcmp(de->d_name + nl - 8u, ".desktop") != 0) continue;
-            uint64_t id_hash = os_lin_fnv1a_bytes((const uint8_t *)de->d_name, nl);
-            bool dup = false;
-            for (uint32_t si = 0; si < seen_n; si++) {
-                if (seen_ids[si] == id_hash) { dup = true; break; }
-            }
-            if (dup) continue;
-            if (seen_n < 2048u) seen_ids[seen_n++] = id_hash;
-            char full[1024];
-            int fl = snprintf(full, sizeof(full), "%s/%s", dirs[di].dir, de->d_name);
-            if (fl <= 0 || (size_t)fl >= sizeof(full)) continue;
-            FILE *f = fopen(full, "r");
-            if (!f) continue;
-            char line[1024];
-            char name[256] = { 0 }, generic[256] = { 0 }, keywords[1024] = { 0 }, icon[256] = { 0 }, try_exec[256] = { 0 };
-            char only_in[256] = { 0 }, not_in[256] = { 0 };
-            bool nodisp = false, has_exec = false, bad_type = false, in_entry = false;
-            while (fgets(line, sizeof(line), f)) {
-                size_t ll = strlen(line);
-                while (ll > 0 && (line[ll - 1] == '\n' || line[ll - 1] == '\r')) line[--ll] = 0;
-                if (line[0] == '[') { in_entry = (strcmp(line, "[Desktop Entry]") == 0); continue; }
-                if (!in_entry) continue;
-                if (strncmp(line, "Name=", 5) == 0 && !name[0]) snprintf(name, sizeof(name), "%s", line + 5);
-                else if (strncmp(line, "GenericName=", 12) == 0 && !generic[0]) snprintf(generic, sizeof(generic), "%s", line + 12);
-                else if (strncmp(line, "Keywords=", 9) == 0 && !keywords[0]) snprintf(keywords, sizeof(keywords), "%s", line + 9);
-                else if (strncmp(line, "Icon=", 5) == 0 && !icon[0]) snprintf(icon, sizeof(icon), "%s", line + 5);
-                else if (strncmp(line, "Exec=", 5) == 0 && line[5]) has_exec = true;
-                else if (strncmp(line, "TryExec=", 8) == 0 && !try_exec[0]) snprintf(try_exec, sizeof(try_exec), "%s", line + 8);
-                else if (strncmp(line, "OnlyShowIn=", 11) == 0 && !only_in[0]) snprintf(only_in, sizeof(only_in), "%s", line + 11);
-                else if (strncmp(line, "NotShowIn=", 10) == 0 && !not_in[0]) snprintf(not_in, sizeof(not_in), "%s", line + 10);
-                else if (strncmp(line, "Type=", 5) == 0 && strcmp(line + 5, "Application") != 0) bad_type = true;
-                else if (strcmp(line, "NoDisplay=true") == 0 || strcmp(line, "Hidden=true") == 0) nodisp = true;
-            }
-            fclose(f);
-            if (nodisp || bad_type || !name[0] || !has_exec) continue;
-            if (cur_desktop && cur_desktop[0]) {
-                if (only_in[0] && !desktop_list_matches(only_in, cur_desktop)) continue;
-                if (not_in[0] && desktop_list_matches(not_in, cur_desktop)) continue;
-            }
-            if (try_exec[0] && !(try_exec[0] == '/' ? access(try_exec, X_OK) == 0 : os_lin_has_cmd(try_exec))) continue;
-
-            char desktop_id[256];
-            size_t dl = nl - 8u;
-            if (dl >= sizeof(desktop_id)) dl = sizeof(desktop_id) - 1u;
-            memcpy(desktop_id, de->d_name, dl);
-            desktop_id[dl] = 0;
-
-            char canon[4096];
-            if (!realpath(full, canon)) snprintf(canon, sizeof(canon), "%s", full);
-
-            struct stat st;
-            long long mtime_s = (stat(full, &st) == 0) ? (long long)st.st_mtime : 0LL;
-
-            off = linux_apps_append(
-                buf, (size_t)cap, off, full, canon, dirs[di].dir, desktop_id,
-                name, generic, keywords, dirs[di].prio, icon[0] != 0, mtime_s
-            );
-            found++;
-            if (off + 1024u >= (size_t)cap) { closedir(d); return (uint64_t)off; }
-        }
-        closedir(d);
+        ctx.root_dir = dirs[di].dir;
+        ctx.prio = dirs[di].prio;
+        if (!os_lin_walk_desktop_dir(dirs[di].dir, scan_app_visit, &ctx)) break;
     }
-    if (os_lin_debug_on()) fprintf(stderr, "[" BRAND_CLI "] scan_apps: dirs=%d apps=%u bytes=%zu\n", nd, found, off);
-    return (uint64_t)off;
+    free(procs);
+    if (os_lin_debug_on()) fprintf(stderr, "[" BRAND_CLI "] scan_apps: dirs=%d apps=%u bytes=%zu\n", nd, ctx.found, ctx.off);
+    return (uint64_t)ctx.off;
 }
 
 void gui2_linux_run_doctor(void) {
@@ -544,245 +766,6 @@ void gui2_linux_run_doctor(void) {
 uint64_t switchblade_mac_scan_apps(const uint8_t *cache_path, uint64_t cache_len, uint8_t *buf, uint64_t cap) {
     (void)cache_path; (void)cache_len;
     return gui2_linux_scan_apps_buf(buf, cap);
-}
-
-uint64_t switchblade_mac_running_apps(uint8_t *buf, uint64_t cap) { (void)buf;(void)cap; return 0; }
-uint64_t switchblade_mac_kill_process(uint64_t host, uint64_t pid, uint64_t force) {
-    (void)host;
-    pid_t target = (pid_t)pid;
-    if (pid <= 1uLL || target <= 1 || (uint64_t)target != pid || target == getpid()) return 0u;
-    return kill(target, force ? SIGKILL : SIGTERM) == 0 ? 1u : 0u;
-}
-
-typedef struct {
-    char  spec[1024];
-    pid_t pids[32];
-    int   npids;
-} LinuxRestartJob;
-
-static void *linux_restart_app_thread(void *arg) {
-    LinuxRestartJob *job = (LinuxRestartJob *)arg;
-    bool all_done = false;
-    struct timespec ts = { .tv_sec = 0, .tv_nsec = 50000000L };
-    for (int step = 0; step <= 80; step++) {
-        bool alive = false;
-        for (int i = 0; i < job->npids; i++) {
-            if (job->pids[i] > 1 && !(kill(job->pids[i], 0) != 0 && errno == ESRCH)) {
-                alive = true;
-                break;
-            }
-        }
-        if (!alive) {
-            all_done = true;
-            break;
-        }
-        if (step < 80) nanosleep(&ts, NULL);
-    }
-    if (all_done && job->spec[0]) {
-        (void)switchblade_mac_open_app_url((const uint8_t *)job->spec, (uint64_t)strlen(job->spec));
-    }
-    free(job);
-    return NULL;
-}
-
-static void linux_extract_exec_basename(const char *spec, char *out, size_t out_sz) {
-    out[0] = 0;
-    size_t slen = strlen(spec);
-    char exec_line[1024] = { 0 };
-    if (slen > 8 && strcmp(spec + slen - 8, ".desktop") == 0) {
-        FILE *f = fopen(spec, "r");
-        if (f) {
-            char line[1024];
-            bool in_entry = false;
-            while (fgets(line, sizeof(line), f)) {
-                size_t ll = strlen(line);
-                while (ll > 0 && (line[ll - 1] == '\n' || line[ll - 1] == '\r')) line[--ll] = 0;
-                if (line[0] == '[') { in_entry = (strcmp(line, "[Desktop Entry]") == 0); continue; }
-                if (in_entry && strncmp(line, "Exec=", 5) == 0) {
-                    snprintf(exec_line, sizeof(exec_line), "%s", line + 5);
-                    break;
-                }
-            }
-            fclose(f);
-        }
-    } else {
-        snprintf(exec_line, sizeof(exec_line), "%s", spec);
-    }
-    char pool[1024];
-    char *argv[4];
-    size_t argc = parse_desktop_exec_argv(exec_line, pool, sizeof(pool), argv, 4u);
-    if (argc == 0 || !argv[0][0]) { out[0] = 0; return; }
-    const char *base = strrchr(argv[0], '/');
-    base = base ? (base + 1) : argv[0];
-    snprintf(out, out_sz, "%s", base);
-}
-
-int64_t switchblade_mac_app_lifecycle(const uint8_t *path_or_bid, uint64_t len, uint64_t op) {
-    if (!path_or_bid || len == 0 || len >= 1024) return 0;
-    if (op < SWITCHBLADE_APP_OP_QUIT || op > SWITCHBLADE_APP_OP_QUIT_STATUS) return 0;
-    bool tracked = op == SWITCHBLADE_APP_OP_TRACK_QUIT || op == SWITCHBLADE_APP_OP_TRACK_FORCE_QUIT;
-    if (op == SWITCHBLADE_APP_OP_HIDE || op == SWITCHBLADE_APP_OP_UNHIDE) return 0;
-
-    char spec[1024];
-    os_lin_cstr_from_slice(spec, sizeof(spec), path_or_bid, len);
-    // Poll only the original proc entries, not a new scan of every process on every tick.
-    static char quit_spec[1024];
-    static struct { char dir[64]; ino_t inode; } quitting[32];
-    static int quit_count;
-    if (op == SWITCHBLADE_APP_OP_QUIT_STATUS) {
-        if (!quit_count || strcmp(quit_spec, spec) != 0) return 0;
-        for (int i = 0; i < quit_count; i++) {
-            struct stat st;
-            if (stat(quitting[i].dir, &st) == 0) {
-                if (st.st_ino == quitting[i].inode) return 1;
-            } else if (errno != ENOENT) return 0;
-        }
-        quit_count = 0;
-        return 2;
-    }
-    char target_bin[256];
-    linux_extract_exec_basename(spec, target_bin, sizeof(target_bin));
-    if (!target_bin[0] || strcmp(target_bin, BRAND_CLI) == 0 || strcmp(target_bin, BRAND_CLI_DEV) == 0 || strcmp(target_bin, "switchblade") == 0 || strcmp(target_bin, "switchblade-dev") == 0) {
-        return 0;
-    }
-
-    DIR *d = opendir("/proc");
-    if (!d) return 0;
-    pid_t self_pid = getpid();
-    uid_t my_uid = getuid();
-    pid_t matched[32];
-    int nmatched = 0;
-    struct dirent *de;
-    while ((de = readdir(d)) != NULL && nmatched < 32) {
-        if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
-        uint64_t p64 = gui2_parse_u64(de->d_name, NULL);
-        if (p64 <= 1 || (pid_t)p64 == self_pid) continue;
-        char pdir[64];
-        snprintf(pdir, sizeof(pdir), "/proc/%llu", (unsigned long long)p64);
-        struct stat st;
-        if (stat(pdir, &st) != 0 || st.st_uid != my_uid) continue;
-        char epath[96], exe[512] = { 0 };
-        snprintf(epath, sizeof(epath), "/proc/%llu/exe", (unsigned long long)p64);
-        ssize_t el = readlink(epath, exe, sizeof(exe) - 1);
-        if (el > 0) exe[el] = 0;
-        const char *ebase = strrchr(exe, '/');
-        ebase = ebase ? (ebase + 1) : exe;
-        bool hit = (ebase[0] && strcmp(ebase, target_bin) == 0);
-        if (!hit) {
-            char cpath[96], comm[128] = { 0 };
-            snprintf(cpath, sizeof(cpath), "/proc/%llu/comm", (unsigned long long)p64);
-            FILE *cf = fopen(cpath, "r");
-            if (cf) {
-                if (fgets(comm, sizeof(comm), cf)) {
-                    size_t cl = strlen(comm);
-                    while (cl > 0 && (comm[cl - 1] == '\n' || comm[cl - 1] == '\r')) comm[--cl] = 0;
-                }
-                fclose(cf);
-            }
-            if (comm[0] && strncmp(comm, target_bin, 15) == 0) hit = true;
-        }
-        if (hit && tracked) {
-            snprintf(quitting[nmatched].dir, sizeof(quitting[nmatched].dir), "%s", pdir);
-            quitting[nmatched].inode = st.st_ino;
-        }
-        if (hit) matched[nmatched++] = (pid_t)p64;
-    }
-    closedir(d);
-
-    if (tracked) {
-        quit_count = nmatched;
-        snprintf(quit_spec, sizeof(quit_spec), "%s", spec);
-        if (!nmatched) return 3;
-        op = op == SWITCHBLADE_APP_OP_TRACK_QUIT ? SWITCHBLADE_APP_OP_QUIT : SWITCHBLADE_APP_OP_FORCE_QUIT;
-    }
-    if (op == SWITCHBLADE_APP_OP_QUIT || op == SWITCHBLADE_APP_OP_FORCE_QUIT) {
-        int sig = (op == SWITCHBLADE_APP_OP_FORCE_QUIT) ? SIGKILL : SIGTERM;
-        int64_t acted = 0;
-        for (int i = 0; i < nmatched; i++) {
-            if (kill(matched[i], sig) == 0) acted = 1;
-            else if (tracked && errno == EPERM) return -1;
-        }
-        return acted;
-    }
-
-    if (op == SWITCHBLADE_APP_OP_RESTART) {
-        if (nmatched == 0) {
-            struct stat st;
-            if (stat(spec, &st) == 0) {
-                return switchblade_mac_open_app_url(path_or_bid, len) ? 1 : 0;
-            }
-            return 0;
-        }
-        int64_t signaled = 0;
-        for (int i = 0; i < nmatched; i++) {
-            if (kill(matched[i], SIGTERM) == 0) signaled = 1;
-        }
-        if (!signaled) return 0;
-        LinuxRestartJob *job = (LinuxRestartJob *)calloc(1, sizeof(LinuxRestartJob));
-        if (!job) return 1;
-        snprintf(job->spec, sizeof(job->spec), "%s", spec);
-        job->npids = nmatched;
-        memcpy(job->pids, matched, (size_t)nmatched * sizeof(pid_t));
-        pthread_t th;
-        if (pthread_create(&th, NULL, linux_restart_app_thread, job) == 0) {
-            pthread_detach(th);
-        } else {
-            free(job);
-        }
-        return 1;
-    }
-    return 0;
-}
-
-uint64_t switchblade_mac_list_processes(uint64_t host, uint8_t *buf, uint64_t cap) {
-    (void)host;
-    if (!buf || cap == 0) return 0;
-    DIR *d = opendir("/proc");
-    if (!d) return 0;
-    size_t off = 0;
-    long page_kb = sysconf(_SC_PAGESIZE) / 1024;
-    if (page_kb <= 0) page_kb = 4;
-    uint64_t now_ns = os_lin_mono_ns();
-    struct dirent *de;
-    while ((de = readdir(d)) != NULL) {
-        if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
-        uint64_t pid = gui2_parse_u64(de->d_name, NULL);
-        if (pid <= 1) continue;
-        char cpath[128], comm[128] = { 0 };
-        snprintf(cpath, sizeof(cpath), "/proc/%llu/comm", (unsigned long long)pid);
-        FILE *cf = fopen(cpath, "r");
-        if (!cf) continue;
-        if (fgets(comm, sizeof(comm), cf)) {
-            size_t cl = strlen(comm);
-            while (cl > 0 && (comm[cl - 1] == '\n' || comm[cl - 1] == '\r')) comm[--cl] = 0;
-        }
-        fclose(cf);
-        if (!comm[0]) continue;
-        uint64_t rss_pages = 0;
-        char spath[128]; snprintf(spath, sizeof(spath), "/proc/%llu/statm", (unsigned long long)pid);
-        FILE *sf = fopen(spath, "r");
-        if (sf) {
-            char sb[128];
-            if (fgets(sb, sizeof(sb), sf)) {
-                const char *after = sb;
-                (void)gui2_parse_u64(sb, &after);
-                rss_pages = gui2_parse_u64(after, NULL);
-            }
-            fclose(sf);
-        }
-        uint64_t mem_mb = (rss_pages * (uint64_t)page_kb) / 1024uLL;
-        char epath[128], exe[256] = { 0 };
-        snprintf(epath, sizeof(epath), "/proc/%llu/exe", (unsigned long long)pid);
-        ssize_t el = readlink(epath, exe, sizeof(exe) - 1);
-        if (el > 0) exe[el] = 0;
-        uint32_t cpu_x10 = os_lin_proc_cpu_x10(pid, now_ns);
-        int w = snprintf((char *)buf + off, (size_t)cap - off, "%llu\t%u\t%llu\t0\t%s\t%s\n",
-                         (unsigned long long)pid, cpu_x10, (unsigned long long)mem_mb, comm, exe);
-        if (w > 0 && off + (size_t)w < cap) off += (size_t)w;
-        else break;
-    }
-    closedir(d);
-    return (uint64_t)off;
 }
 
 uint64_t switchblade_mac_quicklook(uint64_t host, const uint8_t *p, uint64_t pl) { (void)host; return switchblade_mac_open_url(p, pl); }

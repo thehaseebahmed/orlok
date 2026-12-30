@@ -2140,7 +2140,7 @@ uint64_t switchblade_mac_notify_ask(uint64_t host) {
 }
 
 // Post one balloon. The url makes it clickable (Join) and sound lets the shell play its
-// notification sound; timers keep the older silent path.
+// default notification sound (matching macOS UNNotificationSound.defaultSound).
 static uint64_t sb_notify_post(const char *title, const char *body, const char *url, bool sound) {
     if (!title || title[0] == '\0') return 0u;
     wchar_t *wt = sb_wide_from_utf8((const uint8_t *)title, (uint64_t)strlen(title));
@@ -2161,7 +2161,7 @@ uint64_t switchblade_mac_notify(uint64_t host, const uint8_t *title, uint64_t ti
     char body_buf[544];
     sb_notify_sanitize(title, title_len, title_buf, sizeof(title_buf));
     sb_notify_sanitize(body, body_len, body_buf, sizeof(body_buf));
-    return sb_notify_post(title_buf, body_buf, "", false);
+    return sb_notify_post(title_buf, body_buf, "", true);
 }
 
 // Wall-clock UTC in milliseconds (FILETIME 100 ns ticks since 1601-01-01 / 10000).

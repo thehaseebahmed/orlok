@@ -152,7 +152,9 @@ priv fn parse_power(mut p: CalcParser) -> Option<CalcVal> {
     if p.pos < p.tokens.len() && p.tokens[p.pos] is CalcTok.Pow {
         if p.depth >= MAX_CALC_DEPTH { return .None }
         let ev = parse_unary_next(mut p) ?? return .None
-        return .Some(CalcVal { value: pow_f64(base.value, ev.value), from_pct: false })
+        let out = pow_f64(base.value, ev.value)
+        if !is_finite_f64(out) { return .None }
+        return .Some(CalcVal { value: out, from_pct: false })
     }
     .Some(base)
 }
@@ -399,11 +401,13 @@ priv fn calc_eval_special(trimmed: str) -> Option<CalcAnswer> {
 }
 
 /// Shortest readable form: exact integers under 1e15 without a decimal point,
-/// otherwise up to 10 fractional digits with trailing zeros and point trimmed.
+/// otherwise up to 10 fractional digits (capped at 14 significant digits total
+/// so IEEE 754 rounding noise on large values stays hidden) with trailing zeros trimmed.
 priv fn format_calc_number(v: f64) -> str {
     if v == 0.0 { return "0" }
     let av: f64 = v.abs()
     if av > 1000000000000000.0 || (av >= 0.00000000001 && av < 0.000001) { return fmt_sci(v, 6) }
+    let frac_digits: u8 = 10
     if is_finite_f64(v) && av <= 1000000000000000.0 {
         let whole: i64 = v.to_i64()
         if whole.to_f64() == v {
@@ -411,8 +415,19 @@ priv fn format_calc_number(v: f64) -> str {
             std.text.push_i64(mut out, whole)
             return out
         }
+        let w: u64 = av.to_u64()
+        let int_digits: u8 = 0
+        while w > 0 {
+            w = w / 10
+            int_digits = int_digits + 1
+        }
+        if int_digits >= 14 {
+            frac_digits = 0
+        } else if 14 - int_digits < frac_digits {
+            frac_digits = 14 - int_digits
+        }
     }
-    fmt_decimal_trimmed(v, 10)
+    fmt_decimal_trimmed(v, frac_digits)
 }
 
 /// Evaluate an inline calculator query; returns None for bare numbers or invalid input.

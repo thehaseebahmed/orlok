@@ -237,3 +237,30 @@ test "displayed rgba alpha round-trips every alpha byte and preserves contrast g
         i = i + 1
     }
 }
+
+test "equivalent HSL and percentage RGB round half-byte midpoints identically" {
+    assert color_answer("hsl(60 100% 5%)").hex == "#1A1A00"
+    assert color_answer("rgb(10% 10% 0%)").hex == "#1A1A00"
+    assert color_answer("hsl(60 100% 5%) on gray").copy_text == "4.46:1 (AA Large)"
+    assert color_answer("rgb(10% 10% 0%) on gray").copy_text == "4.46:1 (AA Large)"
+    assert color_answer("hsl(60 100% 4.9999%)").hex == "#191900"
+    assert color_answer("hsl(60 100% 5.0001%)").hex == "#1A1A00"
+    assert color_rgb_is("hsl(0 60% 75%)", 230, 153, 153, 255)
+    assert color_rgb_is("hsl(0 75% 40%)", 179, 26, 26, 255)
+    assert color_answer("hsl(169.2 62.5% 50%)").copy_text == "#30CFB3"
+    assert color_answer("rgb(18.75% 81.25% 70%)").copy_text == "#30CFB3"
+    assert color_answer("hsl(169.2 62.5% 50%) on #4A4A4D").copy_text == "4.5:1 (AA)"
+    assert color_answer("rgb(18.75% 81.25% 70%) on #4A4A4D").copy_text == "4.5:1 (AA)"
+    assert color_answer("hsl(169.1999 62.5% 50%)").copy_text == "#30CFB2"
+    assert color_answer("hsl(169.2001 62.5% 50%)").copy_text == "#30CFB3"
+    assert color_answer("hsl(169.199999999 62.5% 50%)").copy_text == "#30CFB2"
+    assert color_answer("hsl(-190.8 62.5% 50%)").copy_text == "#30CFB3"
+}
+
+test "contrast ratio just below 4.5 truncates to 4.49 instead of 4.5" {
+    let below = color_answer("#991155 on #9FC1FF")
+    assert below.title == "4.49:1  ·  AA Large"
+    assert below.copy_text == "4.49:1 (AA Large)"
+    assert color_answer("#991155 on #9FC1FE").copy_text == "4.49:1 (AA Large)"
+    assert color_answer("#991155 on #A0C1FF").copy_text == "4.5:1 (AA)"
+}

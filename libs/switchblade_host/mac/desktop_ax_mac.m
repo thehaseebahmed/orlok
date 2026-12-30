@@ -134,6 +134,7 @@ uint64_t switchblade_mac_ai_capture_selection(uint64_t host) {
 // that timer. Don't change unrelated apps or disable another AX client's request.
 static bool ax_warm_web_app(AXUIElementRef app, NSRunningApplication *target) {
     CFStringRef attr = ax_activation_attribute(target.bundleIdentifier);
+    if (!attr) attr = ax_activation_attribute_for_app(target.bundleIdentifier, ax_is_electron_app_url(target.bundleURL));
     if (!attr) return false;
     static NSMapTable<NSRunningApplication *, NSNumber *> *requested;
     if (!requested) requested = [NSMapTable strongToStrongObjectsMapTable];
@@ -212,7 +213,7 @@ static AxResult ax_sample(SwitchbladeDesktop *d, pid_t pid, uint64_t seq, SBAXSe
         *value = CFBridgingRelease(ref);
         return err;
     };
-    AxResult result = ax_capture_selection(read, app, prior, SWITCHBLADE_AX_SEL_CAP, ^bool{
+    AxResult result = ax_capture_selection(read, ax_live_settable(pid, deadline, 0.08f), app, prior, SWITCHBLADE_AX_SEL_CAP, ^bool{
         return ax_validate_target(d, pid, seq) == AxReady && ax_warm_web_app((__bridge AXUIElementRef)app, target);
     }, ^bool(unsigned ms) {
         if (NSProcessInfo.processInfo.systemUptime + ms / 1000.0 > deadline) return false;
@@ -289,7 +290,7 @@ bool ax_selection_matches(SwitchbladeDesktop *d, pid_t pid, uint64_t seq) {
         (__bridge SBAXSelection *)d->ax.selection : nil;
     pthread_mutex_unlock(&d->ax_mu);
     SBAXSelection *current = nil;
-    if (!original) return false;
+    if (!ax_can_replace_selection(original)) return false;
     AxProbe probe = {0};
     AxResult result = ax_sample(d, pid, seq, original, &probe, &current);
     ax_report("paste", probe.stage, result);
@@ -492,7 +493,7 @@ bool desktop_post_left_arrows(CGEventSourceRef src, pid_t target_pid, uint64_t c
 
 PasteDispatch desktop_paste_verified(SwitchbladeDesktop *d, pid_t pid, uint64_t seq, NSString *answer) {
     if (atomic_load(&d->visible) || !desktop_target_still_focused(pid) ||
-        !AXIsProcessTrusted() || !CGPreflightPostEventAccess()) return PasteCancelled;
+        !ax_can_post_events()) return PasteCancelled;
     if (desktop_can_type_unicode_inline(answer) && pasteboard_has_lazy_promises(NSPasteboard.generalPasteboard)) {
         CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
         if (!src) return PasteCancelled;
@@ -561,7 +562,7 @@ void switchblade_desktop_expand_snippet_for_pid(pid_t expected_pid, NSUInteger b
     if (!expanded_text || expanded_text.length == 0) return;
     SwitchbladeDesktop *d = desktop_current();
     if (!d || d->headless) return;
-    if (!AXIsProcessTrusted() || !CGPreflightPostEventAccess()) return;
+    if (!ax_can_post_events()) return;
 
     NSRunningApplication *front = [NSWorkspace sharedWorkspace].frontmostApplication;
     if (!front || front.terminated || front.processIdentifier == getpid()) return;

@@ -48,21 +48,34 @@ priv fn app_snip_editor_commit(mut st: LauncherState, host: HostHandle, now_ns: 
     match snippet_edit_verdict(st.catalog.snippets, st.overlay.snip_ed) {
         SnippetEditVerdict.Save { keyword, name, symbol, content } => {
             let next = st.catalog.snippets.clone()
-            let (id, change) = match st.overlay.snip_ed.editing {
+            let (id, change, key_move) = match st.overlay.snip_ed.editing {
                 .Some(original) => {
                     let id = original.id
                     let index = edit_index
+                    let old_key = snippet_key(original)
                     let updated = snippet_record(id, SnippetInput { keyword: keyword.clone(), name: name.clone(), symbol: symbol.clone(), content: content.clone() })
                     updated.dup_seq = snippet_next_dup_seq(next.items, updated)
+                    let new_key = snippet_key(updated)
                     next.items[index] = updated
-                    (id, SnippetChange.Replace { index })
+                    let moved: Option<(str, str)> = if old_key != new_key { .Some((old_key, new_key)) } else { .None }
+                    (id, SnippetChange.Replace { index }, moved)
                 }
-                .None => (SnippetStore.add(mut next, SnippetInput { keyword: keyword.clone(), name: name.clone(), symbol: symbol.clone(), content: content.clone() }), SnippetChange.Append)
+                .None => (SnippetStore.add(mut next, SnippetInput { keyword: keyword.clone(), name: name.clone(), symbol: symbol.clone(), content: content.clone() }), SnippetChange.Append, Option<(str, str)>.None)
             }
             if !app_commit_snippets(mut st, host, move next, change) {
                 st.overlay.snip_ed.note = "Couldn't save. Check whether snippets.tsv changed or is read-only."
                 st.dirty = true
                 return ()
+            }
+            if key_move is .Some(pair) {
+                let pairs: Vec<(str, str)> = [pair]
+                let ov_changed = OverrideStore.migrate_legacy_keys(mut st.overrides, pairs)
+                let us_changed = UsageStore.migrate_legacy_keys(mut st.catalog.usage, pairs)
+                if ov_changed {
+                    if st.is_live() { save_override_store(st.home, st.overrides) }
+                    if !st.overlay.actions.recording() { let _ = app_sync_custom_hotkeys(st, host) }
+                }
+                if us_changed && st.is_live() { save_usage_store(st.home, st.catalog.usage) }
             }
             app_snip_editor_close(mut st)
             if st.mode is ViewMode.Snippets {
@@ -105,7 +118,7 @@ priv fn app_snip_editor_key(mut st: LauncherState, host: HostHandle, key: u32, m
         if txt.len() > 0 { host_write_clipboard(host, txt) }
         app_set_toast(mut st, "Copied", now_ns)
     } else if m.cmd && key == 'v' {
-        let pasted = host_read_clipboard_context(host)
+        let pasted = host_read_paste_text(host)
         if pasted.len() > 0 { SnippetEditorState.insert_text(mut st.overlay.snip_ed, pasted) }
     }
     st.dirty = true

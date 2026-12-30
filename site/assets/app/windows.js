@@ -1,6 +1,7 @@
 // Small windows for the apps, files, links and secrets the launcher opens.
 // They float over the page and belong to it.
-import { flick, motion, weight } from './motion.js?v=3'
+import { dax } from './dax.js?v=4'
+import { flick, motion, weight } from './motion.js?v=4'
 
 const el = (tag, props = {}, ...children) => {
   const node = Object.assign(document.createElement(tag), props)
@@ -127,7 +128,7 @@ function terminal({ close, launch, flood }) {
       case 'open': {
         if (!said) return 'usage: open <app>  (Notes, Calculator, Clock, Calendar, Preview, Trash)'
         const target = said.toLowerCase() === 'trash' ? 'cmd:open_trash'
-          : ['Notes', 'Calculator', 'Clock', 'Calendar', 'Preview', 'Activity Monitor', 'System Settings', 'Color Picker']
+          : ['Notes', 'Calculator', 'Clock', 'Calendar', 'Preview', 'Activity Monitor', 'System Settings', 'Color Picker', 'Dax']
             .find(a => a.toLowerCase() === said.toLowerCase())
         if (target && launch(target)) return ''
         return `The application ${said} can’t be found here.`
@@ -470,7 +471,7 @@ const apps = {
   Notes: notes, Terminal: terminal, Calculator: calculator, Clock: clock,
   'Activity Monitor': monitor, Calendar: calendar, 'System Settings': preferences,
   Preview: preview, Call: call, Browser: browser, File: viewer, Trash: trash,
-  'Color Picker': picker, Transcript: transcript,
+  'Color Picker': picker, Transcript: transcript, Dax: page => dax({ ...page, el, svg }),
 }
 
 /** The windows and page-level effects triggered by the launcher. */
@@ -702,7 +703,7 @@ export function desk({ from, focus, quiet, touch, settings, stats, copy, mac }) 
     }
     const w = { name, ...weight(), stop: null, leaving: false }
     const close = () => vanish(w, false)
-    Object.assign(w, apps[name]({ close, about, settings, stats, bin, copy, flood, launch: openTarget }))
+    Object.assign(w, apps[name]({ close, about, settings, stats, bin, copy, flood, launch: openTarget, quiet, drift: w.drift, jolt: () => moves.shake(w) }))
     const light = (kind, label, mark, action) => {
       const b = el('button', { type: 'button', className: kind }, svg(`viewBox="0 0 12 12" aria-hidden="true"><path d="${mark}"/>`))
       b.setAttribute('aria-label', label)

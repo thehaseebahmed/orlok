@@ -31,10 +31,15 @@ test "ViewMode.parse, ctl_parse_mode, parse_mode_arg, and ctl_mode_name unify CL
     assert ctl_mode_name(ViewMode.Root) == "root"
 }
 
-test "mcp_tools_list_json derives valid JSON Schema specs for all 19 Switchblade MCP tools" {
+test "mcp_tools_list_json derives valid JSON Schema specs for all 24 Switchblade MCP tools" {
     let raw = mcp_tools_list_json()
     let parsed = json_parse(raw) ?? std.json.Value.Null
-    assert json_get(parsed, "tools") is .Some(std.json.Value.List { items }) && items.len() == 19
+    assert json_get(parsed, "tools") is .Some(std.json.Value.List { items }) && items.len() == 24
+    assert std.text.contains(raw, "\"${BRAND_MCP_PREFIX}import\"")
+    assert std.text.contains(raw, "\"${BRAND_MCP_PREFIX}config_list\"")
+    assert std.text.contains(raw, "\"${BRAND_MCP_PREFIX}config_get\"")
+    assert std.text.contains(raw, "\"${BRAND_MCP_PREFIX}config_set\"")
+    assert std.text.contains(raw, "\"${BRAND_MCP_PREFIX}config_reset\"")
     assert std.text.contains(raw, "\"${BRAND_MCP_PREFIX}status\"")
     assert std.text.contains(raw, "\"${BRAND_MCP_PREFIX}quicklinks_save_active_tab\"")
     assert std.text.contains(raw, "\"${BRAND_MCP_PREFIX}quicklinks_add\"")

@@ -45,7 +45,7 @@ typedef struct WatchState {
     Gui2IconWipeCb    wipe;
 
     char              home[PATH_MAX];
-    char              root[PATH_MAX];
+    WatchPaths        roots;
     char              cache[1024];
     bool              headless;
 
@@ -182,17 +182,20 @@ static bool files_path_allowed(const WatchState *w, const char *p, FSEventStream
         unsigned char c = (unsigned char)p[i];
         if (c == '\t' || c == '\r' || c == '\n') return false;
     }
-    size_t rlen = strlen(w->root);
-    const char *rel;
-    if (rlen == 1u && w->root[0] == '/') {
-        rel = p + 1;
-    } else {
-        if (strncmp(p, w->root, rlen) != 0) return false;
-        if (p[rlen] != '\0' && p[rlen] != '/') return false;
-        rel = p + rlen;
-        while (*rel == '/') rel++;
+    const char *rel = NULL;
+    size_t best = 0;
+    for (uint32_t i = 0; i < w->roots.len; i++) {
+        const char *r = w->roots.items[i];
+        size_t rlen = strlen(r);
+        if (rlen <= best) continue;
+        if (rlen == 1u && r[0] == '/') { rel = p + 1; best = rlen; }
+        else if (strncmp(p, r, rlen) == 0 && (p[rlen] == '\0' || p[rlen] == '/')) {
+            rel = p + rlen;
+            while (*rel == '/') rel++;
+            best = rlen;
+        }
     }
-    if (*rel == '\0') return false;   // the watched root itself: the RootChanged flag covers it
+    if (!rel || *rel == '\0') return false;   // outside roots or the root itself (RootChanged covers it)
 
     bool is_dir = (flags & kFSEventStreamEventFlagItemIsDir) != 0;
     uint32_t depth = 0;
@@ -319,14 +322,16 @@ static FSEventStreamRef apps_stream_create(WatchState *w) {
 // File granularity with raw UTF-8 C strings (no kFSEventStreamCreateFlagUseCFTypes), so a 5,000-file
 // build in target/ costs zero CFString/ARC allocations before the C filter drops every path.
 static FSEventStreamRef files_stream_create(WatchState *w) {
-    if (w->root[0] == '\0') return NULL;
-    struct stat st;
-    if (stat(w->root, &st) != 0 || !S_ISDIR(st.st_mode)) return NULL;
-    CFStringRef s = CFStringCreateWithFileSystemRepresentation(NULL, w->root);
-    if (!s) return NULL;
-    CFArrayRef paths = CFArrayCreate(NULL, (const void **)&s, 1, &kCFTypeArrayCallBacks);
-    CFRelease(s);
+    if (w->roots.len == 0) return NULL;
+    CFMutableArrayRef paths = CFArrayCreateMutable(NULL, (CFIndex)w->roots.len, &kCFTypeArrayCallBacks);
     if (!paths) return NULL;
+    for (uint32_t i = 0; i < w->roots.len; i++) {
+        struct stat st;
+        if (stat(w->roots.items[i], &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+        CFStringRef s = CFStringCreateWithFileSystemRepresentation(NULL, w->roots.items[i]);
+        if (s) { CFArrayAppendValue(paths, s); CFRelease(s); }
+    }
+    if (CFArrayGetCount(paths) == 0) { CFRelease(paths); return NULL; }
     FSEventStreamContext ctx = { 0, w, NULL, NULL, NULL };
     FSEventStreamRef stream = FSEventStreamCreate(
         NULL, watch_files_cb, &ctx, paths,
@@ -609,7 +614,7 @@ uint64_t gui2_watch_start(
 ) {
     if (headless || !notify) return 0;
     if (home_len == 0 || home_len >= PATH_MAX) return 0;
-    if (root_len >= PATH_MAX || cache_len >= sizeof(((WatchState *)0)->cache)) return 0;
+    if (cache_len >= sizeof(((WatchState *)0)->cache) || (root_len > 0 && !custom_root)) return 0;
 
     WatchState *w = calloc(1, sizeof(WatchState));
     if (!w) return 0;
@@ -619,21 +624,21 @@ uint64_t gui2_watch_start(
     w->evict = evict;
     w->wipe = wipe;
     w->headless = headless;
-    if (!watch_copy_path(w->home, home, home_len)) {
-        free(w);
-        return 0;
-    }
+    if (!watch_copy_path(w->home, home, home_len)) { free(w); return 0; }
     if (root_len > 0) {
-        if (!watch_copy_path(w->root, custom_root, root_len)) {
-            free(w);
-            return 0;
+        for (uint64_t off = 0; off < root_len; ) {
+            const uint8_t *nul = memchr(custom_root + off, 0, (size_t)(root_len - off));
+            uint64_t slen = nul ? (uint64_t)(nul - (custom_root + off)) : (root_len - off);
+            char tmp[PATH_MAX];
+            if (slen > 0 && watch_copy_path(tmp, custom_root + off, slen))
+                watch_paths_add(&w->roots, tmp, (uint32_t)strlen(tmp));
+            off += slen + (nul ? 1u : 0u);
         }
     } else {
-        memcpy(w->root, w->home, strlen(w->home) + 1u);
+        watch_paths_add(&w->roots, w->home, (uint32_t)strlen(w->home));
     }
     if (cache_len > 0 && !watch_copy_path(w->cache, cache_path, cache_len)) {
-        free(w);
-        return 0;
+        watch_paths_free(&w->roots); free(w); return 0;
     }
     pthread_mutex_init(&w->pend_mu, NULL);
     atomic_init(&w->shutdown, false);
@@ -656,6 +661,7 @@ uint64_t gui2_watch_start(
         free(w->apps_scratch);
         free(w->files_tsv);
         free(w->files_scratch);
+        watch_paths_free(&w->roots);
         pthread_mutex_destroy(&w->pend_mu);
         free(w);
         return 0;
@@ -668,6 +674,7 @@ uint64_t gui2_watch_start(
         free(w->apps_scratch);
         free(w->files_tsv);
         free(w->files_scratch);
+        watch_paths_free(&w->roots);
         pthread_mutex_destroy(&w->pend_mu);
         free(w);
         return 1;
@@ -714,6 +721,7 @@ uint64_t switchblade_mac_watch_stop(uint64_t host) {
     memset(&w->changed, 0, sizeof(w->changed));
     pthread_mutex_unlock(&w->pend_mu);
     watch_paths_free(&changed);
+    watch_paths_free(&w->roots);
     pthread_mutex_destroy(&w->pend_mu);
     free(w->apps_tsv);
     free(w->apps_scratch);

@@ -100,3 +100,94 @@ test "Ctrl+J and Ctrl+K navigate lists, grids, timers, and the ⌘K popover with
         }
     }
 }
+
+test "filtered GIF grid lets plain Left/Right navigate tiles while keeping modified and conversion-query editing" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Gif, true)
+        st.visible = true
+        st.platform = Platform.MacOS
+        st.overrides.labs_gif_mode = true
+        app_gif_on_enter(mut st)
+        app_gif_rebuild(mut st)
+        assert st.live.gif.hits.len() >= 2 && st.selected == 0
+
+        // Unfiltered grid navigates horizontally.
+        app_handle_key(mut st, mut vs, host, KEY_RIGHT, 0, 100)
+        assert st.selected == 1
+
+        // Filtered grid passes plain Right/Left through to tile selection instead of trapping in the query.
+        app_commit_query_edit(mut st, mut vs, host, ("ar", 2, 2))
+        assert st.live.gif.request is .None && st.live.gif.hits.len() == 3 && st.selected == 0
+        app_handle_key(mut st, mut vs, host, KEY_RIGHT, 0, 200)
+        assert st.selected == 1 && st.input.query_cursor == 2
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 210)
+        assert st.overlay.toast == "Copied cat typing"
+        app_handle_key(mut st, mut vs, host, KEY_LEFT, 0, 220)
+        assert st.selected == 0 && st.input.query_cursor == 2
+
+        // Modified arrows still move/select inside the filter query.
+        app_handle_key(mut st, mut vs, host, KEY_LEFT, MOD_SHIFT, 230)
+        assert st.selected == 0 && st.input.query_cursor == 1 && st.input.query_anchor == 2
+        app_handle_key(mut st, mut vs, host, KEY_LEFT, MOD_ALT, 240)
+        assert st.selected == 0 && st.input.query_cursor == 0 && st.input.query_anchor == 0
+
+        // URL conversion queries keep plain Left/Right caret editing.
+        let url = "https://x.com/a/status/1"
+        app_commit_query_edit(mut st, mut vs, host, (url.clone(), url.len(), url.len()))
+        assert st.live.gif.request is .Some
+        app_handle_key(mut st, mut vs, host, KEY_LEFT, 0, 300)
+        assert st.input.query_cursor == url.len() - 1
+        app_handle_key(mut st, mut vs, host, KEY_RIGHT, 0, 310)
+        assert st.input.query_cursor == url.len()
+    }
+}
+
+test "Shift+Left from the end keeps full backward selection at the start on macOS (#403)" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, true)
+        st.visible = true
+        st.platform = Platform.MacOS
+
+        app_handle_text(mut st, mut vs, host, 'q', 100)
+        app_handle_text(mut st, mut vs, host, 'z', 101)
+        app_handle_text(mut st, mut vs, host, 'x', 102)
+        assert st.query == "qzx" && st.input.query_cursor == 3 && st.input.query_anchor == 3
+
+        for press: u64 in 1..7 {
+            app_handle_key(mut st, mut vs, host, KEY_LEFT, MOD_SHIFT, 100 + press)
+            let want_cursor: u64 = if press < 3 { 3 - press } else { 0 }
+            assert st.input.query_anchor == 3 && st.input.query_cursor == want_cursor
+            if press >= 3 {
+                assert st.input.query_sel_all && ti_selected_text(st.query, st.input.query_cursor, st.input.query_anchor) == "qzx"
+            }
+        }
+
+        // Shift+Right after reaching the start shrinks from the left, not the end.
+        app_handle_key(mut st, mut vs, host, KEY_RIGHT, MOD_SHIFT, 120)
+        assert st.input.query_cursor == 1 && st.input.query_anchor == 3 && !st.input.query_sel_all
+        assert ti_selected_text(st.query, st.input.query_cursor, st.input.query_anchor) == "zx"
+
+        // Shift+Option+Left and Shift+Cmd+Left also preserve the backward anchor across repeated presses.
+        app_set_query_plain(mut st, "one two")
+        app_sync_query_metrics(mut st, host)
+        for step: u64 in 0..3 {
+            app_handle_key(mut st, mut vs, host, KEY_LEFT, MOD_SHIFT | MOD_ALT, 200 + step)
+        }
+        assert st.input.query_anchor == 7 && st.input.query_cursor == 0 && st.input.query_sel_all
+        app_handle_key(mut st, mut vs, host, KEY_LEFT, MOD_SHIFT, 210)
+        assert st.input.query_anchor == 7 && st.input.query_cursor == 0 && st.input.query_sel_all
+
+        app_set_query_plain(mut st, "one two")
+        app_sync_query_metrics(mut st, host)
+        app_handle_key(mut st, mut vs, host, KEY_LEFT, MOD_SHIFT | MOD_CMD, 220)
+        assert st.input.query_anchor == 7 && st.input.query_cursor == 0 && st.input.query_sel_all
+        app_handle_key(mut st, mut vs, host, KEY_LEFT, MOD_SHIFT | MOD_CMD, 230)
+        assert st.input.query_anchor == 7 && st.input.query_cursor == 0 && st.input.query_sel_all
+        app_handle_key(mut st, mut vs, host, KEY_LEFT, MOD_SHIFT, 240)
+        assert st.input.query_anchor == 7 && st.input.query_cursor == 0 && st.input.query_sel_all
+    }
+}

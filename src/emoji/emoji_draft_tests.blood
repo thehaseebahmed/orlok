@@ -230,12 +230,13 @@ test "⌥↵ appends without dismissing, normal ↵ pastes, ⌫ undoes whole ZWJ
             assert st.query == "" && st.overlay.combo_draft.items.len() == 0 && emoji_draft_active(st)
 
             // Repeating the same selected tile with empty query keeps selection and caps at 6.
-            st.selected = 4
-            let repeated = st.catalog.emojis[st.catalog.emoji_hits[4].emoji_idx].glyph.clone()
+            // Index 0 is the just-pasted 👨‍🚀, 1..5 are the 4 unused starter combos, and 5 is the first catalog emoji.
+            st.selected = 5
+            let repeated = st.catalog.emojis[st.catalog.emoji_hits[5].emoji_idx].glyph.clone()
             assert emoji_clusters(repeated).len() == 1
             for i: u64 in 0..EMOJI_COMBO_MAX_GLYPHS {
                 app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 200 + i * 10)
-                assert st.selected == 4
+                assert st.selected == 5
             }
             assert st.overlay.combo_draft.items.len() == EMOJI_COMBO_MAX_GLYPHS && st.overlay.combo_draft.items[5] == repeated
             let full_snap = ed_snap(mut vs, st)
@@ -463,5 +464,32 @@ test "emoji draft offers Remove ⌫ hint, Remove Last Emoji action, and click-to
         app_exec_emoji_action(mut st, host, RowActionKind.RemoveEmojiCombo, 120)
         assert st.overlay.combo_draft.items.len() == 0 && emoji_draft_active(st)
         assert st.catalog.emoji_combos.items.len() == saved_before
+    }
+}
+
+test "Add to Combo is omitted for non-emoji symbols like Command Key and offered for Fire" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs_sym = LauncherViewState.new()
+        let st_sym = ed_launcher(host)
+        ed_search(mut st_sym, host, "cmd")
+        assert ed_top_glyph(st_sym) == "⌘"
+        app_handle_key(mut st_sym, mut vs_sym, host, 'k', MOD_CMD, 100)
+        assert st_sym.overlay.actions.open
+        assert st_sym.overlay.actions.filtered.find_index(|a: RowAction| -> bool { a.kind is RowActionKind.AddToEmojiCombo }) is .None
+
+        let vs_fire = LauncherViewState.new()
+        let st_fire = ed_launcher(host)
+        ed_search(mut st_fire, host, "fire")
+        assert ed_top_glyph(st_fire) == "🔥"
+        app_handle_key(mut st_fire, mut vs_fire, host, 'k', MOD_CMD, 100)
+        assert st_fire.overlay.actions.open
+        let i = st_fire.overlay.actions.filtered.find_index(|a: RowAction| -> bool { a.kind is RowActionKind.AddToEmojiCombo }) ?? 99
+        assert i < st_fire.overlay.actions.filtered.len()
+        st_fire.overlay.actions.selected = i
+        app_handle_key(mut st_fire, mut vs_fire, host, KEY_RETURN, 0, 110)
+        assert !st_fire.overlay.actions.open
+        assert emoji_draft_active(st_fire) && EmojiDraftState.glyphs(st_fire.overlay.combo_draft) == "🔥"
+        assert st_fire.query == ""
     }
 }

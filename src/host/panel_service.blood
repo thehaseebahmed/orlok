@@ -5,12 +5,14 @@ namespace switchblade
 /// Floating panel lifecycle, rendering, glass knobs, IME, confetti overlay, measurement, and icon-path ops.
 pub service Panel {
     fn set_visible(host: HostHandle, visible: bool)
+    fn set_window_level(host: HostHandle, level: ui.WindowLevel) -> bool
     fn set_height(host: HostHandle, h_pt: u64, sync_tx: bool)
     fn poll(host: HostHandle, wait_ms: u64, mut ev_buf: [ui.HostEvent]) -> u64
     fn should_suppress_blur(host: HostHandle) -> bool
     fn has_key_focus(host: HostHandle) -> bool
     fn reassert_key(host: HostHandle) -> bool
     fn start_drag(host: HostHandle) -> bool
+    fn reset_position(host: HostHandle) -> bool
     fn present_icons(host: HostHandle, mut fb: ui.FrameBuffers, mut icons: Vec<ui.IconRun>, mut text: std.bytes.Bytes, flags: u64)
     fn render_screenshot(host: HostHandle, mut fb: ui.FrameBuffers, mut icons: Vec<ui.IconRun>, mut text: std.bytes.Bytes, path: str) -> bool
     fn sync_glass(host: HostHandle, g: GlassConfig, slots: GlassSlots)
@@ -22,6 +24,7 @@ pub service Panel {
     fn reload_ui_shaders(host: HostHandle, msl_src: str) -> bool
     fn ui_shader_reload_status(host: HostHandle) -> ShaderReloadStatus
     fn measure_pt(host: HostHandle, text: str, size_milli: u64, weight: u64) -> f32
+    fn a11y_update(host: HostHandle, nodes: [ui.slab.A11yNode], removed: [u64], text_bytes: [u8]) -> bool
     fn ime_cursor(host: HostHandle, cursor: ui.ImeCursor)
     fn ime_text(host: HostHandle, commit: bool, marked_len: u32) -> str
     fn confetti_viewport(host: HostHandle) -> (f32, f32)
@@ -33,6 +36,10 @@ pub service Panel {
 pub layer Panel.Live: Panel needs { ui.WindowHost, switchblade_host.DesktopHost } {
     fn set_visible(host: HostHandle, visible: bool) {
         host_set_visible_raw(host.raw, visible)
+    }
+
+    fn set_window_level(host: HostHandle, level: ui.WindowLevel) -> bool {
+        host.raw != 0 && ui.WindowHost.set_window_level(host.raw, level.bits()) == 1
     }
 
     fn set_height(host: HostHandle, h_pt: u64, sync_tx: bool) {
@@ -60,6 +67,10 @@ pub layer Panel.Live: Panel needs { ui.WindowHost, switchblade_host.DesktopHost 
 
     fn start_drag(host: HostHandle) -> bool {
         switchblade_host.DesktopHost.start_drag(host.raw) != 0
+    }
+
+    fn reset_position(host: HostHandle) -> bool {
+        host.raw != 0 && switchblade_host.DesktopHost.reset_panel_position(host.raw) != 0
     }
 
     fn present_icons(host: HostHandle, mut fb: ui.FrameBuffers, mut icons: Vec<ui.IconRun>, mut text: std.bytes.Bytes, flags: u64) {
@@ -139,6 +150,11 @@ pub layer Panel.Live: Panel needs { ui.WindowHost, switchblade_host.DesktopHost 
         if text.len() == 0 { return 0.0 }
         let family: [u8] = []
         ui.WindowHost.measure_text(host.raw, text, size_milli.to_f32() / 16.0, weight, family)
+    }
+
+    fn a11y_update(host: HostHandle, nodes: [ui.slab.A11yNode], removed: [u64], text_bytes: [u8]) -> bool {
+        if host.raw == 0 { return false }
+        ui.WindowHost.a11y_update(host.raw, nodes, removed, text_bytes, 0, 0) != 0
     }
 
     fn ime_cursor(host: HostHandle, cursor: ui.ImeCursor) {

@@ -161,6 +161,7 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 #define SWITCHBLADE_MENU_STORAGE_READY     333
 // The system switched between Dark and Light Mode: b is 1 for Dark, 0 for Light.
 #define SWITCHBLADE_MENU_APPEARANCE_CHANGED 334
+#define SWITCHBLADE_MENU_AUDIO_READY        335
 #define SWITCHBLADE_MENU_CONTEXT_READY      401
 #define SWITCHBLADE_MENU_EMOJI_SEMANTIC_READY 411
 // A scheduled paste returns a ticket (>1). Event b is +ticket for dispatch or -ticket for cancellation.
@@ -172,6 +173,8 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 // HostEvent.a codes on a Tick event (SWITCHBLADE_EV_TICK == 1u).
 #define SWITCHBLADE_TICK_CAMERA_FRAME 2
 #define SWITCHBLADE_TICK_ANIMATION    3
+#define SWITCHBLADE_TICK_AX_CHANGED   4
+#define SWITCHBLADE_TICK_CLIPBOARD    5
 
 // External texture slot in libs/ui: slot 1 for Camera Mirror.
 #define SWITCHBLADE_CAMERA_EXTERNAL_SLOT  1u
@@ -193,6 +196,8 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 #define SWITCHBLADE_APP_OP_TRACK_QUIT 6u
 #define SWITCHBLADE_APP_OP_TRACK_FORCE_QUIT 7u
 #define SWITCHBLADE_APP_OP_QUIT_STATUS 8u
+// Hide the target app only when it is frontmost with an on-screen window (1 = hide sent, 0 = otherwise).
+#define SWITCHBLADE_APP_OP_HIDE_IF_FRONTMOST 9u
 
 // Window switcher operations for switchblade_mac_windows_action.
 #define SWITCHBLADE_WIN_OP_FOCUS      1u
@@ -221,6 +226,7 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 #define SWITCHBLADE_HYPERKEY_SHIFT        2u
 #define SWITCHBLADE_HYPERKEY_QUICK_ESCAPE 4u
 #define SWITCHBLADE_HYPERKEY_QUICK_CAPS   8u
+#define SWITCHBLADE_HYPERKEY_QUICK_SUMMON 12u
 // What switchblade_mac_hyperkey_set reports; 0 is off.
 #define SWITCHBLADE_HYPERKEY_ACTIVE       1u
 #define SWITCHBLADE_HYPERKEY_NEEDS_AX     2u
@@ -251,6 +257,7 @@ uint64_t switchblade_mac_should_suppress_blur(uint64_t host);
 // Orders a shown panel front and key again without activating the app; 1 when it is the key window after.
 uint64_t switchblade_mac_reassert_panel_key(uint64_t host);
 uint64_t switchblade_mac_start_drag(uint64_t host);
+uint64_t switchblade_mac_reset_panel_position(uint64_t host);
 uint64_t switchblade_mac_headless_step(uint64_t host);
 uint64_t switchblade_mac_sync_frame(uint64_t host);
 uint64_t switchblade_mac_set_glass_knobs(uint64_t host, const SwitchbladeGlassKnobs *knobs, uint64_t count);
@@ -270,9 +277,11 @@ uint64_t switchblade_mac_evict_thumb(uint64_t host, const uint8_t *path, uint64_
 
 // Clipboard & Pasteboard.
 uint64_t switchblade_mac_read_clipboard(uint64_t host, uint8_t *buf, uint64_t cap);
+uint64_t switchblade_mac_read_clipboard_for_paste(uint64_t host, uint8_t *buf, uint64_t cap);
 uint64_t switchblade_mac_write_clipboard(uint64_t host, const uint8_t *text, uint64_t text_len);
 uint64_t switchblade_mac_clipboard_set_secret(const uint8_t *text, uint64_t text_len);
 uint64_t switchblade_mac_clipboard_sync(uint64_t host);
+uint64_t switchblade_mac_clipboard_watch(uint64_t host, uint64_t enabled);
 uint64_t switchblade_mac_clipboard_poll(uint64_t host, uint8_t *buf, uint64_t cap);
 uint64_t switchblade_mac_clipboard_poll_image(uint64_t host, const uint8_t *dir, uint64_t dir_len, uint8_t *out_buf, uint64_t out_cap);
 uint64_t switchblade_mac_clipboard_source(uint64_t host, uint8_t *out_buf, uint64_t out_cap);
@@ -306,6 +315,7 @@ uint64_t switchblade_mac_tabs_request(uint64_t host);
 uint64_t switchblade_mac_tabs_read(uint64_t host, uint8_t *buf, uint64_t cap);
 uint64_t switchblade_mac_tab_focus(uint64_t host, const uint8_t *bundle, uint64_t bundle_len, uint64_t win_idx, uint64_t tab_idx);
 uint64_t switchblade_mac_tab_close(uint64_t host, const uint8_t *bundle, uint64_t bundle_len, uint64_t win_idx, uint64_t tab_idx);
+uint64_t switchblade_mac_firefox_bookmarks_read(const uint8_t *db_path, uint64_t db_path_len, uint8_t *buf, uint64_t cap);
 
 // Media transport & Now Playing.
 uint64_t switchblade_mac_media_request(uint64_t host, const uint8_t *art_dir, uint64_t art_dir_len);
@@ -416,7 +426,9 @@ uint64_t switchblade_mac_confetti_fire(uint64_t host, const ConfettiParticle *pa
 // Accessibility context, paste-back & global snippet auto-expansion.
 uint64_t switchblade_mac_ax_read_context(uint64_t host, uint8_t *buf, uint64_t cap);
 uint64_t switchblade_mac_ax_paste_back(uint64_t host, const uint8_t *buf, uint64_t len, uint64_t cursor_back);
+uint64_t switchblade_mac_ax_paste_back_secret(uint64_t host, const uint8_t *buf, uint64_t len);
 uint64_t switchblade_mac_ax_paste_back_image(uint64_t host, const uint8_t *path, uint64_t path_len);
+uint64_t switchblade_mac_ax_paste_back_file(uint64_t host, const uint8_t *path, uint64_t path_len);
 uint64_t switchblade_mac_open_dialog_status(uint64_t host);
 uint64_t switchblade_mac_open_dialog_use(uint64_t host, uint64_t expected_seq, const uint8_t *path, uint64_t path_len);
 uint64_t switchblade_mac_snippets_sync(uint64_t host, const uint8_t *tsv, uint64_t tsv_len);

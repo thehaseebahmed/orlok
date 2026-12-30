@@ -135,3 +135,168 @@ test "app_copy_snippet reports empty expansion instead of claiming Copied" {
         assert st.overlay.toast == "Copied Greet"
     }
 }
+
+test "typed keyword expansion reads clipboard for {clipboard | trim} and skips unknown filters" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let st = test_launcher(ViewMode.Snippets, true)
+        st.clipboard = ClipboardHistory.new()
+        ClipboardHistory.set_recording(mut st.clipboard, true)
+        assert ClipboardHistory.record(mut st.clipboard, "  a  b\n", 1)
+        st.catalog.snippet_clip = ""
+
+        if app_expand_pending_snippet(mut st, host, "5\n<{clipboard | unknown}>") is .Some(lit) {
+            assert lit.text == "<{clipboard | unknown}>"
+        } else {
+            assert false
+        }
+        assert st.catalog.snippet_clip == ""
+
+        if app_expand_pending_snippet(mut st, host, "5\n<{clipboard | trim}>") is .Some(trimmed) {
+            assert trimmed.text == "<a  b>" && trimmed.cursor_back == 0
+        } else {
+            assert false
+        }
+        assert st.catalog.snippet_clip == "  a  b\n"
+
+        if app_expand_pending_snippet(mut st, host, "5\n<{clipboard}>") is .Some(raw) {
+            assert raw.text == "<  a  b\n>"
+        } else {
+            assert false
+        }
+    }
+}
+
+test "editing a snippet migrates pin, alias, hotkey, hidden, and usage on key change" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            let tmp = "${std.sys.temp_dir()}/sb-snip-migrate-${std.sys.Process.pid()}"
+            let _ = std.sys.Fs.remove_tree(tmp) ?? ()
+            defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }
+            let home = resolve_store_home("/Users/demo", tmp)
+            let host = HostHandle { raw: 0 }
+            let raw = "SWITCHBLADE_SNIPPETS_V1\n\tOffice address\t\t1 Main St\n;ph\tPhone\t\t555-0100\n"
+            assert save_snippets_tsv_raw(home, raw, .None)
+
+            let st = test_launcher(ViewMode.Snippets, false)
+            st.platform = Platform.Linux
+            st.home = home.clone()
+            st.catalog.snippets = load_snippet_store(home)
+            app_refilter_snippets(mut st, .None)
+
+            let old_addr_key = snippet_key(st.catalog.snippets.items[0])
+            let old_ph_key = snippet_key(st.catalog.snippets.items[1])
+            assert old_addr_key.starts_with("snip:#") && old_ph_key == "snip:;ph"
+
+            assert OverrideStore.toggle_pin(mut st.overrides, old_addr_key)
+            OverrideStore.set_alias(mut st.overrides, "zqv", old_addr_key)
+            OverrideStore.set_hotkey(mut st.overrides, old_addr_key, 0u32, 256u32, "⌘A")
+            assert OverrideStore.hide(mut st.overrides, old_addr_key)
+            assert OverrideStore.toggle_pin(mut st.overrides, old_ph_key)
+            OverrideStore.set_alias(mut st.overrides, "tel", old_ph_key)
+            save_override_store(home, st.overrides)
+            UsageStore.record_launch(mut st.catalog.usage, old_addr_key, "office", 1_700_000_000)
+            save_usage_store(home, st.catalog.usage)
+
+            // 1. Edit keywordless snippet content -> new fingerprint key keeps all bindings & usage.
+            st.selected = 0
+            app_exec_snippet_action(mut st, host, RowActionKind.EditSnippet, 1)
+            st.overlay.snip_ed.content = SnipEdField { text: "1 Main St Suite 5" }
+            assert app_snip_editor_key(mut st, host, KEY_RETURN, KeyMods {}, 2)
+            assert !snip_editor_open(st)
+            let new_addr_key = snippet_key(st.catalog.snippets.items[0])
+            assert new_addr_key != old_addr_key
+
+            let disk_ov = load_override_store(home)
+            assert !OverrideStore.is_pinned(disk_ov, old_addr_key)
+            assert OverrideStore.is_pinned(disk_ov, new_addr_key)
+            assert !OverrideStore.is_hidden(disk_ov, old_addr_key)
+            assert OverrideStore.is_hidden(disk_ov, new_addr_key)
+            assert OverrideStore.alias_match_tier(disk_ov, old_addr_key, "zqv") == 0
+            assert OverrideStore.alias_match_tier(disk_ov, new_addr_key, "zqv") > 0
+            assert OverrideStore.get_hotkey(disk_ov, old_addr_key) is .None
+            assert OverrideStore.get_hotkey(disk_ov, new_addr_key) is .Some(_)
+
+            let disk_us = load_usage_store(home)
+            assert !disk_us.stat_keys.contains(old_addr_key)
+            assert disk_us.stat_keys.contains(new_addr_key)
+
+            // 2. Rename snippet keyword ;ph -> ;phx -> pin and alias move to snip:;phx.
+            st.selected = 1
+            app_exec_snippet_action(mut st, host, RowActionKind.EditSnippet, 3)
+            st.overlay.snip_ed.keyword = SnipEdField { text: ";phx" }
+            assert app_snip_editor_key(mut st, host, KEY_RETURN, KeyMods {}, 4)
+            assert !snip_editor_open(st)
+            let disk_ov2 = load_override_store(home)
+            assert !OverrideStore.is_pinned(disk_ov2, "snip:;ph")
+            assert OverrideStore.is_pinned(disk_ov2, "snip:;phx")
+            assert OverrideStore.alias_match_tier(disk_ov2, "snip:;phx", "tel") > 0
+
+            // 3. Control: text-only edit on a keyworded snippet keeps its pin unchanged.
+            st.selected = 1
+            app_exec_snippet_action(mut st, host, RowActionKind.EditSnippet, 5)
+            st.overlay.snip_ed.content = SnipEdField { text: "555-0199" }
+            assert app_snip_editor_key(mut st, host, KEY_RETURN, KeyMods {}, 6)
+            assert OverrideStore.is_pinned(load_override_store(home), "snip:;phx")
+
+            // 4. Failed (stale) save leaves overrides on the old key.
+            st.selected = 1
+            app_exec_snippet_action(mut st, host, RowActionKind.EditSnippet, 7)
+            st.overlay.snip_ed.keyword = SnipEdField { text: ";stale" }
+            assert host_write_config_text(home, "snippets.tsv", "SWITCHBLADE_SNIPPETS_V1\n# external\n")
+            assert app_snip_editor_key(mut st, host, KEY_RETURN, KeyMods {}, 8)
+            assert snip_editor_open(st)
+            assert OverrideStore.is_pinned(st.overrides, "snip:;phx")
+            assert !OverrideStore.is_pinned(st.overrides, "snip:;stale")
+        }
+    }
+}
+
+test "snippet {clipboard} expands past 16 KB up to 256 KB and warns when trimmed" {
+    // Pure boundary checks including multi-byte UTF-8 straddling the cap.
+    assert CLIP_CONTEXT_READ_CAP == CLIP_MAX_BYTES + 5
+    assert clip_read_bounded("hello", 10) == ("hello", false)
+    assert clip_read_bounded("hello", 5) == ("hello", false)
+    assert clip_read_bounded("hello!", 5) == ("hello", true)
+    assert clip_read_bounded("ab😀", 4) == ("ab", true)
+    assert clip_read_bounded("ab😀", 6) == ("ab😀", false)
+
+    provide { std.sys.Host, ClipboardSimStore, AppTest } {
+        provide { Clipboard.Sim } {
+            let host = HostHandle { raw: 0 }
+            let st = test_launcher(ViewMode.Snippets, false)
+            st.catalog.snippets = SnippetStore.decode_tsv("SWITCHBLADE_SNIPPETS_V1\n;quote\tQuote\t\tBEGIN {clipboard} END\n;plain\tPlain\t\tjust text\n")
+            let quote_id = st.catalog.snippets.items[0].id
+            let plain_id = st.catalog.snippets.items[1].id
+
+            // 20,004-byte clip (above old 16 KB cap) expands in full with no warning.
+            let body_20k = "${clip_test_repeat_ascii(20_000)}TAIL"
+            assert body_20k.len() == 20_004
+            assert ClipboardSimControl.record_write("text", body_20k, false, "", "")
+            app_copy_snippet(mut st, host, quote_id, 100)
+            assert st.overlay.toast == "Copied Quote"
+            let copied_20k = ClipboardSimControl.read_text()
+            assert copied_20k.len() == 20_014 && copied_20k.ends_with("TAIL END")
+
+            // Exact CLIP_MAX_BYTES (256 KiB) expands without truncation warning.
+            let exact = clip_test_repeat_ascii(CLIP_MAX_BYTES)
+            assert ClipboardSimControl.record_write("text", exact, false, "", "")
+            app_copy_snippet(mut st, host, quote_id, 200)
+            assert st.overlay.toast == "Copied Quote"
+            assert ClipboardSimControl.read_text().len() == CLIP_MAX_BYTES + 10
+
+            // Over CLIP_MAX_BYTES trims on a UTF-8 boundary and warns the user.
+            let over = "${clip_test_repeat_ascii(CLIP_MAX_BYTES)}EXTRA"
+            assert ClipboardSimControl.record_write("text", over, false, "", "")
+            app_copy_snippet(mut st, host, quote_id, 300)
+            assert st.overlay.toast == "Copied Quote (clipboard trimmed to 256 KB)"
+            let copied_over = ClipboardSimControl.read_text()
+            assert copied_over.len() == CLIP_MAX_BYTES + 10 && !copied_over.contains("EXTRA")
+
+            // A snippet without {clipboard} does not show a clipboard-trimmed warning.
+            assert ClipboardSimControl.record_write("text", "${clip_test_repeat_ascii(CLIP_MAX_BYTES)}EXTRA", false, "", "")
+            app_copy_snippet(mut st, host, plain_id, 400)
+            assert st.overlay.toast == "Copied Plain"
+        }
+    }
+}

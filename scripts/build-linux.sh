@@ -23,7 +23,7 @@ done
 
 . "$ROOT/scripts/toolchain.sh"
 if [ ! -x "$BLOOD" ]; then
-  echo "build-linux.sh: missing Linux Blood compiler ($BLOOD)." >&2
+  echo "build-linux.sh: missing Linux Blood compiler ($BLOOD). Run ./scripts/install-toolchain.sh." >&2
   exit 1
 fi
 ensure_std_store || { echo "build-linux.sh: stdlib setup failed." >&2; exit 1; }

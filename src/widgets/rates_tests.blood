@@ -3,7 +3,7 @@
 namespace switchblade
 
 priv fn rconv(query: str, rates: RateTable) -> ConvertAnswer {
-    if eval_convert_with(query, rates) is .Some(ans) { return ans }
+    if eval_convert_with(query, rates, DEFAULT_CURRENCY) is .Some(ans) { return ans }
     ConvertAnswer { title: "none", subtitle: "none", copy_text: "none", category: "none" }
 }
 
@@ -58,19 +58,26 @@ test "a record with no usable rate still ends its fetch, and a success ends the 
 
 test "every conversion spelling the converter accepts also triggers the background rate fetch" {
     let d = RateTable.demo()
-    for q in ["0.5 btc in eur", "0.5btc in eur", "2eth to usd", "1btc->eth", "$100=btc", "2 bitcoins in usd", "100 euros to btc", "0.5 BTC", "3 Dogecoins"] {
+    for q in ["0.5 btc in eur", "0.5btc in eur", "2eth to usd", "1btc->eth", "$100=btc", "2 bitcoins in usd", "100 euros to btc", "0.5 BTC", "3 Dogecoins", "50€ to btc", "0.5 btc in €", "1.5k btc to usd", "$10k to btc"] {
         let low = std.text.lower(q)
-        assert eval_convert_with(q, d) is .Some
+        assert eval_convert_with(q, d, DEFAULT_CURRENCY) is .Some
         assert rates_query_wants_crypto(low)
         assert rates_query_wants_fiat(low)
     }
-    for q in ["100 euros to usd", "250usd in gbp", "$100", "100 dollars=yen", "12eur->chf"] {
+    for q in [
+        "100 euros to usd", "250usd in gbp", "$100", "R$100", "R$ 100 to usd", "100 brl", "100 reais", "100 dollars=yen", "12eur->chf",
+        "50€ in $", "50 € to $", "50€", "€50 in $", "$50 to €", "50$ in €", "100£ to ¥",
+        "100₹ in $", "100₹", "₹100", "5000₩ to €", "5000₩", "₩5000", "100R$ in $", "R$100 to €",
+        "50.5€ in $", "50 eur in $", "50€ in usd",
+        "10k USD to EUR", "1.5k usd", "$10k", "$10k to eur", "€1.5m", "10k€", "10k€ in $", "10kR$ in $", "R$2k", "2 million USD to EUR", "10_000 USD to EUR",
+    ] {
         let low = std.text.lower(q)
-        assert eval_convert_with(q, d) is .Some
+        assert eval_convert_with(q, d, DEFAULT_CURRENCY) is .Some
         assert rates_query_wants_fiat(low)
         assert !rates_query_wants_crypto(low)
     }
-    for q in ["12 km to mi", "safari", "24 * 60", "72f", "", "  ", "s"] {
+    assert rates_query_wants_fiat("10k usd to xof")
+    for q in ["12 km to mi", "safari", "24 * 60", "72f", "50%", "50 c to f", "50°C", "50", "100 rem", "10k", "1 mb to b", "", "  ", "s"] {
         let low = std.text.lower(q)
         assert !rates_query_wants_fiat(low)
         assert !rates_query_wants_crypto(low)
@@ -161,7 +168,7 @@ test "crypto parsing and precision formatting over the demo table" {
     assert bare.title == "$49,212.50" && bare.subtitle == "0.5 BTC" && bare.copy_text == "49212.5"
     assert rconv("0.5 btc in e", d).title == "€45,567.13"
     assert rconv("0.5 btc in so", d).category == "Crypto"
-    assert eval_convert_with("0.5 btc to km", d) is .None
+    assert eval_convert_with("0.5 btc to km", d, DEFAULT_CURRENCY) is .None
     assert rconv("0.001 usd to eur", d).copy_text == "0.000926"
 }
 
@@ -491,4 +498,80 @@ test "rates_net_request_at cancels and clears stale in-flight requests after 30s
         assert rates_net_on_event(mut http, rs, null_host, HttpOwner.RatesCryptoFallback, err_ev) == Option<str>.Some("ERR\tCRYPTO\tUnavailable\n")
         assert http.crypto_started_ns == 0
     }
+}
+
+priv fn rates_test_synth_code(n: u64) -> str {
+    let b = std.bytes.Bytes.with_capacity(3)
+    b.push_byte('A' + ((n / 676) % 26).to_u8())
+    b.push_byte('A' + ((n / 26) % 26).to_u8())
+    b.push_byte('A' + (n % 26).to_u8())
+    bytes_into_str(b)
+}
+
+test "fiat feed keeps all valid 3-letter uppercase codes, core first, extras sorted, deduped, and capped" {
+    let dec11 = days_from_civil(2026, 12, 11) * DT_DAY_S
+    // Invalid keys/values: lowercase, wrong length, digits, reserved XXX/XTS, negative, zero, NaN, inf, non-numeric, underflow.
+    let mixed = "{\"result\":\"success\",\"time_last_update_unix\":$dec11,\"rates\":{\"USD\":1,\"ZAR\":18.0,\"EUR\":0.8,\"PLN\":4.0,\"PLN\":4.2,\"THB\":35.0,\"pln\":9.0,\"PL\":1,\"PLNN\":1,\"P1N\":1,\"XXX\":2,\"XTS\":2,\"BAD\":-1,\"ZER\":0,\"NAN\":\"nan\",\"INF\":\"inf\",\"STR\":\"abc\",\"NUL\":null,\"TNY\":1e-320,\"BIG\":1e309}}"
+    let tsv = rates_parse_erapi_json(mixed) ?? { assert false; "" }
+    assert tsv == "FIAT\t2026-12-11\tEUR=0.8\tPLN=4.2\tTHB=35.0\tZAR=18.0\n"
+
+    // 167-style feed (17 core + 150 extra) parses completely, applies, and round-trips through the disk cache.
+    let j166 = std.bytes.Bytes.with_capacity(4096)
+    j166.push_str("{\"result\":\"success\",\"time_last_update_unix\":$dec11,\"rates\":{\"USD\":1")
+    for i: u64 in 1..RATES_FIAT_CODES.len() {
+        j166.push_str(",\"${RATES_FIAT_CODES[i]}\":2")
+    }
+    let added: u64 = 0
+    let k: u64 = 0
+    while added < 150 {
+        let code = rates_test_synth_code(k)
+        k = k + 1
+        if !rates_is_fiat_code(code) || rates_core_fiat_index(code) is .Some { continue }
+        j166.push_str(",\"$code\":4")
+        added = added + 1
+    }
+    j166.push_str("}}")
+    let tsv166 = rates_parse_erapi_json(bytes_into_str(j166)) ?? { assert false; "" }
+    let rs = RatesState {}
+    assert rates_apply_wire_record(mut rs, tsv166, 2_000)
+    assert rs.table.extra_fiat.len() == 150
+    for i: u64 in 1..rs.table.extra_fiat.len() {
+        assert rs.table.extra_fiat[i - 1].code.cmp(rs.table.extra_fiat[i].code) is std.Ordering.Less
+    }
+    let cached = rates_encode_cache_tsv(rs)
+    let back = rates_decode_cache_tsv(cached)
+    assert back.table.extra_fiat.len() == 150
+    assert back.table.extra_fiat[0] == rs.table.extra_fiat[0]
+    assert back.table.extra_fiat[149] == rs.table.extra_fiat[149]
+
+    // Partial follow-up merges over existing extra rates and keeps offline fallback for untouched core codes.
+    let rs2 = RatesState {}
+    assert rates_apply_wire_record(mut rs2, "FIAT\t2026-12-11\tPLN=4.0\tTHB=32.0\n", 2_000)
+    assert rates_apply_wire_record(mut rs2, "FIAT\t2026-12-12\tPLN=5.0\n", 3_000)
+    assert rs2.table.extra_fiat.len() == 2
+    assert rconv("100 usd to pln", rs2.table).copy_text == "500"
+    assert rconv("100 usd to thb", rs2.table).copy_text == "3200"
+    assert rs2.table.fiat_usd_per[1] == 1.08
+
+    // Malformed feed with 320 extra codes is capped so total fiat (17 core + extra) <= RATES_FIAT_MAX (256).
+    let jbig = std.bytes.Bytes.with_capacity(8192)
+    jbig.push_str("{\"result\":\"success\",\"time_last_update_unix\":$dec11,\"rates\":{\"USD\":1,\"EUR\":0.9")
+    let big_n: u64 = 0
+    let m: u64 = 0
+    while big_n < 320 {
+        let code = rates_test_synth_code(m)
+        m = m + 1
+        if !rates_is_fiat_code(code) || rates_core_fiat_index(code) is .Some { continue }
+        jbig.push_str(",\"$code\":2")
+        big_n = big_n + 1
+    }
+    jbig.push_str("}}")
+    let tsv_big = rates_parse_erapi_json(bytes_into_str(jbig)) ?? { assert false; "" }
+    let rs_big = RatesState {}
+    assert rates_apply_wire_record(mut rs_big, tsv_big, 4_000)
+    assert RATES_FIAT_CODES.len() + rs_big.table.extra_fiat.len() == RATES_FIAT_MAX
+    assert !rates_apply_wire_record(mut rs_big, "FIAT\t2026-12-12\tZZZ=2\n", 5_000)
+    assert RATES_FIAT_CODES.len() + rs_big.table.extra_fiat.len() == RATES_FIAT_MAX
+    // Lowercase and wrong-length codes are also rejected in wire records.
+    assert !rates_apply_wire_record(mut rs_big, "FIAT\t2026-12-12\teur=0.8\tPLNN=2\tXTS=2\n", 5_000)
 }

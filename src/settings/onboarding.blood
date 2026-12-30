@@ -12,9 +12,6 @@ priv const ONB_SAMPLE_COUNT: u64 = 4
 /// The try-it chips: a date span, a percentage, a feeling, and a base conversion.
 priv const ONB_SAMPLES: [str; 4] = ["today - nov 2024", "15% of 240", "awkward silence", "255 in hex"]
 
-/// How often the Permissions step re-reads the Accessibility grant while it shows.
-priv const ONB_AX_POLL_NS: u64 = 400_000_000
-
 /// Most emoji the try-it answer shows in its row.
 priv const ONB_EMOJI_MAX: u64 = 6
 
@@ -46,9 +43,12 @@ pub struct OnboardingState {
     pub dt_memo: DevToolMemo = DevToolMemo {}
     /// How long the last evaluation took, shown as the latency readout.
     pub eval_ns: u64 = 0
-    pub ax_poll_ns: u64 = 0
     /// Set when Accessibility arrived on the Permissions step; the next tick plays the haptic.
     pub haptic_pending: bool = false
+    /// Set when Accessibility arrived on the Permissions step while visible; raises a buried panel once.
+    pub raise_pending: bool = false
+    /// Set once the user opens Accessibility Settings or asks to re-check on the Permissions step.
+    pub ax_requested: bool = false
 }
 
 priv fn onb_steps(linux: bool) -> Vec<OnbStep> {
@@ -65,12 +65,16 @@ priv fn onb_step_count(linux: bool) -> u64 {
 }
 
 /// The step at `ix`, clamped to the last.
+@budget(max_heap_allocs: 0)
 priv fn onb_step_at(ix: u64, linux: bool) -> OnbStep {
-    let steps = onb_steps(linux)
-    steps[std.num.min(ix, steps.len() - 1)]
+    if ix == 0 { OnbStep.Deploy }
+    else if ix == 1 { OnbStep.TryIt }
+    else if !linux && ix == 2 { OnbStep.Permissions }
+    else { OnbStep.Personalize }
 }
 
 /// The step the walkthrough shows now.
+@budget(max_heap_allocs: 0)
 pub fn LauncherState.onb_step(st: LauncherState) -> OnbStep {
     onb_step_at(st.onboarding.ix, !st.platform.is_macos())
 }
@@ -117,10 +121,11 @@ priv fn onboarding_defers_file_index(offscreen: bool, start_mode: ViewMode) -> b
     !offscreen && start_mode is ViewMode.Onboarding
 }
 
-/// Enable the macOS menu bar icon by default on brand-new installs without altering existing ones.
+/// Enable the menu bar icon on brand-new macOS installs, and the tray icon on Windows whenever
+/// the user has not explicitly opted out (Windows has no taskbar icon and Alt+F4 hides the panel).
 @budget(max_heap_allocs: 0)
 priv fn apply_first_run_defaults(mut overrides: OverrideStore, platform: Platform, first_run: bool) {
-    if first_run && platform.is_macos() && !overrides.show_menu_bar_icon_set {
+    if !overrides.show_menu_bar_icon_set && (platform.is_windows() || (first_run && platform.is_macos())) {
         overrides.show_menu_bar_icon = true
         overrides.show_menu_bar_icon_set = true
     }
@@ -224,9 +229,11 @@ priv fn app_onboarding_finish(mut st: LauncherState, mut vs: LauncherViewState, 
         app_watch_start(mut st, host)
     }
     if completed {
-        let msg = if st.platform.is_linux() { "All set" } else if st.platform.is_windows() {
-            if st.panel.active_hotkey_is_cmd { "All set — Ctrl+Space opens $BRAND_NAME" } else { "All set — Alt+Space opens $BRAND_NAME" }
-        } else if st.panel.active_hotkey_is_cmd { "All set — ⌘ Space opens $BRAND_NAME" } else { "All set — ⌥ Space opens $BRAND_NAME" }
+        let msg = if !st.panel.active_hotkey_registered {
+            if st.platform.is_linux() { "All set — bind $BRAND_CLI --toggle to open" } else { "All set" }
+        } else {
+            "All set — ${summon_hotkey_settings_label(st)} opens $BRAND_NAME"
+        }
         app_set_toast(mut st, msg, now_ns)
     }
 }
@@ -240,16 +247,18 @@ priv fn app_onboarding_next(mut st: LauncherState, mut vs: LauncherViewState, ho
     }
 }
 
-/// Choose `⌘ Space` (`cmd`) or `⌥ Space` to summon Switchblade, handing ⌘ Space over from Spotlight
-/// when needed.
+/// Choose the primary (`⌘ Space` / `Ctrl+Space`) or alternate (`⌥ Space` / `Alt+Space`) summon
+/// shortcut, handing ⌘ Space over from Spotlight on macOS when needed.
 priv fn app_onboarding_pick_hotkey(mut st: LauncherState, host: HostHandle, cmd: bool, now_ns: u64) needs { AppServices } {
-    if st.platform.is_linux() { return () }
-    if cmd != st.panel.active_hotkey_is_cmd { app_toggle_summon_hotkey(mut st, host, now_ns) }
+    let want = if cmd { SummonHotkey.CmdSpace } else { SummonHotkey.OptSpace }
+    if st.panel.active_summon_hotkey != want || (st.platform.is_linux() && !st.panel.active_hotkey_registered) {
+        app_set_summon_hotkey(mut st, host, want, now_ns)
+    }
     host_haptic(host, HapticKind.Alignment)
     st.dirty = true
 }
 
-/// Appearance Size, applied to the live panel at once.
+/// Interface Size, applied to the live panel at once.
 priv fn app_onboarding_set_scale(mut st: LauncherState, host: HostHandle, slug: str) needs { AppServices } {
     let next = normalize_ui_scale(slug)
     if next == normalize_ui_scale(st.overrides.ui_scale) { return () }
@@ -274,15 +283,17 @@ priv fn app_onboarding_set_compact(mut st: LauncherState, host: HostHandle, comp
 priv fn onb_on_ax_granted(mut st: LauncherState, now_ns: u64) {
     if st.mode is ViewMode.Onboarding && st.onb_step() is OnbStep.Permissions {
         st.onboarding.haptic_pending = true
+        st.onboarding.raise_pending = st.visible && !st.headless
+        st.onboarding.ax_requested = false
         st.onboarding.ix = st.onboarding.ix + 1
         app_set_toast(mut st, "Accessibility enabled", now_ns)
     }
 }
 
-/// Per-tick upkeep: re-read the Accessibility grant on the Permissions step and play a pending haptic.
-priv fn app_onboarding_tick(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
-    if st.onb_step() is OnbStep.Permissions && !st.panel.ax_trusted && st.is_live() && now_ns >= st.onboarding.ax_poll_ns + ONB_AX_POLL_NS {
-        st.onboarding.ax_poll_ns = now_ns
+/// Per-tick upkeep: re-read cached Accessibility trust on the Permissions step, play a pending
+/// haptic, and raise a buried onboarding panel once after a grant arrives.
+priv fn app_onboarding_tick(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    if st.mode is ViewMode.Onboarding && st.onb_step() is OnbStep.Permissions && st.is_live() && st.platform.is_macos() {
         app_check_ax_primer(mut st, host, now_ns)
     }
     if st.onboarding.haptic_pending {
@@ -290,6 +301,23 @@ priv fn app_onboarding_tick(mut st: LauncherState, host: HostHandle, now_ns: u64
         host_haptic(host, HapticKind.LevelChange)
         st.dirty = true
     }
+    if st.onboarding.raise_pending {
+        st.onboarding.raise_pending = false
+        if st.mode is ViewMode.Onboarding && st.visible && !st.headless && !host_panel_has_key_focus(host) {
+            app_show_panel(mut st, host)
+            st.dirty = true
+        }
+    }
+}
+
+/// Trigger a non-blocking Accessibility re-check from the Permissions step.
+priv fn app_onboarding_recheck_ax(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    st.onboarding.ax_requested = true
+    app_onboarding_tick(mut st, host, now_ns)
+    if !st.panel.ax_trusted {
+        app_set_toast(mut st, "Checking Accessibility…", now_ns)
+    }
+    st.dirty = true
 }
 
 /// Keys while the walkthrough shows; returns false for the few it leaves alone (⌘Q).
@@ -316,6 +344,8 @@ priv fn app_onboarding_key(mut st: LauncherState, mut vs: LauncherViewState, hos
         st.dirty = true
     } else if (key == KEY_UP || key == KEY_DOWN) && step is OnbStep.Deploy {
         app_onboarding_pick_hotkey(mut st, host, key == KEY_UP, now_ns)
+    } else if m.only_cmd() && key == 'r' && step is OnbStep.Permissions && !st.panel.ax_trusted {
+        app_onboarding_recheck_ax(mut st, host, now_ns)
     }
     true
 }
@@ -339,47 +369,71 @@ priv fn app_onboarding_text(mut st: LauncherState, host: HostHandle, ch: i32) ne
 }
 
 /// A click anywhere on the walkthrough: the step dots, Skip, the footer, and the active step's controls.
-priv fn app_onboarding_click(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, px: f32, py: f32, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+/// Returns true when a control (or the try-it input field) handled the press, false on empty background.
+priv fn app_onboarding_click(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, px: f32, py: f32, now_ns: u64) -> bool needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let linux = !st.platform.is_macos()
     let last = st.onboarding.ix + 1 >= onb_step_count(linux)
     if hit_test_onb_dot(px, py, onb_step_count(linux)) is .Some(di) {
         app_onboarding_go(mut st, di)
-    } else if !last && hit_test_onb_skip(px, py) {
+        return true
+    }
+    if !last && hit_test_onb_skip(px, py) {
         app_onboarding_finish(mut st, mut vs, host, false, now_ns)
-    } else if hit_test_footer_hint(vs, px, py) is .Some(lbl) {
+        return true
+    }
+    if hit_test_footer_hint(vs, px, py) is .Some(lbl) {
         if lbl == "Back" {
             if st.onboarding.ix > 0 { app_onboarding_go(mut st, st.onboarding.ix - 1) }
         } else {
             app_onboarding_next(mut st, mut vs, host, now_ns)
         }
-    } else {
-        match st.onb_step() {
-            OnbStep.Deploy => if hit_test_onb_hotkey(px, py, st.platform.is_linux()) is .Some(hi) {
-                app_onboarding_pick_hotkey(mut st, host, hi == 0, now_ns)
-            }
-            OnbStep.TryIt => if hit_test_onb_chip(px, py) is .Some(ci) {
-                app_onboarding_set_query(mut st, onb_sample(ci), .Some(ci))
-            }
-            OnbStep.Permissions => if !st.panel.ax_trusted && hit_test_onb_ax_btn(px, py) {
-                host_request_permission(host, PermissionKind.Accessibility)
-            }
-            OnbStep.Personalize => app_onboarding_personalize_click(mut st, mut vs, host, px, py, now_ns)
+        return true
+    }
+    match st.onb_step() {
+        OnbStep.Deploy => if hit_test_onb_hotkey(px, py) is .Some(hi) {
+            app_onboarding_pick_hotkey(mut st, host, hi == 0, now_ns)
+            true
+        } else {
+            false
         }
+        OnbStep.TryIt => if hit_test_onb_chip(px, py) is .Some(ci) {
+            app_onboarding_set_query(mut st, onb_sample(ci), .Some(ci))
+            true
+        } else {
+            hit_test_rect(onb_field_rect(), 0.0, px, py)
+        }
+        OnbStep.Permissions => if !st.panel.ax_trusted && hit_test_onb_ax_btn(px, py) {
+            st.onboarding.ax_requested = true
+            st.dirty = true
+            host_request_permission(host, PermissionKind.Accessibility)
+            true
+        } else if !st.panel.ax_trusted && hit_test_onb_ax_check(px, py) {
+            app_onboarding_recheck_ax(mut st, host, now_ns)
+            true
+        } else {
+            false
+        }
+        OnbStep.Personalize => app_onboarding_personalize_click(mut st, mut vs, host, px, py, now_ns)
     }
 }
 
 /// A click on one of the `Set your feel` rows or the optional Raycast/Alfred import link.
-priv fn app_onboarding_personalize_click(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, px: f32, py: f32, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+/// Returns true when a control handled the press.
+priv fn app_onboarding_personalize_click(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, px: f32, py: f32, now_ns: u64) -> bool needs { AppServices, std.sys.Fs, std.sys.Clock } {
     if st.platform.is_macos() && hit_test_onb_import(px, py) {
-        if !st.is_live() { app_set_toast(mut st, "Import disabled in demo", now_ns) }
-        else { app_import(mut st, mut vs, host, false, now_ns) }
-        return ()
+        if !st.is_live() {
+            app_set_toast(mut st, "Import disabled in demo", now_ns)
+        } else {
+            app_import(mut st, mut vs, host, false, now_ns)
+            if st.mode is ViewMode.Onboarding { app_sync_window_level(st, host) }
+        }
+        return true
     }
     match hit_test_onb_feel(px, py, st.platform.is_linux()) {
-        .Some(OnbFeelHit.Accent { ix }) => app_settings_set_accent(mut st, host, AccentPreset.from_ix(ix))
-        .Some(OnbFeelHit.Size { ix }) => app_onboarding_set_scale(mut st, host, ui_scale_slug(ix))
-        .Some(OnbFeelHit.Panel { compact }) => app_onboarding_set_compact(mut st, host, compact)
-        .Some(OnbFeelHit.Finish { ix }) => app_settings_set_app_icon(mut st, host, app_icon_slug(ix), now_ns)
-        .None => ()
+        .Some(OnbFeelHit.Accent { ix }) => { app_settings_set_accent(mut st, host, AccentPreset.from_ix(ix)); true }
+        .Some(OnbFeelHit.Size { ix }) => { app_onboarding_set_scale(mut st, host, ui_scale_slug(ix)); true }
+        .Some(OnbFeelHit.Panel { compact }) => { app_onboarding_set_compact(mut st, host, compact); true }
+        .Some(OnbFeelHit.Finish { ix }) => { app_settings_set_app_icon(mut st, host, app_icon_slug(ix), now_ns); true }
+        .None => false
     }
 }

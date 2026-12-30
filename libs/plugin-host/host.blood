@@ -445,6 +445,36 @@ pub fn PluginInstance.secrets_text(inst: PluginInstance) -> str {
     inst.secrets.encode_text()
 }
 
+/// True when the plugin's key-value store failed to load and must not overwrite disk.
+pub fn PluginInstance.kv_is_corrupt(inst: PluginInstance) -> bool {
+    inst.kv.is_corrupt()
+}
+
+/// True when the plugin's secrets store failed to load and must not overwrite disk.
+pub fn PluginInstance.secrets_is_corrupt(inst: PluginInstance) -> bool {
+    inst.secrets.is_corrupt()
+}
+
+/// Return a cloned snapshot of the plugin's key-value store for syncing sibling instances.
+pub fn PluginInstance.kv_snapshot(inst: PluginInstance) -> PluginKv {
+    inst.kv.clone()
+}
+
+/// Return a cloned snapshot of the plugin's secrets store for syncing sibling instances.
+pub fn PluginInstance.secrets_snapshot(inst: PluginInstance) -> PluginKv {
+    inst.secrets.clone()
+}
+
+/// Replace the plugin's in-memory key-value store with a newer snapshot from a sibling instance.
+pub fn PluginInstance.replace_kv(mut inst: PluginInstance, move kv: PluginKv) {
+    inst.kv = move kv
+}
+
+/// Replace the plugin's in-memory secrets store with a newer snapshot from a sibling instance.
+pub fn PluginInstance.replace_secrets(mut inst: PluginInstance, move secrets: PluginKv) {
+    inst.secrets = move secrets
+}
+
 /// Return retained log entries ordered from oldest to newest.
 pub fn PluginInstance.logs(inst: PluginInstance) -> Vec<LogEntry> {
     inst.logs.entries()

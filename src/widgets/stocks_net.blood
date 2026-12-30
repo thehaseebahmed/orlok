@@ -220,6 +220,7 @@ priv fn stock_parse_chart_json(raw: str, sym_upper: str, range_code: u64) -> Opt
     let ccy = if ccy_raw.len() > 0 { ccy_raw } else { "USD" }
     let exch = stock_clean_field(meta, "exchangeName")
 
+    let is_intraday = stock_range_from_code(range_code) is StockRange.D1
     let raw_pts: Vec<i64> = []
     if stock_get_obj(first, "indicators") is .Some(ind) {
         if stock_first_obj(ind, "quote") is .Some(q0) {
@@ -227,13 +228,15 @@ priv fn stock_parse_chart_json(raw: str, sym_upper: str, range_code: u64) -> Opt
                 for i in 0..items.len() {
                     if stock_to_cents_val(items[i]) is .Some(c) && c > 0 {
                         raw_pts.push(c)
-                        if !has_lo || c < lo_c {
-                            lo_c = c
-                            has_lo = true
-                        }
-                        if !has_hi || c > hi_c {
-                            hi_c = c
-                            has_hi = true
+                        if is_intraday {
+                            if !has_lo || c < lo_c {
+                                lo_c = c
+                                has_lo = true
+                            }
+                            if !has_hi || c > hi_c {
+                                hi_c = c
+                                has_hi = true
+                            }
                         }
                     }
                 }

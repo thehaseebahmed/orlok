@@ -78,6 +78,11 @@ typedef struct SwitchbladeDesktop {
     SwitchbladeThumbCache   *thumbs;
 
     NSInteger          pb_last_change_count;
+    NSInteger          pb_watch_notified_cc;
+    bool               pb_watch_notified_valid;
+    bool               pb_watch_enabled;
+    dispatch_source_t  pb_watch_timer;
+    id                 pb_watch_activity;
     char               pb_src_bundle[128];
     char               pb_src_name[128];
 
@@ -87,8 +92,12 @@ typedef struct SwitchbladeDesktop {
 
     id                 screen_obs;
     id                 key_obs;
+    id                 ax_change_obs;
+    id                 ax_active_obs;
     id                 ws_app_obs;
     id                 ws_wake_obs;
+    id                 ws_session_resign_obs;
+    id                 ws_session_active_obs;
     id                 appearance_obs;
 } SwitchbladeDesktop;
 
@@ -166,7 +175,14 @@ static inline NSRect launcher_card_screen_rect(const SwitchbladeDesktop *d) {
     return win.frame;
 }
 
+// ax_access_mac.m
+DESKTOP_INTERNAL void ax_access_watch(SwitchbladeDesktop *d);
+DESKTOP_INTERNAL void ax_access_unwatch(SwitchbladeDesktop *d);
+DESKTOP_INTERNAL void ax_access_on_key(void);
+DESKTOP_INTERNAL void ax_request_access(void);
+
 // desktop_mac.m
+DESKTOP_INTERNAL void     desktop_position_panel_on_active_screen(SwitchbladeDesktop *d);
 DESKTOP_INTERNAL void     desktop_yield_window_for_system_ui(void);
 DESKTOP_INTERNAL void     desktop_reassert_key(SwitchbladeDesktop *d, bool restore_status_level);
 DESKTOP_INTERNAL void     on_async_data_ready(void *ctx, int32_t menu_a);
@@ -190,7 +206,9 @@ DESKTOP_INTERNAL bool             desktop_target_still_focused(pid_t target_pid)
 DESKTOP_INTERNAL bool             desktop_post_left_arrows(CGEventSourceRef src, pid_t target_pid, uint64_t cursor_back);
 
 // desktop_clip_mac.m
+DESKTOP_INTERNAL bool pasteboard_items_have_lazy_promises(NSArray<NSPasteboardItem *> *items);
 DESKTOP_INTERNAL bool pasteboard_has_lazy_promises(NSPasteboard *pb);
+DESKTOP_INTERNAL void switchblade_clip_watch_shutdown(SwitchbladeDesktop *d);
 
 // desktop_chrome_mac.m
 DESKTOP_INTERNAL void     desktop_cancel_summon_motion(NSWindow *win, bool reset_alpha);

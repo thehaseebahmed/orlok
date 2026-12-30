@@ -66,6 +66,8 @@ test "macOS updater relaunches silently in the background and probes display-sle
     provide { std.sys.FsSys, std.sys.SystemFs } {
         let m: str = std.sys.Fs.read_text("libs/switchblade_host/mac/update_mac.m")?
         assert std.text.contains(m, "exec \\\"$3\\\" -g -n \\\"$2\\\" --args --background")
+        assert std.text.contains(m, "POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT")
+        assert std.text.contains(m, "switchblade_mac_ctl_stop(0)")
         assert std.text.contains(m, "UPD_HEALTHY_UPTIME_NS")
         assert std.text.contains(m, "upd_cleanup_previous_if_healthy")
         assert std.text.contains(m, "upd_restore_previous_bundle")
@@ -88,12 +90,16 @@ test "legacy ~/.config/knife/settings.toml [updates] parses automatic and channe
 }
 
 test "update_init_state gates on Anomaly Team ID, MDM policy, home dir, and demo/headless" {
+    let pending = parse_update_env("\t\t0\t0\t0\t\t\t0\t1")
+    let waiting = update_init_state(pending, "home", true, "dev", 12, 1000, .Live)
+    assert waiting.signing_pending && !waiting.enabled
+    assert !update_init_state(pending, "home", true, "dev", 12, 1000, .Demo).signing_pending
     let local_env = parse_update_env("LOCALDEV01\t/Applications/Switchblade.app\t0\t42\t1\t\t")
     assert !update_init_state(local_env, "/Users/test", true, "dev", 12, 1000, .Live).enabled
 
     let rel_env = parse_update_env("5NZ4Q7NXJ4\t/Applications/Switchblade.app\t0\t42\t1\t\t")
     let rel = update_init_state(rel_env, "/Users/test", true, "dev", 12, 1000, .Live)
-    assert rel.enabled && rel.status == UpdateStatus.Idle && rel.next_check_s == 1010
+    assert !rel.signing_pending && rel.enabled && rel.status == UpdateStatus.Idle && rel.next_check_s == 1010
     assert !update_init_state(rel_env, "", true, "dev", 12, 1000, .Live).enabled
 
     let mdm_env = parse_update_env("5NZ4Q7NXJ4\t/Applications/Switchblade.app\t1\t42\t1\t\t")
@@ -435,4 +441,20 @@ test "Windows UpdateEnv parsing, work root, eligibility gating, and windows-x64 
     assert update_is_verification_failure("Authenticode signature verification failed (0x800b0100)")
     assert update_is_verification_failure("Authenticode signature has unexpected publisher")
     assert update_is_verification_failure("staged executable failed SHA-256 or PE verification")
+}
+
+test "UpdateStatus.pill_label keeps the installed version visible across every state" {
+    assert UpdateStatus.Off.pill_label("0.1.8") == "v0.1.8 · Local"
+    assert UpdateStatus.Idle.pill_label("0.1.8") == "v0.1.8 · Check"
+    assert UpdateStatus.Checking.pill_label("0.1.8") == "v0.1.8 · Checking…"
+    assert UpdateStatus.UpToDate.pill_label("0.1.8") == "v0.1.8 · Up to date"
+    assert (UpdateStatus.Available { version: "0.1.9" }).pill_label("0.1.8") == "v0.1.8 · Install 0.1.9"
+    assert (UpdateStatus.Downloading { version: "0.1.9" }).pill_label("0.1.8") == "v0.1.8 · Downloading…"
+    assert (UpdateStatus.Ready { version: "0.1.9" }).pill_label("0.1.8") == "v0.1.8 · Install 0.1.9"
+    assert (UpdateStatus.Installing { version: "0.1.9" }).pill_label("0.1.8") == "v0.1.8 · Installing…"
+    assert (UpdateStatus.Failed { message: "offline" }).pill_label("0.1.8") == "v0.1.8 · Retry"
+
+    assert UpdateStatus.Off.pill_label("") == "Local"
+    assert UpdateStatus.UpToDate.pill_label("") == "Up to date"
+    assert (UpdateStatus.Available { version: "0.1.9" }).pill_label("") == "Install 0.1.9"
 }

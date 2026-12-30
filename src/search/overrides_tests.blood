@@ -609,3 +609,20 @@ test "special and F-key chords round-trip TSV, and legacy ⌃⌥⌘ rows normali
     assert bare.hotkeys.len() == 1
     assert OverrideStore.get_hotkey(bare, "cmd:bf") is .Some(UserHotkey { mac_keycode: 122, mods: 0, label: "F1", .. })
 }
+
+test "ignore_secrets defaults to true and persists IS only when false" {
+    let o = OverrideStore.new()
+    assert o.ignore_secrets
+    assert !OverrideStore.encode_tsv(o).contains("IS\t")
+    assert OverrideStore.decode_tsv("# switchblade-overrides v2\n").ignore_secrets
+
+    o.ignore_secrets = false
+    let raw = OverrideStore.encode_tsv(o)
+    assert raw.contains("IS\t0\n")
+    let back = OverrideStore.decode_tsv(raw)
+    assert !back.ignore_secrets
+
+    back.ignore_secrets = true
+    assert !OverrideStore.encode_tsv(back).contains("IS\t")
+    assert OverrideStore.decode_tsv("IS\t1\n").ignore_secrets
+}

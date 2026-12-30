@@ -159,9 +159,15 @@ uint64_t      gui2_linux_gpu_render(
     const TextRun *runs, uint32_t run_count,
     const uint8_t *text_bytes, uint64_t text_len,
     const StrokeInst *strokes, uint64_t stroke_count,
+    const ImageInst *images, uint64_t image_count,
     const ClipRect *clips, uint64_t clip_count,
     bool preview_backdrop
 );
+uint32_t      gui2_linux_gpu_upload_image(Gui2LinuxGpu *g, uint32_t image, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h);
+void          gui2_linux_gpu_release_image(Gui2LinuxGpu *g, uint32_t image);
+void          gui2_linux_gpu_thumbs_sync(Gui2LinuxGpu *g);
+uint64_t      gui2_linux_gpu_resolve_thumb(Gui2LinuxGpu *g, uint64_t host, uint64_t kind, const uint8_t *spec, uint64_t spec_len, uint64_t w_pt_milli, uint64_t h_pt_milli, uint64_t radius_milli, float scale);
+uint64_t      gui2_linux_gpu_evict_thumb(Gui2LinuxGpu *g, const uint8_t *path, uint64_t path_len);
 uint64_t      gui2_linux_gpu_read_pixels(Gui2LinuxGpu *g, uint8_t *dst, uint64_t dst_cap);
 bool          gui2_linux_gpu_save_png(Gui2LinuxGpu *g, const char *path);
 void          gui2_linux_gpu_destroy(Gui2LinuxGpu *g);
@@ -188,10 +194,17 @@ static inline int64_t gui2_parse_i64(const char *s, const char **end_out) {
 bool gui2_linux_rasterize_svg_rgba(const char *path, uint32_t px_w, uint32_t px_h, uint8_t *out_rgba);
 void     gui2_linux_shell_post_menu(uint64_t host, int32_t a, int32_t b);
 bool     gui2_linux_shell_is_headless(uint64_t host);
+bool     gui2_linux_shell_is_visible(uint64_t host);
 uint64_t gui2_linux_shell_field_offsets(uint64_t host, const uint8_t *text, uint64_t len, float size, uint64_t face, const uint64_t *bytes, uint64_t count, float *out, uint64_t cap);
+uint64_t gui2_linux_shell_set_panel_height(uint64_t host, uint64_t h_pt, bool sync_tx);
+void     gui2_linux_shell_set_logical_size(uint64_t host, uint32_t w_pt, uint32_t h_pt);
+uint64_t gui2_linux_shell_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint64_t count);
+uint64_t gui2_linux_shell_ime_preedit(uint64_t host, uint8_t *out, uint64_t out_cap);
+uint64_t gui2_linux_shell_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap);
 uint64_t gui2_linux_shell_idle_secs(void);
 void     gui2_linux_shell_prepare_relaunch(uint64_t host);
 bool gui2_linux_gpu_rebind_surface(Gui2LinuxGpu *g, const Gui2LinuxSurfaceDesc *sd, uint32_t w_pt, uint32_t h_pt, float scale);
+void gui2_linux_gpu_release_hidden(Gui2LinuxGpu *g);
 
 // Per-path icon eviction, so a changed .desktop entry (or a full catalog reload) re-rasterizes only
 // the icons that actually moved. Both run on the render thread (the main thread that drains wakes).
@@ -200,6 +213,18 @@ void gui2_linux_icon_invalidate_all(Gui2LinuxIcon *ic);
 void gui2_linux_gpu_evict_icon_path(Gui2LinuxGpu *g, const uint8_t *path, uint32_t len);
 void gui2_linux_gpu_invalidate_all_icons(Gui2LinuxGpu *g);
 void gui2_linux_shell_evict_icons(uint64_t host, const uint8_t *path, uint32_t len, bool all);
+
+#define GUI2_LINUX_MAX_APP_DIRS 24
+typedef struct {
+    char dir[512];
+    int  prio;
+} Gui2LinuxAppDir;
+
+// Resolves XDG_DATA_HOME, XDG_DATA_DIRS, flatpak, and snap .desktop directories in precedence
+// order. When existing_only is false, missing directories are kept so the inotify watcher can
+// attach ancestor watches and pick them up once created.
+int gui2_linux_collect_app_dirs(const char *home_override, bool existing_only,
+                                Gui2LinuxAppDir *dirs, int max_dirs);
 
 // XDG .desktop catalog scan: the exact 11-column TSV CatalogIndex.parse_tsv reads. Shared by the
 // synchronous ABI scan (os_linux.c) and the inotify rescan thread (watch_linux.c).
@@ -235,8 +260,11 @@ typedef struct {
     bool           drain_to_eof;
     /// Run the child with LC_ALL=C so tools that localize their output stay parseable.
     bool           force_c_locale;
+    /// Strip sensitive inherited env vars and stale SWITCHBLADE_ARG/SELECTION before exec.
+    bool           scrub_env;
 } Gui2LinuxChildOpts;
 
+void   gui2_linux_theme_refresh(uint64_t host);
 bool   gui2_linux_has_cmd(const char *cmd);
 int    gui2_linux_fork_detached(void);
 bool   gui2_linux_spawn_detached(char *const argv[]);

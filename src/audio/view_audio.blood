@@ -141,7 +141,9 @@ priv fn render_audio_view(
 
     let cnt = a.filtered.len()
     if cnt == 0 {
-        let es = if a.devices.len() == 0 {
+        let es = if !a.loaded {
+            EmptyState { symbol: "speaker.wave.2", headline: "Loading audio devices…", message: "Waiting for system audio" }
+        } else if a.devices.len() == 0 {
             EmptyState { symbol: "speaker.wave.2", headline: "No audio devices", message: "Connect speakers, headphones, or a microphone" }
         } else {
             EmptyState { symbol: "speaker.wave.2", headline: "No matching devices", message: "Try another device name or clear your filter" }

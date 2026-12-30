@@ -22,6 +22,30 @@ priv fn host_resolve_custom_root(raw: str) -> str needs { std.sys.Fs } {
     std.sys.Fs.resolve(raw) ?? raw.clone()
 }
 
+/// Resolve, normalize, and deduplicate repeated `--root` folders for indexing and watching.
+priv fn host_resolve_custom_roots(raw_roots: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let resolved: Vec<str> = []
+    for raw in raw_roots {
+        if raw.len() == 0 { continue }
+        resolved.push(host_resolve_custom_root(raw))
+    }
+    idx_normalize_roots(resolved)
+}
+
+/// Encode zero or more custom roots for the native `watch_start` ABI: empty for default home,
+/// the bare path for a single root, and NUL-separated UTF-8 paths for multiple roots.
+priv fn encode_watch_roots(roots: Vec<str>) -> str {
+    if roots.len() == 0 { return "" }
+    if roots.len() == 1 { return roots[0].clone() }
+    let buf = std.bytes.Bytes.new()
+    for r in roots {
+        if r.len() == 0 { continue }
+        if !buf.is_empty() { buf.push_byte(0) }
+        buf.push_str(r)
+    }
+    bytes_into_str(buf)
+}
+
 /// A well-formed packaged-app spec: `shell:AppsFolder\<PackageFamilyName>!<AppId>` with exactly
 /// one `!`, the package-family `_`, and only the characters Windows app ids use.
 priv fn windows_store_app_spec_ok(spec: str) -> bool {
@@ -55,8 +79,8 @@ priv fn host_scan_apps_catalog(home: str) -> CatalogIndex needs { Apps } {
     host_scan_apps_catalog_for(home, home)
 }
 
-priv fn host_watch_start_for(host: HostHandle, store_home: str, user_home: str, custom_root: str) -> bool needs { Apps } {
-    Apps.watch_start(host, store_home, user_home, custom_root)
+priv fn host_watch_start_for(host: HostHandle, store_home: str, user_home: str, custom_roots: Vec<str>) -> bool needs { Apps } {
+    Apps.watch_start(host, store_home, user_home, encode_watch_roots(custom_roots))
 }
 
 priv fn host_watch_stop(host: HostHandle) needs { Apps } {
@@ -296,8 +320,8 @@ priv fn open_in_editor(path: str) needs { Shell } {
     Shell.open_in_editor(path)
 }
 
-priv fn open_in_terminal(path: str) needs { Shell } {
-    if path.len() == 0 { return () }
+priv fn open_in_terminal(path: str) -> bool needs { Shell } {
+    if path.len() == 0 { return false }
     Shell.open_in_terminal(path)
 }
 
@@ -330,24 +354,41 @@ pub enum OpenUrlWithAppOutcome {
     Failed,
 }
 
-/// Open a quicklink URL with its launch command (`open -a` on macOS, the app's desktop
-/// file on Linux, the catalog-resolved executable through ShellExecute on Windows; see
-/// [[st_quicklink_launch_cmd]]); a blank app uses the default browser. The outcome distinguishes
-/// the requested app from a default-browser fallback and a URL the allowlist cannot open, so a
-/// failed named-app launch is reported as a fallback rather than as a total failure.
-priv fn open_url_with_app(url: str, launch: Option<QuicklinkLaunchCmd>) -> OpenUrlWithAppOutcome needs { Apps, Shell } {
+priv fn open_quicklink_default(target: str, is_path: bool) -> bool needs { Shell, Extensions } {
+    if is_path {
+        open_path_ok(target, false)
+    } else if open_url_allowed(target) {
+        open_url_opened(target)
+    } else {
+        host_open_ext_url(target)
+    }
+}
+
+/// Open a quicklink URL or resolved local path with its launch command (`open -a` on macOS, the
+/// app's desktop file on Linux, `open_file_with` on Windows; see [[st_quicklink_launch_cmd]]); a
+/// blank app uses the default handler. The outcome distinguishes the requested app from a default
+/// fallback and a target that cannot be opened, so a failed named-app launch is reported as a
+/// fallback rather than as a total failure.
+priv fn open_url_with_app(url: str, launch: Option<QuicklinkLaunchCmd>) -> OpenUrlWithAppOutcome needs { Apps, Shell, Extensions } {
+    let target = std.text.trim(url)
+    let is_path = quicklink_is_path_literal(target)
+    if is_path {
+        if target.byte(0) == '~' { return OpenUrlWithAppOutcome.Failed }
+    } else if !ext_url_allowed(target) {
+        return OpenUrlWithAppOutcome.Failed
+    }
     match launch {
         .None => {
-            if open_url_opened(url) { OpenUrlWithAppOutcome.OpenedDefault } else { OpenUrlWithAppOutcome.Failed }
+            if open_quicklink_default(target, is_path) { OpenUrlWithAppOutcome.OpenedDefault } else { OpenUrlWithAppOutcome.Failed }
         }
         .Some(cmd) => {
             let opened_in_app = if std.os.windows() {
-                host_open_file_with(url, cmd.prog)
+                host_open_file_with(target, cmd.prog)
             } else {
                 run_process_ok(cmd.prog, cmd.args)
             }
             if opened_in_app { return OpenUrlWithAppOutcome.OpenedInApp }
-            if open_url_opened(url) { OpenUrlWithAppOutcome.OpenedDefault } else { OpenUrlWithAppOutcome.Failed }
+            if open_quicklink_default(target, is_path) { OpenUrlWithAppOutcome.OpenedDefault } else { OpenUrlWithAppOutcome.Failed }
         }
     }
 }
@@ -410,8 +451,17 @@ priv fn host_clipboard_sync(host: HostHandle) needs { Clipboard } {
     Clipboard.sync(host)
 }
 
+priv fn host_clipboard_watch(host: HostHandle, enabled: bool) needs { Clipboard } {
+    Clipboard.set_watch(host, enabled)
+}
+
 priv fn host_read_paste_line(host: HostHandle) -> str needs { Clipboard } {
     Clipboard.read_paste_line(host)
+}
+
+/// Read multi-line clipboard text for an explicit user paste into a Switchblade field.
+priv fn host_read_paste_text(host: HostHandle) -> str needs { Clipboard } {
+    Clipboard.read_paste_text(host)
 }
 
 /// Read multi-line non-concealed clipboard text for explicit Chat Context Chip attachment.
@@ -453,6 +503,11 @@ priv fn host_start_paste(host: HostHandle, text: str, cursor_back: u64) -> u64 n
     Clipboard.start_paste(host, text, cursor_back)
 }
 
+/// Paste a secret into the previous frontmost app with concealed and transient clipboard markers.
+priv fn host_ax_paste_back_secret(host: HostHandle, text: str) -> bool needs { Clipboard } {
+    Clipboard.start_paste_secret(host, text) != 0
+}
+
 /// Paste the image at `path` into the previous frontmost app via pasteboard + synthetic ⌘V.
 priv fn host_ax_paste_back_image(host: HostHandle, path: str) -> bool needs { Clipboard } {
     host_start_paste_image(host, path) != 0
@@ -460,6 +515,11 @@ priv fn host_ax_paste_back_image(host: HostHandle, path: str) -> bool needs { Cl
 
 priv fn host_start_paste_image(host: HostHandle, path: str) -> u64 needs { Clipboard } {
     Clipboard.start_paste_image(host, path)
+}
+
+/// Paste the file or folder at `path` into the previous frontmost app via pasteboard + synthetic paste.
+priv fn host_ax_paste_back_file(host: HostHandle, path: str) -> bool needs { Clipboard } {
+    Clipboard.start_paste_file(host, path) != 0
 }
 
 /// Cached macOS standard file-open dialog state for the current summon (no AX IPC on UI thread).

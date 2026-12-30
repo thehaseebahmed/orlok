@@ -30,12 +30,14 @@ pub struct CatalogIndex {
 }
 
 priv const FINDER_PATH: str = "/System/Library/CoreServices/Finder.app"
+priv const FINDER_APPS_DIR: str = "/System/Library/CoreServices/Finder.app/Contents/Applications"
 
 /// Root application directories whose names are obvious, so rows carry no redundant parent label.
 priv fn path_dir_is_system_apps(dir: str) -> bool {
     if dir == "/Applications"
         || dir == "/System/Applications"
         || dir == "/System/Library/CoreServices"
+        || dir == FINDER_APPS_DIR
         || dir == "/usr/share/applications"
         || dir == "/usr/local/share/applications" {
         return true

@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/attr.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/vnode.h>
 #include <unistd.h>
@@ -18,8 +19,65 @@ typedef struct {
     uint64_t bytes;
     ino_t inode;
     dev_t device;
-    bool folder, regular, linked, mount;
+    bool folder, regular, linked, mount, dataless;
 } StorageLeaf;
+
+typedef struct {
+    int previous;
+    bool restore;
+} StorageDatalessGuard;
+
+static bool storage_flags_dataless(uint32_t flags) {
+    return (flags & SF_DATALESS) != 0;
+}
+
+// Skip cloud-only folders before opening them; dataless files are never opened
+// and keep their reported on-disk allocation (typically 0).
+static bool storage_leaf_skip_dataless(const StorageLeaf *leaf) {
+    return leaf->folder && leaf->dataless;
+}
+
+// Disable dataless materialization on the calling thread only so an
+// unresponsive File Provider fails immediately instead of stalling a scan.
+// GCD reuses worker threads, so pair with storage_dataless_leave on every exit.
+static StorageDatalessGuard storage_dataless_enter(void) {
+    int prev = getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD);
+    if (prev < 0 || prev == IOPOL_MATERIALIZE_DATALESS_FILES_OFF)
+        return (StorageDatalessGuard){ .previous = prev, .restore = false };
+    if (setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD,
+                       IOPOL_MATERIALIZE_DATALESS_FILES_OFF) != 0)
+        return (StorageDatalessGuard){ .previous = prev, .restore = false };
+    return (StorageDatalessGuard){ .previous = prev, .restore = true };
+}
+
+static void storage_dataless_leave(StorageDatalessGuard guard) {
+    if (!guard.restore) return;
+    int saved = errno;
+    (void)setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, guard.previous);
+    errno = saved;
+}
+
+// Reject a dataless scan root before open, and recheck after fstat across a race.
+static int storage_open_root(const char *path, int flags, struct stat *base) {
+    if (lstat(path, base) == 0 && S_ISDIR(base->st_mode) && storage_flags_dataless(base->st_flags)) {
+        errno = EDEADLK;
+        return -1;
+    }
+    int fd = open(path, flags);
+    if (fd < 0) return -1;
+    if (fstat(fd, base) != 0) {
+        int err = errno;
+        close(fd);
+        errno = err;
+        return -1;
+    }
+    if (storage_flags_dataless(base->st_flags)) {
+        close(fd);
+        errno = EDEADLK;
+        return -1;
+    }
+    return fd;
+}
 
 static bool storage_stat_leaf(int fd, const char *name, StorageLeaf *leaf) {
     struct stat st;
@@ -29,6 +87,7 @@ static bool storage_stat_leaf(int fd, const char *name, StorageLeaf *leaf) {
         .name = name, .bytes = st.st_blocks > 0 ? (uint64_t)st.st_blocks * 512 : 0,
         .inode = st.st_ino, .device = st.st_dev, .folder = S_ISDIR(st.st_mode), .regular = S_ISREG(st.st_mode),
         .linked = st.st_nlink > 1, .mount = (st.st_flags & SF_FIRMLINK) != 0,
+        .dataless = storage_flags_dataless(st.st_flags),
     };
     return true;
 }
@@ -79,6 +138,7 @@ static bool storage_decode_leaf(int fd, const uint8_t *p, const uint8_t *end, St
         .name = name, .bytes = bytes > 0 ? (uint64_t)bytes : 0, .inode = inode,
         .device = device, .folder = type == VDIR, .regular = type == VREG, .linked = links > 1,
         .mount = mounted != 0 || (flags & SF_FIRMLINK) != 0,
+        .dataless = storage_flags_dataless(flags),
     };
     return true;
 }
@@ -125,7 +185,9 @@ static bool storage_read_directory(int fd, StorageVisit visit) {
         int n = getattrlistbulk(fd, &req, buf, cap, FSOPT_NOFOLLOW | FSOPT_RETURN_REALDEV);
         if (n < 0 && errno == EINTR) continue;
         if (n < 0) {
-            ok = first && storage_read_plain(fd, visit);
+            // EDEADLK means a dataless folder refused materialization, not an
+            // unsupported bulk-attribute volume; do not retry through readdir.
+            ok = first && errno != EDEADLK && storage_read_plain(fd, visit);
             if (!ok) err = errno;
             break;
         }

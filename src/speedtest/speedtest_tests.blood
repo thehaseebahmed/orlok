@@ -62,6 +62,84 @@ test "Speedtest Apple events update independently, and only final measurements b
     assert st.live.speed.phase is SpeedPhase.Failed
 }
 
+test "Speedtest parses NDJSON progress followed by a pretty-printed multi-line final object" {
+    let raw = """
+    Warning: interface changed
+    {"downlink_capacity_mbps":153.57,"uplink_capacity_mbps":18.4,"event_type":"progress"}
+    {"downlink_capacity_mbps":202.87,"uplink_capacity_mbps":24.1,"idle_latency_ms":12.5,"event_type":"progress"}
+    Note: {not json}
+    {
+      "base_rtt" : 11.067341804504395,
+      "dl_throughput" : 193908016,
+      "ul_throughput" : 42150000,
+      "event_type" : "final",
+      "responsiveness" : 980,
+      "test_endpoint" : "https://edge.example.com:443/config",
+      "client_asn_name" : "Example Telecom",
+      "interface_name" : "en0"
+    }
+    Trailing diagnostic
+    """
+    let s = SpeedTest {}
+    assert SpeedTest.begin(mut s, 0, false)
+    assert SpeedTest.finish(mut s, speed_result(s.tag(), 0, raw), 15_000_000_000)
+    assert s.phase is SpeedPhase.Complete && s.elapsed_s == 15
+    assert s.summary() == "Download: 193.91 Mbps · Upload: 42.15 Mbps · Idle latency: 11.07 ms"
+    assert s.metrics.server == "edge.example.com" && s.metrics.asn_name == "Example Telecom"
+
+    // PTY output uses CRLF line endings, and a bounded tail may start mid-line.
+    let crlf = std.text.replace("ity_mbps\":99.1,\"event_type\":\"progress\"}\n$raw", "\n", "\r\n")
+    let m = speedtest_metrics(crlf)
+    assert m.down == "193.91" && m.up == "42.15" && m.latency == "11.07"
+
+    // A trailing progress event must never overwrite final metrics when live is false.
+    let with_late = "$raw\n{\"downlink_capacity_mbps\":1.5,\"uplink_capacity_mbps\":0.5,\"idle_latency_ms\":99,\"event_type\":\"progress\"}\n"
+    let done = speedtest_metrics(with_late)
+    assert done.down == "193.91" && done.up == "42.15" && done.latency == "11.07"
+    let live_m = SpeedMetrics {}
+    speed_read(mut live_m, with_late, true)
+    assert live_m.down == "1.5" && live_m.up == "0.5" && live_m.latency == "99"
+}
+
+test "Speedtest JSON object scanner handles braces in strings, escapes, truncation and plain-text fallback" {
+    let tricky = """
+    {"event_type":"progress","note":"} { \\"quoted }\\" \\\\","downlink_capacity_mbps":55.5}
+    {
+      "event_type" : "final",
+      "note" : "nested } { \\"still inside }\\" end\\\\",
+      "meta" : { "inner" : "{}" },
+      "dl_throughput" : 250000000,
+      "ul_throughput" : 50000000,
+      "base_rtt" : 7.5
+    }
+    """
+    let m = speedtest_metrics(tricky)
+    assert m.down == "250" && m.up == "50" && m.latency == "7.5"
+
+    // Concatenated objects without a separating newline still parse in order.
+    let packed = "{\"event_type\":\"progress\",\"downlink_capacity_mbps\":10}{\"event_type\":\"final\",\"dl_throughput\":80000000}"
+    assert speedtest_metrics(packed).down == "80"
+
+    // A truncated trailing object preserves earlier live progress, never finishes as final.
+    let truncated = """
+    {"event_type":"progress","downlink_capacity_mbps":140.25}
+    {
+      "event_type" : "final",
+      "note" : "unclosed \\"quote}",
+      "dl_throughput" : 300000000
+    """
+    let live_m = SpeedMetrics {}
+    speed_read(mut live_m, truncated, true)
+    assert live_m.down == "140.25"
+    let final_m = speedtest_metrics(truncated)
+    assert final_m.down == "" && final_m.up == "" && final_m.latency == ""
+
+    // Plain-text fallback lines still parse alongside diagnostics and an unclosed brace.
+    let mixed_text = "Downlink capacity: 120.5 Mbps\nWarning: {unclosed\nUplink capacity: 30.25 Mbps\nIdle Latency: 9.4 ms\n"
+    let t = speedtest_metrics(mixed_text)
+    assert t.down == "120.5" && t.up == "30.25" && t.latency == "9.4"
+}
+
 test "Speedtest terminal redraws are live while off-panel, preserve valid readings, and never reopen the panel" {
     let st = test_launcher(ViewMode.Root, true)
     assert SpeedTest.begin(mut st.live.speed, 1, false)
@@ -126,7 +204,8 @@ test "Speedtest partial results survive but empty, malformed, killed and failed 
         let res = speed_result(s.tag(), code, msg)
         assert SpeedTest.finish(mut s, res, 20)
         assert s.phase is SpeedPhase.Failed && !s.has_results() && s.summary() == ""
-        assert s.advice.contains(match code { 124 => "Timed out", 127 => "executable", 1 => "offline", 2 => "code 2", _ => "code 137" })
+        let want_127 = if std.os.windows() { "Ookla" } else { "executable" }
+        assert s.advice.contains(match code { 124 => "Timed out", 127 => want_127, 1 => "offline", 2 => "code 2", _ => "code 137" })
     }
     st.live.speed = s
     assert app_copy_shortcut_action(st, false) is .None
@@ -139,7 +218,7 @@ test "Speedtest only recommends reviewing Ookla’s terms for its own CLI" {
         let res = speed_result(s.tag(), 1, "License required (GDPR)")
         assert SpeedTest.finish(mut s, res, 20)
         assert s.phase is SpeedPhase.Failed && !s.has_results()
-        assert s.advice.contains(if fallback { "speedtest" } else { "networkQuality" })
+        assert s.advice.contains(if fallback || std.os.windows() { "speedtest" } else { "networkQuality" })
         assert s.advice.contains("Terminal") == fallback
     }
 }
@@ -260,6 +339,40 @@ test "Speedtest inspect, hover and click use rendered footer geometry in every s
                     assert st.live.speed.phase is SpeedPhase.Running
                 }
             }
+        }
+    }
+}
+
+test "Speedtest on Windows never mentions networkQuality, starts without the macOS pack, and fits its failure copy" {
+    let win_adv = speedtest_missing_advice(Platform.Windows)
+    assert !win_adv.contains("networkQuality") && win_adv.contains("winget install Ookla.Speedtest.CLI")
+    assert speedtest_missing_advice(Platform.MacOS).contains("networkQuality")
+    assert speedtest_missing_advice(Platform.Linux).contains("networkQuality")
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Speedtest, true)
+            st.visible = true
+            st.platform = Platform.Windows
+            st.catalog.exts = ExtRegistry.demo_for(Platform.Windows)
+            app_run_speedtest(mut st, mut vs, host, 100)
+            assert st.live.speed.phase is SpeedPhase.Running && st.live.speed.fallback
+            assert st.live.speed.tool_name() == "speedtest"
+            let cf = "{\"event_type\":\"final\",\"test_endpoint\":\"speed.cloudflare.com\",\"idle_latency_ms\":14.25,\"downlink_capacity_mbps\":312.50,\"uplink_capacity_mbps\":48.10}"
+            assert app_speedtest_result(mut st, speed_result(st.live.speed.tag(), 0, cf), 5_000_000_100)
+            assert st.live.speed.phase is SpeedPhase.Complete && st.live.speed.metrics.server == "speed.cloudflare.com"
+            assert st.live.speed.metrics.down == "312.5" && st.live.speed.metrics.up == "48.1" && st.live.speed.metrics.latency == "14.25"
+
+            SpeedTest.fail_run(mut st.live.speed, win_adv)
+            let vs_fail = LauncherViewState.new()
+            vs_fail.linux_keys = true
+            LauncherViewState.settle_motion(mut vs_fail)
+            let snap = provide { TextMeasure.Proportional } {
+                render_launcher(mut vs_fail, st, FrameOptions { mode: ViewMode.Speedtest, headless: true }, 1234, 1234)
+                build_ui_snapshot(st, vs_fail)
+            }
+            assert snap.audit_warnings.len() == 0
         }
     }
 }

@@ -120,6 +120,24 @@ priv fn timers_max_scroll(count: u64) -> f32 {
     if content_h <= TIMERS_LIST_VISIBLE_H { 0.0 } else { content_h + SCROLL_CRISP_PAD - TIMERS_LIST_VISIBLE_H }
 }
 
+/// Scroll offset that keeps timer row `selected` inside the crisp list viewport.
+@budget(max_heap_allocs: 0)
+priv fn timers_reveal_scroll(scroll_y: f32, count: u64, selected: u64) -> f32 {
+    let max_s = timers_max_scroll(count)
+    if max_s <= 0.0 { return 0.0 }
+    let y = std.num.clamp(scroll_y, 0.0, max_s)
+    if selected >= count { return y }
+    let rtop: f32 = selected.to_f32() * TIMERS_ROW_H
+    let rbot: f32 = rtop + TIMERS_ROW_H
+    if rtop < y {
+        rtop
+    } else if rbot > y + TIMERS_LIST_VISIBLE_H - SCROLL_CRISP_PAD {
+        std.num.min(rbot - (TIMERS_LIST_VISIBLE_H - SCROLL_CRISP_PAD), max_s)
+    } else {
+        y
+    }
+}
+
 priv fn timers_hero_pill_specs(timers: TimersState, query: str) -> Vec<TimerHeroPillSpec> {
     let out: Vec<TimerHeroPillSpec> = []
     if timers.items.len() == 0 || (query.len() > 0 && timer_parse_bare_spec(query) is .Some) { return out }

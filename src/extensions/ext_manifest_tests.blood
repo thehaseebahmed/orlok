@@ -755,3 +755,24 @@ url = "https://example.org/docs"
     let two_cmds = "schema = 1\nslug = \"a\"\n[[commands]]\nname = \"one\"\ntitle = \"One\"\nurl = \"https://example.org/1\"\n[[commands]]\nname = \"two\"\ntitle = \"Two\"\nurl = \"https://example.org/2\"\n"
     assert parse_ext_manifest(two_cmds, true).ok
 }
+
+test "manifest TOML decodes unicode escapes in single-line and multiline basic strings" {
+    let head = "schema = 1\nslug = \"cafe\"\n[[commands]]\nname = \"menu\"\ntitle = "
+    let tail = "\nurl = \"https://example.org/menu\"\n"
+    for title in ["\"Caf\\u00E9 Menu\"", "\"\"\"Caf\\u00E9 Menu\"\"\"", "\"Café Menu\"", "\"Caf\\U000000e9 Menu\""] {
+        let r = parse_ext_manifest("$head$title$tail", true)
+        assert r.ok && r.diagnostics.len() == 0 && r.manifest.commands[0].title == "Café Menu"
+    }
+    let emoji_s = parse_ext_manifest("$head\"Hi \\U0001F600\"$tail", true)
+    assert emoji_s.ok && emoji_s.manifest.commands[0].title == "Hi 😀"
+    let emoji_m = parse_ext_manifest("$head\"\"\"Hi \\U0001F600\"\"\"$tail", true)
+    assert emoji_m.ok && emoji_m.manifest.commands[0].title == "Hi 😀"
+    let lit = parse_ext_manifest("$head'Caf\\u00E9'$tail", true)
+    assert lit.ok && lit.manifest.commands[0].title == "Caf\\u00E9"
+    for bad in ["\"\\uD800\"", "\"\\uDFFF\"", "\"\\U0000D800\"", "\"\\U00110000\"", "\"\\u00E\"", "\"\\u00GZ\"", "\"\"\"\\uD800\"\"\"", "\"\"\"\\U00110000\"\"\"", "\"\"\"\\u12\"\"\""] {
+        let r = parse_ext_manifest("$head$bad$tail", true)
+        assert !r.ok
+        let has_syntax = for d in r.diagnostics { if d.code == "ext.manifest.syntax" { break true } } else { false }
+        assert has_syntax
+    }
+}

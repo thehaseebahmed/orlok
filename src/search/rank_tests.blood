@@ -208,6 +208,40 @@ test "finder selects one launchable Mac app ahead of Finder keyword commands" {
     }
 }
 
+test "AirDrop and iCloud Drive rank Finder destinations first while Handoff finds System Settings" {
+    let dir = "/System/Library/CoreServices/Finder.app/Contents/Applications"
+    let raw = std.text.join([
+        "$dir/AirDrop.app\t$dir/AirDrop.app\t$dir\tcom.apple.finder.Open-AirDrop\tAirDrop\t\t\t1\t1\t0\t1795400000",
+        "$dir/All My Files.app\t$dir/All My Files.app\t$dir\tcom.apple.finder.Open-AllMyFiles\tAll My Files\t\t\t1\t1\t0\t1795400000",
+        "$dir/Computer.app\t$dir/Computer.app\t$dir\tcom.apple.finder.Open-Computer\tComputer\t\t\t1\t1\t0\t1795400000",
+        "$dir/Network.app\t$dir/Network.app\t$dir\tcom.apple.finder.Open-Network\tNetwork\t\t\t1\t1\t0\t1795400000",
+        "$dir/Recents.app\t$dir/Recents.app\t$dir\tcom.apple.finder.Open-Recents\tRecents\t\t\t1\t1\t0\t1795400000",
+        "$dir/iCloud Drive.app\t$dir/iCloud Drive.app\t$dir\tcom.apple.finder.Open-iCloudDrive\tiCloud Drive\t\t\t1\t1\t0\t1795400000",
+    ], "\n")
+    let cat = CatalogIndex.parse_tsv("$raw\n", "/Users/alex")
+    let idx = rk_fixture_files()
+    let cmds = builtin_commands_for(Platform.MacOS)
+    let usage = UsageStore.new()
+    let ov = OverrideStore.new()
+    let ctx = RootQueryContext { now_s: 1795608000, tz_offset_s: 0, platform: Platform.MacOS, limit: 12, panes: settings_panes_for(Platform.MacOS) }
+
+    let ad = build_root_rows(cat, idx, cmds, [], [], [], [], [], usage, ov, "AirDrop", SearchScope.Root, ctx)
+    assert ad.len() >= 2 && ad[0].kind is DisplayRowKind.App
+    assert ad[0].title == "AirDrop" && ad[0].subtitle == ""
+    assert ad[0].copy_text == "$dir/AirDrop.app"
+    assert ad.any(|r: DisplayRow| -> bool { r.kind is DisplayRowKind.Pane && r.uri_key == "pane:airdrop" })
+    let actions = build_actions_for_row(ad[0], idx, usage, ov, "AirDrop", ctx.now_s, Platform.MacOS)
+    assert actions[0].kind is RowActionKind.Open
+    assert actions.any(|a: RowAction| -> bool { a.kind is RowActionKind.RevealInFinder })
+    assert !actions.any(|a: RowAction| -> bool { a.kind is RowActionKind.UninstallApp })
+
+    let ho = build_root_rows(cat, idx, cmds, [], [], [], [], [], usage, ov, "Handoff", SearchScope.Root, ctx)
+    assert ho.len() >= 1 && ho[0].kind is DisplayRowKind.Pane && ho[0].uri_key == "pane:airdrop"
+
+    let ic = build_root_rows(cat, idx, cmds, [], [], [], [], [], usage, ov, "iCloud Drive", SearchScope.Root, ctx)
+    assert ic.len() >= 1 && ic[0].kind is DisplayRowKind.App && ic[0].copy_text == "$dir/iCloud Drive.app"
+}
+
 test "clear file queries (main.blood, switchblade main, smac) promote to #1 in Root while [Files] scope isolates files" {
     let cat = CatalogIndex.demo()
     let idx = rk_fixture_files()
@@ -390,4 +424,111 @@ test "PATH commands rank below apps when unused, beat Capture Screenshot once us
         false
     }
     assert !dup_empty_file
+}
+
+test "compound-word app abbreviations match in Stratum 2, stay below Stratum 3, and promote after one pick" {
+    let tsv = std.text.join([
+        "/Applications/Firefox.app\t/Applications/Firefox.app\t/Applications\torg.mozilla.firefox\tFirefox\t\tbrowser\t2\t1\t0\t1795500000",
+        "/Applications/Freeform.app\t/Applications/Freeform.app\t/Applications\tcom.apple.freeform\tFreeform\t\twhiteboard\t2\t1\t0\t1795500000",
+        "/System/Library/CoreServices/Finder.app\t/System/Library/CoreServices/Finder.app\t/System/Library/CoreServices\tcom.apple.finder\tFinder\t\tfiles\t2\t1\t1\t1795500000",
+        "/System/Applications/Font Book.app\t/System/Applications/Font Book.app\t/System/Applications\tcom.apple.FontBook\tFont Book\t\tfonts\t2\t1\t0\t1795500000",
+        "/System/Applications/FaceTime.app\t/System/Applications/FaceTime.app\t/System/Applications\tcom.apple.FaceTime\tFaceTime\t\tvideo\t2\t1\t0\t1795500000",
+        "/Applications/Font Info.app\t/Applications/Font Info.app\t/Applications\tcom.example.fontinfo\tFont Info\t\t\t2\t1\t0\t1795500000",
+        "/Applications/ffmpeg.app\t/Applications/ffmpeg.app\t/Applications\torg.ffmpeg.app\tffmpeg\t\tmedia\t2\t1\t0\t1795500000",
+        "/Applications/Coffee.app\t/Applications/Coffee.app\t/Applications\tcom.example.coffee\tCoffee\t\t\t2\t1\t0\t1795500000",
+        "/Applications/Switchblade.app\t/Applications/Switchblade.app\t/Applications\tcom.example.switchblade\tSwitchblade\t\tlauncher\t2\t1\t0\t1795500000",
+        "/Applications/Thunderbird.app\t/Applications/Thunderbird.app\t/Applications\torg.mozilla.thunderbird\tThunderbird\t\tmail\t2\t1\t0\t1795500000",
+        "/Applications/Photoshop.app\t/Applications/Photoshop.app\t/Applications\tcom.adobe.photoshop\tPhotoshop\t\timages\t2\t1\t0\t1795500000",
+        "/Applications/Bitwarden.app\t/Applications/Bitwarden.app\t/Applications\tcom.bitwarden.desktop\tBitwarden\t\tpasswords\t2\t1\t0\t1795500000",
+    ], "\n")
+    let cat = CatalogIndex.parse_tsv(tsv, "/Users/alex")
+    let idx = SearchIndex.from_entries([
+        rk_file("firefox_notes.txt", "/Users/alex/Documents", "/Users/alex", 2),
+        rk_file("ff_report.md", "/Users/alex/Documents", "/Users/alex", 2),
+    ])
+    let cmds = builtin_commands()
+    let usage = UsageStore.new()
+    let ov = OverrideStore.new()
+    let now = 1795608000
+    let ctx = RootQueryContext { now_s: now, tz_offset_s: 0, limit: 12 }
+
+    // Cold `ff`: Prefix (ffmpeg) and Substring (Coffee) stay in Stratum 3 above LooseFuzzy (Firefox, Freeform).
+    let r_ff = build_root_rows(cat, idx, cmds, [], [], [], [], [], usage, ov, "ff", SearchScope.Root, ctx)
+    let pos_ffmpeg: u64 = 99
+    let pos_coffee: u64 = 99
+    let pos_firefox: u64 = 99
+    let pos_freeform: u64 = 99
+    for i: u64 in 0..r_ff.len() {
+        let r = r_ff[i]
+        if r.title == "ffmpeg" { pos_ffmpeg = i; assert r.receipt.stratum == 3 }
+        if r.title == "Coffee" { pos_coffee = i; assert r.receipt.stratum == 3 && (r.receipt.class is MatchClass.Substring) }
+        if r.title == "Firefox" {
+            pos_firefox = i
+            assert r.receipt.stratum == 2 && (r.receipt.class is MatchClass.LooseFuzzy)
+            assert r.hl_mask64 == ((1 << 0) | (1 << 4))
+        }
+        if r.title == "Freeform" {
+            pos_freeform = i
+            assert r.receipt.stratum == 2 && (r.receipt.class is MatchClass.LooseFuzzy)
+        }
+        assert r.title != "Finder" && r.title != "Font Book" && r.title != "FaceTime" && r.title != "Font Info"
+    }
+    assert pos_ffmpeg < pos_coffee && pos_coffee < pos_firefox && pos_firefox < pos_freeform
+
+    // Selecting Firefox once for `ff` promotes it above ffmpeg, Coffee, and Freeform.
+    UsageStore.record_launch(mut usage, "app:/Applications/Firefox.app", "ff", now + 5)
+    let warm_ff = build_root_rows(cat, idx, cmds, [], [], [], [], [], usage, ov, "ff", SearchScope.Root, RootQueryContext { now_s: now + 5, tz_offset_s: 0, limit: 12 })
+    assert warm_ff.len() >= 1 && warm_ff[0].title == "Firefox" && warm_ff[0].receipt.stratum == 3
+
+    // Other compound-word app abbreviations resolve cleanly, while commands stay tight-only.
+    let cold = UsageStore.new()
+    let r_ffx = build_root_rows(cat, idx, cmds, [], [], [], [], [], cold, ov, "ffx", SearchScope.Root, ctx)
+    assert r_ffx.any(|r: DisplayRow| -> bool { r.title == "Firefox" && (r.receipt.class is MatchClass.LooseFuzzy) })
+    assert !r_ffx.any(|r: DisplayRow| -> bool { r.kind is DisplayRowKind.Entry && r.title == "firefox_notes.txt" })
+
+    let r_fx = build_root_rows(cat, idx, cmds, [], [], [], [], [], cold, ov, "fx", SearchScope.Root, ctx)
+    assert r_fx.any(|r: DisplayRow| -> bool { r.title == "Firefox" && (r.receipt.class is MatchClass.LooseFuzzy) })
+
+    let r_sb = build_root_rows(cat, idx, cmds, [], [], [], [], [], cold, ov, "sb", SearchScope.Root, ctx)
+    assert r_sb.any(|r: DisplayRow| -> bool { r.title == "Switchblade" && (r.receipt.class is MatchClass.LooseFuzzy) })
+    assert !r_sb.any(|r: DisplayRow| -> bool { r.title == "Switchblade Settings" && (r.receipt.class is MatchClass.LooseFuzzy) })
+
+    let r_tb = build_root_rows(cat, idx, cmds, [], [], [], [], [], cold, ov, "tb", SearchScope.Root, ctx)
+    assert r_tb.any(|r: DisplayRow| -> bool { r.title == "Thunderbird" && (r.receipt.class is MatchClass.LooseFuzzy) })
+
+    let r_ps = build_root_rows(cat, idx, cmds, [], [], [], [], [], cold, ov, "ps", SearchScope.Root, ctx)
+    assert r_ps.any(|r: DisplayRow| -> bool { r.title == "Photoshop" && (r.receipt.class is MatchClass.LooseFuzzy) })
+
+    let r_bw = build_root_rows(cat, idx, cmds, [], [], [], [], [], cold, ov, "bw", SearchScope.Root, ctx)
+    assert r_bw.any(|r: DisplayRow| -> bool { r.title == "Bitwarden" && (r.receipt.class is MatchClass.TightFuzzy) })
+}
+
+priv fn rk_pos(rows: Vec<DisplayRow>, title: str) -> u64 {
+    for i: u64 in 0..rows.len() { if rows[i].title == title { break i } } else { 99 }
+}
+
+test "cold settings queries put Switchblade Settings right after the System Settings app" {
+    let cat = CatalogIndex.demo_for(Platform.MacOS)
+    let idx = rk_fixture_files()
+    let cmds = builtin_commands_for(Platform.MacOS)
+    let ov = OverrideStore.new()
+    let now = 1795608000
+    let ctx = RootQueryContext { now_s: now, tz_offset_s: 0, platform: Platform.MacOS, limit: 60, panes: settings_panes_for(Platform.MacOS) }
+    for q: str in ["setti", "setting", "settings", "Settings "] {
+        let rows = build_root_rows(cat, idx, cmds, [], [], [], [], [], UsageStore.new(), ov, q, SearchScope.Root, ctx)
+        assert rows[0].title == "System Settings" && rows[1].title == "$BRAND_NAME Settings"
+        assert rk_pos(rows, "Glass Settings") < 99 && rk_pos(rows, "Focus Settings") < 99 && rk_pos(rows, "Wi-Fi Settings") < 99
+    }
+
+    // Naming another pane or command still finds it first.
+    for q: str in ["glass settings", "focus settings"] {
+        let rows = build_root_rows(cat, idx, cmds, [], [], [], [], [], UsageStore.new(), ov, q, SearchScope.Root, ctx)
+        assert std.text.lower(rows[0].title) == q
+    }
+
+    // A learned pick outranks the cold order.
+    let usage = UsageStore.new()
+    for _: u64 in 0..3 { UsageStore.record_launch(mut usage, "cmd:glass_settings", "settings", now - 60) }
+    let warm = build_root_rows(cat, idx, cmds, [], [], [], [], [], usage, ov, "settings", SearchScope.Root, ctx)
+    assert warm[0].title == "Glass Settings"
 }

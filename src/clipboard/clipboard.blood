@@ -71,7 +71,7 @@ pub struct ClipboardHistory {
     pub max_items: ClipMaxItems = ClipMaxItems.TwoThousand
     pub max_bytes: ClipMaxBytes = ClipMaxBytes.Mb512
     pub enter_action: ClipEnterAction = ClipEnterAction.Paste
-    /// Non-header, non-empty rows rejected while decoding TSV (blocks orphan cache sweep).
+    /// Non-header, non-empty rows rejected or omitted past the decode cap (blocks orphan cache sweep).
     pub skipped_rows: u64 = 0
 }
 
@@ -170,8 +170,10 @@ priv fn clip_is_blank(text: str) -> bool {
 }
 
 priv fn clip_looks_like_link(t: str) -> bool {
-    let scheme = std.text.starts_with(t, "http://") || std.text.starts_with(t, "https://")
-    scheme && clip_all_bytes(t, 0, |b: u8| -> bool { !std.text.is_ascii_space(b) })
+    // Checking the ASCII '/' byte first guarantees the slice ends on a UTF-8 boundary.
+    let is_http = t.len() >= 7 && t.byte(6) == '/' && std.text.eq_ignore_ascii_case(t[0..7], "http://")
+    let is_https = t.len() >= 8 && t.byte(7) == '/' && std.text.eq_ignore_ascii_case(t[0..8], "https://")
+    (is_http || is_https) && clip_all_bytes(t, 0, |b: u8| -> bool { !std.text.is_ascii_space(b) })
 }
 
 /// `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, or a single-line CSS color function.
@@ -594,13 +596,29 @@ pub fn ClipboardHistory.filter_by(h: ClipboardHistory, query: str, filt: ClipFil
     ClipboardHistory.filter_by_at(h, query, filt, 0, 0)
 }
 
-/// Query filter using the caller's clock and timezone offset for local `today`/`yesterday` days.
+/// Query filter using the caller's clock and a single fixed timezone offset for local `today`/`yesterday` days.
 pub fn ClipboardHistory.filter_by_at(h: ClipboardHistory, query: str, filt: ClipFilter, now_s: i64, tz_offset_s: i64) -> Vec<u64> {
     let parsed = clip_parse_search_query(query)
     let pinned: Vec<u64> = Vec.new()
     let rest: Vec<u64> = Vec.new()
     for i: u64 in 0..h.items.len() {
         if clip_passes_filter(h.items[i], filt) && clip_entry_matches_search(h.items[i], parsed, now_s, tz_offset_s) {
+            if h.items[i].pinned { pinned.push(i) } else { rest.push(i) }
+        }
+    }
+    pinned.append_move(move rest)
+    pinned
+}
+
+/// Query filter resolving each clip's own local DST offset via `std.sys.Clock` when the active
+/// clock matches `tz_offset_s` at `now_s` (so synthetic fixed offsets in callers stay honored).
+pub fn ClipboardHistory.filter_by_local(h: ClipboardHistory, query: str, filt: ClipFilter, now_s: i64, tz_offset_s: i64) -> Vec<u64> needs { std.sys.Clock } {
+    let parsed = clip_parse_search_query(query)
+    let use_clock_tz = parsed.date != ClipDateFilter.Any && clip_local_offset_at(now_s, tz_offset_s) == tz_offset_s
+    let pinned: Vec<u64> = Vec.new()
+    let rest: Vec<u64> = Vec.new()
+    for i: u64 in 0..h.items.len() {
+        if clip_passes_filter(h.items[i], filt) && clip_entry_matches_search_local(h.items[i], parsed, now_s, tz_offset_s, use_clock_tz) {
             if h.items[i].pinned { pinned.push(i) } else { rest.push(i) }
         }
     }

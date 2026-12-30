@@ -40,7 +40,8 @@ priv fn gif_empty_state(g: GifState) -> EmptyState {
         return EmptyState { symbol: "play.rectangle.on.rectangle", headline: "Convert ${req.source.label()}$range$caption", message: "Makes a looping GIF under ${gif_size_label(g.config.max_bytes)}, copies it and saves it to your library", hint_label: "Convert", hint_keys: "↵" }
     }
     if g.items.len() == 0 {
-        return EmptyState { symbol: "play.rectangle.on.rectangle", headline: "No GIFs yet", message: "Paste an X post, a video link or a file path and press ↵. Library: ${g.root}" }
+        let enter = if std.os.windows() { "Enter" } else { "↵" }
+        return EmptyState { symbol: "play.rectangle.on.rectangle", headline: "No GIFs yet", message: "Paste an X post, a video link or a file path and press $enter. Library: ${g.root}" }
     }
     EmptyState { symbol: "magnifyingglass", headline: "No matching GIFs", message: "Try another word, or paste an X post or video link to make one" }
 }
@@ -55,9 +56,7 @@ priv fn gif_emit_tile(mut vs: LauncherViewState, glass: GlassConfig, it: GifItem
     }
     let thumb = tile.inset(6.0).with_h(GIF_TILE_H - 12.0 - GIF_LABEL_H)
     view_fill(mut vs, thumb, clip, RADIUS_INNER - 4.0, view_glass_themed(vs.th, GlassTone.Control))
-    let glyph = ui.Rect { x: thumb.x + thumb.w * 0.5 - 14.0, y: thumb.y + thumb.h * 0.5 - 14.0, w: 28.0, h: 28.0 }
-    view_emit_icon(mut vs, glyph, clip, "play.rectangle.on.rectangle", ICON_SF_SYMBOL, 0, 22.0, IconTint.Role { ink: Ink.Faint, state: State.Rest })
-    view_emit_icon(mut vs, thumb, clip, it.path, ICON_THUMB, 0, RADIUS_INNER - 4.0, IconTint.Native)
+    view_emit_icon(mut vs, thumb, clip, it.path, ICON_GIF_THUMB, 0, RADIUS_INNER - 4.0, IconTint.Role { ink: Ink.Faint, state: State.Rest })
     let label = ui.Rect { x: tile.x + 10.0, y: thumb.y + thumb.h + 5.0, w: tile.w - 20.0, h: 18.0 }
     view_text(mut vs, label, clip, it.name, size: TYPE_UI, align: 1, ink: if selected { Ink.Title } else { Ink.Text }, state: if selected { State.Selected } else { State.Rest })
 }
