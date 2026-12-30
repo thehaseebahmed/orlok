@@ -84,7 +84,8 @@ jobs:
   macos:
     name: macOS arm64
     needs: version
-    runs-on: macos-26
+    # Haseeb's Mac runner profile at namespace.so: GitHub rarely has a Mac free.
+    runs-on: namespace-profile-orlok
     timeout-minutes: 90
     env:
       ORLOK_VERSION: ${{ needs.version.outputs.version }}
@@ -96,6 +97,11 @@ jobs:
           persist-credentials: false
       - name: Install the pinned Blood toolchain
         run: bash scripts/install-toolchain.sh macos-arm64
+      # The SDK decides how macOS draws the app, so it changes only on purpose.
+      - name: Choose Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.5.app
+          xcodebuild -version
       - name: Install the Metal toolchain
         run: xcrun --sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
       - name: Test and build Orlok.app

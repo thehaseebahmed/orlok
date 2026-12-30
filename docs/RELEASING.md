@@ -25,7 +25,7 @@ Publishing starts the [Release workflow](../.github/workflows/release.yml), whic
 
 Nothing is published until every platform has built. If a job fails for a passing reason, use **Re-run failed jobs** on the run. If the code needs a fix, the merge that brings it publishes its own pre-release; for a full release, delete it and its tag, then publish again from the fixed commit.
 
-GitHub is short of Mac runners and gives up on a Mac job after about 15 minutes without one. The [Retry Mac build workflow](../.github/workflows/retry-mac.yml) then restarts it, for up to 5 hours, so a release or pre-release can arrive late. Pull requests are not retried.
+The Mac app is built on [Namespace](https://namespace.so), with the runner profile `orlok` in Haseeb's account there, because GitHub rarely has a Mac free. If a Mac job stays queued, look at that profile. The job loads the signing certificate, so its two secrets reach that machine for merges and releases, never for pull requests. The update key doesn't: a GitHub machine signs the feed.
 
 To try the builds without releasing, run the workflow by hand from the Actions tab and download the files from the run's page.
 
