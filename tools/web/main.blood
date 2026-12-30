@@ -185,7 +185,7 @@ layer NoProcess: std.sys.Process {
 layer PageSystem = { std.sys.Fs.Empty, std.sys.Env.Empty, PageRandom, std.sys.Stdio.Null, PageClock, NoProcess }
 
 layer PageApp = {
-    switchblade.Http.None, PageClipboard, switchblade.Windows.Demo, switchblade.Apps.Demo, switchblade.Store.None,
+    switchblade.Http.None, PageClipboard, switchblade.Windows.Demo, switchblade.Tiling.Demo, switchblade.Apps.Demo, switchblade.Store.None,
     switchblade.Notify.None, PageText, switchblade.Shell.Demo, switchblade.Input.Demo, switchblade.Calendar.Demo,
     switchblade.Contacts.Demo, switchblade.Tabs.Demo, switchblade.Devices.Demo, PageMachine,
     switchblade.Lookup.Demo, switchblade.Extensions.Demo, switchblade.Updater.Demo, PagePanel, PageControl,
