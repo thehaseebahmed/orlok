@@ -68,6 +68,18 @@ static inline bool orlok_icon_known(const char *name) {
     return strcmp(name, ORLOK_ICON_VAMP) == 0 || strcmp(name, ORLOK_ICON_VELVET) == 0;
 }
 
+// Write the name that draws `slug` and return its length, or 0 for a NULL, an unknown slug or too small a buffer.
+static inline uint64_t orlok_icon_path(const uint8_t *slug, uint64_t slug_len, uint8_t *out, uint64_t out_cap) {
+    if (!slug || !out) return 0u;
+    const char *name = NULL;
+    if (slug_len == 4u && memcmp(slug, "vamp", 4u) == 0) name = ORLOK_ICON_VAMP;
+    if (slug_len == 6u && memcmp(slug, "velvet", 6u) == 0) name = ORLOK_ICON_VELVET;
+    const size_t n = name ? strlen(name) : 0u;
+    if (n == 0u || n > out_cap) return 0u;
+    memcpy(out, name, n);
+    return n;
+}
+
 // Draw a known icon, px wide and high, at the origin.
 static inline void orlok_icon_draw(cairo_t *cr, const char *name, uint32_t px) {
     const bool velvet = strcmp(name, ORLOK_ICON_VELVET) == 0;

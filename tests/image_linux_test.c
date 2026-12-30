@@ -206,10 +206,18 @@ static void test_decode_and_guards(const char *dir) {
 
 // The walkthrough's app icon is drawn, not read: red or black ground, clear margin, no other name accepted.
 static void test_own_icon(void) {
+    const char *slugs[2] = {"vamp", "velvet"};
     const char *names[2] = {ORLOK_ICON_VAMP, ORLOK_ICON_VELVET};
+    uint8_t path[32];
+    const uint8_t *vamp = (const uint8_t *)"vamp-blood"; // its first four bytes are "vamp"
+    CHECK(orlok_icon_path(vamp, 10u, path, sizeof(path)) == 0u);
+    CHECK(orlok_icon_path(vamp, 4u, path, strlen(ORLOK_ICON_VAMP) - 1u) == 0u);
+    CHECK(orlok_icon_path(NULL, 4u, path, sizeof(path)) == 0u && orlok_icon_path(vamp, 4u, NULL, sizeof(path)) == 0u);
     const uint8_t ground[2][3] = {{0xDCu, 0x1Fu, 0x3Au}, {0x0Du, 0x0Du, 0x0Du}};
     uint16_t ow = 0, oh = 0;
     for (size_t i = 0u; i < 2u; i++) {
+        CHECK(orlok_icon_path((const uint8_t *)slugs[i], strlen(slugs[i]), path, sizeof(path)) == strlen(names[i]));
+        CHECK(memcmp(path, names[i], strlen(names[i])) == 0);
         uint8_t *px = sb_image_decode_thumb_rgba(
             SWITCHBLADE_THUMB_CARD, (const uint8_t *)names[i], strlen(names[i]), 64, 64, 0, 1.0f, &ow, &oh);
         CHECK(px && ow == 64 && oh == 64);

@@ -226,12 +226,12 @@ uint8_t *sb_image_decode_thumb_rgba(
     uint8_t *file_buf = src ? NULL : read_regular_file_capped(spec, spec_len, &file_len);
     if (!src && !file_buf) return NULL;
 
-    if (src) {
-        // Drawn at the size asked for.
-    } else if (is_png_bytes(file_buf, file_len)) {
-        src = decode_png_surface(file_buf, file_len);
-    } else if (is_pixbuf_raster_bytes(file_buf, file_len)) {
-        src = sb_image_decode_pixbuf(file_buf, file_len, max_px);
+    if (!src) {
+        if (is_png_bytes(file_buf, file_len)) {
+            src = decode_png_surface(file_buf, file_len);
+        } else if (is_pixbuf_raster_bytes(file_buf, file_len)) {
+            src = sb_image_decode_pixbuf(file_buf, file_len, max_px);
+        }
     }
     free(file_buf);
     if (!src) return NULL;

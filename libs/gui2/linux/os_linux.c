@@ -715,13 +715,7 @@ uint64_t switchblade_mac_set_app_icon(const uint8_t *slug, uint64_t len) { (void
 // Orlok's icon is drawn, not read (orlok_icon.h): the "path" names the drawing. Only macOS and Windows switch icons,
 // so Linux has no Thread variants, and the caller falls back to the plain ones.
 uint64_t switchblade_mac_app_icon_path(const uint8_t *slug, uint64_t slug_len, uint8_t *out, uint64_t out_cap) {
-    const char *name = NULL;
-    if (slug_len == 4u && memcmp(slug, "vamp", 4u) == 0) name = ORLOK_ICON_VAMP;
-    if (slug_len == 6u && memcmp(slug, "velvet", 6u) == 0) name = ORLOK_ICON_VELVET;
-    size_t n = name ? strlen(name) : 0u;
-    if (n == 0u || n > out_cap) return 0u;
-    memcpy(out, name, n);
-    return n;
+    return orlok_icon_path(slug, slug_len, out, out_cap);
 }
 uint64_t switchblade_mac_camera_start(uint64_t h) { (void)h; return 0; }
 uint64_t switchblade_mac_camera_stop(uint64_t h) { (void)h; return 0; }
