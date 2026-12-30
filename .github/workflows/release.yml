@@ -1,10 +1,13 @@
 name: Release
 
-# Publishing a GitHub release builds Orlok for macOS, Linux and Windows from its
-# tag and attaches the files to it (docs/RELEASING.md). A pull request that
-# touches packaging, or a manual run, does the same builds and checks but
-# publishes nothing; its files are on the run's page.
+# Builds Orlok for macOS, Linux and Windows (docs/RELEASING.md):
+# - every push to dev publishes a pre-release, v<next version>-dev.<run number>;
+# - publishing a GitHub release by hand attaches the files to that release;
+# - a pull request that touches packaging, or a manual run, publishes nothing;
+#   its files are on the run's page.
 on:
+  push:
+    branches: [dev]
   release:
     types: [published]
   pull_request:
@@ -20,8 +23,10 @@ on:
 permissions:
   contents: read
 
+# Each push to dev has its own group: a shared one would drop the pre-release of
+# a merge that another merge overtakes.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
@@ -45,10 +50,17 @@ jobs:
           persist-credentials: false
       - id: version
         env:
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
         run: |
           version=${TAG#v}
-          [ -n "$version" ] || version="$(tr -d '[:space:]' < VERSION)-dev.$GITHUB_RUN_NUMBER"
+          if [ -z "$version" ]; then
+            # The patch after the newest full release, so test builds sort above it.
+            next=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --paginate --jq '.[].ref' |
+              sed -nE 's|^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)$|\1|p' | sort -V | tail -1 |
+              awk -F. '{ print $1 "." $2 "." $3 + 1 }')
+            version="${next:-$(tr -d '[:space:]' < VERSION)}-dev.$GITHUB_RUN_NUMBER"
+          fi
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.]*)?$ ]] ||
             { echo "::error::Tag the release like v1.2.3 or v1.2.3-beta.1, not '$TAG'."; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -57,7 +69,7 @@ jobs:
   macos:
     name: macOS arm64
     needs: version
-    runs-on: macos-26
+    runs-on: blacksmith-6vcpu-macos-26
     timeout-minutes: 90
     env:
       ORLOK_VERSION: ${{ needs.version.outputs.version }}
@@ -75,7 +87,7 @@ jobs:
       # macOS ties permissions such as Accessibility to the signing certificate,
       # so one stable certificate keeps them across updates.
       - name: Load the signing certificate
-        if: github.event_name == 'release'
+        if: github.event_name == 'release' || github.event_name == 'push'
         env:
           ORLOK_MAC_CERT_BASE64: ${{ secrets.ORLOK_MAC_CERT_BASE64 }}
           ORLOK_MAC_CERT_PASS: ${{ secrets.ORLOK_MAC_CERT_PASS }}
@@ -221,7 +233,7 @@ jobs:
 
   # All platforms or none, so a release never offers half its files.
   publish:
-    name: Attach to the release
+    name: Publish
     needs: [version, macos, linux, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -247,9 +259,18 @@ jobs:
             "orlok-$VERSION-linux-x64.deb" \
             "orlok-$VERSION-linux-x64.rpm" > SHA256SUMS.txt
           { echo '```text'; cat SHA256SUMS.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - name: Attach them
+      - name: Attach them to the release
         if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
         run: gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+      # A release made with this token starts no workflow, so this cannot loop.
+      - name: Publish the pre-release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          gh release create "v$VERSION" dist/* --prerelease --generate-notes \
+            --title "Orlok $VERSION" --target "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY"

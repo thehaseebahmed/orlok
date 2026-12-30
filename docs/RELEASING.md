@@ -1,10 +1,20 @@
 # Releasing
 
+## Pre-releases
+
+Every merge to `dev` publishes a pre-release such as `v0.2.1-dev.57`, once all platforms have built. Its version is the patch after the newest full release (`VERSION` before the first one) plus the run number.
+
+## Full releases
+
+A full release only happens when someone publishes one:
+
 1. On GitHub, open **Releases › Draft a new release**.
-2. Create a tag on `dev`, such as `v0.2.0`, or `v0.2.0-beta.1` for a pre-release. The tag is the version; `VERSION` only names test builds.
+2. Create a tag on `dev`, such as `v0.2.0`, or `v0.2.0-beta.1` for a pre-release. The tag is the version.
 3. Write the notes and publish.
 
-Publishing starts the [Release workflow](../.github/workflows/release.yml), which builds the tagged commit and attaches:
+Publishing starts the [Release workflow](../.github/workflows/release.yml), which builds the tagged commit and attaches the files.
+
+## Files
 
 | Platform | Files |
 | --- | --- |
@@ -13,7 +23,9 @@ Publishing starts the [Release workflow](../.github/workflows/release.yml), whic
 | Linux x64 | `orlok-<version>-linux-x64.AppImage`, `.deb`, `.rpm` |
 | All | `SHA256SUMS.txt` |
 
-The release has no files until every platform has built. If a job fails, nothing is attached: use **Re-run failed jobs** on the run. If the code needs a fix, delete the release and its tag, then publish again from the fixed commit.
+Nothing is published until every platform has built. If a job fails for a passing reason, use **Re-run failed jobs** on the run. If the code needs a fix, the next merge publishes its own pre-release; for a full release, delete it and its tag, then publish again from the fixed commit.
+
+The Mac app builds on [Blacksmith](https://www.blacksmith.sh), which must stay installed on this repository.
 
 To try the builds without releasing, run the workflow by hand from the Actions tab and download the files from the run's page.
 
