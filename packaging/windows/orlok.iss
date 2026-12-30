@@ -219,7 +219,7 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
   begin
-    StopInstalledSwitchblade();
+    StopInstalledOrlok();
     RemoveAppFromPath();
   end;
 end;
