@@ -197,10 +197,20 @@ h3 {
   font-size: 0.875rem;
 }
 .brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.625rem;
   color: var(--blood);
   font-size: 2rem;
   line-height: 1;
   text-decoration: none;
+}
+.mark {
+  flex: none;
+  fill: var(--bone);
+}
+.mark-active {
+  fill: var(--blood);
 }
 .bar nav {
   display: none;
