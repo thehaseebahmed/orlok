@@ -406,7 +406,7 @@ static uint64_t hk_run(uint64_t generation, uint64_t config, NSString *marker, N
     if (g_hk_restore && !g_hk_apply) {
         if (!hk_restore() || !hk_acquire(marker)) return g_hk_failure;
     }
-    if (!AXIsProcessTrusted()) return SWITCHBLADE_HYPERKEY_NEEDS_AX;
+    if (!ax_allowed_everywhere()) return SWITCHBLADE_HYPERKEY_NEEDS_AX;
     if (!switchblade_session_on_console()) return SWITCHBLADE_HYPERKEY_FAILED;
     switchblade_summon_keys_request_hyper(true);
     uint64_t until = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 500 * NSEC_PER_MSEC;
@@ -439,7 +439,7 @@ static uint64_t hk_run(uint64_t generation, uint64_t config, NSString *marker, N
     if (!hk_latest(generation) || !switchblade_session_on_console() || !hk_tap_live() || !hk_set_mapping(apply)) return g_hk_failure;
     bool shift = (config & SWITCHBLADE_HYPERKEY_SHIFT) != 0uLL;
     uint32_t quick = (uint32_t)((config >> 2) & 3uLL);
-    if (!AXIsProcessTrusted()) return SWITCHBLADE_HYPERKEY_NEEDS_AX;
+    if (!ax_allowed_everywhere()) return SWITCHBLADE_HYPERKEY_NEEDS_AX;
     if (!hk_latest(generation) || !switchblade_session_on_console() || !hk_tap_live()) return SWITCHBLADE_HYPERKEY_FAILED;
     atomic_store(&g_hk_consuming, true);
     if (!switchblade_summon_keys_set_hyper(true, shift, quick)) return SWITCHBLADE_HYPERKEY_FAILED;

@@ -154,7 +154,7 @@ static bool ax_warm_web_app(AXUIElementRef app, NSRunningApplication *target) {
 
 // A nonactivating panel can take key even while the source app stays frontmost.
 static AxResult ax_validate_target(SwitchbladeDesktop *d, pid_t pid, uint64_t seq) {
-    if (!AXIsProcessTrusted()) return AxNoGrant;
+    if (!ax_allowed_everywhere()) return AxNoGrant;
     if (IsSecureEventInputEnabled()) return AxSecure;
     pthread_mutex_lock(&d->ax_mu);
     bool current = d->ax.seq == seq && d->ax.pid == pid && !d->ax.displaced;
@@ -406,7 +406,7 @@ uint64_t switchblade_mac_ax_read_context(uint64_t host, uint8_t *buf, uint64_t c
     uint8_t status = d->ax.status;
     if (status == AxReady) {
         if (d->ax.displaced || (d->ax.command && visible)) status = AxChanged;
-        else if (!AXIsProcessTrusted()) status = AxNoGrant;
+        else if (!ax_allowed_everywhere()) status = AxNoGrant;
         else if (IsSecureEventInputEnabled() || ax_is_password_manager_bundle(front.bundleIdentifier)) status = AxSecure;
         else if (front.processIdentifier != d->ax.pid && !(visible && front.processIdentifier == getpid() &&
                  atomic_load(&d->last_external_pid) == d->ax.pid)) status = AxChanged;
@@ -686,7 +686,7 @@ static void ax_od_toast(uint64_t host, const char *msg, uint64_t ttl_ms) {
 
 static AxResult ax_od_front_state(SwitchbladeDesktop *d, pid_t pid, uint64_t seq, NSString *bundle, bool require_hidden) {
     if (desktop_current() != d || atomic_load(&g_active_host) != d->host) return AxChanged;
-    if (!AXIsProcessTrusted()) return AxNoGrant;
+    if (!ax_allowed_everywhere()) return AxNoGrant;
     if (IsSecureEventInputEnabled()) return AxSecure;
     pthread_mutex_lock(&d->ax_mu);
     bool current = (d->ax.seq == seq && d->ax.pid == pid && !d->ax.displaced);

@@ -255,7 +255,7 @@ static void wins_enumerate_into_slot(void) {
 
         // 2. Enrich with real AX titles + minimized / other-Space windows (requires Accessibility only,
         //    never Screen Recording). Tight 25 ms per-app timeout prevents any wedged app from stalling.
-        if (AXIsProcessTrusted()) {
+        if (ax_allowed_everywhere()) {
             uint64_t ax_t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
             uint64_t ax_deadline = ax_t0 ? (ax_t0 + 120uLL * NSEC_PER_MSEC) : 0uLL;
             uint32_t synthetic_wid = 0x80000000u;
@@ -374,7 +374,7 @@ static bool wins_is_standard_ax_window(AXUIElementRef w) {
 }
 
 static AXUIElementRef wins_find_ax_window_mode(pid_t pid, uint32_t wid, bool exact) {
-    if (pid <= 0 || !AXIsProcessTrusted() || (exact && (wid == 0u || wid >= 0x80000000u || !_AXUIElementGetWindow))) return NULL;
+    if (pid <= 0 || !ax_allowed_everywhere() || (exact && (wid == 0u || wid >= 0x80000000u || !_AXUIElementGetWindow))) return NULL;
     AXUIElementRef app_el = AXUIElementCreateApplication(pid);
     if (!app_el) return NULL;
     AXUIElementSetMessagingTimeout(app_el, 0.15f);
@@ -458,7 +458,7 @@ uint64_t switchblade_mac_windows_action(uint64_t host, uint64_t wid, uint64_t pi
                 // bring another one forward, so it runs only when both of those were refused.
                 if (app.isHidden) [app unhide];
                 bool ax_activated = false;
-                if (AXIsProcessTrusted()) {
+                if (ax_allowed_everywhere()) {
                     AXUIElementRef app_el = AXUIElementCreateApplication(pid);
                     if (app_el) {
                         AXUIElementSetMessagingTimeout(app_el, 0.15f);
@@ -534,7 +534,7 @@ static pid_t wins_resolve_prev_target_pid(SwitchbladeDesktop *d) {
 // resolves its CGWindowID via the weak _AXUIElementGetWindow when available.
 static AXUIElementRef wins_copy_focused_ax_window(pid_t pid, uint32_t *out_wid) {
     if (out_wid) *out_wid = 0u;
-    if (pid <= 0 || !AXIsProcessTrusted()) return NULL;
+    if (pid <= 0 || !ax_allowed_everywhere()) return NULL;
     AXUIElementRef app_el = AXUIElementCreateApplication(pid);
     if (!app_el) return NULL;
     AXUIElementSetMessagingTimeout(app_el, 0.05f);
@@ -637,7 +637,7 @@ static void wins_append_metrics_win(NSMutableString *out, pid_t pid, uint32_t wi
 #include "window_frame_write.h"
 
 static bool wins_apply_frame_strict(pid_t pid, uint32_t wid32, float x, float y, float w, float h) {
-    if (!AXIsProcessTrusted()) return false;
+    if (!ax_allowed_everywhere()) return false;
     NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
     if (!app || app.terminated || app.isHidden || app.activationPolicy != NSApplicationActivationPolicyRegular) return false;
     NSNumber *owner = wins_copy_on_screen_pids(getpid())[@(wid32)];
@@ -671,7 +671,7 @@ uint64_t switchblade_mac_window_metrics_read(uint64_t host, uint64_t scan, uint8
                 (unsigned long)i, (double)f.origin.x, (double)f.origin.y, (double)f.size.width, (double)f.size.height,
                 (double)v.origin.x, (double)v.origin.y, (double)v.size.width, (double)v.size.height, (double)scr.backingScaleFactor];
         }
-        if (AXIsProcessTrusted()) {
+        if (ax_allowed_everywhere()) {
             pid_t target_pid = wins_resolve_prev_target_pid(d);
             bool got = false;
             if (!atomic_exchange(&g_wins_metrics_busy, true)) {
@@ -736,7 +736,7 @@ uint64_t switchblade_mac_window_set_frame(uint64_t host, uint64_t wid, uint64_t 
     }
     dispatch_async(g_wins_action_q, ^{
         @autoreleasepool {
-            if (!AXIsProcessTrusted()) return;
+            if (!ax_allowed_everywhere()) return;
             NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
             if (!app || app.terminated) return;
 

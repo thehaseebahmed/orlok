@@ -64,7 +64,9 @@ uint64_t switchblade_mac_tiling_restore(const uint8_t *path, uint64_t len, uint6
             });
             pids = busy;
         }
-        (void)unlink(file.fileSystemRepresentation);
+        // An Orlok that started during the last round has its own list there by now, and still needs it.
+        NSString *left = [NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:NULL];
+        if ([left isEqualToString:text]) (void)unlink(file.fileSystemRepresentation);
         return atomic_load(&moved);
     }
 }

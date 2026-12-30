@@ -465,7 +465,7 @@ uint64_t switchblade_mac_menu_items_request(uint64_t host, uint64_t reuse, uint6
     uint64_t live_host = switchblade_desktop_live_host(host);
     if (live_host == 0uLL) return 0uLL;
     if (!buf || cap == 0u) return 0uLL;
-    if (!AXIsProcessTrusted()) {
+    if (!ax_allowed_everywhere()) {
         return menu_items_copy_single_line(@"NO_AX\t0\t\t\t", buf, cap);
     }
     SwitchbladeDesktop *d = desktop_for(host);
@@ -662,7 +662,7 @@ static AXUIElementRef menu_items_resolve_leaf(pid_t pid, NSArray<NSString *> *fi
 uint64_t switchblade_mac_menu_items_press(uint64_t host, uint64_t pid_u, const uint8_t *spec, uint64_t spec_len) {
     menu_items_ensure_init();
     if (switchblade_desktop_live_host(host) == 0uLL) return 0uLL;
-    if (!AXIsProcessTrusted()) return 0uLL;
+    if (!ax_allowed_everywhere()) return 0uLL;
     if (pid_u == 0uLL || pid_u > 0x7FFFFFFFuLL) return 0uLL;
     pid_t pid = (pid_t)pid_u;
     if (pid == getpid()) return 0uLL;
