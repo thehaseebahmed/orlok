@@ -75,6 +75,7 @@ To contribute, read [AGENTS.md](AGENTS.md) and open a pull request against `dev`
 - [Syncing your settings](docs/SYNC.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Upstream sync](docs/UPSTREAM-SYNC.md)
+- [Releasing](docs/RELEASING.md)
 - [Website](website/README.md)
 
 ## Credits
