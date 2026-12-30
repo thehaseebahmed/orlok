@@ -315,4 +315,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          [ ! -f "$RUNNER_TEMP/feed.json" ] || bash scripts/publish-update-feed.sh "$RUNNER_TEMP/feed.json" "$CHANNEL"
+          [ ! -f "$RUNNER_TEMP/feed.json" ] || bash scripts/publish-update-feed.sh "$RUNNER_TEMP/feed.json" "$CHANNEL" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"

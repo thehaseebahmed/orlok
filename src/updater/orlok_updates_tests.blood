@@ -175,3 +175,15 @@ test "Settings and the welcome say what is looked up and when" {
     st.enabled = false
     assert update_note(st).contains("can’t update itself") && update_welcome_note(st) == ""
 }
+
+test "the windows go back before an update restarts Orlok" {
+    provide { std.sys.Host, AppTest } {
+        let st = test_launcher(ViewMode.Root, true)
+        let host = HostHandle { raw: 0 }
+        st.live.tiling.model.on = true
+        host_update_exec(mut st, host, UpdateAction.Fetch { url: "", ua: "", etag: "" }, 1000, 1)
+        assert st.live.tiling.model.on
+        host_update_exec(mut st, host, UpdateAction.Install { staged_app: "", staged_dir: "", dest_app: "", version: "", sha256: "" }, 1000, 1)
+        assert !st.live.tiling.model.on
+    }
+}
