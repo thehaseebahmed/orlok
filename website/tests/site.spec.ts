@@ -104,6 +104,32 @@ test("pressing the key opens the live launcher", async ({ page }) => {
   await expect(field).toBeFocused();
 });
 
+test("the stage has no backdrop and view buttons match the system tabs", async ({ page }) => {
+  await page.getByRole("button", { name: "Press it & Try" }).click();
+  const scene = page.locator("#stage .stage-scene");
+  await expect(scene).toBeVisible();
+  await expect(scene).toHaveCSS("background-image", "none");
+  await expect(scene).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(scene).toHaveCSS("border-top-width", "0px");
+  await expect(scene).toHaveCSS("padding-top", "0px");
+  const look = (locator: ReturnType<typeof page.locator>) =>
+    locator.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return {
+        padding: s.padding,
+        fontSize: s.fontSize,
+        border: s.borderBottomWidth,
+        transform: s.textTransform,
+      };
+    });
+  const view = look(page.locator("#stage [data-view]").first());
+  const system = look(page.locator("[data-systems] button").first());
+  expect(await view).toEqual(await system);
+  const gap = (locator: ReturnType<typeof page.locator>) =>
+    locator.evaluate((el) => getComputedStyle(el).gap);
+  expect(await gap(page.locator("#stage .stage-views"))).toBe(await gap(page.locator("[data-systems]")));
+});
+
 test("typing a sum answers in the launcher", async ({ page }) => {
   await page.getByRole("button", { name: "Press it & Try" }).click();
   const field = page.locator("#stage .field");

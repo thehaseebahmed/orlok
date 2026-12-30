@@ -142,7 +142,7 @@ const homes = [
             This browser can’t run the Orlok launcher because WebGPU isn’t available.
           </p>
           <div class="stage-bar">
-            <div class="stage-views" role="group" aria-label="Launcher view">
+            <div class="tabs stage-views" role="group" aria-label="Launcher view">
               {views.map(({ id, label }, i) => (
                 <button type="button" data-view={id} aria-pressed={i === 0 ? "true" : "false"}>
                   {label}
