@@ -4,7 +4,7 @@ namespace switchblade
 
 /// The public half of the key that signs Orlok's updates: the whole line of the `.pub` file, starting
 /// with `ssh-ed25519` (docs/RELEASING.md). While it is empty, no build updates itself.
-priv const ORLOK_UPDATE_KEY: str = ""
+priv const ORLOK_UPDATE_KEY: str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKu0DM/BYcazGu+N/5I+fkJsimBa1NjPykYq+V/ZCPFO orlok updates"
 
 priv const ORLOK_RELEASES: str = "https://github.com/thehaseebahmed/orlok/releases"
 

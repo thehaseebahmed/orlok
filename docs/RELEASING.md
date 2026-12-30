@@ -40,9 +40,9 @@ Installed copies update themselves from these releases ([UPDATES.md](UPDATES.md)
 
 ### The update key
 
-Every release signs its update feed with one key. Until that key exists, releases build and publish as usual, and no copy updates itself.
+Every release signs its update feed with one key. Its public half is in the source since December 30, 2026. Without the private half as the secret `ORLOK_UPDATE_KEY`, releases still build and publish, but no copy hears of them.
 
-Make it once, on your own computer:
+To make a new one, on your own computer:
 
 1. Make the key. This writes `orlok-update-key`, which is secret, and `orlok-update-key.pub`, which isn't:
    ```sh
