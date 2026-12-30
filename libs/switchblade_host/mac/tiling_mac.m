@@ -32,7 +32,7 @@ extern AXError _AXUIElementGetWindow(AXUIElementRef element, CGWindowID *out) __
 #define TILE_MENU_CLICK_S   1.0  // an app that comes forward this soon after a click came because of it
 #define TILE_MENU_BAR_H     24.0 // at least this high, also where it hides by itself
 #define TILE_MENU_POLL_MS   100
-#define TILE_MENU_COMES_MS  1500 // a click on the menu bar opens a menu within this time, or it opens none
+#define TILE_MENU_COMES_MS  2500 // a click on the menu bar opens a menu within this time, or it opens none
 #define TILE_MENU_GONE_MS   600
 
 static char      g_tile_buf[TILE_MAX_BYTES];
@@ -525,9 +525,11 @@ static bool tile_menu_open(pid_t pid) {
 static void tile_follow_menu(uint64_t life, pid_t pid) {
     if (!g_apps || life != g_life || !g_menu_at) return;
     uint64_t now = tile_ms();
-    if (g_front == pid && (tile_mouse_down() || tile_menu_open(pid))) {
-        g_menu_at = now;
-        g_menu_seen = true;
+    if (g_front == pid) {
+        // A held button isn't a menu yet: a slow app opens its menu well after the click.
+        bool open = tile_menu_open(pid);
+        if (open) g_menu_seen = true;
+        if (open || tile_mouse_down()) g_menu_at = now;
     }
     if (g_front != pid || now - g_menu_at > (g_menu_seen ? TILE_MENU_GONE_MS : TILE_MENU_COMES_MS)) {
         g_menu_at = 0;
