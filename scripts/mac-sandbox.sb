@@ -1,0 +1,44 @@
+; What a build may touch on a Mac that isn't thrown away afterwards.
+; scripts/mac-sandbox.sh fills in WORK, TEMP and HOME.
+(version 1)
+(allow default)
+
+; Files: write only to the checkout and to temporary folders.
+(deny file-write*)
+(allow file-write*
+  (subpath (param "WORK"))
+  (subpath (param "TEMP"))
+  (subpath "/private/tmp")
+  (subpath "/private/var/tmp")
+  (subpath "/private/var/folders")
+  (subpath "/dev"))
+(deny file-write-setugid)
+
+; The person's own files stay unread, apart from the checkout.
+(deny file-read-data (subpath (param "HOME")))
+(allow file-read-data (subpath (param "WORK")))
+
+; Their clipboard, settings, running apps, keyboard and mouse.
+(deny mach-lookup (global-name "com.apple.pasteboard.1"))
+(deny user-preference-write)
+(deny appleevent-send)
+(deny lsopen)
+(deny hid-control)
+(deny signal)
+(allow signal (target same-sandbox))
+
+; A build needs no network once its compiler is there.
+(deny network-outbound (remote ip))
+(allow network-outbound (remote ip "localhost:*"))
+
+; Tools that change the computer have no part in a build.
+(deny process-exec
+  (literal "/bin/launchctl")
+  (literal "/usr/bin/defaults")
+  (literal "/usr/bin/killall")
+  (literal "/usr/bin/open")
+  (literal "/usr/bin/osascript")
+  (literal "/usr/bin/pkill")
+  (literal "/usr/bin/security")
+  (literal "/usr/bin/sudo")
+  (literal "/usr/bin/tccutil"))

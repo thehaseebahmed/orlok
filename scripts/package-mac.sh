@@ -3,8 +3,8 @@
 #
 #   scripts/package-mac.sh <Orlok.app> <output-dir>
 #
-# Signs with the identity in ORLOK_CODESIGN_ID, or ad-hoc without one. Writes
-# into <output-dir>:
+# Signs with the identity in ORLOK_CODESIGN_ID, or ad-hoc without one, unless
+# ORLOK_ALREADY_SIGNED=1. Writes into <output-dir>:
 #   Orlok-<version>-macos-arm64.zip
 #   Orlok-<version>-macos-arm64.dmg   (Orlok.app beside an Applications link)
 set -euo pipefail
@@ -30,7 +30,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-codesign --force --entitlements "$ROOT/assets/Switchblade.entitlements" --sign "${ORLOK_CODESIGN_ID:--}" "$app"
+if [ "${ORLOK_ALREADY_SIGNED:-0}" != "1" ]; then
+  codesign --force --entitlements "$ROOT/assets/Switchblade.entitlements" --sign "${ORLOK_CODESIGN_ID:--}" "$app"
+fi
 codesign --verify --strict --verbose=2 "$app"
 codesign --display --requirements - "$app"
 

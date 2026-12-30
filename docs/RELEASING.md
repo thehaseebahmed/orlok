@@ -25,7 +25,19 @@ Publishing starts the [Release workflow](../.github/workflows/release.yml), whic
 
 Nothing is published until every platform has built. If a job fails for a passing reason, use **Re-run failed jobs** on the run. If the code needs a fix, the next merge publishes its own pre-release; for a full release, delete it and its tag, then publish again from the fixed commit.
 
-GitHub is short of Mac runners and gives up on a Mac job after about 15 minutes without one. The [Retry Mac build workflow](../.github/workflows/retry-mac.yml) then restarts it, for up to 5 hours, so a release or pre-release can arrive late. Pull requests are not retried.
+### The Mac build
+
+GitHub is short of Mac runners, so a release asks Haseeb's own Mac first. If that Mac doesn't answer within 5 minutes, fails, or isn't done within an hour, GitHub's Mac builds the app. GitHub gives up on a Mac job after about 15 minutes without a runner; the [Retry Mac build workflow](../.github/workflows/retry-mac.yml) then restarts it, for up to 5 hours, so a release can arrive late. Pull requests always use GitHub's Mac and are not retried.
+
+The [Own Mac workflow](../.github/workflows/own-mac.yml) has three steps:
+
+1. The Mac builds and tests the app inside [`scripts/mac-sandbox.sh`](../scripts/mac-sandbox.sh). The build can write only to its own checkout and to temporary folders, has an empty home folder, and can't reach the clipboard, other apps, personal files or the network.
+2. A Linux machine of GitHub's signs it with [`scripts/sign-mac-elsewhere.sh`](../scripts/sign-mac-elsewhere.sh). The certificate never reaches the Mac, whose keychains stay as they are.
+3. The Mac makes the `.dmg` and `.zip`, checks the signature, and empties the checkout.
+
+That Mac needs Xcode with its Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`), and a runner with the labels `self-hosted`, `macOS` and `ARM64` that doesn't run as root.
+
+**Keep strangers off that Mac.** This repository is public, and a pull request can bring its own workflow that asks for any runner. Keep **Settings › Actions › General › Approval for running fork pull request workflows** on *Require approval for all external contributors*, and look at `.github/workflows/` in a pull request before approving its run. No workflow here that a pull request starts asks for the self-hosted runner; keep it so.
 
 To try the builds without releasing, run the workflow by hand from the Actions tab and download the files from the run's page.
 

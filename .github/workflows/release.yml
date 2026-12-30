@@ -66,9 +66,50 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Orlok $version" >> "$GITHUB_STEP_SUMMARY"
 
+  # GitHub is short of Mac runners, so Haseeb's own Mac builds the app when it is
+  # awake (own-mac.yml). Never for a pull request: the repository is public, and
+  # that would let a stranger's code run on that Mac.
+  own-mac:
+    name: Haseeb's Mac
+    if: github.event_name != 'pull_request'
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      actions: write
+      contents: read
+    outputs:
+      run: ${{ steps.build.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          run=$(bash scripts/own-mac-build.sh "$GITHUB_SHA" "$VERSION" "$ORLOK_BUILD_CHANNEL" "$GITHUB_RUN_NUMBER")
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - if: steps.build.outputs.run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: orlok-macos-arm64
+          path: dist
+          run-id: ${{ steps.build.outputs.run }}
+          github-token: ${{ github.token }}
+      - if: steps.build.outputs.run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: orlok-macos-arm64
+          path: dist
+          if-no-files-found: error
+
+  # When Haseeb's Mac is away or its build failed, and for pull requests.
   macos:
     name: macOS arm64
-    needs: version
+    needs: [version, own-mac]
+    if: ${{ !cancelled() && needs.version.result == 'success' && (needs.own-mac.result != 'success' || !needs.own-mac.outputs.run) }}
     runs-on: macos-26
     timeout-minutes: 90
     env:
@@ -234,7 +275,10 @@ jobs:
   # All platforms or none, so a release never offers half its files.
   publish:
     name: Publish
-    needs: [version, macos, linux, windows]
+    needs: [version, own-mac, macos, linux, windows]
+    if: >-
+      ${{ !cancelled() && needs.linux.result == 'success' && needs.windows.result == 'success' &&
+      (needs.macos.result == 'success' || (needs.macos.result == 'skipped' && needs.own-mac.result == 'success')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
