@@ -139,7 +139,7 @@ test "Linux Copy and Open Latest Download honor XDG_DOWNLOAD_DIR and user-dirs.d
 /// Windows temp folders start with a drive letter, which those rules refuse, so on Windows this makes
 /// a folder of the same name under `/tmp` on the current drive. On Linux and macOS it returns `host_dir`.
 priv fn test_slash_dir(host_dir: str) -> str needs { std.sys.Fs } {
-    if host_dir.len() > 0 && host_dir.byte(0) == '/' { return host_dir }
+    if host_dir.len() > 0 && host_dir.byte(0) == '/' { return host_dir.clone() }
     let i = host_dir.len()
     while i > 0 && host_dir.byte(i - 1) != '/' && host_dir.byte(i - 1) != '\\' { i = i - 1 }
     let dir = "/tmp/${host_dir[i..host_dir.len()]}"
