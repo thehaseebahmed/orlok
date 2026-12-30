@@ -360,6 +360,8 @@ pub extern service DesktopHost {
     fn tiling_read(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_tiling_read"
     /// Carry out a batch of window moves.
     fn tiling_apply(host: u64, moves: [u8]) -> u64 = "switchblade_mac_tiling_apply"
+    /// Show the workspaces in the menu bar, one letter each (`a` active, `s` shown on another display, `o` has windows, `e` empty); no letters take it away.
+    fn tiling_bar(host: u64, states: [u8]) -> u64 = "switchblade_mac_tiling_bar"
     /// Stop watching once the moves asked for are done, or after `wait_ms`; 1 when they are done.
     fn tiling_stop(host: u64, wait_ms: u64) -> u64 = "switchblade_mac_tiling_stop"
     /// Put windows back from the ledger of process `owner` (0 for any) and delete it; the number of windows moved.

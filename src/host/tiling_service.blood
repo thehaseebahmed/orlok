@@ -7,6 +7,8 @@ pub service Tiling {
     fn start(host: HostHandle, ledger: str) -> u64
     fn read(host: HostHandle) -> str
     fn apply(host: HostHandle, moves: str) -> bool
+    /// Show the workspaces in the menu bar (see `tile_bar`); "" takes them away.
+    fn bar(host: HostHandle, states: str)
     /// Stop watching, after the moves asked for or `wait_ms`. True when they were all carried out.
     fn stop(host: HostHandle, wait_ms: u64) -> bool
     /// Put windows back that an earlier Orlok left behind.
@@ -31,6 +33,12 @@ pub layer Tiling.Live: Tiling needs { switchblade_host.DesktopHost } {
         switchblade_host.DesktopHost.tiling_apply(host.raw, b.view_of()) != 0
     }
 
+    fn bar(host: HostHandle, states: str) {
+        if host.raw == 0 { return () }
+        let b = std.bytes.of_str(states)
+        let _ = switchblade_host.DesktopHost.tiling_bar(host.raw, b.view_of())
+    }
+
     fn stop(host: HostHandle, wait_ms: u64) -> bool {
         if host.raw == 0 { return true }
         switchblade_host.DesktopHost.tiling_stop(host.raw, wait_ms) != 0
@@ -47,6 +55,7 @@ pub layer Tiling.Demo: Tiling {
     fn start(host: HostHandle, ledger: str) -> u64 { let _ = host; let _ = ledger; 1 }
     fn read(host: HostHandle) -> str { let _ = host; "" }
     fn apply(host: HostHandle, moves: str) -> bool { let _ = host; let _ = moves; true }
+    fn bar(host: HostHandle, states: str) { let _ = host; let _ = states }
     fn stop(host: HostHandle, wait_ms: u64) -> bool { let _ = host; let _ = wait_ms; true }
     fn restore(ledger: str) -> u64 { let _ = ledger; 0 }
 }

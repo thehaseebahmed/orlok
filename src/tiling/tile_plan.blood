@@ -102,6 +102,18 @@ pub fn tile_ledger(m: TileModel) -> str {
     out
 }
 
+/// One letter per workspace for the menu bar: `a` active, `s` shown on another display, `o` has
+/// windows, `e` empty.
+pub fn tile_bar(m: TileModel) -> str {
+    let out = ""
+    if !m.on || m.displays.len() == 0 { return out }
+    for s: u64 in 0..m.count {
+        let used = for w in m.wins { if w.space == s { break true } } else { false }
+        out.push(if s == m.active { "a" } else if tile_display_of(m, s) is .Some { "s" } else if used { "o" } else { "e" })
+    }
+    out
+}
+
 @derive(Eq, Copy)
 pub enum TileCommand {
     Focus { side: TileSide },

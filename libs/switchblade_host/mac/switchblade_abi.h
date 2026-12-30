@@ -164,6 +164,8 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 #define SWITCHBLADE_MENU_AUDIO_READY        335
 // Windows, displays or focus changed while tiling is on; read them with switchblade_mac_tiling_read.
 #define SWITCHBLADE_MENU_TILING_CHANGED     341
+// A click on workspace b (from 0) in the menu bar.
+#define SWITCHBLADE_MENU_TILING_GO          342
 #define SWITCHBLADE_MENU_CONTEXT_READY      401
 #define SWITCHBLADE_MENU_EMOJI_SEMANTIC_READY 411
 // A scheduled paste returns a ticket (>1). Event b is +ticket for dispatch or -ticket for cancellation.
@@ -458,6 +460,9 @@ uint64_t switchblade_mac_windows_action(uint64_t host, uint64_t wid, uint64_t pi
 uint64_t switchblade_mac_tiling_start(uint64_t host, const uint8_t *ledger, uint64_t len);
 uint64_t switchblade_mac_tiling_read(uint64_t host, uint8_t *buf, uint64_t cap);
 uint64_t switchblade_mac_tiling_apply(uint64_t host, const uint8_t *moves, uint64_t len);
+// The workspaces in the menu bar, one letter each: a active, s shown on another display, o has windows, e empty.
+// No letters take it away.
+uint64_t switchblade_mac_tiling_bar(uint64_t host, const uint8_t *states, uint64_t len);
 uint64_t switchblade_mac_tiling_stop(uint64_t host, uint64_t wait_ms);
 // Put windows back from a ledger written by process `owner` (0 for any) and delete it; the number of windows moved.
 uint64_t switchblade_mac_tiling_restore(const uint8_t *ledger, uint64_t len, uint64_t owner);
