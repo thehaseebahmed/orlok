@@ -156,7 +156,7 @@ test "Linux builtin commands, programs, and fallback toasts have zero macOS leak
     for mac_only in [
         SystemAction.StartScreenSaver, SystemAction.ToggleDarkMode, SystemAction.EmptyTrash,
         SystemAction.SleepDisplays, SystemAction.ToggleSummonHotkey, SystemAction.RestoreSpotlightHotkey,
-        SystemAction.ToggleDockIcon, SystemAction.ToggleTiling, SystemAction.ToggleMenuBarIcon, SystemAction.OpenAppIconStudio,
+        SystemAction.ToggleDockIcon, SystemAction.ToggleTiling, SystemAction.EditTilingRules, SystemAction.ToggleMenuBarIcon, SystemAction.OpenAppIconStudio,
         SystemAction.OpenGlassSettings, SystemAction.OpenCamera,
         SystemAction.OpenTabs, SystemAction.OpenWindows, SystemAction.OpenStorage, SystemAction.OpenMenuItems, SystemAction.SaveCurrentPage, SystemAction.OpenSchedule,
         SystemAction.EjectAllDisks, SystemAction.KeepAwake, SystemAction.ToggleHiddenFiles,
@@ -183,7 +183,7 @@ test "Linux builtin commands, programs, and fallback toasts have zero macOS leak
             }
             for blocked in [
                 SystemAction.ToggleSummonHotkey, SystemAction.RestoreSpotlightHotkey,
-                SystemAction.ToggleDockIcon, SystemAction.ToggleTiling, SystemAction.ToggleMenuBarIcon,
+                SystemAction.ToggleDockIcon, SystemAction.ToggleTiling, SystemAction.EditTilingRules, SystemAction.ToggleMenuBarIcon,
                 SystemAction.EmptyTrash, SystemAction.ToggleDarkMode,
                 SystemAction.StartScreenSaver, SystemAction.SleepDisplays, SystemAction.Confetti,
                 SystemAction.EjectAllDisks, SystemAction.KeepAwake, SystemAction.ToggleHiddenFiles,
@@ -414,7 +414,7 @@ test "Linux built-in and loaded extensions exclude macOS-only packs and AppleScr
 test "macOS command and settings catalogs preserve every macOS feature unchanged" {
     let mac_cmds = builtin_commands_for(Platform.MacOS)
     let def_cmds = builtin_commands()
-    assert mac_cmds.len() == 123 && def_cmds.len() == 123
+    assert mac_cmds.len() == 124 && def_cmds.len() == 124
     let has_quit_all = for c in mac_cmds { if c.slug == CMD_SLUG_QUIT_ALL_APPS { break true } } else { false }
     let has_quit_other = for c in mac_cmds { if c.slug == CMD_SLUG_QUIT_ALL_OTHER_APPS { break true } } else { false }
     assert has_quit_all && has_quit_other
@@ -425,7 +425,7 @@ test "macOS command and settings catalogs preserve every macOS feature unchanged
         assert mac_cmds[i].keywords_lower == def_cmds[i].keywords_lower
     }
     for must_have in [
-        SystemAction.LockScreen, SystemAction.ToggleDockIcon, SystemAction.ToggleTiling, SystemAction.ToggleMenuBarIcon, SystemAction.ResetWindowPosition,
+        SystemAction.LockScreen, SystemAction.ToggleDockIcon, SystemAction.ToggleTiling, SystemAction.EditTilingRules, SystemAction.ToggleMenuBarIcon, SystemAction.ResetWindowPosition,
         SystemAction.ToggleSummonHotkey, SystemAction.RestoreSpotlightHotkey,
         SystemAction.StartScreenSaver, SystemAction.ToggleDarkMode, SystemAction.EmptyTrash,
         SystemAction.SleepDisplays, SystemAction.OpenAppIconStudio, SystemAction.OpenGlassSettings,

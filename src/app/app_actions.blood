@@ -705,6 +705,7 @@ priv fn app_run_system_action(mut st: LauncherState, mut vs: LauncherViewState, 
             }
         }
         SystemAction.ToggleDockIcon => if !st.platform.is_macos() { app_set_toast(mut st, st.platform.unavailable(), now_ns) } else { app_toggle_dock_icon(mut st, host, now_ns) }
+        SystemAction.EditTilingRules => app_edit_tiling_rules(mut st, host, now_ns)
         SystemAction.ToggleTiling => app_toggle_tiling(mut st, host, now_ns)
         SystemAction.ToggleMenuBarIcon => if st.platform.is_linux() { app_set_toast(mut st, "Unavailable on Linux", now_ns) } else { app_toggle_menu_bar_icon(mut st, host, now_ns) }
         SystemAction.ResetWindowPosition => app_set_toast(mut st, if host_reset_panel_position(host) { "Window position reset" } else { "Couldn't reset window position" }, now_ns)

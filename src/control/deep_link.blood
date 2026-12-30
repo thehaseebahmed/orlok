@@ -258,7 +258,7 @@ pub fn deep_link_action_policy(action: SystemAction) -> DeepLinkPolicy {
         | SystemAction.ImportLauncher | SystemAction.JoinNextMeeting | SystemAction.SendFeedback
         | SystemAction.OpenTrash | SystemAction.OpenScriptsFolder | SystemAction.ReloadScripts
         | SystemAction.ToggleSummonHotkey | SystemAction.RestoreSpotlightHotkey
-        | SystemAction.ToggleDockIcon | SystemAction.ToggleTiling | SystemAction.ToggleMenuBarIcon | SystemAction.CheckUpdates => {
+        | SystemAction.ToggleDockIcon | SystemAction.ToggleTiling | SystemAction.EditTilingRules | SystemAction.ToggleMenuBarIcon | SystemAction.CheckUpdates => {
             DeepLinkPolicy.Stage
         }
 

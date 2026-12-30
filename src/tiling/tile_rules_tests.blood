@@ -1,0 +1,120 @@
+namespace switchblade
+
+priv fn tr_row(app: str, bundle: str) -> TileRow { TileRow { app: app.clone(), bundle: bundle.clone(), flags: TILE_FLAG_TILES } }
+
+test "no file, an empty file and the template all mean the defaults" {
+    for text: str in ["", "# nothing\n", TILE_CONFIG_TEMPLATE] {
+        let (rules, problems) = tile_rules_parse(text)
+        assert rules == TileRules {} && problems.len() == 0
+    }
+}
+
+test "apps go to workspaces by name, by bundle id and by group" {
+    let (t, problems) = tile_rules_parse("""
+workspaces = 6
+gap = 12
+mod = "cmd + alt"
+
+[groups]
+browsers = ["Safari", "Google Chrome"]
+
+[apps]
+1 = ["@browsers"]
+2 = ["com.microsoft.VSCode",
+     "Ghostty"]
+9 = ["Mail"]
+float = ["Calculator"]
+tile = ["Odd App"]
+""")
+    assert problems.len() == 0
+    assert t.count == 6 && t.gap == 12.0 && t.mods == 5
+    assert tile_rule_space(t, tr_row("google chrome", "com.google.Chrome")) == .Some(0)
+    assert tile_rule_space(t, tr_row("Code", "com.microsoft.VSCode")) == .Some(1)
+    assert tile_rule_space(t, tr_row("Ghostty", "com.mitchellh.ghostty")) == .Some(1)
+    assert tile_rule_space(t, tr_row("Mail", "com.apple.mail")) == .Some(5)
+    assert tile_rule_space(t, tr_row("Notes", "com.apple.Notes")) is .None
+    assert tile_rule_floats(t, tr_row("Calculator", "com.apple.calculator"))
+    assert !tile_rule_floats(t, TileRow { app: "Odd App" }) && tile_rule_floats(t, TileRow { app: "Notes" })
+}
+
+test "mistakes are named by line, and the rest of the file still counts" {
+    let (t, problems) = tile_rules_parse("""
+workspaces = 40
+mod = "alt"
+colour = true
+[apps]
+1 = ["@nobody", "Safari"]
+12 = ["Mail"]
+3 = "Notes"
+[windows]
+4 = ["Mail"]
+""")
+    assert t.count == TILE_SPACE_DEFAULT && t.mods == TILE_MODS_DEFAULT
+    assert t.rules == [TileRule { app: "safari", kind: TileRuleKind.Space { space: 0 } }]
+    assert problems.len() == 7
+    assert problems[0].starts_with("line 1:") && problems[3].contains("@nobody") && problems[6].starts_with("line 8:")
+}
+
+test "a window with a rule opens on its workspace, and new rules move the windows that are open" {
+    let d = dk_new()
+    dk_open(mut d, 1)
+    dk_open(mut d, 2)
+    let m = dk_start(mut d)
+    let (rules, _) = tile_rules_parse("[apps]\n3 = [\"App 7\"]\n2 = [\"app.2\"]\n")
+    tile_set_rules(mut m, rules)
+    let _ = dk_settle(mut d, mut m)
+    assert dk_hidden(d, 2) && !dk_hidden(d, 1) && m.active == 0
+    // The user opens the app and macOS gives it the focus: go and look at it.
+    d.now = d.now + 1000
+    dk_open(mut d, 7)
+    let _ = dk_settle(mut d, mut m)
+    assert m.active == 2 && !dk_hidden(d, 7) && dk_hidden(d, 1)
+}
+
+test "fewer workspaces gather the windows of the ones that are gone" {
+    let d = dk_new()
+    dk_open(mut d, 1)
+    dk_open(mut d, 2)
+    let m = dk_start(mut d)
+    let _ = dk_key(mut d, mut m, TileCommand.Send { space: 4 })
+    let (rules, _) = tile_rules_parse("workspaces = 2\n")
+    tile_set_rules(mut m, rules)
+    let _ = dk_settle(mut d, mut m)
+    assert m.active < 2 && m.wins[0].space < 2 && m.wins[1].space < 2
+    assert dk_sound(d, m) == "" && tile_bar(m).len() == 2
+}
+
+test "new float and tile rules reach the windows that are open, and leave the user's own choice alone" {
+    let d = dk_new()
+    for w: u64 in 1..4 { dk_open(mut d, w) }
+    let before = dk_frame(d, 1)
+    let m = dk_start(mut d)
+    d.focus = 3
+    let _ = dk_settle(mut d, mut m)
+    assert dk_key(mut d, mut m, TileCommand.Float)
+    let (rules, _) = tile_rules_parse("[apps]\nfloat = [\"App 1\"]\n")
+    tile_set_rules(mut m, rules)
+    let _ = dk_settle(mut d, mut m)
+    assert m.wins[0].floats && dk_frame(d, 1) == before && dk_frame(d, 2).w == 1584.0
+    assert m.wins[2].floats && dk_sound(d, m) == ""
+    let (tile, _) = tile_rules_parse("[apps]\ntile = [\"App 1\"]\n")
+    tile_set_rules(mut m, tile)
+    let _ = dk_settle(mut d, mut m)
+    assert !m.wins[0].floats && dk_frame(d, 1).w == 788.0 && dk_frame(d, 2).w == 788.0
+    assert m.wins[2].floats && dk_sound(d, m) == ""
+}
+
+test "more displays than workspaces get a workspace each, with keys and a place in the menu bar" {
+    let d = dk_new()
+    d.displays = [dk_display("A", 0.0), dk_display("B", 1600.0), dk_display("C", 3200.0)]
+    dk_open(mut d, 1)
+    let m = TileModel {}
+    let (rules, _) = tile_rules_parse("workspaces = 1\n")
+    tile_set_rules(mut m, rules)
+    tile_start(mut m, dk_look(d))
+    let _ = dk_settle(mut d, mut m)
+    assert m.count == 3 && m.shown == [0, 1, 2] && tile_bar(m) == "ass"
+    tile_set_rules(mut m, tile_rules_parse("workspaces = 2\n").0)
+    let _ = dk_settle(mut d, mut m)
+    assert m.count == 3 && m.shown == [0, 1, 2]
+}
