@@ -466,3 +466,14 @@ test "a window that couldn't be tiled while a dialog was over it is tiled afterw
     let _ = dk_settle(mut d, mut m)
     assert m.wins[1].floats
 }
+
+test "the list for after a crash holds each window's place from before tiling" {
+    let d = dk_new()
+    dk_open(mut d, 1)
+    dk_open(mut d, 2)
+    let m = dk_start(mut d)
+    assert dk_key(mut d, mut m, TileCommand.Go { space: 1 })
+    let _ = dk_settle(mut d, mut m)
+    // Both windows wait in the corner now, but the list still says where they belong.
+    assert tile_ledger(m) == "1\t1\t107\t120\t500\t400\n2\t2\t114\t120\t500\t400\n"
+}
