@@ -241,7 +241,7 @@ test "the walkthrough's controls hit-test on the rects they draw at, clear of th
     assert hit_test_onb_feel(wx, wy, false) is .Some(OnbFeelHit.Accent { ix: 2 })
     assert onb_finish_rect(APP_ICON_COUNT - 1).right() <= ONB_COL_R
     let (fx, fy) = onb_test_center(onb_finish_rect(APP_ICON_COUNT - 1))
-    assert hit_test_onb_feel(fx, fy, false) is .Some(OnbFeelHit.Finish { ix: 5 })
+    assert hit_test_onb_feel(fx, fy, false) is .Some(OnbFeelHit.Finish { ix: 1 })
     let (ix, iy) = onb_test_center(onb_import_rect())
     assert hit_test_onb_import(ix, iy) && onb_import_rect().bottom() < FOOTER_CAP_Y
     assert hit_test_onb_feel(fx, fy, true) is .None
