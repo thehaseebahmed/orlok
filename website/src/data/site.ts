@@ -7,7 +7,6 @@ export const site = {
   pulls: "https://github.com/thehaseebahmed/orlok/pulls",
   releases: "https://github.com/thehaseebahmed/orlok/releases",
   releasesApi: "https://api.github.com/repos/thehaseebahmed/orlok/releases?per_page=10",
-  install: "https://github.com/thehaseebahmed/orlok#build",
   switchblade: "https://github.com/anomalyco/switchblade",
   blood: "https://blood-lang.org",
   license: "https://opensource.org/license/mit",

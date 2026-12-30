@@ -109,18 +109,6 @@ test("the credit links open in a new window", async ({ page }) => {
   for (const link of await links.all()) await expect(link).toHaveAttribute("target", "_blank");
 });
 
-test("each system has its line to paste, and the button copies it", async ({ page, context }) => {
-  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  for (const { name, line } of installs) {
-    await page.getByRole("button", { name, exact: true }).click();
-    await page.locator("summary:visible").click();
-    await expect(page.locator("#get code:visible")).toHaveText([line]);
-    await page.getByRole("button", { name: "Copy", exact: true }).click();
-    await expect(page.getByRole("button", { name: "Copied" })).toBeVisible();
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(line);
-  }
-});
-
 test("the downloads are the newest dev build's files", async ({ page }) => {
   await expect(page.locator("[data-build]")).toHaveText("Newest: 0.1.0-dev.12, 30 December.");
   for (const { name, files } of installs) {
@@ -160,13 +148,8 @@ test("a release has every file the page offers", () => {
     expect(workflow).toMatch(new RegExp(`"[Oo]rlok-\\$VERSION-${file.replaceAll(".", "\\.")}"`));
 });
 
-test("the build scripts and roadmap match README.md", () => {
+test("the roadmap matches README.md", () => {
   const readme = readFileSync(new URL("../../README.md", import.meta.url), "utf8");
-  for (const { line } of installs) {
-    const scripts = line.split(" && ").filter((part) => part.startsWith("./scripts/"));
-    expect(scripts.length).toBeGreaterThan(0);
-    for (const cmd of scripts) expect(readme).toContain(cmd);
-  }
   const roadmap = [...readme.matchAll(/^\| \d+ \| \*\*(.+?)\*\*/gm)].map(([, feature]) => feature);
   expect(roadmap).toEqual(next.map(({ feature }) => feature));
 });
@@ -215,7 +198,6 @@ test("without scripts, everything is still there", async ({ browser, baseURL }) 
   await expect(page.locator("[data-panel]:visible")).toHaveCount(3);
   await expect(page.locator(".caps:visible")).toHaveCount(14);
   await expect(page.locator(`[data-file][href="${site.releases}"]:visible`)).toHaveCount(7);
-  await expect(page.locator("summary:visible")).toHaveCount(3);
 });
 
 test("pictures", async ({ page }, { project }) => {
@@ -227,7 +209,6 @@ test("pictures", async ({ page }, { project }) => {
   await page.screenshot({ path: `pictures/${project.name}-page.png`, fullPage: true });
   for (const { id, name } of installs) {
     await page.getByRole("button", { name, exact: true }).click();
-    await page.locator("summary:visible").click();
     await page.locator("#get").screenshot({ path: `pictures/${project.name}-get-${id}.png` });
   }
   await page.getByRole("button", { name: "show or hide the launcher" }).click();

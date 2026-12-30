@@ -59,21 +59,6 @@ const linkBuilds = async () => {
 };
 linkBuilds().catch(() => {});
 
-// Copying needs a page that came over HTTPS. Without it there is no button, and the line can still be selected.
-if (navigator.clipboard)
-  for (const button of all<HTMLButtonElement>("[data-copy]")) {
-    button.hidden = false;
-    button.addEventListener("click", async () => {
-      try {
-        await navigator.clipboard.writeText(button.dataset["copy"] ?? "");
-        button.textContent = "Copied";
-      } catch {
-        button.textContent = "Select it";
-      }
-      setTimeout(() => (button.textContent = "Copy"), 2000);
-    });
-  }
-
 // A real key press moves the drawn key. Nothing is stopped, so the browser's own shortcuts still work.
 const press = (event: KeyboardEvent, down: boolean) => {
   for (const cap of all("[data-code]"))

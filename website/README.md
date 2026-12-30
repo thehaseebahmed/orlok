@@ -23,8 +23,7 @@ the app does. `src/stageshow/` holds the parts they use from
 - `src/data/progress.ts` says what works where, and what is on the roadmap. Keep its roadmap titles in
   sync with `README.md`.
 - `src/data/keys.ts` lists the keys.
-- `src/data/install.ts` has the ends of the download files' names and the build-from-source commands. Tests check
-  them against `release.yml` and `README.md`.
+- `src/data/install.ts` has the ends of the download files' names. A test checks them against `release.yml`.
 
 ## The downloads
 

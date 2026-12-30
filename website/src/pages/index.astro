@@ -97,7 +97,7 @@ const homes = [
                 </button>
               ))}
             </div>
-            {installs.map(({ id, files, needs, first, where, line }) => (
+            {installs.map(({ id, files, needs, first }) => (
               <div class="download" data-system={id}>
                 <p class="files">
                   {files.map((file, i) => (
@@ -110,18 +110,6 @@ const homes = [
                 <p class="hint">
                   {needs} {first}
                 </p>
-                <details>
-                  <summary>Build from source</summary>
-                  <div class="line">
-                    <code>{line}</code>
-                    <button type="button" class="copy" data-copy={line} hidden>
-                      Copy
-                    </button>
-                    <p>
-                      {where}. <a href={site.install}>Build guide</a>
-                    </p>
-                  </div>
-                </details>
               </div>
             ))}
           </div>
