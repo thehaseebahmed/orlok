@@ -74,6 +74,68 @@ test("there are no screenshots", async ({ page }) => {
   expect(await page.locator("img").count()).toBe(0);
 });
 
+test("pressing the key opens the live launcher", async ({ page }) => {
+  const key = page.getByRole("button", { name: "Press it & Try" });
+  const stage = page.locator("#stage");
+  await expect(stage).toBeHidden();
+  await expect(key).toHaveAttribute("aria-pressed", "false");
+  await key.click();
+  await expect(key).toHaveAttribute("aria-pressed", "true");
+  await expect(stage).toBeVisible();
+  const field = page.locator("#stage .field");
+  await expect(field).toBeFocused();
+  await expect(page.locator("#stage canvas").first()).toBeVisible();
+  const feedback = page.locator("#launcher-feedback");
+  await expect(feedback).toHaveAttribute("role", "status");
+  await expect(feedback).toContainText("Notes");
+  await key.click();
+  await expect(key).toHaveAttribute("aria-pressed", "false");
+  await expect(stage).toBeHidden();
+  await key.click();
+  await expect(stage).toBeVisible();
+  await expect(field).toBeFocused();
+});
+
+test("typing a sum answers in the launcher", async ({ page }) => {
+  await page.getByRole("button", { name: "Press it & Try" }).click();
+  const field = page.locator("#stage .field");
+  await expect(field).toBeFocused();
+  await page.keyboard.type("20% off 150");
+  const feedback = page.locator("#launcher-feedback");
+  await expect(feedback).toContainText("120");
+  await expect(feedback).toContainText("1 of 1");
+});
+
+test("the launcher switches views and opens an app window", async ({ page }) => {
+  await page.getByRole("button", { name: "Press it & Try" }).click();
+  const field = page.locator("#stage .field");
+  await expect(field).toBeFocused();
+  const views = page.getByRole("group", { name: "Launcher view" });
+  const feedback = page.locator("#launcher-feedback");
+  await views.getByRole("button", { name: "Clipboard", exact: true }).click();
+  await expect(views.getByRole("button", { name: "Clipboard", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(feedback).toContainText("of 9");
+  await views.getByRole("button", { name: "Storage", exact: true }).click();
+  await expect(feedback).toContainText("Home");
+  await views.getByRole("button", { name: "Weather", exact: true }).click();
+  await expect(feedback).toContainText("San Francisco");
+  await views.getByRole("button", { name: "Schedule", exact: true }).click();
+  await expect(feedback).toContainText("Birthday");
+  await views.getByRole("button", { name: "Actions", exact: true }).click();
+  await expect(views.getByRole("button", { name: "Actions", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await views.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(field).toBeFocused();
+  await page.keyboard.type("notes");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog", { name: "Notes" })).toBeVisible();
+});
+
 test("the header turns sound off and on, and remembers it", async ({ page }) => {
   await page.getByRole("button", { name: "Sound on" }).click();
   await page.reload();

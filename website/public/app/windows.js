@@ -319,7 +319,7 @@ function preferences({ settings }) {
 }
 
 function preview() {
-  const image = el('img', { src: './orlok-icon.png', width: 512, height: 512, alt: 'The Orlok app icon', draggable: false })
+  const image = el('img', { src: new URL('./orlok-icon.png', import.meta.url).href, width: 512, height: 512, alt: 'The Orlok app icon', draggable: false })
   let zoom = 1
   const button = (text, by) => {
     const b = el('button', { type: 'button', textContent: text })

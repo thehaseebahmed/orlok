@@ -322,7 +322,18 @@ export async function painter(root, adapter, lost) {
   const all = [under, text, over, top], pens = [text, top].map(el => el.getContext('2d'))
   metrics = pens[0]
   const shapes = await gpu(under, over, adapter, lost)
-  let scale = 0
+  let scale = 0, labelsTimer = 0, labelsNext = null
+  function drawLabels() {
+    labelsTimer = 0
+    const next = labelsNext
+    labelsNext = null
+    if (!next) return
+    pens.forEach((c, i) => {
+      c.setTransform(next.scale, 0, 0, next.scale, 0, 0)
+      c.clearRect(0, 0, width, height)
+      labels(c, next.scale, next.frame, i ? ON_TOP : 0)
+    })
+  }
   return {
     resize() {
       const next = Math.min(4, root.clientWidth / width * devicePixelRatio) || 2
@@ -350,11 +361,18 @@ export async function painter(root, adapter, lost) {
         el.classList.toggle('up', edge === UP)
         el.style.cssText = `left:${x / 7.5}%;top:${y / 4.6}%;width:${w / 7.5}%;height:${h / 4.6}%;opacity:${half(data, p + 54)};border-radius:${half(data, p + 40) * root.clientWidth / width}px`
       })
-      pens.forEach((c, i) => {
-        c.setTransform(scale, 0, 0, scale, 0, 0)
-        c.clearRect(0, 0, width, height)
-        labels(c, scale, frame, i ? ON_TOP : 0)
-      })
+      // Headless Chromium on SwiftShader clears the 2D canvases on the frame that presents
+      // WebGPU, so draw them a tick later. The buffers belong to Wasm and are copied first.
+      labelsNext = {
+        scale,
+        frame: {
+          runs: new DataView(frame.runs.buffer.slice(frame.runs.byteOffset, frame.runs.byteOffset + frame.runs.byteLength)),
+          icons: new DataView(frame.icons.buffer.slice(frame.icons.byteOffset, frame.icons.byteOffset + frame.icons.byteLength)),
+          clips: new DataView(frame.clips.buffer.slice(frame.clips.byteOffset, frame.clips.byteOffset + frame.clips.byteLength)),
+          chars: frame.chars.slice(),
+        },
+      }
+      if (!labelsTimer) labelsTimer = setTimeout(drawLabels, 20)
     },
   }
 }

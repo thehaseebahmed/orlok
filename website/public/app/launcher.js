@@ -1,53 +1,36 @@
-// Keep the stills in place until the launcher has drawn its first frame.
-const shots = document.querySelector('#stage')
-let started = false, fallback = false, button
+// Opens the live launcher in the stage. The WebAssembly bundle and its driver are fetched only
+// after the visitor presses the key, and a browser without WebGPU gets a plain message instead.
+const noGpu = 'This browser can’t run the Orlok launcher because WebGPU isn’t available.'
 
-async function start(pressed) {
-  if (started) return
-  started = true
+function unavailable(stage, message) {
+  const slot = stage.querySelector('[data-stage-launcher]')
+  const note = stage.querySelector('[data-stage-fallback]')
+  if (slot) slot.hidden = true
+  if (note) {
+    note.textContent = message
+    note.hidden = false
+  }
+  for (const button of stage.querySelectorAll('[data-view]')) button.disabled = true
+  return { focus() {} }
+}
+
+/** Starts the launcher in `stage`, returning a handle whose `focus` puts the caret back. */
+export async function openStage(stage) {
+  if (!navigator.gpu || typeof WebAssembly !== 'object') return unavailable(stage, noGpu)
   try {
     const adapter = await navigator.gpu.requestAdapter()
-    if (!adapter) throw Error('No WebGPU adapter')
-    const { boot } = await import('./live.js?v=4')
-    await boot({ adapter, pressed, lost: fallBack })
+    if (!adapter) return unavailable(stage, noGpu)
+    const { boot } = await import('./try.js')
+    return await boot({
+      stage,
+      adapter,
+      lost(error) {
+        console.error(error)
+        unavailable(stage, 'The launcher stopped. Reload the page to try again.')
+      },
+    })
   } catch (error) {
-    fallBack(error)
-  } finally {
-    button?.remove()
+    console.error(error)
+    return unavailable(stage, 'The launcher couldn’t load in this browser. Try reloading the page.')
   }
-}
-
-// Storage has its own drawing for browsers without WebGPU.
-function fallBack(reason) {
-  if (fallback) return
-  fallback = true
-  console.info(`The launcher is unavailable. ${reason?.message ?? reason}`)
-  const script = document.createElement('script')
-  script.src = new URL('../../storage.js', import.meta.url)
-  document.body.append(script)
-}
-
-if (!navigator.gpu || typeof WebAssembly !== 'object') fallBack('This browser has no WebGPU.')
-else if (navigator.connection?.saveData) {
-  // Don't count scrolling past the page as a request to fetch the app.
-  button = document.createElement('button')
-  button.type = 'button'
-  button.className = 'try-launcher'
-  button.textContent = 'Try Orlok'
-  button.addEventListener('click', () => {
-    button.disabled = true
-    button.textContent = 'Opening…'
-    start(true)
-  }, { once: true })
-  shots.append(button)
-} else {
-  shots.addEventListener('click', () => start(true), { once: true })
-  const idle = window.requestIdleCallback ?? (run => setTimeout(run, 200)), begin = () => idle(() => start(false))
-  const near = new IntersectionObserver(([entry]) => {
-    if (!entry.isIntersecting) return
-    near.disconnect()
-    if (document.readyState === 'complete') begin()
-    else addEventListener('load', begin, { once: true })
-  }, { rootMargin: '300px' })
-  near.observe(shots)
 }

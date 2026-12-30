@@ -12,9 +12,12 @@ npm test         # drives dist/ in a browser, at five sizes
 
 `npm test` needs a browser once: `npx playwright install chromium`.
 
-## No screenshots
+## The live launcher
 
-The page has no screenshots or drawn demos.
+The page has no screenshots or drawn demos. Press It & Try opens the real app compiled to WebAssembly, running on demo data.
+
+Its assets are in `public/app/` and are committed. After a change to `src/` that the page should show, run
+`tools/web/build.sh`, then `node tools/web/check.mjs`. Browsers without WebGPU see a plain message.
 
 ## Keep it true
 

@@ -9,6 +9,28 @@ const platform = navigator.platform.toLowerCase();
 const onMac = /mac|iphone|ipad/.test(platform);
 const onWindows = platform.startsWith("win");
 
+// The poster is the key: press it, and the stage shows the live launcher or hides again.
+const poster = document.querySelector<HTMLButtonElement>(".poster");
+const stage = document.querySelector<HTMLElement>("#stage");
+if (poster && stage) {
+  let launcher: Promise<{ focus: () => void }> | undefined;
+  poster.addEventListener("click", async () => {
+    const shown = poster.getAttribute("aria-pressed") !== "true";
+    poster.setAttribute("aria-pressed", String(shown));
+    stage.hidden = !shown;
+    play("open", shown ? {} : { transpose: -5 });
+    if (!shown) return;
+    if (!launcher) {
+      const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
+      launcher = import(/* @vite-ignore */ `${base}app/launcher.js`).then(({ openStage }) =>
+        openStage(stage),
+      );
+    }
+    const handle = await launcher;
+    if (poster.getAttribute("aria-pressed") === "true") handle.focus();
+  });
+}
+
 // A choice of systems shows one of them, the visitor's own first.
 const choose = (group: string, parts: string, key: string, first: string) => {
   const tabs = document.querySelector<HTMLElement>(group);

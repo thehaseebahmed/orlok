@@ -11,7 +11,30 @@
   --blood-text: #ff4258;
   --bone: #edece7;
   --bone-edge: #a39f95;
+  --panel: #0f0f0f;
+  --row: #1d1c1d;
+  --key: #2a2a2b;
+  --stone: #9a9a9f;
+  --word: #fc9382;
+  --type: #7bb3ff;
+  --string: #ceb38a;
   --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif;
+  --settle: linear(
+    0,
+    0.078 6%,
+    0.232 12%,
+    0.4 18%,
+    0.551 24%,
+    0.675 30%,
+    0.77 36%,
+    0.863 44%,
+    0.921 52%,
+    0.955 60%,
+    0.98 72%,
+    0.992 84%,
+    1
+  );
   --poster: "League Gothic", "Haettenschweiler", "Arial Narrow", sans-serif;
   --gap: clamp(1.25rem, 4vw, 2.5rem);
   --bar: 3.5rem;
@@ -321,6 +344,86 @@ h3 {
 }
 .poster:active .hand-cap {
   translate: 0 22px;
+}
+
+/* Live launcher stage */
+.stage {
+  padding-block: clamp(2rem, 4vw, 3.5rem);
+}
+.stage-scene {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.25rem;
+  padding: clamp(1rem, 3vw, 2rem);
+  border: 1px solid var(--line);
+  border-radius: 1.25rem;
+  background: radial-gradient(120% 90% at 50% 0%, #262324 0%, #151415 55%, #0b0b0c 100%);
+}
+.stage-launcher {
+  position: relative;
+  width: 100%;
+  max-width: 750px;
+  margin-inline: auto;
+  aspect-ratio: 750 / 460;
+}
+.stage-launcher .live {
+  position: absolute;
+  inset: 0;
+  opacity: 1;
+  visibility: visible;
+  outline: 0;
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+.stage-fallback {
+  display: grid;
+  place-items: center;
+  min-height: 12rem;
+  padding: 2rem;
+  color: var(--ink-dim);
+  text-align: center;
+}
+.stage-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  max-width: 750px;
+  margin-inline: auto;
+  gap: 0.75rem 1.5rem;
+}
+.stage-views {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem 0.5rem;
+}
+.stage-views button {
+  padding: 0.35rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--ink-dim);
+  font-size: 0.8125rem;
+  white-space: nowrap;
+}
+.stage-views button:hover {
+  color: var(--ink);
+}
+.stage-views button[aria-pressed="true"] {
+  border-color: var(--blood);
+  background: var(--blood);
+  color: var(--blood-ink);
+}
+.stage-views button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.stage-hint {
+  max-width: 30rem;
+  color: var(--ink-dim);
+  font-size: 0.8125rem;
 }
 
 /* Sections: a rail beside the body, as on Blood's site */

@@ -14,6 +14,14 @@ import { torn } from "../lib/torn";
 
 const poster = torn({ seed: 41, depth: { left: 16, bottom: 16 }, steps: { left: 34, bottom: 30 } });
 const order = Object.keys(layouts) as Layout[];
+const views = [
+  { id: "root", label: "Search" },
+  { id: "actions", label: "Actions" },
+  { id: "clipboard", label: "Clipboard" },
+  { id: "storage", label: "Storage" },
+  { id: "weather", label: "Weather" },
+  { id: "schedule", label: "Schedule" },
+] as const;
 const homes = [
   {
     name: "macOS",
@@ -117,6 +125,7 @@ const homes = [
           type="button"
           aria-label="Press it & Try"
           aria-pressed="false"
+          aria-controls="stage"
           data-sound="none"
           data-plays="open"
         >
@@ -124,6 +133,26 @@ const homes = [
             <Hand />
           </span>
         </button>
+      </section>
+
+      <section class="stage wrap" id="stage" aria-label="Orlok live launcher" hidden>
+        <div class="stage-scene">
+          <div class="stage-launcher" data-stage-launcher></div>
+          <p class="stage-fallback" data-stage-fallback hidden>
+            This browser can’t run the Orlok launcher because WebGPU isn’t available.
+          </p>
+          <div class="stage-bar">
+            <div class="stage-views" role="group" aria-label="Launcher view">
+              {views.map(({ id, label }, i) => (
+                <button type="button" data-view={id} aria-pressed={i === 0 ? "true" : "false"}>
+                  {label}
+                </button>
+              ))}
+            </div>
+            <p class="stage-hint">Type to search, use the arrow keys to move, and press Return to choose.</p>
+          </div>
+          <p class="sr" id="launcher-feedback" role="status" aria-atomic="true"></p>
+        </div>
       </section>
 
       <section class="band wrap" id="keys" aria-labelledby="keys-title">
