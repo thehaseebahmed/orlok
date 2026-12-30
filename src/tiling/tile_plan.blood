@@ -94,6 +94,8 @@ priv fn tile_stop(mut m: TileModel) -> Vec<TileMove> {
     if !m.on { return out }
     for w in m.wins {
         if !tile_near(w.frame, w.home) || w.parked { out.push(TileMove { wid: w.wid, pid: w.pid, rect: w.home }) }
+        // From here on the user can move it.
+        if tile_memory_of(m.memory, w.wid, w.pid, w.bundle) is .Some(k) { m.memory.wins[k].home = ui.Rect.zero() }
     }
     m.on = false
     m.wins = []

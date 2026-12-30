@@ -173,6 +173,83 @@ test "a lock, or tiling off and on, after any of a thousand random steps changes
     }
 }
 
+test "a file that no Orlok wrote is ignored, however odd it is" {
+    let deep = "TILING_MEMORY_V1\t0\nSPC\t0\t1\t0\tone\t"
+    for _ in 0..20000 { deep.push("s0.5 ") }
+    deep.push("w1\n")
+    assert tile_memory_parse(deep).spaces.len() == 0
+    assert tile_memory_parse("TILING_MEMORY_V1\t0\nSPC\t0\t1\t0\tone\t\u{e9}1\n").spaces.len() == 0
+    for bad in ["nan", "inf", "1e30"] {
+        assert tile_memory_parse("TILING_MEMORY_V1\t0\nWIN\t1\t1\t0\t1\t$bad\t0\t5\t5\t0\t0\t5\t5\tapp.1\n").wins.len() == 0
+    }
+    assert tile_memory_parse("TILING_MEMORY_V1\t0\nWIN\t1\t1\t0\t1\t0\t0\t5\t5\t0\t0\t5\t5\tapp.1\n").wins.len() == 1
+}
+
+test "a window number that went to another app doesn't spoil the saved arrangement" {
+    for flags: u64 in [0u64, TILE_FLAG_TILES] {
+        let d = dk_new()
+        for w: u64 in 1..4 { dk_open(mut d, w) }
+        let m = dk_start(mut d)
+        let next = dk_new()
+        dk_open_with(mut next, 2, 77, flags, 0.0)
+        let again = TileModel { memory: tile_memory_parse(tile_memory_text(m.memory)) }
+        tile_start(mut again, dk_look(next))
+        let _ = dk_settle(mut next, mut again)
+        assert tile_memory_parse(tile_memory_text(again.memory)).wins.len() == 3
+    }
+}
+
+test "a window that floats again after a restart leaves no place behind in the saved arrangement" {
+    let d = dk_new()
+    dk_open(mut d, 1)
+    dk_open(mut d, 3)
+    dk_open_with(mut d, 2, 2, 0, 0.0)
+    let m = dk_start(mut d)
+    assert dk_key(mut d, mut m, TileCommand.Float)
+    assert dk_key(mut d, mut m, TileCommand.Send { space: 5 })
+    let again = TileModel { rules: TileRules { count: 2 }, memory: tile_memory_parse(tile_memory_text(m.memory)) }
+    dk_close(mut d, 3)
+    d.ack = 0
+    tile_start(mut again, dk_look(d))
+    let _ = dk_settle(mut d, mut again)
+    assert tile_memory_parse(tile_memory_text(again.memory)).wins.len() == 3
+}
+
+test "a window moved while tiling was off goes back there, also when it joins late" {
+    let d = dk_new()
+    dk_open(mut d, 1)
+    dk_open(mut d, 2)
+    let m = dk_start(mut d)
+    let back = tile_stop(mut m)
+    dk_do(mut d, back, 0)
+    let mine = ui.Rect.new(600.0, 300.0, 640.0, 480.0)
+    d.rows[1].frame = mine
+    d.rows[1].flags = TILE_FLAG_TILES | TILE_FLAG_AWAY
+    let again = TileModel { memory: tile_memory_parse(tile_memory_text(m.memory)) }
+    tile_start(mut again, dk_look(d))
+    let _ = dk_settle(mut d, mut again)
+    d.rows[1].flags = TILE_FLAG_TILES
+    let _ = dk_settle(mut d, mut again)
+    assert dk_frame(d, 2) != mine
+    let last = tile_stop(mut again)
+    dk_do(mut d, last, 0)
+    assert dk_frame(d, 2) == mine
+}
+
+test "dragging a floating window forgets no window that is missing" {
+    let d = dk_new()
+    dk_open(mut d, 1)
+    dk_open(mut d, 2)
+    dk_open_with(mut d, 3, 3, 0, 0.0)
+    let m = dk_start(mut d)
+    dk_close(mut d, 2)
+    let _ = dk_settle(mut d, mut m)
+    d.rows[dk_at(d, 3)].frame.x = 400.0
+    d.dropped = 3
+    let _ = dk_settle(mut d, mut m)
+    assert m.memory.wins.len() == 3
+}
+
 /// Reports the same Mac each time it is asked.
 priv layer Tiling.Stub(report: str): Tiling {
     fn start(host: HostHandle, ledger: str) -> u64 { let _ = host; let _ = ledger; 1 }

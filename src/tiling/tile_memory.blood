@@ -6,6 +6,9 @@ namespace switchblade
 /// A window that was closed looks like one that is hidden for a while. This many are remembered.
 priv const TILE_MISSING_MAX: u64 = 200
 
+/// A larger tree in the file is damage, and would take too deep a recursion to read.
+priv const TILE_TREE_READ_MAX: u64 = 1000
+
 /// The arrangement on disk, in Orlok's data folder.
 priv const TILE_MEMORY_NAME: str = "tiling-arrangement.tsv"
 
@@ -43,12 +46,20 @@ priv fn tile_remember_shown(mut m: TileModel) {
     for s: u64 in 0..m.memory.spaces.len() { m.memory.spaces[s].was_shown = m.spaces[s].was_shown || tile_display_of(m, s) is .Some }
 }
 
+priv fn tile_taken_over(wins: Vec<TileWin>, old: TileWin) -> bool {
+    for w in wins { if w.wid == old.wid && (w.pid != old.pid || w.bundle != old.bundle) { return true } }
+    false
+}
+
 /// Take in what a report changed, and keep the places of the windows that are missing from it.
 priv fn tile_remember_present(mut m: TileModel) {
     let missing: u64 = 0
     for w in m.memory.wins { if tile_find(m, w.wid) is .None { missing = missing + 1 } }
     if missing == 0 { return tile_remember(mut m) }
+    // A window number that another app has now, after a login, no longer means the old window.
+    m.memory.wins.retain(|w: TileWin| -> bool { !tile_taken_over(m.wins, w) })
     for w in m.wins {
+        if w.floats { for s: u64 in 0..m.memory.spaces.len() { tile_remove(mut m.memory.spaces[s].tree, w.wid) } }
         match tile_memory_of(m.memory, w.wid, w.pid, w.bundle) {
             .Some(k) => { m.memory.wins[k] = tile_memory_win(w) }
             .None => m.memory.wins.push(tile_memory_win(w))
@@ -97,8 +108,10 @@ priv fn tile_return(mut m: TileModel, row: TileRow) -> bool {
     let w = m.memory.wins[k].clone()
     let s = w.space
     if s >= m.count { return false }
+    // Tiling ended since then, and the user could move the window: its place is where it is now.
+    let home = if w.home.w > 0.0 { w.home } else { tile_float_back(m, tile_display_at(m, row.frame), row.frame) }
     m.wins.push(TileWin {
-        app: row.app.clone(), frame: row.frame, out: (row.flags & TILE_FLAG_SITS_OUT) != 0, to_float_at: w.floats,
+        home, app: row.app.clone(), frame: row.frame, out: (row.flags & TILE_FLAG_SITS_OUT) != 0, to_float_at: w.floats,
         has_asked: false, parked: false, tries: 0, ..w
     })
     if !w.floats { m.spaces[s].tree = tile_memory_tree(m, s) }
@@ -147,6 +160,7 @@ priv fn tile_tree_text(t: TileTree) -> str {
 priv fn tile_tree_read(mut t: TileTree, words: Vec<str>, at: u64, parent: u64) -> Option<u64> {
     if at >= words.len() || words[at].len() < 2 { return .None }
     let ix = t.nodes.len()
+    if ix >= TILE_TREE_READ_MAX || !(words[at].starts_with("w") || words[at].starts_with("s")) { return .None }
     let rest = words[at][1..words[at].len()].clone()
     if words[at].starts_with("w") {
         let wid = std.text.parse_u64(rest) ?? return .None
@@ -154,7 +168,6 @@ priv fn tile_tree_read(mut t: TileTree, words: Vec<str>, at: u64, parent: u64) -
         t.nodes.push(TileNode { wid, parent })
         return .Some(at + 1)
     }
-    if !words[at].starts_with("s") { return .None }
     let ratio = std.num.parse_f64(rest) ?? return .None
     if !(ratio >= 0.0 && ratio <= 1.0) { return .None }
     t.nodes.push(TileNode { parent, ratio: std.num.clamp(ratio.to_f32(), TILE_RATIO_MIN, TILE_RATIO_MAX) })
@@ -180,6 +193,13 @@ priv fn tile_memory_text(k: TileMemory) -> str {
 }
 
 priv fn tile_rect_text(r: ui.Rect) -> str { "${r.x}\t${r.y}\t${r.w}\t${r.h}" }
+
+/// A rectangle that can be on a desktop; "nan" and "inf" read as numbers too.
+priv fn tile_rect_read(f: Vec<str>, at: u64) -> Option<ui.Rect> {
+    let r = tiling_rect(f, at) ?? return .None
+    for v in [r.x, r.y, r.w, r.h] { if !(v.abs() < 1000000.0) { return .None } }
+    .Some(r)
+}
 
 /// Read what `tile_memory_text` wrote. Nothing is remembered when any of it doesn't fit together.
 priv fn tile_memory_parse(text: str) -> TileMemory { tile_memory_read(text) ?? TileMemory {} }
@@ -209,7 +229,7 @@ priv fn tile_memory_read(text: str) -> Option<TileMemory> {
                 wid: std.text.parse_u64(f[1]) ?? return .None, pid: std.text.parse_u64(f[2]) ?? return .None,
                 space: std.text.parse_u64(f[3]) ?? return .None, bundle: f[13].clone(),
                 floats: (flags & 1) != 0, sticky: (flags & 2) != 0, was_tiled: (flags & 4) != 0, by_looks: (flags & 8) != 0,
-                home: tiling_rect(f, 5) ?? return .None, float_at: tiling_rect(f, 9) ?? return .None,
+                home: tile_rect_read(f, 5) ?? return .None, float_at: tile_rect_read(f, 9) ?? return .None,
             })
         } else if line.len() > 0 && f[0] != head[0] { return .None }
     }

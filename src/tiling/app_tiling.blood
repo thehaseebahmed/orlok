@@ -185,7 +185,9 @@ priv fn app_tiling_stop(mut st: LauncherState, host: HostHandle) needs { Tiling,
     if !st.live.tiling.starting && !st.live.tiling.model.on { return () }
     tiling_drop_keys(host)
     Tiling.bar(host, "")
+    let was_on = st.live.tiling.model.on
     let back = tile_stop(mut st.live.tiling.model)
+    if was_on { app_tiling_save(mut st) }
     if back.len() > 0 { let _ = Tiling.apply(host, tiling_moves_text(st.live.tiling.model.sent, back)) }
     // Windows of an app that doesn't answer are still away: keep the list, so that the guard or the
     // next start brings them back.
@@ -251,10 +253,15 @@ priv fn app_tiling_act(mut st: LauncherState, host: HostHandle) needs { Tiling, 
         if !host_write_private_path(tiling_ledger_path(st.home), ledger) { return () }
         st.live.tiling.ledger = ledger
     }
-    let saved = tile_memory_text(st.live.tiling.model.memory)
-    if saved != st.live.tiling.saved && host_write_private_data(st.home, TILE_MEMORY_NAME, saved) { st.live.tiling.saved = saved }
+    app_tiling_save(mut st)
     if moves.len() == 0 { return () }
     let _ = Tiling.apply(host, tiling_moves_text(st.live.tiling.model.sent, moves))
+}
+
+/// Save the arrangement for the next start.
+priv fn app_tiling_save(mut st: LauncherState) needs { Store } {
+    let saved = tile_memory_text(st.live.tiling.model.memory)
+    if saved != st.live.tiling.saved && host_write_private_data(st.home, TILE_MEMORY_NAME, saved) { st.live.tiling.saved = saved }
 }
 
 /// Run the tiling command behind a hotkey. False when the hotkey isn't one of tiling's.

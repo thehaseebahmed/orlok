@@ -434,10 +434,7 @@ priv fn tile_report(mut m: TileModel, rep: TileReport, now_ms: u64) {
             let _ = m.wins.pop() ?? TileWin {}
         }
     }
-    if rep.dropped != 0 {
-        tile_drop(mut m, rep.dropped)
-        tile_remember(mut m)
-    }
+    if rep.dropped != 0 && tile_drop(mut m, rep.dropped) { tile_remember(mut m) }
     tile_take_focus(mut m, rep, lost_focus, now_ms)
     tile_remember_present(mut m)
 }
@@ -571,10 +568,11 @@ priv fn tile_take_focus(mut m: TileModel, rep: TileReport, lost_focus: bool, now
 
 /// The mouse let go of a window: a pulled edge changes the split, a window dropped on another trades
 /// places with it, and one dropped on another display moves there. Else it goes back to its place.
-priv fn tile_drop(mut m: TileModel, wid: u64) {
-    let i = tile_find(m, wid) ?? return ()
+/// True when the arrangement changed.
+priv fn tile_drop(mut m: TileModel, wid: u64) -> bool {
+    let i = tile_find(m, wid) ?? return false
     let s = m.wins[i].space
-    let d = tile_display_of(m, s) ?? return ()
+    let d = tile_display_of(m, s) ?? return false
     let places = tile_places(m, s)
     let at = for p in places { if p.wid == wid { break Option<TilePlace>.Some(p) } } else { Option<TilePlace>.None }
     let now = m.wins[i].frame
@@ -588,22 +586,23 @@ priv fn tile_drop(mut m: TileModel, wid: u64) {
         m.wins[i].float_at = now
         m.active = m.shown[t]
         m.spaces[m.active].focus = wid
-        return ()
+        return true
     }
-    let p = at ?? return ()
-    if tile_near(now, p.rect) || wid == m.spaces[s].filled { return () }
+    let p = at ?? return false
+    if tile_near(now, p.rect) || wid == m.spaces[s].filled { return false }
     m.wins[i].tries = 0
     m.wins[i].has_asked = false
     if sized {
         tile_drop_edge(mut m, s, d, p, now)
-        return ()
+        return true
     }
     for q in places {
         if q.wid != wid && tile_holds(q.rect, x, y) {
             tile_swap(mut m.spaces[s].tree, wid, q.wid)
-            return ()
+            return true
         }
     }
+    false
 }
 
 priv fn tile_drop_edge(mut m: TileModel, space: u64, display: u64, p: TilePlace, now: ui.Rect) {
