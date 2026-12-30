@@ -347,6 +347,20 @@ h3 {
 }
 
 /* Live launcher stage: the launcher floats over the page, as it does over a desktop. */
+.stage-show {
+  display: none;
+}
+.demo-frame {
+  container-type: inline-size;
+  aspect-ratio: var(--wide) / var(--high);
+  overflow: hidden;
+  border-radius: 0.875rem;
+  background: var(--slab-low);
+}
+/* Until the stage has measured itself, and without scripts, the drawing is fitted to the frame here. */
+.demo-frame .ss-stage[data-placing][data-layout="wide"] {
+  transform: scale(tan(atan2(100cqw, var(--wide) * 1px))) !important;
+}
 .stage {
   position: fixed;
   z-index: 10;
@@ -642,6 +656,20 @@ footer {
 
 .wordmark::before {
   content: "Orlok";
+}
+
+/* On a phone the key is hidden and the drawn stage show plays in its place. */
+@media (max-width: 39.99rem) {
+  .poster {
+    display: none;
+  }
+  .stage {
+    display: none !important;
+  }
+  .stage-show {
+    display: block;
+    padding-block: clamp(2rem, 5vw, 4rem);
+  }
 }
 
 @media (min-width: 40rem) {

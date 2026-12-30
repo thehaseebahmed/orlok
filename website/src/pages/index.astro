@@ -6,6 +6,8 @@ import Head from "../components/Head.astro";
 import Keycaps from "../components/Keycaps.astro";
 import Mark from "../components/Mark.astro";
 import Stamp from "../components/Stamp.astro";
+import Demo from "../components/Demo.astro";
+import LauncherDemo from "../demo/LauncherDemo";
 import { installs } from "../data/install";
 import { keys, layouts, type Layout } from "../data/keys";
 import { checked, next, states, systems, today } from "../data/progress";
@@ -133,6 +135,17 @@ const homes = [
             <Hand />
           </span>
         </button>
+      </section>
+
+      <section class="stage-show" id="show" aria-label="Orlok in use">
+        <div class="wrap">
+          <Demo
+            label="Orlok opens an app, searches the web, works out a discount and a sum in euros, and finds something in the clipboard history."
+            size={[960, 600]}
+          >
+            <LauncherDemo client:media="(max-width: 39.99rem)" />
+          </Demo>
+        </div>
       </section>
 
       <section class="stage" id="stage" aria-label="Orlok live launcher" hidden>
