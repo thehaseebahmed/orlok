@@ -32,6 +32,7 @@ Every key works with ⌃⌥ (Control and Option) held.
 | ⌃⌥ − and = | Make the window smaller or larger |
 | ⌃⌥ F | Fill the display with the window, or put it back |
 | ⌃⌥ V | Let the window float over the others, or tile it again |
+| ⌃⌥ P | Pin the window: it stays in place on every workspace. Again to let go of it, and it is tiled as before |
 
 With the mouse, drag a window's edge to resize it and its neighbour, or drop a window on another to
 swap them.
@@ -42,7 +43,10 @@ ones are dim, and one that shows on another display has an outline. Click a numb
 ## Which windows are tiled
 
 Dialogs, palettes and windows with a fixed size float. Picture-in-picture players and other windows
-that stay on top by themselves are left alone, so they are there on every workspace.
+that stay on top by themselves are left alone, so they are there on every workspace. Pin any other
+window, such as a player that a browser opened in a window of its own, with ⌃⌥ P. macOS doesn't let
+an app keep another app's window on top, so Orlok brings pinned windows forward again each time you
+go to another window.
 
 ## Rules
 
@@ -61,6 +65,7 @@ browsers = ["Safari", "Google Chrome"]
 1 = ["@browsers"]
 2 = ["Terminal", "com.microsoft.VSCode"]
 float = ["Calculator"]
+sticky = ["Zoom"]
 tile = ["Some App"]
 ```
 

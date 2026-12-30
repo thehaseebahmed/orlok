@@ -22,7 +22,7 @@ test "moves are written as the Mac side reads them" {
 
 test "no two tiling shortcuts share a chord, and every workspace has its two" {
     let keys = tiling_keys(5, 12)
-    assert keys.len() == 16 + 10 + 4
+    assert keys.len() == 16 + 10 + 5
     for i: u64 in 0..keys.len() {
         for j: u64 in i + 1..keys.len() { assert keys[i].keycode != keys[j].keycode || keys[i].mods != keys[j].mods }
     }

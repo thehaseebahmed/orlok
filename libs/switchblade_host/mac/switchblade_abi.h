@@ -456,7 +456,7 @@ uint64_t switchblade_mac_windows_request(uint64_t host);
 uint64_t switchblade_mac_windows_read(uint64_t host, uint8_t *buf, uint64_t cap);
 uint64_t switchblade_mac_windows_action(uint64_t host, uint64_t wid, uint64_t pid, uint64_t op);
 // Automatic tiling. Start watching windows: this process's id, or 0 without Accessibility access to all apps; `ledger` is the file that brings
-// windows back after a crash. Reports are TILING_V1 rows; moves are `P|H|F wid pid x y w h` rows under a batch number.
+// windows back after a crash. Reports are TILING_V1 rows; moves are `P|H|F|R wid pid x y w h` rows under a batch number.
 uint64_t switchblade_mac_tiling_start(uint64_t host, const uint8_t *ledger, uint64_t len);
 uint64_t switchblade_mac_tiling_read(uint64_t host, uint8_t *buf, uint64_t cap);
 uint64_t switchblade_mac_tiling_apply(uint64_t host, const uint8_t *moves, uint64_t len);

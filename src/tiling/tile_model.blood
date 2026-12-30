@@ -62,6 +62,10 @@ pub struct TileWin {
     pub floats: bool = false
     /// It floats because of how it looked when it opened, not because the user or a rule said so.
     pub by_looks: bool = false
+    /// Stays where it is when the workspace changes. Such a window floats, over the tiled ones.
+    pub sticky: bool = false
+    /// It is tiled again when the user, who pinned it, lets go of it.
+    pub was_tiled: bool = false
     /// Minimized, full screen, hidden with its app, or on another macOS Space.
     pub out: bool = false
     /// Where it was before tiling; it goes back there when tiling ends.
@@ -110,10 +114,12 @@ pub struct TileModel {
     /// The last report came after every move asked for so far.
     pub settled: bool = true
     pub mouse_down: bool = false
+    /// Another window came to the front, perhaps over a sticky one.
+    pub raise_sticky: bool = false
 }
 
 @derive(Eq, Copy)
-pub enum TileMoveKind { Place, Park, Focus }
+pub enum TileMoveKind { Place, Park, Focus, Raise }
 
 @derive(Copy)
 pub struct TileMove {
@@ -249,11 +255,11 @@ priv fn tile_leave(mut m: TileModel, i: u64) {
 
 /// The window that should have the focus on `space`: the last one that had it, else the first one there.
 priv fn tile_best_focus(m: TileModel, space: u64) -> u64 {
-    if tile_find(m, m.spaces[space].focus) is .Some(i) && !m.wins[i].out && m.wins[i].space == space { return m.wins[i].wid }
+    if tile_find(m, m.spaces[space].focus) is .Some(i) && !m.wins[i].out && !m.wins[i].sticky && m.wins[i].space == space { return m.wins[i].wid }
     for wid in tile_order(m.spaces[space].tree) {
         if tile_find(m, wid) is .Some(i) && !m.wins[i].out { return wid }
     }
-    for w in m.wins { if w.space == space && !w.out { return w.wid } }
+    for w in m.wins { if w.space == space && !w.out && !w.sticky { return w.wid } }
     0
 }
 
@@ -271,6 +277,16 @@ priv fn tile_show(mut m: TileModel, space: u64) {
         if m.spaces[space].display.len() == 0 { m.spaces[space].display = m.displays[d].id.clone() }
     }
     m.active = space
+    tile_carry_sticky(mut m)
+}
+
+/// Sticky windows belong to whatever workspace shows.
+priv fn tile_carry_sticky(mut m: TileModel) {
+    for i: u64 in 0..m.wins.len() {
+        if !m.wins[i].sticky || tile_display_of(m, m.wins[i].space) is .Some { continue }
+        if m.spaces[m.wins[i].space].focus == m.wins[i].wid { m.spaces[m.wins[i].space].focus = 0 }
+        m.wins[i].space = m.active
+    }
 }
 
 priv fn tile_row_for(rep: TileReport, wid: u64) -> Option<u64> {
@@ -297,7 +313,7 @@ priv fn tile_add(mut m: TileModel, row: TileRow, space: u64) {
     let home = tile_float_back(m, tile_display_at(m, row.frame), row.frame)
     m.wins.push(TileWin {
         wid: row.wid, pid: row.pid, bundle: row.bundle.clone(), app: row.app.clone(),
-        floats: tile_rule_floats(m.rules, row),
+        floats: tile_rule_floats(m.rules, row), sticky: tile_rule_sticks(m.rules, row),
         by_looks: (row.flags & TILE_FLAG_TILES) == 0, out: (row.flags & TILE_FLAG_SITS_OUT) != 0,
         home, frame: row.frame, float_at: home,
     })
@@ -381,7 +397,7 @@ priv fn tile_report(mut m: TileModel, rep: TileReport, now_ms: u64) {
             }
             if out != m.wins[i].out { m.wins[i].tries = 0 }
             m.wins[i].out = out
-            if m.wins[i].by_looks && m.wins[i].floats && (rep.rows[r].flags & TILE_FLAG_TILES) != 0 && !tile_rule_floats(m.rules, rep.rows[r]) {
+            if m.wins[i].by_looks && m.wins[i].floats && !m.wins[i].sticky && (rep.rows[r].flags & TILE_FLAG_TILES) != 0 && !tile_rule_floats(m.rules, rep.rows[r]) {
                 // A dialog over it had its buttons switched off, or it was still opening.
                 m.wins[i].floats = false
                 m.wins[i].has_asked = false
@@ -421,8 +437,15 @@ pub fn tile_set_rules(mut m: TileModel, rules: TileRules) {
             tile_leave(mut m, i)
             tile_join(mut m, i, to)
         }
+        let sticks = tile_rule_sticks(m.rules, row)
+        if sticks != tile_rule_sticks(old, row) { m.wins[i].sticky = sticks }
         let now = tile_rule_float_of(m.rules, row)
-        if now != tile_rule_float_of(old, row) { tile_set_floats(mut m, i, now ?? w.by_looks) }
+        if now != tile_rule_float_of(old, row) {
+            let floats = now ?? w.by_looks
+            // One that the user pinned stays so, and follows the new rule once they let go of it.
+            m.wins[i].was_tiled = m.wins[i].sticky && !floats
+            tile_set_floats(mut m, i, floats || m.wins[i].sticky)
+        }
     }
     for d: u64 in 0..m.shown.len() {
         if m.shown[d] < m.count { continue }
@@ -501,6 +524,7 @@ priv fn tile_take_focus(mut m: TileModel, rep: TileReport, lost_focus: bool, now
     }
     m.active = s
     m.focus = rep.focus
+    m.raise_sticky = !m.wins[i].sticky
     if m.spaces[s].filled != 0 && m.spaces[s].filled != rep.focus && !m.wins[i].floats { m.spaces[s].filled = 0 }
     m.spaces[s].focus = rep.focus
 }

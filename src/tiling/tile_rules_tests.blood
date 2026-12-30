@@ -118,3 +118,20 @@ test "more displays than workspaces get a workspace each, with keys and a place 
     let _ = dk_settle(mut d, mut m)
     assert m.count == 3 && m.shown == [0, 1, 2]
 }
+
+test "a sticky rule wins over a tile rule, in any order, and reaches the windows that are open" {
+    let d = dk_new()
+    dk_open(mut d, 1)
+    dk_open(mut d, 2)
+    let before = dk_frame(d, 1)
+    let m = dk_start(mut d)
+    for text in ["[apps]\ntile = [\"App 1\"]\nsticky = [\"App 1\"]\n", "[apps]\nsticky = [\"App 1\"]\ntile = [\"App 1\"]\n"] {
+        tile_set_rules(mut m, tile_rules_parse(text).0)
+        let _ = dk_settle(mut d, mut m)
+        assert m.wins[0].sticky && m.wins[0].floats && dk_frame(d, 1) == before && dk_sound(d, m) == ""
+    }
+    assert dk_key(mut d, mut m, TileCommand.Go { space: 1 }) && dk_frame(d, 1) == before && dk_hidden(d, 2)
+    tile_set_rules(mut m, TileRules {})
+    let _ = dk_settle(mut d, mut m)
+    assert !m.wins[0].sticky && !m.wins[0].floats && dk_frame(d, 1).w == 1584.0
+}

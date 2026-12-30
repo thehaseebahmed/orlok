@@ -540,7 +540,7 @@ static void tile_watch(void) {
 
 // ---- Moves, on the app's queue ----
 
-typedef struct { char kind; uint32_t wid; CGRect rect; } TileOp; // kind: P place, H hide, F focus
+typedef struct { char kind; uint32_t wid; CGRect rect; } TileOp; // kind: P place, H hide, F focus, R raise
 
 static bool tile_set(AXUIElementRef el, CFStringRef attr, AXValueType type, const void *value) {
     AXValueRef v = AXValueCreate(type, value);
@@ -585,6 +585,7 @@ static bool tile_run_ops(SBTileApp *a, NSData *ops) {
         SBTileWin *w = a->wins[@(op[i].wid)];
         if (!w) continue;
         if (op[i].kind == 'F') tile_focus_win(a, w);
+        else if (op[i].kind == 'R') (void)AXUIElementPerformAction(tile_el(w->el), kAXRaiseAction);
         // After one move without an answer, don't wait again for the others.
         else if (owed.length > 0 || !tile_write(tile_el(w->el), op[i].rect, w->frame, op[i].kind == 'H')) [owed appendBytes:&op[i] length:sizeof *op];
     }
@@ -634,7 +635,7 @@ static void tile_batch_done(uint64_t seq) {
     tile_look_soon();
 }
 
-// Lines of `P|H|F wid pid x y w h`, tab separated, after a first line with the batch's number.
+// Lines of `P|H|F|R wid pid x y w h`, tab separated, after a first line with the batch's number.
 uint64_t switchblade_mac_tiling_apply(uint64_t host, const uint8_t *bytes, uint64_t len) {
     if (!g_apps || host != g_host) return 0uLL;
     @autoreleasepool {

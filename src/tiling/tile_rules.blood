@@ -1,11 +1,12 @@
 /// The user's tiling rules (`~/.config/orlok/tiling.toml`): the keys, the number of workspaces, the
-/// gap, and which app belongs on which workspace, floats or is tiled whatever it looks like.
+/// gap, and which app belongs on which workspace, floats, is tiled
+/// whatever it looks like, or stays in view on every workspace.
 namespace switchblade
 
 priv const TILE_CONFIG_NAME: str = "tiling.toml"
 
 @derive(Eq, Copy)
-pub enum TileRuleKind { Space { space: u64 }, Float, Tile }
+pub enum TileRuleKind { Space { space: u64 }, Float, Tile, Sticky }
 
 @derive(Eq)
 pub struct TileRule {
@@ -47,6 +48,7 @@ priv const TILE_CONFIG_TEMPLATE: str = """
 # 2 = ["Terminal", "com.microsoft.VSCode"]
 # 3 = ["@chat"]
 # float = ["Calculator"]  # never tiled
+# sticky = ["Zoom"]      # stays in place on every workspace
 # tile = ["Some App"]     # tiled even if its windows look like dialogs
 """
 
@@ -128,6 +130,7 @@ priv fn tile_rules_parse(text: str) -> (TileRules, Vec<str>) {
             let n = std.text.parse_u64(key) ?? 0
             if n >= 1 && n <= TILE_SPACE_MAX { tile_rules_push(mut out, mut problems, groups, line, names, TileRuleKind.Space { space: n - 1 }) }
             else if key == "float" { tile_rules_push(mut out, mut problems, groups, line, names, TileRuleKind.Float) }
+            else if key == "sticky" { tile_rules_push(mut out, mut problems, groups, line, names, TileRuleKind.Sticky) }
             else if key == "tile" { tile_rules_push(mut out, mut problems, groups, line, names, TileRuleKind.Tile) }
             else { problems.push("line $line: $key isn't a workspace from 1 to 9") }
         }
@@ -147,8 +150,9 @@ priv fn tile_rule_space(t: TileRules, w: TileRow) -> Option<u64> {
     .None
 }
 
-/// Whether the rules have this window float; nothing when they don't say.
+/// Whether the rules have this window float; nothing when they don't say. A sticky one always does.
 priv fn tile_rule_float_of(t: TileRules, w: TileRow) -> Option<bool> {
+    if tile_rule_sticks(t, w) { return .Some(true) }
     for r in t.rules {
         if (r.kind is TileRuleKind.Float) && tile_rule_fits(r, w) { return .Some(true) }
         if (r.kind is TileRuleKind.Tile) && tile_rule_fits(r, w) { return .Some(false) }
@@ -158,3 +162,9 @@ priv fn tile_rule_float_of(t: TileRules, w: TileRow) -> Option<bool> {
 
 /// Whether this window floats: as the rules say, else as it looks.
 priv fn tile_rule_floats(t: TileRules, w: TileRow) -> bool { tile_rule_float_of(t, w) ?? ((w.flags & TILE_FLAG_TILES) == 0) }
+
+/// Whether the rules keep this window in view on every workspace.
+priv fn tile_rule_sticks(t: TileRules, w: TileRow) -> bool {
+    for r in t.rules { if (r.kind is TileRuleKind.Sticky) && tile_rule_fits(r, w) { return true } }
+    false
+}

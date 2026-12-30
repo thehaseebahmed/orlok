@@ -24,6 +24,7 @@ priv fn tile_park_at(m: TileModel, display: u64, size: ui.Rect) -> ui.Rect {
 priv fn tile_plan(mut m: TileModel) -> Vec<TileMove> {
     let out: Vec<TileMove> = []
     if !m.on || m.displays.len() == 0 || m.mouse_down { return out }
+    tile_carry_sticky(mut m)
     for s: u64 in 0..m.spaces.len() {
         let seen = tile_display_of(m, s) is .Some
         let places = if seen { tile_places(m, s) } else { [] }
@@ -64,6 +65,13 @@ priv fn tile_plan(mut m: TileModel) -> Vec<TileMove> {
         let pid = if tile_find(m, wid) is .Some(i) { m.wins[i].pid } else { 0 }
         out.push(TileMove { kind: TileMoveKind.Focus, wid, pid })
         m.focus = wid
+        m.raise_sticky = true
+    }
+    if m.raise_sticky {
+        m.raise_sticky = false
+        for w in m.wins {
+            if w.sticky && !w.out && w.wid != m.focus { out.push(TileMove { kind: TileMoveKind.Raise, wid: w.wid, pid: w.pid }) }
+        }
     }
     if out.len() > 0 {
         m.sent = m.sent + 1
@@ -109,7 +117,7 @@ pub fn tile_bar(m: TileModel) -> str {
     let out = ""
     if !m.on || m.displays.len() == 0 { return out }
     for s: u64 in 0..m.count {
-        let used = for w in m.wins { if w.space == s { break true } } else { false }
+        let used = for w in m.wins { if w.space == s && !w.sticky { break true } } else { false }
         out.push(if s == m.active { "a" } else if tile_display_of(m, s) is .Some { "s" } else if used { "o" } else { "e" })
     }
     out
@@ -125,6 +133,7 @@ pub enum TileCommand {
     Shrink,
     Fill,
     Float,
+    Stick,
 }
 
 /// The display next to `from` on `side`.
@@ -213,18 +222,13 @@ priv fn tile_run(mut m: TileModel, cmd: TileCommand, now_ms: u64) -> bool {
         .Float => {
             let i = tile_current(m) ?? return false
             let wid = m.wins[i].wid
+            m.wins[i].sticky = false
             m.wins[i].by_looks = false
-            if m.wins[i].floats {
-                m.wins[i].floats = false
-                m.wins[i].float_at = m.wins[i].frame
-                m.wins[i].has_asked = false
-                let near = tile_beside_point(m, m.wins[i].frame)
-                tile_insert(mut m.spaces[m.active].tree, wid, near)
-            } else {
+            if m.wins[i].floats { tile_sink(mut m, i) } else {
                 tile_leave(mut m, i)
                 m.spaces[m.active].focus = wid
                 m.wins[i].floats = true
-                // It pops out over the others at two thirds of the display, unless it floated before.
+                // It pops out over the others at two thirds of the display.
                 let v = m.displays[tile_display_of(m, m.active) ?? 0].visible
                 let w = (v.w * 0.66).round()
                 let h = (v.h * 0.66).round()
@@ -233,7 +237,37 @@ priv fn tile_run(mut m: TileModel, cmd: TileCommand, now_ms: u64) -> bool {
             }
             true
         }
+        .Stick => {
+            let i = tile_current(m) ?? return false
+            let wid = m.wins[i].wid
+            m.wins[i].sticky = !m.wins[i].sticky
+            if !m.wins[i].sticky {
+                if m.wins[i].was_tiled { tile_sink(mut m, i) }
+            } else if !m.wins[i].floats {
+                m.wins[i].was_tiled = true
+                tile_leave(mut m, i)
+                m.spaces[m.active].focus = wid
+                m.wins[i].floats = true
+                // A tiled window becomes a small one in the lower right corner, like a player.
+                let a = tile_area(m, tile_display_of(m, m.active) ?? 0)
+                let w = (a.w * 0.33).round()
+                let h = (a.h * 0.33).round()
+                m.wins[i].float_at = ui.Rect.new((a.x + a.w - w).round(), (a.y + a.h - h).round(), w, h)
+                m.wins[i].parked = true
+            }
+            true
+        }
     }
+}
+
+/// Tile a floating window of the active workspace, beside the one that it is over.
+priv fn tile_sink(mut m: TileModel, i: u64) {
+    m.wins[i].floats = false
+    m.wins[i].was_tiled = false
+    m.wins[i].float_at = m.wins[i].frame
+    m.wins[i].has_asked = false
+    let near = tile_beside_point(m, m.wins[i].frame)
+    tile_insert(mut m.spaces[m.active].tree, m.wins[i].wid, near)
 }
 
 /// Where a window is for finding its neighbours: its place when tiled, its frame when floating.
@@ -251,7 +285,13 @@ priv fn tile_beside_point(m: TileModel, r: ui.Rect) -> u64 {
 /// Send a window to a workspace and go there with it, as Hyprland's movetoworkspace does.
 priv fn tile_send(mut m: TileModel, i: u64, space: u64, now_ms: u64) {
     let wid = m.wins[i].wid
+    m.wins[i].sticky = false
     tile_leave(mut m, i)
+    if m.wins[i].was_tiled {
+        m.wins[i].was_tiled = false
+        m.wins[i].floats = false
+        m.wins[i].has_asked = false
+    }
     tile_join(mut m, i, space)
     m.spaces[space].filled = 0
     m.spaces[space].focus = wid
