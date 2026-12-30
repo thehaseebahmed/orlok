@@ -105,6 +105,9 @@ test "typing browser tabs or browser tab selects the command instead of filterin
 // --- #969: pasting an absolute path inside the home folder ---
 
 test "full path of an indexed file inside home matches on macOS and Linux (#969)" {
+    // Orlok: on a Windows host the indexer always walks folders the Windows way, so a macOS or
+    // Linux index can't be built there; the test runs on Linux and macOS (docs/UPSTREAM-SYNC.md).
+    if std.os.windows() { return () }
     provide { std.sys.Host } {
         let home = idxt_fixture_root("abs-home-969")
         let ext = idxt_fixture_root("abs-ext-969")

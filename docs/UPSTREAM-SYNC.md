@@ -52,6 +52,14 @@ Every user-facing surface prefers Orlok while still accepting legacy Switchblade
 - **Scripts:** accepts `@orlok.*` alongside `@switchblade.*`, `@raycast.*`, and `@knife.*`.
 - **Self-app protection & settings search:** matches both Orlok and Switchblade names, bundle IDs, and paths.
 
+## Tests changed for Windows
+
+Orlok's Windows check runs Switchblade's tests, and Switchblade doesn't run its own Windows check on `dev`. Some of its tests feed Linux or macOS path rules the Windows temp folder, which starts with a drive letter. Keep these changes when a sync touches the files:
+
+- `test_slash_dir` in `src/search/latest_download_tests.blood` gives a folder that starts with `/` on Windows. It's used by the XDG download, Firefox XDG, Raycast clipboard import and recent projects tests.
+- The SSH Include test (`src/ssh/ssh_hosts_tests.blood`) needs a file symlink, and the full-path file search test (`src/search/search_unicode_tests.blood`) needs the macOS or Linux indexer, so both return early on Windows and run on Linux and macOS.
+- If upstream fixes one of these itself, take upstream's version.
+
 ## Merging `upstream/dev`
 
 1. Fetch and inspect incoming changes:

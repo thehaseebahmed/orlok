@@ -124,6 +124,9 @@ test "ssh_parse_config_text parses metadata, skips wildcards/unsafe aliases, and
 }
 
 test "ssh_hosts_refresh_from_home follows Include globs, blocks cycles/traversal/escapes/depth, and caches" {
+    // Orlok: the test needs a file symlink, which Windows runners can't make without extra rights,
+    // so it runs on Linux and macOS, like the other symlink tests (docs/UPSTREAM-SYNC.md).
+    if std.os.windows() { return () }
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("sb-ssh-test-")?
         let base = tmp.path().clone()
