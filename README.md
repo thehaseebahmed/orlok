@@ -32,7 +32,7 @@ A small, sharp keyboard launcher for macOS, Linux and Windows, written in [Blood
 
 ## Build
 
-Prebuilt Orlok releases are coming soon. For now, build from source:
+Dev builds for macOS, Windows and Linux are on the [Releases page](https://github.com/thehaseebahmed/orlok/releases). To build from source:
 
 ```sh
 git clone https://github.com/thehaseebahmed/orlok

@@ -1,4 +1,6 @@
 import { isMuted, play, setMuted, start } from "tonette/vanilla";
+import { site } from "../data/site";
+import { newestDev, type Release } from "../lib/releases";
 
 const all = <T extends HTMLElement>(selector: string, from: ParentNode = document) => [
   ...from.querySelectorAll<T>(selector),
@@ -38,20 +40,24 @@ const choose = (group: string, parts: string, key: string, first: string) => {
 choose("[data-layouts]", "#keys [data-layout]", "layout", onMac ? "mac" : "pc");
 choose("[data-systems]", "#get [data-system]", "system", onMac ? "mac" : onWindows ? "windows" : "linux");
 
-// Copying needs a page that came over HTTPS. Without it there is no button, and the line can still be selected.
-if (navigator.clipboard)
-  for (const button of all<HTMLButtonElement>("[data-copy]")) {
-    button.hidden = false;
-    button.addEventListener("click", async () => {
-      try {
-        await navigator.clipboard.writeText(button.dataset["copy"] ?? "");
-        button.textContent = "Copied";
-      } catch {
-        button.textContent = "Select it";
-      }
-      setTimeout(() => (button.textContent = "Copy"), 2000);
-    });
+// Every merge publishes a dev build with a new file name, so the page asks GitHub for the newest one.
+// Until it answers, or if it doesn't, the links lead to the page that lists all builds.
+const linkBuilds = async () => {
+  const answer = await fetch(site.releasesApi, { signal: AbortSignal.timeout(10_000) });
+  if (!answer.ok) return;
+  const newest = newestDev((await answer.json()) as Release[]);
+  if (!newest) return;
+  for (const link of all<HTMLAnchorElement>("[data-file]")) {
+    const file = newest.assets.find(({ name }) => name.endsWith(`-${link.dataset["file"]}`));
+    link.href = file?.browser_download_url ?? newest.html_url;
   }
+  const build = document.querySelector<HTMLElement>("[data-build]");
+  if (!build) return;
+  const day = new Date(newest.published_at).toLocaleDateString("en-GB", { day: "numeric", month: "long" });
+  build.textContent = `Newest: ${newest.tag_name.slice(1)}, ${day}.`;
+  build.hidden = false;
+};
+linkBuilds().catch(() => {});
 
 // A real key press moves the drawn key. Nothing is stopped, so the browser's own shortcuts still work.
 const press = (event: KeyboardEvent, down: boolean) => {
