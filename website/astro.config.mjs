@@ -1,4 +1,3 @@
-import react from "@astrojs/react";
 import { defineConfig } from "astro/config";
 import { tonette } from "tonette/vite";
 
@@ -9,7 +8,6 @@ const { SITE_URL, BASE_PATH } = process.env;
 export default defineConfig({
   ...(SITE_URL && { site: SITE_URL }),
   ...(BASE_PATH && { base: BASE_PATH }),
-  integrations: [react()],
   // In development only: lets the Tonette panel save its changes into the code.
   vite: { plugins: [tonette()] },
   build: { inlineStylesheets: "always" },

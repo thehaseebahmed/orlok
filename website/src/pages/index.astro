@@ -6,12 +6,6 @@ import Head from "../components/Head.astro";
 import Keycaps from "../components/Keycaps.astro";
 import Mark from "../components/Mark.astro";
 import Stamp from "../components/Stamp.astro";
-import ActionsDemo from "../demo/ActionsDemo";
-import Demo from "../components/Demo.astro";
-import FavoritesDemo from "../demo/FavoritesDemo";
-import LauncherDemo from "../demo/LauncherDemo";
-import SearchDemo from "../demo/SearchDemo";
-import ThemeDemo from "../demo/ThemeDemo";
 import { installs } from "../data/install";
 import { keys, layouts, type Layout } from "../data/keys";
 import { checked, next, states, systems, today } from "../data/progress";
@@ -52,7 +46,6 @@ const homes = [
         </a>
         <nav aria-label="Main">
           <a href="#get">Get it</a>
-          <a href="#today">Today</a>
           <a href="#keys">Keys</a>
           <a href="#next">Next</a>
         </nav>
@@ -117,17 +110,13 @@ const homes = [
             <a class="link" href={site.releases}>
               All builds <Arrow />
             </a>
-            <a class="link" href="#today">
-              What works today
-            </a>
           </p>
         </div>
         <button
           class="poster"
           type="button"
-          aria-label="Press it: show or hide the launcher"
-          aria-pressed="true"
-          aria-controls="stage"
+          aria-label="Press it & Try"
+          aria-pressed="false"
           data-sound="none"
           data-plays="open"
         >
@@ -135,82 +124,6 @@ const homes = [
             <Hand />
           </span>
         </button>
-      </section>
-
-      <section class="stage" id="stage" aria-label="Orlok in use">
-        <div class="wrap">
-          <Demo
-            label="Orlok opens an app, searches the web, works out a discount and a sum in euros, and finds something in the clipboard history."
-            size={[960, 600]}
-          >
-            <LauncherDemo client:load />
-          </Demo>
-          <p class="stage-hidden" aria-hidden="true">
-            Hidden. Press the key again.
-          </p>
-        </div>
-      </section>
-
-      <section class="band wrap" id="today" aria-labelledby="today-title">
-        <div class="rail">
-          <h2 id="today-title">Works today</h2>
-          <p>Type a name, a sum or a few words. What you need is one key away.</p>
-          <a class="link" href="#next">
-            What runs where
-          </a>
-        </div>
-        <div class="body features">
-          <article class="feature">
-            <Demo
-              label="Part of the name Google Chrome is typed, and the app is marked as the best match."
-              size={[500, 317]}
-            >
-              <SearchDemo client:visible />
-            </Demo>
-            <div>
-              <h3>Find any app</h3>
-              <p>Type part of a name. The best match is marked red, and Return opens it.</p>
-            </div>
-          </article>
-          <article class="feature">
-            <Demo
-              label="An app is added to the favorites and moves to the top of the list."
-              size={[500, 317]}
-            >
-              <FavoritesDemo client:visible />
-            </Demo>
-            <div>
-              <h3>It learns your habits</h3>
-              <p>
-                What you open often moves up. Favorites stay on top. All of it is one file on your machine.
-              </p>
-            </div>
-          </article>
-          <article class="feature">
-            <Demo
-              label="The actions menu of a favorite app, gone through with the arrow keys."
-              size={[500, 317]}
-            >
-              <ActionsDemo client:visible />
-            </Demo>
-            <div>
-              <h3>More than open</h3>
-              <p>Each row has an actions menu. Search in it, or use the keys shown beside each action.</p>
-            </div>
-          </article>
-          <article class="feature">
-            <Demo
-              label="Switch Theme is run, and the launcher turns from dark to light and back."
-              size={[500, 317]}
-            >
-              <ThemeDemo client:visible />
-            </Demo>
-            <div>
-              <h3>Dark, or paper</h3>
-              <p>Run Switch Theme from the launcher. It remembers your choice.</p>
-            </div>
-          </article>
-        </div>
       </section>
 
       <section class="band wrap" id="keys" aria-labelledby="keys-title">

@@ -323,47 +323,6 @@ h3 {
   translate: 0 22px;
 }
 
-/* The stage */
-.stage {
-  padding-block: clamp(3rem, 5vw, 4.5rem) clamp(2rem, 5vw, 4rem);
-}
-.stage .wrap {
-  position: relative;
-}
-.stage .demo {
-  transition:
-    opacity 0.16s,
-    scale 0.16s;
-}
-.stage[data-hidden] .demo {
-  opacity: 0;
-  scale: 0.985;
-}
-.stage-hidden {
-  position: absolute;
-  inset: 0;
-  display: none;
-  place-content: center;
-  color: var(--ink-dim);
-  text-align: center;
-}
-.stage[data-hidden] .stage-hidden {
-  display: grid;
-}
-
-/* A drawn demo keeps its design's shape at every width. */
-.demo-frame {
-  container-type: inline-size;
-  aspect-ratio: var(--wide) / var(--high);
-  overflow: hidden;
-  border-radius: 0.875rem;
-  background: var(--slab-low);
-}
-/* Until the stage has measured itself, and without scripts, the drawing is fitted to the frame here. */
-.demo-frame .ss-stage[data-placing][data-layout="wide"] {
-  transform: scale(tan(atan2(100cqw, var(--wide) * 1px))) !important;
-}
-
 /* Sections: a rail beside the body, as on Blood's site */
 .band {
   display: grid;
@@ -382,21 +341,6 @@ h3 {
   margin-top: 1.25rem;
 }
 
-.features {
-  display: grid;
-  gap: 3.5rem 1.75rem;
-}
-.feature {
-  display: grid;
-  align-content: start;
-  gap: 1.25rem;
-  min-width: 0;
-}
-.feature p {
-  max-width: 34rem;
-  margin-top: 0.375rem;
-  color: var(--ink-dim);
-}
 /* Keys */
 .tabs {
   display: flex;
@@ -607,9 +551,6 @@ footer {
 @media (min-width: 40rem) {
   .bar nav {
     display: flex;
-  }
-  .features {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .origins {
     grid-template-columns: repeat(2, minmax(0, 1fr));

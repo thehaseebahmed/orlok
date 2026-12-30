@@ -12,11 +12,9 @@ npm test         # drives dist/ in a browser, at five sizes
 
 `npm test` needs a browser once: `npx playwright install chromium`.
 
-## The demos
+## No screenshots
 
-The page has no screenshots. Its pictures of the launcher are drawn, in `src/demo/`, and may show only what
-the app does. `src/stageshow/` holds the parts they use from
-[Stageshow](https://github.com/benjitaylor/skills) (MIT), copied as they are.
+The page has no screenshots or drawn demos.
 
 ## Keep it true
 
@@ -45,5 +43,5 @@ that serves the site from a folder also needs `BASE_PATH=/that-folder`.
 ## Sounds
 
 [Tonette](https://tonette.maybepratik.com) makes them in `src/scripts/page.ts`. The system tabs sound by
-themselves; the big key and the keyboard picker name theirs in `index.astro`. The demo is silent, as it runs
-on its own. The header has the on/off switch. In development, Tonette's panel tunes the sounds.
+themselves; the big key and the keyboard picker name theirs in `index.astro`. The header has the on/off
+switch. In development, Tonette's panel tunes the sounds.

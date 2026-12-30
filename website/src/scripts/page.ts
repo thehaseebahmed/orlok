@@ -9,21 +9,6 @@ const platform = navigator.platform.toLowerCase();
 const onMac = /mac|iphone|ipad/.test(platform);
 const onWindows = platform.startsWith("win");
 
-// The poster is the key: press it, and the stage below hides or comes back, as the launcher does.
-const poster = document.querySelector<HTMLButtonElement>(".poster");
-const stage = document.querySelector<HTMLElement>("#stage");
-if (poster && stage) {
-  poster.addEventListener("click", () => {
-    const shown = poster.getAttribute("aria-pressed") !== "true";
-    poster.setAttribute("aria-pressed", String(shown));
-    stage.toggleAttribute("data-hidden", !shown);
-    // Lower as it closes. The button says `data-sound="none"`, so it sounds once.
-    play("open", shown ? {} : { transpose: -5 });
-    const demo = stage.querySelector<HTMLElement>(".demo");
-    if (demo) demo.inert = !shown;
-  });
-}
-
 // A choice of systems shows one of them, the visitor's own first.
 const choose = (group: string, parts: string, key: string, first: string) => {
   const tabs = document.querySelector<HTMLElement>(group);
@@ -73,8 +58,7 @@ addEventListener("keydown", (event) => press(event, true));
 addEventListener("keyup", (event) => (event.key === "Meta" ? release() : press(event, false)));
 addEventListener("blur", release);
 
-// Sounds, made as they play. Nothing is heard until the first press on the page, and nothing from the demo,
-// which runs by itself.
+// Sounds, made as they play. Nothing is heard until the first press on the page.
 start();
 
 // The header's switch. The choice is kept in the visitor's browser.

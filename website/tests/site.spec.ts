@@ -61,39 +61,17 @@ test("accessibility checks pass", async ({ page }) => {
   expect(violations.map(({ id, nodes }) => [id, nodes.map((n) => n.html.slice(0, 90))])).toEqual([]);
 });
 
-test("there are no screenshots, and every demo keeps its shape and says what it shows", async ({ page }) => {
-  // The only pictures are the drawn demos' own small icons.
-  expect(await page.locator("img:not(.demo-frame img)").count()).toBe(0);
-  const demos = await page.locator(".demo-frame").all();
-  expect(demos).toHaveLength(5);
-  for (const demo of demos) {
-    await expect(demo).toHaveAccessibleName(/\w/);
-    const [wide, high] = await demo.evaluate((el) =>
-      ["--wide", "--high"].map((side) => Number((el as HTMLElement).style.getPropertyValue(side))),
-    );
-    const box = await demo.boundingBox();
-    expect(box!.width / box!.height).toBeCloseTo(wide! / high!, 1);
-  }
+test("the page has no Works today section or drawn demo", async ({ page }) => {
+  const key = page.getByRole("button", { name: "Press it & Try" });
+  await expect(key).toBeVisible();
+  await expect(key.locator("svg text")).toHaveText("Press it & Try");
+  await expect(page.locator("#today")).toHaveCount(0);
+  await expect(page.locator(".demo-frame")).toHaveCount(0);
+  await expect(page.locator("body")).not.toContainText("Works today");
 });
 
-test("the demo at the top is drawn", async ({ page }) => {
-  await expect(page.locator("#stage .od-launcher")).toBeVisible();
-  await expect(page.locator("#stage .od-name", { hasText: "Firefox" })).toBeVisible();
-  // Its icons keep their own size, whatever the page's picture styles say.
-  const icon = await page
-    .locator("#stage .od-row[data-selected] img")
-    .evaluate((img) => (img as HTMLElement).offsetWidth);
-  expect(icon).toBe(26);
-});
-
-test("the key hides the stage and brings it back", async ({ page }) => {
-  const key = page.getByRole("button", { name: "show or hide the launcher" });
-  await expect(key).toHaveAttribute("aria-pressed", "true");
-  await key.press("Space");
-  await expect(key).toHaveAttribute("aria-pressed", "false");
-  await expect(page.locator("#stage .demo")).toHaveCSS("opacity", "0");
-  await key.click();
-  await expect(page.locator("#stage .demo")).toHaveCSS("opacity", "1");
+test("there are no screenshots", async ({ page }) => {
+  expect(await page.locator("img").count()).toBe(0);
 });
 
 test("the header turns sound off and on, and remembers it", async ({ page }) => {
@@ -188,7 +166,7 @@ test("every file the page names is there", async ({ page, request }) => {
   );
   for (const file of files.filter((file) => file.startsWith("http://localhost")))
     if (!(await request.get(file)).ok()) missing.push(file);
-  expect(files.length).toBeGreaterThan(5);
+  expect(files.length).toBeGreaterThan(3);
   expect(missing).toEqual([]);
 });
 
@@ -211,9 +189,6 @@ test("pictures", async ({ page }, { project }) => {
     await page.getByRole("button", { name, exact: true }).click();
     await page.locator("#get").screenshot({ path: `pictures/${project.name}-get-${id}.png` });
   }
-  await page.getByRole("button", { name: "show or hide the launcher" }).click();
-  await page.locator("#stage").scrollIntoViewIfNeeded();
-  await page.screenshot({ path: `pictures/${project.name}-hidden.png` });
   await page.getByRole("button", { name: "Mac", exact: true }).click();
   await page.keyboard.down("Alt");
   await page.keyboard.down("Space");
