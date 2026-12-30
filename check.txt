@@ -1,0 +1,14 @@
+
+> check
+> astro check --minimumFailingSeverity hint && prettier --check .
+
+[2m10:09:36[22m [34m[types][39m Generated [2m101ms[22m
+[2m10:09:36[22m [34m[check][39m Getting diagnostics for Astro files in /home/runner/work/orlok/orlok/website...
+Result (24 files): 
+- 0 errors
+- 0 warnings
+- 0 hints
+
+Checking formatting...
+[[33mwarn[39m] src/components/Mark.astro
+[[33mwarn[39m] Code style issues found in the above file. Run Prettier with --write to fix.
