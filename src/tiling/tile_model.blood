@@ -175,7 +175,8 @@ priv fn tile_places(m: TileModel, space: u64) -> Vec<TilePlace> {
 }
 
 /// Give every display a workspace. A display that stays keeps its own; one that returns gets back
-/// what it was showing; a new one takes the first workspace that nobody shows.
+/// what it was showing; a new one takes the first workspace that nobody shows. With more displays than
+/// workspaces there are more workspaces, so that the keys and the menu bar reach every display.
 priv fn tile_set_displays(mut m: TileModel, now: Vec<TileDisplay>) {
     if now.len() == 0 { return () }
     let same = now.len() == m.displays.len()
@@ -184,6 +185,7 @@ priv fn tile_set_displays(mut m: TileModel, now: Vec<TileDisplay>) {
         m.displays = now.clone()
         return ()
     }
+    m.count = std.num.max(m.count, std.num.min(now.len(), TILE_SPACE_MAX))
     let shown: Vec<u64> = std.Vec.filled<u64>(now.len(), TILE_NONE)
     for d: u64 in 0..m.displays.len() {
         let kept = false
@@ -197,7 +199,7 @@ priv fn tile_set_displays(mut m: TileModel, now: Vec<TileDisplay>) {
     }
     for i: u64 in 0..now.len() {
         if shown[i] != TILE_NONE { continue }
-        for s: u64 in 0..TILE_SPACE_MAX {
+        for s: u64 in 0..m.count {
             if m.spaces[s].was_shown && m.spaces[s].display == now[i].id {
                 for j: u64 in 0..shown.len() { if shown[j] == s { shown[j] = TILE_NONE } }
                 shown[i] = s
@@ -207,13 +209,13 @@ priv fn tile_set_displays(mut m: TileModel, now: Vec<TileDisplay>) {
     }
     for i: u64 in 0..now.len() {
         if shown[i] != TILE_NONE { continue }
-        for s: u64 in 0..TILE_SPACE_MAX {
+        for s: u64 in 0..m.count {
             if !shown.contains(s) && (m.spaces[s].display.len() == 0 || m.spaces[s].display == now[i].id) {
                 shown[i] = s
                 break
             }
         }
-        for s: u64 in 0..TILE_SPACE_MAX {
+        for s: u64 in 0..m.count {
             if shown[i] != TILE_NONE { break }
             if !shown.contains(s) { shown[i] = s }
         }
@@ -309,6 +311,7 @@ priv fn tile_start(mut m: TileModel, rep: TileReport) {
     for _ in 0..TILE_SPACE_MAX { m.spaces.push(TileSpace {}) }
     m.displays = []
     m.shown = []
+    m.count = m.rules.count
     m.active = 0
     m.focus = rep.focus
     m.settled = true
@@ -399,10 +402,12 @@ priv fn tile_report(mut m: TileModel, rep: TileReport, now_ms: u64) {
 /// The workspace a new window opens on.
 priv fn tile_space_for(m: TileModel, row: TileRow) -> u64 { tile_rule_space(m.rules, row) ?? m.active }
 
-/// Take over changed rules: the windows that they place somewhere else move there now.
+/// Take over changed rules: the windows that they place somewhere else move there now, and those that
+/// they newly float or tile do so. A window whose rules stay the same keeps what the user chose for it.
 pub fn tile_set_rules(mut m: TileModel, rules: TileRules) {
+    let old = m.rules.clone()
     m.rules = rules.clone()
-    m.count = rules.count
+    m.count = std.num.max(rules.count, std.num.min(m.displays.len(), TILE_SPACE_MAX))
     m.gap = rules.gap
     if !m.on { return () }
     for i: u64 in 0..m.wins.len() {
@@ -414,13 +419,34 @@ pub fn tile_set_rules(mut m: TileModel, rules: TileRules) {
             tile_leave(mut m, i)
             tile_join(mut m, i, to)
         }
+        let now = tile_rule_float_of(m.rules, row)
+        if now != tile_rule_float_of(old, row) { tile_set_floats(mut m, i, now ?? w.by_looks) }
     }
     for d: u64 in 0..m.shown.len() {
         if m.shown[d] < m.count { continue }
         let gone = m.shown[d]
-        let next = for s: u64 in 0..TILE_SPACE_MAX { if !m.shown.contains(s) && s < m.count { break s } } else { gone }
+        let next = for s: u64 in 0..m.count { if !m.shown.contains(s) { break s } } else { gone }
         m.shown[d] = next
         if m.active == gone { m.active = next }
+    }
+}
+
+/// Tile a floating window, or float a tiled one where it was before tiling.
+priv fn tile_set_floats(mut m: TileModel, i: u64, floats: bool) {
+    if m.wins[i].floats == floats { return () }
+    let s = m.wins[i].space
+    let focus = m.spaces[s].focus
+    if floats {
+        tile_leave(mut m, i)
+        m.spaces[s].focus = focus
+        m.wins[i].floats = true
+        m.wins[i].float_at = m.wins[i].home
+        // On a workspace that shows, this has it placed there.
+        if tile_display_of(m, s) is .Some { m.wins[i].parked = true }
+    } else {
+        m.wins[i].floats = false
+        m.wins[i].has_asked = false
+        tile_join(mut m, i, s)
     }
 }
 
