@@ -21,7 +21,7 @@ priv fn tile_park_at(m: TileModel, display: u64, size: ui.Rect) -> ui.Rect {
 }
 
 /// The moves still missing, each asked at most `TILE_TRIES` times. Nothing while the mouse is down.
-pub fn tile_plan(mut m: TileModel) -> Vec<TileMove> {
+priv fn tile_plan(mut m: TileModel) -> Vec<TileMove> {
     let out: Vec<TileMove> = []
     if !m.on || m.displays.len() == 0 || m.mouse_down { return out }
     tile_carry_sticky(mut m)
@@ -88,7 +88,7 @@ priv fn tile_float_back(m: TileModel, display: u64, at: ui.Rect) -> ui.Rect {
 }
 
 /// End tiling: every window goes back to where it was before.
-pub fn tile_stop(mut m: TileModel) -> Vec<TileMove> {
+priv fn tile_stop(mut m: TileModel) -> Vec<TileMove> {
     let out: Vec<TileMove> = []
     if !m.on { return out }
     for w in m.wins {
@@ -159,7 +159,7 @@ priv fn tile_seen(m: TileModel, space: u64) -> Vec<TilePlace> {
 }
 
 /// Carry out a command. False when there was nothing to do.
-pub fn tile_run(mut m: TileModel, cmd: TileCommand, now_ms: u64) -> bool {
+priv fn tile_run(mut m: TileModel, cmd: TileCommand, now_ms: u64) -> bool {
     if !m.on || m.displays.len() == 0 { return false }
     match cmd {
         .Go { space } => {
