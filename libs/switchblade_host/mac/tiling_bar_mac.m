@@ -2,9 +2,9 @@
 // filled in. It is an item of its own beside Orlok's icon, so either can be moved or hidden without the other.
 #include "tiling_mac.h"
 
-#define BAR_CELL_W 28.0
-#define BAR_CELL_H 22.0
-#define BAR_FONT   17.0
+#define BAR_CELL_W 21.0
+#define BAR_CELL_H 17.0
+#define BAR_FONT   12.75
 #define BAR_MAX    9
 
 static NSStatusItem *g_bar;
@@ -37,7 +37,7 @@ static NSImage *bar_image(NSString *states) {
         for (NSUInteger i = 0; i < n; i++) {
             unichar s = [states characterAtIndex:i * 2 + 1];
             NSRect cell = NSMakeRect((CGFloat)i * BAR_CELL_W + 1.0, 0.0, BAR_CELL_W - 2.0, BAR_CELL_H);
-            NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(cell, 0.75, 0.75) xRadius:6.0 yRadius:6.0];
+            NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(cell, 0.75, 0.75) xRadius:4.5 yRadius:4.5];
             pill.lineWidth = 1.5;
             [NSColor.blackColor set];
             if (s == 'a') [pill fill];
