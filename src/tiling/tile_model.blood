@@ -93,6 +93,7 @@ pub struct TileModel {
     pub on: bool = false
     pub count: u64 = TILE_SPACE_DEFAULT
     pub gap: f32 = TILE_GAP_DEFAULT
+    pub rules: TileRules = TileRules {}
     pub wins: Vec<TileWin> = []
     pub spaces: Vec<TileSpace> = []
     pub displays: Vec<TileDisplay> = []
@@ -292,7 +293,7 @@ priv fn tile_add(mut m: TileModel, row: TileRow, space: u64) {
     let home = tile_float_back(m, tile_display_at(m, row.frame), row.frame)
     m.wins.push(TileWin {
         wid: row.wid, pid: row.pid, bundle: row.bundle.clone(), app: row.app.clone(),
-        floats: (row.flags & TILE_FLAG_TILES) == 0,
+        floats: tile_rule_floats(m.rules, row),
         by_looks: (row.flags & TILE_FLAG_TILES) == 0, out: (row.flags & TILE_FLAG_SITS_OUT) != 0,
         home, frame: row.frame, float_at: home,
     })
@@ -317,9 +318,9 @@ pub fn tile_start(mut m: TileModel, rep: TileReport) {
     if m.displays.len() == 0 { return () }
     for row in rep.rows {
         if (row.flags & TILE_FLAG_AWAY) != 0 { continue }
-        let space = m.shown[tile_display_at(m, row.frame)]
-        if (row.flags & TILE_FLAG_TILES) != 0 { space = tile_room_from(m, space) }
-        tile_add(mut m, row, space)
+        let here = m.shown[tile_display_at(m, row.frame)]
+        let space = if tile_rule_floats(m.rules, row) { here } else { tile_room_from(m, here) }
+        tile_add(mut m, row, tile_rule_space(m.rules, row) ?? space)
     }
     if tile_find(m, rep.focus) is .Some(i) {
         if tile_display_of(m, m.wins[i].space) is .None { m.want_focus = .Some(tile_best_focus(m, m.active)) }
@@ -375,7 +376,7 @@ pub fn tile_report(mut m: TileModel, rep: TileReport, now_ms: u64) {
             }
             if out != m.wins[i].out { m.wins[i].tries = 0 }
             m.wins[i].out = out
-            if m.wins[i].by_looks && m.wins[i].floats && (rep.rows[r].flags & TILE_FLAG_TILES) != 0 {
+            if m.wins[i].by_looks && m.wins[i].floats && (rep.rows[r].flags & TILE_FLAG_TILES) != 0 && !tile_rule_floats(m.rules, rep.rows[r]) {
                 // A dialog over it had its buttons switched off, or it was still opening.
                 m.wins[i].floats = false
                 m.wins[i].has_asked = false
@@ -396,9 +397,31 @@ pub fn tile_report(mut m: TileModel, rep: TileReport, now_ms: u64) {
 }
 
 /// The workspace a new window opens on.
-priv fn tile_space_for(m: TileModel, row: TileRow) -> u64 {
-    let _ = row.pid
-    m.active
+priv fn tile_space_for(m: TileModel, row: TileRow) -> u64 { tile_rule_space(m.rules, row) ?? m.active }
+
+/// Take over changed rules: the windows that they place somewhere else move there now.
+pub fn tile_set_rules(mut m: TileModel, rules: TileRules) {
+    m.rules = rules.clone()
+    m.count = rules.count
+    m.gap = rules.gap
+    if !m.on { return () }
+    for i: u64 in 0..m.wins.len() {
+        let w = m.wins[i].clone()
+        let row = TileRow { wid: w.wid, pid: w.pid, bundle: w.bundle, app: w.app }
+        // The last workspace takes in what was on the ones that are gone.
+        let to = tile_rule_space(m.rules, row) ?? std.num.min(w.space, m.count - 1)
+        if to != w.space {
+            tile_leave(mut m, i)
+            tile_join(mut m, i, to)
+        }
+    }
+    for d: u64 in 0..m.shown.len() {
+        if m.shown[d] < m.count { continue }
+        let gone = m.shown[d]
+        let next = for s: u64 in 0..TILE_SPACE_MAX { if !m.shown.contains(s) && s < m.count { break s } } else { gone }
+        m.shown[d] = next
+        if m.active == gone { m.active = next }
+    }
 }
 
 /// Compare where a window is with where it was asked to be, once the asking has been carried out.
@@ -441,7 +464,11 @@ priv fn tile_take_focus(mut m: TileModel, rep: TileReport, lost_focus: bool, now
     if m.wins[i].out { return () }
     let s = m.wins[i].space
     if tile_display_of(m, s) is .None {
-        if now_ms < m.quiet_until_ms { return () }
+        if now_ms < m.quiet_until_ms {
+            // macOS picked a window on a hidden workspace after ours was asked for: ask again.
+            if m.settled && m.want_focus is .None { m.want_focus = .Some(tile_best_focus(m, m.active)) }
+            return ()
+        }
         tile_show(mut m, s)
     }
     m.active = s

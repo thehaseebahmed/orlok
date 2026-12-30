@@ -12,6 +12,9 @@ pub struct TilingState {
     pub ledger: str = ""
     /// What the menu bar shows.
     pub bar: str = ""
+    /// The rules file as last read, and when.
+    pub rules_text: str = ""
+    pub rules_read_ms: u64 = 0
 }
 
 /// Hotkey ids from here on belong to tiling: one per entry of `tiling_keys`.
@@ -19,9 +22,11 @@ priv const HOTKEY_TILING_BASE: u64 = 1000
 /// Leaving tiling waits this long for slow apps to take their windows back; the guard does the rest.
 priv const TILING_STOP_MS: u64 = 1500
 
+/// The rules file is looked at again on a report, at most this often.
+priv const TILING_RULES_MS: u64 = 1000
+priv const TILING_TOAST_MS: u64 = 5000
+
 priv const TILING_MOD_SHIFT: u32 = 2
-/// Control and Option.
-priv const TILING_MODS: u32 = 12
 
 @derive(Copy)
 pub struct TilingKey {
@@ -33,24 +38,24 @@ pub struct TilingKey {
 /// The number row's key codes, 1 to 9.
 priv const TILING_DIGITS: [u64; 9] = [18, 19, 20, 21, 23, 22, 26, 28, 25]
 
-priv fn tiling_keys(count: u64) -> Vec<TilingKey> {
+priv fn tiling_keys(count: u64, mods: u32) -> Vec<TilingKey> {
     let out: Vec<TilingKey> = []
-    let shifted = TILING_MODS | TILING_MOD_SHIFT
+    let shifted = mods | TILING_MOD_SHIFT
     let sides: [(TileSide, u64, u64); 4] = [(TileSide.Left, 123, 4), (TileSide.Down, 125, 38), (TileSide.Up, 126, 40), (TileSide.Right, 124, 37)]
     for (side, arrow, letter) in sides {
         for keycode: u64 in [arrow, letter] {
-            out.push(TilingKey { keycode, mods: TILING_MODS, cmd: TileCommand.Focus { side } })
+            out.push(TilingKey { keycode, mods, cmd: TileCommand.Focus { side } })
             out.push(TilingKey { keycode, mods: shifted, cmd: TileCommand.Move { side } })
         }
     }
     for space: u64 in 0..count {
-        out.push(TilingKey { keycode: TILING_DIGITS[space], mods: TILING_MODS, cmd: TileCommand.Go { space } })
+        out.push(TilingKey { keycode: TILING_DIGITS[space], mods, cmd: TileCommand.Go { space } })
         out.push(TilingKey { keycode: TILING_DIGITS[space], mods: shifted, cmd: TileCommand.Send { space } })
     }
-    out.push(TilingKey { keycode: 27, mods: TILING_MODS, cmd: TileCommand.Shrink })
-    out.push(TilingKey { keycode: 24, mods: TILING_MODS, cmd: TileCommand.Grow })
-    out.push(TilingKey { keycode: 3, mods: TILING_MODS, cmd: TileCommand.Fill })
-    out.push(TilingKey { keycode: 9, mods: TILING_MODS, cmd: TileCommand.Float })
+    out.push(TilingKey { keycode: 27, mods, cmd: TileCommand.Shrink })
+    out.push(TilingKey { keycode: 24, mods, cmd: TileCommand.Grow })
+    out.push(TilingKey { keycode: 3, mods, cmd: TileCommand.Fill })
+    out.push(TilingKey { keycode: 9, mods, cmd: TileCommand.Float })
     out
 }
 
@@ -103,7 +108,7 @@ priv fn tiling_moves_text(seq: u64, moves: Vec<TileMove>) -> str {
 }
 
 /// Bring the watching in line with the setting and with what macOS allows; safe to call at any time.
-priv fn app_tiling_sync(mut st: LauncherState, host: HostHandle) needs { Tiling, Input } {
+priv fn app_tiling_sync(mut st: LauncherState, host: HostHandle) needs { Tiling, Input, Notify, std.sys.Fs } {
     let running = st.live.tiling.starting || st.live.tiling.model.on
     if !st.is_live() || !st.platform.is_macos() { return () }
     let allowed = host_ax_is_trusted()
@@ -121,15 +126,51 @@ priv fn app_tiling_sync(mut st: LauncherState, host: HostHandle) needs { Tiling,
     let owner = Tiling.start(host, path)
     if owner == 0 { return () }
     st.live.tiling = TilingState { starting: true, owner }
-    let keys = tiling_keys(st.live.tiling.model.count)
+    app_tiling_read_rules(mut st, host, 0)
+    app_tiling_take_keys(mut st, host)
+}
+
+priv fn app_tiling_take_keys(mut st: LauncherState, host: HostHandle) needs { Input } {
+    tiling_drop_keys(host)
+    let keys = tiling_keys(st.live.tiling.model.count, st.live.tiling.model.rules.mods)
     for i: u64 in 0..keys.len() {
         let k = keys[i]
         if !host_register_hotkey(host, k.keycode, k.mods, HOTKEY_TILING_BASE + i) { host_log(mut st.logs, "tiling: a shortcut is taken (key code ${k.keycode})") }
     }
 }
 
+/// Read the rules file. True when it changed since the last time.
+priv fn app_tiling_read_rules(mut st: LauncherState, host: HostHandle, now_ms: u64) -> bool needs { Notify, std.sys.Fs } {
+    if now_ms != 0 && now_ms < st.live.tiling.rules_read_ms + TILING_RULES_MS { return false }
+    st.live.tiling.rules_read_ms = now_ms
+    let text = host_read_config_text(st.home, TILE_CONFIG_NAME)
+    if text == st.live.tiling.rules_text { return false }
+    let (rules, problems) = tile_rules_parse(text)
+    st.live.tiling.rules_text = text
+    tile_set_rules(mut st.live.tiling.model, rules)
+    for p in problems { host_log(mut st.logs, "tiling.toml, $p") }
+    if problems.len() > 0 {
+        let more = if problems.len() > 1 { " (and ${problems.len() - 1} more)" } else { "" }
+        host_ai_toast(host, "Tiling rules, ${problems[0]}$more", TILING_TOAST_MS)
+    } else if now_ms != 0 {
+        host_ai_toast(host, "Tiling rules applied", TILING_TOAST_MS)
+    }
+    true
+}
+
+/// Open the rules file in the text editor, with every setting explained when it is new.
+priv fn app_edit_tiling_rules(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+    if !st.platform.is_macos() || !st.is_live() {
+        app_set_toast(mut st, st.platform.unavailable(), now_ns)
+        return ()
+    }
+    if host_read_config(st.home, TILE_CONFIG_NAME) is ConfigRead.Missing { let _ = Store.write_config(st.home, TILE_CONFIG_NAME, TILE_CONFIG_TEMPLATE) }
+    open_in_editor(host_config_path(st.home, TILE_CONFIG_NAME))
+    app_hide(mut st, host)
+}
+
 priv fn tiling_drop_keys(host: HostHandle) needs { Input } {
-    for i: u64 in 0..tiling_keys(TILE_SPACE_MAX).len() { host_unregister_hotkey(host, HOTKEY_TILING_BASE + i) }
+    for i: u64 in 0..tiling_keys(TILE_SPACE_MAX, 0).len() { host_unregister_hotkey(host, HOTKEY_TILING_BASE + i) }
 }
 
 /// End tiling with every window back where it was.
@@ -145,7 +186,7 @@ priv fn app_tiling_stop(mut st: LauncherState, host: HostHandle) needs { Tiling,
     st.live.tiling = TilingState {}
 }
 
-priv fn app_toggle_tiling(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
+priv fn app_toggle_tiling(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Fs } {
     if !st.platform.is_macos() {
         app_set_toast(mut st, st.platform.unavailable(), now_ns)
         return ()
@@ -167,13 +208,14 @@ priv fn app_toggle_tiling(mut st: LauncherState, host: HostHandle, now_ns: u64) 
     }
 }
 
-priv fn app_tiling_on_report(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Tiling, Store } {
+priv fn app_tiling_on_report(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Tiling, Input, Notify, Store, std.sys.Fs } {
     if !st.live.tiling.starting && !st.live.tiling.model.on { return () }
     let rep = tiling_parse(Tiling.read(host)) ?? return ()
     if st.live.tiling.starting {
         st.live.tiling.starting = false
         tile_start(mut st.live.tiling.model, rep)
     } else {
+        if app_tiling_read_rules(mut st, host, now_ns / 1000000) { app_tiling_take_keys(mut st, host) }
         tile_report(mut st.live.tiling.model, rep, now_ns / 1000000)
     }
     app_tiling_act(mut st, host)
@@ -205,7 +247,7 @@ priv fn app_tiling_act(mut st: LauncherState, host: HostHandle) needs { Tiling, 
 /// Run the tiling command behind a hotkey. False when the hotkey isn't one of tiling's.
 priv fn app_tiling_hotkey(mut st: LauncherState, host: HostHandle, id: i32, now_ns: u64) -> bool needs { Tiling, Store } {
     if id < HOTKEY_TILING_BASE.to_i32() { return false }
-    let keys = tiling_keys(st.live.tiling.model.count)
+    let keys = tiling_keys(st.live.tiling.model.count, st.live.tiling.model.rules.mods)
     let i = id.to_u64() - HOTKEY_TILING_BASE
     if i < keys.len() && tile_run(mut st.live.tiling.model, keys[i].cmd, now_ns / 1000000) { app_tiling_act(mut st, host) }
     true
