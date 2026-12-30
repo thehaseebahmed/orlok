@@ -22,8 +22,18 @@ priv fn app_run_speedtest(mut st: LauncherState, mut vs: LauncherViewState, host
                     SpeedTest.fail_run(mut st.live.speed, "Couldn’t start $tool. Reopen $BRAND_NAME.")
                 }
             }
+        } else if st.platform.is_windows() {
+            // Windows runs Ookla `speedtest` on PATH when present, else the host's built-in WinHTTP probe.
+            let _ = SpeedTest.begin(mut st.live.speed, now_ns, true)
+            UsageStore.record_launch(mut st.catalog.usage, SPEEDTEST_URI, st.query, now_epoch_s())
+            if st.is_live() {
+                save_usage_store(st.home, st.catalog.usage)
+                if !host_ext_run_argv(host, st.live.speed.tag(), ["speedtest"], script_mode_code(ScriptMode.Silent), ExtRunContext { stdin_text: "", cwd: "", selection: "", app_path: "" }) {
+                    SpeedTest.fail_run(mut st.live.speed, speedtest_missing_advice(st.platform))
+                }
+            }
         } else {
-            SpeedTest.fail_run(mut st.live.speed, "Check that networkQuality or speedtest is installed, then reload extensions.")
+            SpeedTest.fail_run(mut st.live.speed, speedtest_missing_advice(st.platform))
         }
     }
     if !st.visible { app_summon(mut st, mut vs, host, now_ns) }

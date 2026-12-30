@@ -1,5 +1,5 @@
 /// Hyperkey: one key (Caps Lock, Right ⌘ or Right ⌥) held down acts as ⌃⌥⌘, the Hyper chord, or
-/// ⌃⌥⌘⇧, and pressed alone can still send Escape or toggle Caps Lock. This is the pure side: the
+/// ⌃⌥⌘⇧, and pressed alone can send Escape, toggle Caps Lock, or open Switchblade. This is the pure side: the
 /// settings and their overrides tag, the editor's rows, and the `hidutil` UserKeyMapping JSON that
 /// remaps the key to F18 and undoes it without disturbing any other remap. `hyperkey_mac.m` sets
 /// the HID property; the summon key tap (`summon_keys_core.h`) turns F18 into the modifier flags.
@@ -9,7 +9,7 @@ namespace switchblade
 pub enum HyperkeyKey { CapsLock, RightCmd, RightOpt }
 
 @derive(Eq, Copy)
-pub enum HyperkeyQuick { Nothing, Escape, CapsLock }
+pub enum HyperkeyQuick { Nothing, Escape, CapsLock, Summon }
 
 /// Hyperkey's settings: off by default; Caps Lock as ⌃⌥⌘ with nothing on a quick press once on.
 @derive(Copy)
@@ -107,6 +107,7 @@ pub fn HyperkeyQuick.label(q: HyperkeyQuick) -> str {
         HyperkeyQuick.Nothing => "Nothing"
         HyperkeyQuick.Escape => "Escape"
         HyperkeyQuick.CapsLock => "Caps Lock"
+        HyperkeyQuick.Summon => "Open Orlok"
     }
 }
 
@@ -116,28 +117,46 @@ priv fn HyperkeyQuick.slug(q: HyperkeyQuick) -> str {
         HyperkeyQuick.Nothing => "none"
         HyperkeyQuick.Escape => "escape"
         HyperkeyQuick.CapsLock => "caps"
+        HyperkeyQuick.Summon => "summon"
     }
 }
 
-/// The next quick-press action forward or back, wrapping: Nothing, Escape, Caps Lock.
+/// The next quick-press action forward or back, wrapping: Nothing, Escape, Caps Lock, Open Switchblade.
 @budget(max_heap_allocs: 0)
 pub fn HyperkeyQuick.step(q: HyperkeyQuick, forward: bool) -> HyperkeyQuick {
     match q {
-        HyperkeyQuick.Nothing => if forward { HyperkeyQuick.Escape } else { HyperkeyQuick.CapsLock }
+        HyperkeyQuick.Nothing => if forward { HyperkeyQuick.Escape } else { HyperkeyQuick.Summon }
         HyperkeyQuick.Escape => if forward { HyperkeyQuick.CapsLock } else { HyperkeyQuick.Nothing }
-        HyperkeyQuick.CapsLock => if forward { HyperkeyQuick.Nothing } else { HyperkeyQuick.Escape }
+        HyperkeyQuick.CapsLock => if forward { HyperkeyQuick.Summon } else { HyperkeyQuick.Escape }
+        HyperkeyQuick.Summon => if forward { HyperkeyQuick.Nothing } else { HyperkeyQuick.CapsLock }
     }
+}
+
+/// Like `step`, skipping macOS-only `Open Switchblade` on Windows until its hook handles it.
+@budget(max_heap_allocs: 0)
+pub fn HyperkeyQuick.step_for(q: HyperkeyQuick, forward: bool, platform: Platform) -> HyperkeyQuick {
+    let next = q.step(forward)
+    if platform.is_windows() && next == HyperkeyQuick.Summon { next.step(forward) } else { next }
 }
 
 @budget(max_heap_allocs: 0)
 priv fn HyperkeyQuick.from_slug(s: str) -> HyperkeyQuick {
-    if s == "escape" { HyperkeyQuick.Escape } else if s == "caps" { HyperkeyQuick.CapsLock } else { HyperkeyQuick.Nothing }
+    if s == "escape" {
+        HyperkeyQuick.Escape
+    } else if s == "caps" {
+        HyperkeyQuick.CapsLock
+    } else if s == "summon" {
+        HyperkeyQuick.Summon
+    } else {
+        HyperkeyQuick.Nothing
+    }
 }
 
-/// How the chord reads in shortcut labels, as the hotkey recorder writes Hyper: the Hyper star, then
-/// `⇧` when it is included.
+/// How the chord reads in macOS shortcut labels while Hyperkey is active: always the Hyper star,
+/// since `⇧` is folded into it when `shift` is on (`mods_label` spells out the full modifiers).
 pub fn HyperkeyConfig.chord_label(c: HyperkeyConfig) -> str {
-    format_hotkey_key_label(MOD_HYPER | (if c.shift { MOD_SHIFT } else { 0 }), "")
+    let _ = c
+    format_hotkey_key_label(MOD_HYPER, "")
 }
 
 /// Windows has no Hyper star glyph or ⌘/⌥ keys: spell the same chord with the Win32 names
@@ -279,6 +298,16 @@ priv fn hyperkey_apply_row(c: HyperkeyConfig, r: HyperkeyRow, forward: bool) -> 
         HyperkeyRow.Key => HyperkeyConfig { key: c.key.step(forward), ..c }
         HyperkeyRow.Shift => HyperkeyConfig { shift: !c.shift, ..c }
         HyperkeyRow.Quick => HyperkeyConfig { quick: c.quick.step(forward), ..c }
+    }
+}
+
+/// Like `hyperkey_apply_row`, keeping platform-supported quick-press options.
+@budget(max_heap_allocs: 0)
+priv fn hyperkey_apply_row_for(c: HyperkeyConfig, r: HyperkeyRow, forward: bool, platform: Platform) -> HyperkeyConfig {
+    if r == HyperkeyRow.Quick {
+        HyperkeyConfig { quick: c.quick.step_for(forward, platform), ..c }
+    } else {
+        hyperkey_apply_row(c, r, forward)
     }
 }
 

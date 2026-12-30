@@ -185,11 +185,12 @@ priv fn idx_entry_hidden(name: str, hidden: bool) -> bool {
     hidden || name.len() == 0 || name.byte(0) == '.'
 }
 
-/// The Windows profile shell directory is skipped only as a direct child of the default home
-/// root. A project folder named AppData, Local, or Temp, or an explicit --root, stays indexable.
+/// Windows profile-root exclusions (AppData and Scoop's package/bucket tree, whose thousands of
+/// manifest JSONs otherwise exhaust the 40,000-entry cap). AppData is also in `is_excluded_dir_win`.
 @budget(max_heap_allocs: 0)
 priv fn idx_profile_appdata(name: str, skip_profile_appdata: bool) -> bool {
-    skip_profile_appdata && std.os.windows() && std.text.eq_ignore_ascii_case(name, "AppData")
+    skip_profile_appdata && std.os.windows()
+        && (std.text.eq_ignore_ascii_case(name, "AppData") || std.text.eq_ignore_ascii_case(name, "scoop"))
 }
 
 @budget(max_heap_allocs: 0)
@@ -204,13 +205,14 @@ priv fn idx_scan_entry_allowed(name: str, hidden: bool, is_dir: bool, skip_profi
     idx_dir_allowed(name, skip_profile_appdata)
 }
 
-/// True when a watcher-shaped relative path names the Windows profile AppData directory itself.
+/// True when a watcher-shaped relative path names the Windows profile AppData or scoop directory.
 @budget(max_heap_allocs: 0)
 priv fn idx_profile_appdata_path(rel: str, root: str, home: str) -> bool {
-    if !std.os.windows() || root.len() == 0 || home.len() == 0 || !path_eq_win_trimmed(root, home) || rel.len() < 7 { return false }
+    if !std.os.windows() || root.len() == 0 || home.len() == 0 || !path_eq_win_trimmed(root, home) || rel.len() < 5 { return false }
     let end: u64 = 0
     while end < rel.len() && !is_path_sep(rel.byte(end)) { end = end + 1 }
-    end == 7 && std.text.eq_ignore_ascii_case(rel[0..end], "AppData")
+    (end == 7 && std.text.eq_ignore_ascii_case(rel[0..end], "AppData"))
+        || (end == 5 && std.text.eq_ignore_ascii_case(rel[0..end], "scoop"))
 }
 
 @budget(max_heap_allocs: 0)
@@ -318,7 +320,7 @@ priv fn idx_entry_kind_label(e: FileEntry) -> str {
 }
 
 priv fn format_dir_display(dir_path: str, home: str) -> str {
-    if home.len() == 0 { return dir_path.clone() }
+    if home.len() == 0 { return win_normalize_fs_path(dir_path) }
     let hlen = path_trimmed_len(home)
     let h = home[0..hlen]
     let win_like = std.os.windows() || is_win_drive_prefix(h) || is_win_unc_path(h)
@@ -328,10 +330,11 @@ priv fn format_dir_display(dir_path: str, home: str) -> str {
             return "~"
         }
         if dir_path.len() > hlen && path_starts_with_win(dir_path, h) && is_path_sep(dir_path.byte(hlen)) {
-            let tail = dir_path[hlen..dir_path.len()].clone()
+            let raw_tail = dir_path[hlen..dir_path.len()].clone()
+            let tail = if is_win_path_like(dir_path) || is_win_path_like(h) { win_normalize_copy_path(raw_tail) } else { raw_tail }
             return "~$tail"
         }
-        return dir_path.clone()
+        return win_normalize_fs_path(dir_path)
     }
     if dir_path == h {
         "~"
@@ -372,8 +375,9 @@ priv struct SlotMasks {
 @budget(max_heap_allocs: 0)
 priv fn idx_masks_for(entry: FileEntry, raw_lower: str, dir_mask: u64, dir_bigrams: u64, dir_last_b: u8) -> SlotMasks {
     let (raw_mask, raw_bi) = ascii_masks(raw_lower)
-    let sep: u8 = if dir_last_b == '\\' { '\\' } else { '/' }
-    let join_bi = (if dir_last_b != 0 && !is_path_sep(dir_last_b) { bigram_bit(dir_last_b, sep) } else { 0 })
+    let win = std.os.windows()
+    let sep: u8 = if win && dir_last_b == '\\' { '\\' } else { '/' }
+    let join_bi = (if dir_last_b != 0 && !is_path_sep_on(dir_last_b, win) { bigram_bit(dir_last_b, sep) } else { 0 })
         | (if raw_lower.len() > 0 { bigram_bit(sep, raw_lower.byte(0)) } else { 0 })
     let is_app = entry.kind is EntryKind.App
     let (nm_raw, nb) = if is_app { ascii_masks(entry.name_lower) } else { (raw_mask, raw_bi) }
@@ -486,8 +490,7 @@ priv fn idx_put(mut idx: SearchIndex, entry: FileEntry, m: SlotMasks) -> bool {
 
 /// `idx_put` with the live cap as a parameter so a test can exercise eviction on a small index.
 priv fn idx_put_capped(mut idx: SearchIndex, entry: FileEntry, m: SlotMasks, cap: u64) -> bool {
-    let p = entry.path.clone()
-    if idx.paths.lookup(p) is .Some(raw) {
+    if idx.paths.lookup(entry.path) is .Some(raw) {
         idx_store(mut idx, raw.to_u64(), entry, m)
         return true
     }

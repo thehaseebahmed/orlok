@@ -1,3 +1,9 @@
+static void test_catalog_count_changed(void *ctx, const uint8_t *path, uint32_t len) {
+    (void)path;
+    (void)len;
+    (*(uint32_t *)ctx)++;
+}
+
 // Exercise the production scanner without enumerating installed or running applications.
 static void test_finder_catalog(NSString *tmp_root) {
     NSFileManager *fm = NSFileManager.defaultManager;
@@ -8,7 +14,7 @@ static void test_finder_catalog(NSString *tmp_root) {
     NSString *resources = [contents stringByAppendingPathComponent:@"Resources"];
     NSString *cache = [tmp_root stringByAppendingPathComponent:@"catalog.tsv"];
     const char *path = cache.fileSystemRepresentation;
-    uint8_t buf[4096];
+    uint8_t buf[8192];
 
     SEC_CHECK([fm createDirectoryAtPath:[core stringByAppendingPathComponent:@"Dock.app"]
             withIntermediateDirectories:YES attributes:nil error:nil]);
@@ -67,4 +73,81 @@ static void test_finder_catalog(NSString *tmp_root) {
     NSString *qrows = [[NSString alloc] initWithBytes:buf length:qn encoding:NSUTF8StringEncoding];
     SEC_CHECK([qrows componentsSeparatedByString:@"\n"].count == 2);
     SEC_CHECK(![qrows containsString:@"com.example.demo-tool"]);
+
+    // Finder's Go destinations in Finder.app/Contents/Applications are discovered (including
+    // against an existing warm cache) without recursing into subdirectories or other apps.
+    NSString *finderApps = [contents stringByAppendingPathComponent:@"Applications"];
+    NSString *airdrop = [finderApps stringByAppendingPathComponent:@"AirDrop.app"];
+    NSString *airdropRes = [airdrop stringByAppendingPathComponent:@"Contents/Resources"];
+    SEC_CHECK([fm createDirectoryAtPath:airdropRes withIntermediateDirectories:YES attributes:nil error:nil]);
+    NSDictionary *airdropInfo = @{
+        @"CFBundleIdentifier": @"com.apple.finder.Open-AirDrop",
+        @"CFBundleDisplayName": @"AirDrop",
+        @"CFBundleName": @"AirDrop",
+        @"CFBundleIconFile": @"OpenAirDropAppIcon",
+        @"LSUIElement": @YES,
+    };
+    SEC_CHECK([airdropInfo writeToFile:[airdrop stringByAppendingPathComponent:@"Contents/Info.plist"] atomically:YES]);
+    SEC_CHECK([fm createFileAtPath:[airdropRes stringByAppendingPathComponent:@"OpenAirDropAppIcon.icns"]
+                          contents:nil attributes:nil]);
+
+    NSString *icloud = [finderApps stringByAppendingPathComponent:@"iCloud Drive.app"];
+    NSString *icloudRes = [icloud stringByAppendingPathComponent:@"Contents/Resources"];
+    SEC_CHECK([fm createDirectoryAtPath:icloudRes withIntermediateDirectories:YES attributes:nil error:nil]);
+    NSDictionary *icloudInfo = @{
+        @"CFBundleIdentifier": @"com.apple.finder.Open-iCloudDrive",
+        @"CFBundleDisplayName": @"iCloud Drive",
+        @"CFBundleName": @"iCloud Drive",
+        @"CFBundleIconName": @"OpenICloudDriveAppIcon",
+        @"LSUIElement": @YES,
+    };
+    SEC_CHECK([icloudInfo writeToFile:[icloud stringByAppendingPathComponent:@"Contents/Info.plist"] atomically:YES]);
+    SEC_CHECK([fm createFileAtPath:[icloudRes stringByAppendingPathComponent:@"Assets.car"]
+                          contents:nil attributes:nil]);
+
+    // Ignored: dot-hidden entry, nested subdirectory, and another app's Contents/Applications.
+    SEC_CHECK([fm createDirectoryAtPath:[finderApps stringByAppendingPathComponent:@".Hidden.app/Contents"]
+            withIntermediateDirectories:YES attributes:nil error:nil]);
+    SEC_CHECK([fm createDirectoryAtPath:[finderApps stringByAppendingPathComponent:@"Sub/Nested.app/Contents"]
+            withIntermediateDirectories:YES attributes:nil error:nil]);
+    SEC_CHECK([fm createDirectoryAtPath:[core stringByAppendingPathComponent:@"Dock.app/Contents/Applications/DockHelper.app/Contents"]
+            withIntermediateDirectories:YES attributes:nil error:nil]);
+    NSString *other = [apps stringByAppendingPathComponent:@"Other.app"];
+    SEC_CHECK([fm createDirectoryAtPath:[other stringByAppendingPathComponent:@"Contents/Applications/Helper.app/Contents"]
+            withIntermediateDirectories:YES attributes:nil error:nil]);
+    NSDictionary *otherInfo = @{@"CFBundleIdentifier": @"com.example.other", @"CFBundleName": @"Other"};
+    SEC_CHECK([otherInfo writeToFile:[other stringByAppendingPathComponent:@"Contents/Info.plist"] atomically:YES]);
+
+    // A symlink in Applications must not displace the canonical Finder destination path.
+    SEC_CHECK([fm createSymbolicLinkAtPath:[apps stringByAppendingPathComponent:@"AirDrop Link.app"]
+                       withDestinationPath:airdrop error:nil]);
+
+    char airdropCanon[PATH_MAX];
+    char icloudCanon[PATH_MAX];
+    SEC_CHECK(realpath(airdrop.fileSystemRepresentation, airdropCanon) != NULL);
+    SEC_CHECK(realpath(icloud.fileSystemRepresentation, icloudCanon) != NULL);
+    NSString *airdropPrefix = [NSString stringWithFormat:@"%@\t%s\t%@\tcom.apple.finder.Open-AirDrop\tAirDrop\t\t\t1\t1\t0\t",
+                               airdrop, airdropCanon, finderApps];
+    NSString *icloudPrefix = [NSString stringWithFormat:@"%@\t%s\t%@\tcom.apple.finder.Open-iCloudDrive\tiCloud Drive\t\t\t1\t1\t0\t",
+                              icloud, icloudCanon, finderApps];
+
+    // Pass 0: warm cache from before Finder destinations existed; pass 1: cached hit; pass 2: forced reload.
+    for (int pass = 0; pass < 3; pass++) {
+        uint32_t changedCount = 0;
+        uint64_t fn = scan_app_roots(core, @[@[apps, @3]], nil, NO, (const uint8_t *)path, strlen(path),
+                                     pass == 2, buf, sizeof(buf), test_catalog_count_changed, &changedCount);
+        NSString *frows = [[NSString alloc] initWithBytes:buf length:fn encoding:NSUTF8StringEncoding];
+        SEC_CHECK([frows componentsSeparatedByString:@"\n"].count == 5 && [frows hasSuffix:@"\n"]);
+        SEC_CHECK([frows hasPrefix:prefix]);
+        SEC_CHECK([frows containsString:airdropPrefix]);
+        SEC_CHECK([frows containsString:icloudPrefix]);
+        SEC_CHECK([frows containsString:@"\tcom.example.other\tOther\t\t\t3\t0\t0\t"]);
+        SEC_CHECK(![frows containsString:@"AirDrop Link"]);
+        SEC_CHECK(![frows containsString:@".Hidden"]);
+        SEC_CHECK(![frows containsString:@"Nested"]);
+        SEC_CHECK(![frows containsString:@"DockHelper"]);
+        SEC_CHECK(![frows containsString:@"Helper"]);
+        if (pass == 0) SEC_CHECK(changedCount == 3u);
+        else SEC_CHECK(changedCount == 0u);
+    }
 }

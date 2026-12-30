@@ -123,7 +123,7 @@ test "a full rescan replaces cached results without resetting the current file q
         defer { let _ = (try std.os.remove_all(root)).is_ok() }
         let path = "$root/kestrel-notes.md"
         assert (try std.sys.write_text(path, "fixture")).is_ok()
-        st.rt.custom_root = root.clone()
+        st.rt.custom_roots = [root.clone()]
         st.rt.user_home = root.clone()
         st.idx = SearchIndex.from_entries(demo_file_entries())
         st.visible = true

@@ -19,6 +19,10 @@
 uint64_t switchblade_win_preview_render_offscreen(const uint8_t *path, uint64_t path_len,
                                                   const uint8_t *out_png, uint64_t out_len,
                                                   uint64_t width, uint64_t height);
+uint64_t switchblade_win_preview_render_offscreen_dpi(const uint8_t *path, uint64_t path_len,
+                                                      const uint8_t *out_png, uint64_t out_len,
+                                                      uint64_t width, uint64_t height,
+                                                      uint64_t dpi_in);
 uint64_t switchblade_mac_quicklook(uint64_t host, const uint8_t *path, uint64_t path_len);
 uint64_t switchblade_win_preview_visible(void);
 void switchblade_win_preview_close(void);
@@ -147,6 +151,27 @@ int main(void) {
     printf("preview png bytes: text=%lu image=%lu folder=%lu exe=%lu\n",
            (unsigned long)text_size, (unsigned long)image_size,
            (unsigned long)folder_size, (unsigned long)exe_size);
+
+    // ---- HiDPI header descenders (100%, 125%, 150%, 175%, 200% DPI) ----
+    {
+        wchar_t zeta_path[MAX_PATH];
+        join_path(zeta_path, MAX_PATH, dir, L"zeta-image-gypsy.png");
+        assert(CopyFileW(image_png, zeta_path, FALSE));
+        uint8_t zeta_u8[1024]; uint64_t zeta_len = 0; utf8_of(zeta_path, zeta_u8, sizeof(zeta_u8), &zeta_len);
+        static const uint64_t dpis[5] = { 96u, 120u, 144u, 168u, 192u };
+        for (size_t i = 0u; i < 5u; i++) {
+            wchar_t out_name[64];
+            swprintf(out_name, 64u, L"render-zeta-%llu.png", (unsigned long long)dpis[i]);
+            wchar_t out_path[MAX_PATH];
+            join_path(out_path, MAX_PATH, dir, out_name);
+            uint8_t out_u8[1024]; uint64_t out_len = 0; utf8_of(out_path, out_u8, sizeof(out_u8), &out_len);
+            uint64_t rw = (uint64_t)MulDiv(760, (int)dpis[i], 96);
+            uint64_t rh = (uint64_t)MulDiv(520, (int)dpis[i], 96);
+            assert(switchblade_win_preview_render_offscreen_dpi(zeta_u8, zeta_len, out_u8, out_len, rw, rh, dpis[i]) == 1);
+            DWORD sz = 0;
+            assert(file_has_png_prefix(out_path, &sz));
+        }
+    }
 
     // ---- UTF-8 tail trimming, BOM-only, and 256 KB boundary truncation ----
     {

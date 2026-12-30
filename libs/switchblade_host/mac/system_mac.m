@@ -213,20 +213,44 @@ static uint64_t system_mic_toggle_volume(AudioDeviceID dev) {
     return audible ? 2uLL : 1uLL;
 }
 
-static uint64_t system_toggle_mic_mute(void) {
-    AudioObjectPropertyAddress dev_addr = {
-        kAudioHardwarePropertyDefaultInputDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain
-    };
-    AudioDeviceID dev = kAudioObjectUnknown;
-    UInt32 size = sizeof(dev);
-    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &dev_addr, 0, NULL, &size, &dev) != noErr) return 0;
-    if (dev == kAudioObjectUnknown) return 0;
+#define SYS_MIC_WAIT_NS (100uLL * NSEC_PER_MSEC)
+static _Atomic bool g_mic_in_flight = false;
 
-    pthread_mutex_lock(&g_sys_mu);
-    uint64_t out = system_mic_toggle_mutes(dev);
-    if (out == 0) out = system_mic_toggle_volume(dev);
-    pthread_mutex_unlock(&g_sys_mu);
-    return out;
+static dispatch_queue_t system_mic_queue(void) {
+    static dispatch_queue_t q = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        q = g2_serial_queue("anomaly.switchblade.mic", QOS_CLASS_USER_INITIATED);
+    });
+    return q;
+}
+
+// Runs CoreAudio input-mute IPC off the main thread without holding g_sys_mu; g_mic_pre_volume is
+// confined to system_mic_queue(). Returns 0 immediately if a previous toggle is still blocked.
+static uint64_t system_toggle_mic_mute(void) {
+    if (atomic_exchange(&g_mic_in_flight, true)) return 0;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block uint64_t result = 0;
+    dispatch_async(system_mic_queue(), ^{
+        AudioObjectPropertyAddress dev_addr = {
+            kAudioHardwarePropertyDefaultInputDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain
+        };
+        AudioDeviceID dev = kAudioObjectUnknown;
+        UInt32 size = sizeof(dev);
+        uint64_t out = 0;
+        if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &dev_addr, 0, NULL, &size, &dev) == noErr &&
+            dev != kAudioObjectUnknown) {
+            out = system_mic_toggle_mutes(dev);
+            if (out == 0) out = system_mic_toggle_volume(dev);
+        }
+        result = out;
+        atomic_store(&g_mic_in_flight, false);
+        dispatch_semaphore_signal(done);
+    });
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)SYS_MIC_WAIT_NS)) != 0) {
+        return 0;
+    }
+    return result;
 }
 
 static dispatch_queue_t system_eject_queue(void) {

@@ -87,6 +87,10 @@ priv fn app_timers_commit(mut st: LauncherState, host: HostHandle, now_s: i64) n
 priv fn app_start_timer_spec(mut st: LauncherState, host: HostHandle, spec: TimerSpec, now_s: i64, now_ns: u64) needs { AppServices } {
     app_timers_ensure_notify_auth(mut st, host)
     let _ = TimersState.start(mut st.live.timers, spec.secs, spec.label, now_s)
+    if st.mode is ViewMode.Timers {
+        st.selected = st.live.timers.selected
+        st.scroll_y = timers_reveal_scroll(st.scroll_y, st.live.timers.items.len(), st.live.timers.selected)
+    }
     app_timers_commit(mut st, host, now_s)
     let dur = timer_format_duration(spec.secs)
     let msg = if spec.label.len() > 0 { "Started $dur timer · ${spec.label}" } else { "Started $dur timer" }
@@ -106,8 +110,7 @@ priv fn app_exec_timer_action(mut st: LauncherState, host: HostHandle, act: RowA
         RowActionKind.TimerPause | RowActionKind.TimerResume => {
             if sel_id > 0 { TimersState.pause_toggle(mut st.live.timers, sel_id, now_s) }
         }
-        RowActionKind.TimerAddMinute => if sel_id > 0 {
-            TimersState.add_seconds(mut st.live.timers, sel_id, 60, now_s)
+        RowActionKind.TimerAddMinute => if sel_id > 0 && TimersState.add_seconds(mut st.live.timers, sel_id, 60, now_s) {
             app_set_toast(mut st, "+1 minute", now_ns)
         }
         RowActionKind.TimerReset => if sel_id > 0 {
@@ -195,6 +198,8 @@ priv fn app_timers_handle_key(mut st: LauncherState, host: HostHandle, key: u32,
                     app_set_query_plain(mut st, "")
                     app_sync_query_metrics(mut st, host)
                 }
+                st.selected = st.live.timers.selected
+                st.scroll_y = timers_reveal_scroll(st.scroll_y, st.live.timers.items.len(), st.live.timers.selected)
                 app_timers_commit(mut st, host, now_s)
                 if msg.len() > 0 { app_set_toast(mut st, msg, now_ns) }
             }
@@ -217,18 +222,7 @@ priv fn app_timers_handle_key(mut st: LauncherState, host: HostHandle, key: u32,
         }
         if st.live.timers.selected < n_items { st.live.timers.last_timer = st.live.timers.selected }
         st.selected = st.live.timers.selected
-        let max_s = timers_max_scroll(n_items)
-        if st.live.timers.selected < n_items && max_s > 0.0 {
-            let rtop: f32 = st.live.timers.selected.to_f32() * TIMERS_ROW_H
-            let rbot: f32 = rtop + TIMERS_ROW_H
-            if rtop < st.scroll_y {
-                st.scroll_y = rtop
-            } else if rbot > st.scroll_y + TIMERS_LIST_VISIBLE_H - SCROLL_CRISP_PAD {
-                st.scroll_y = std.num.min(rbot - (TIMERS_LIST_VISIBLE_H - SCROLL_CRISP_PAD), max_s)
-            }
-        } else if key == KEY_DOWN && st.live.timers.selected == 0 {
-            st.scroll_y = 0.0
-        }
+        st.scroll_y = timers_reveal_scroll(st.scroll_y, n_items, st.live.timers.selected)
         st.dirty = true
     }
 }
@@ -345,7 +339,7 @@ priv fn app_base_wait_ms(st: LauncherState, any_active: bool, has_toast: bool, n
     if st.visible && (st.mode is ViewMode.Camera) && CameraState.has_scan(st.live.cam) { return 250 }
     let has_live_timer = TimersState.has_live(st.live.timers)
     let has_live_clock = has_live_timer || NowPlayingState.is_playing_live(st.live.np)
-    let show_live = (st.live.speed.phase is SpeedPhase.Running) || has_live_timer || (st.visible && (st.mode is ViewMode.Root || st.mode is ViewMode.Widgets) && st.live.root_widgets.len() > 0 && has_live_clock)
+    let show_live = (st.live.speed.phase is SpeedPhase.Running) || has_live_timer || (st.visible && root_widgets_visible(st) && st.live.root_widgets.len() > 0 && has_live_clock)
     if show_live {
         let rem = (now_ns / 1000000) % 1000
         let w = 1004 - rem
@@ -396,8 +390,11 @@ priv fn app_wait_ms_for(st: LauncherState, activity: WaitActivity, now_s: i64, n
     } else {
         base
     }
-    if st.is_live() && st.platform.is_macos() && st.panel.hyperkey_status != HyperkeyStatus.Off {
+    if hyperkey_wants_poll(st) {
         w1 = std.num.min(w1, if st.panel.hyperkey_status == HyperkeyStatus.Pending { 80 } else { 1000 })
+    }
+    if app_wants_ax_watch(st) {
+        w1 = std.num.min(w1, AX_WATCH_WAIT_MS)
     }
     let badge_due_ns = st.panel.cmd_held_since_ns + CMD_BADGE_DELAY_NS
     let w_badge = if st.visible && st.panel.cmd_held && st.panel.cmd_held_since_ns > 0 && now_ns < badge_due_ns {
@@ -437,7 +434,7 @@ priv fn app_tick_clocks(mut st: LauncherState, host: HostHandle, now_s: i64, now
     let has_live_clock = TimersState.has_live(st.live.timers) || NowPlayingState.is_playing_live(st.live.np)
     if st.visible && has_live_clock && now_s != st.live.last_clock_s {
         st.live.last_clock_s = now_s
-        if st.mode is ViewMode.Timers || ((st.mode is ViewMode.Root || st.mode is ViewMode.Widgets) && st.live.root_widgets.len() > 0) {
+        if st.mode is ViewMode.Timers || (root_widgets_visible(st) && st.live.root_widgets.len() > 0) {
             st.dirty = true
         }
     }

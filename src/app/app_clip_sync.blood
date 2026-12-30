@@ -6,9 +6,11 @@ priv fn app_link_preview_cache_dir(home: str) -> str {
 }
 
 priv fn app_unlink_evicted_clip_files(mut st: LauncherState) needs { Store } {
+    let evicted = ClipboardHistory.drain_evicted_images(mut st.clipboard)
+    if !st.is_live() { return () }
     let img_dir = host_data_path(st.home, "clip-images")
     let lp_dir = app_link_preview_cache_dir(st.home)
-    for p in ClipboardHistory.drain_evicted_images(mut st.clipboard) {
+    for p in evicted {
         if preview_unlink_ok(p, lp_dir) || preview_unlink_ok(p, img_dir) {
             host_unlink_file(p)
         }
@@ -16,9 +18,10 @@ priv fn app_unlink_evicted_clip_files(mut st: LauncherState) needs { Store } {
 }
 
 priv fn app_after_clip_recorded(mut st: LauncherState, keep: Option<ClipId>) needs { Store, std.sys.Clock } {
-    app_unlink_evicted_clip_files(mut st)
-    app_save_clipboard(st)
-    if st.mode is ViewMode.Clipboard { app_refresh_clip_keep_at(mut st, keep, now_epoch_s()) }
+    if app_save_clipboard(st) {
+        app_unlink_evicted_clip_files(mut st)
+    }
+    if st.mode is ViewMode.Clipboard { app_refresh_clip_keep(mut st, keep) }
     if widget_tick_visible(st) && st.live.widgets_cfg.is_enabled(WidgetKind.Clipboard) {
         app_sync_live_widgets(mut st, now_epoch_s())
         st.dirty = true
@@ -32,7 +35,7 @@ priv fn link_preview_fetch_allowed(st: LauncherState) -> bool {
 }
 
 /// Lazy, debounced (250 ms) rich link preview trigger strictly for the selected Clipboard link row.
-priv fn app_maybe_fetch_selected_link(mut st: LauncherState, host: HostHandle, now_ns: u64, now_s: i64) needs { AppServices } {
+priv fn app_maybe_fetch_selected_link(mut st: LauncherState, host: HostHandle, now_ns: u64, now_s: i64) needs { AppServices, std.sys.Clock } {
     if !link_preview_fetch_allowed(st) { return () }
     let idx = clip_selected_item_idx(st) ?? return ()
     if !(st.clipboard.items[idx].kind is ClipKind.Link) {
@@ -98,12 +101,19 @@ priv fn app_known_frontmost_source(st: LauncherState, host: HostHandle) -> (str,
     }
 }
 
+/// Update clipboard recording and keep the host change watcher in sync, skipping existing contents when enabled.
+priv fn app_set_clip_recording(mut st: LauncherState, host: HostHandle, on: bool) needs { Clipboard } {
+    if on { host_clipboard_sync(host) }
+    ClipboardHistory.set_recording(mut st.clipboard, on)
+    host_clipboard_watch(host, on)
+}
+
 priv fn app_poll_clipboard(mut st: LauncherState, host: HostHandle, mut clip_buf: [u8]) needs { AppServices, std.sys.Fs, std.sys.Clock } {
     if st.clipboard.recording {
         let keep = app_selected_clip_id(st)
         if host_poll_clipboard_into(host, mut clip_buf) is .Some(text) {
             let (sb, sn) = host_clipboard_source(host)
-            if !clip_should_skip_source(st.overrides, sb, sn) && !clip_should_ignore_text(text, st.overrides.ignored_patterns) {
+            if !clip_should_skip_source(st.overrides, sb, sn) && !clip_should_skip_text(st.overrides, text) {
                 if ClipboardHistory.record(mut st.clipboard, text, now_epoch_s()) {
                     clip_set_top_source(mut st.clipboard, sb, sn)
                     app_clip_capture_rich(mut st, host)

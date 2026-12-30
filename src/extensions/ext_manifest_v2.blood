@@ -7,6 +7,8 @@ priv const EXT_WIDGET_MIN_REFRESH_S: u64 = 60
 
 /// Tracks `schema = 2`-only keys seen during parsing so validation is independent of key order.
 priv struct ExtV2Seen {
+    has_schema: bool = false
+    has_legacy_ext: bool = false
     has_abi: bool = false
     abi_line: u32 = 1
     has_wasm: bool = false
@@ -196,6 +198,9 @@ priv fn ext_apply_widget_kv(
 
 /// Validate `schema = 2` keys and `[[widgets]]` against the resolved `m.schema`.
 priv fn ext_validate_v2(mut m: ExtManifest, seen: ExtV2Seen, strict: bool, mut diags: Vec<ExtDiagnostic>) {
+    if !seen.has_schema && !seen.has_legacy_ext {
+        ext_push_err(mut diags, 1, "ext.manifest.missing_schema", "missing required top-level 'schema' (expected schema = 1 or 2)")
+    }
     if m.schema != 2 {
         // `schema = 1` ignores `[[widgets]]` tables completely for compatibility.
         m.widgets.clear()

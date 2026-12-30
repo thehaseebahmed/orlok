@@ -92,11 +92,27 @@ static void sysmon_lin_meminfo(SysmonLinOut *o) {
     }
 }
 
-static void sysmon_lin_disk(SysmonLinOut *o) {
+static bool sysmon_lin_statvfs_ok(const char *path, uint64_t *free_out, uint64_t *total_out) {
+    if (!path || path[0] != '/') return false;
     struct statvfs vfs;
-    if (statvfs("/", &vfs) != 0) return;
+    if (statvfs(path, &vfs) != 0 || vfs.f_blocks == 0) return false;
     uint64_t frag = vfs.f_frsize ? (uint64_t)vfs.f_frsize : (uint64_t)vfs.f_bsize;
-    sysmon_lin_put(o, "DISK\t%llu\t%llu\n", (unsigned long long)((uint64_t)vfs.f_bavail * frag), (unsigned long long)((uint64_t)vfs.f_blocks * frag));
+    if (frag == 0) return false;
+    *free_out = (uint64_t)vfs.f_bavail * frag;
+    *total_out = (uint64_t)vfs.f_blocks * frag;
+    return true;
+}
+
+static void sysmon_lin_disk(SysmonLinOut *o) {
+    uint64_t free_b = 0, total_b = 0;
+    const char *home = getenv("HOME");
+    // Prefer the filesystem holding $HOME so a separate /home partition or subvolume
+    // is reported instead of a small system-only / (without double-counting shared pools).
+    if (!sysmon_lin_statvfs_ok(home, &free_b, &total_b) &&
+        !sysmon_lin_statvfs_ok("/", &free_b, &total_b)) {
+        return;
+    }
+    sysmon_lin_put(o, "DISK\t%llu\t%llu\n", (unsigned long long)free_b, (unsigned long long)total_b);
 }
 
 static void sysmon_lin_net(SysmonLinOut *o) {
@@ -200,4 +216,209 @@ uint32_t os_lin_proc_cpu_x10(uint64_t pid, uint64_t now_ns) {
     s->cpu_ns = cpu_ns;
     s->wall_ns = now_ns;
     return out;
+}
+
+// ============================================================================
+// /proc/net/tcp{,6} LISTEN (state 0A) -> socket inode -> /proc/<pid>/fd/*
+// ============================================================================
+#define OS_LIN_MAX_LISTEN_SOCKS  1024u
+#define OS_LIN_OPENCODE_PORT_V1  4096u
+#define OS_LIN_OPENCODE_PORT_V2  49374u
+
+static bool sysmon_parse_pid_dir(const char *name, uint64_t *pid_out) {
+    if (!name || name[0] < '0' || name[0] > '9') return false;
+    const char *end = NULL;
+    uint64_t p = gui2_parse_u64(name, &end);
+    if (!end || *end != '\0') return false;
+    *pid_out = p;
+    return true;
+}
+
+static void sysmon_sanitize_tsv(char *s) {
+    for (; *s; s++) {
+        if (*s == '\t' || *s == '\n' || *s == '\r') *s = ' ';
+    }
+}
+
+static void sysmon_read_comm(uint64_t pid, char *out, size_t out_sz) {
+    out[0] = 0;
+    char cpath[128];
+    snprintf(cpath, sizeof(cpath), "/proc/%llu/comm", (unsigned long long)pid);
+    FILE *cf = fopen(cpath, "r");
+    if (!cf) return;
+    if (fgets(out, (int)out_sz, cf)) {
+        size_t cl = strlen(out);
+        while (cl > 0 && (out[cl - 1] == '\n' || out[cl - 1] == '\r')) out[--cl] = 0;
+    }
+    fclose(cf);
+}
+static bool parse_hex_port(const char *s, size_t len, uint16_t *port_out) {
+    if (len == 0 || len > 4u) return false;
+    uint32_t v = 0;
+    for (size_t i = 0; i < len; i++) {
+        int hv = os_lin_hex_val(s[i]);
+        if (hv < 0) return false;
+        v = (v << 4) | (uint32_t)hv;
+    }
+    if (v == 0u || v > 65535u) return false;
+    *port_out = (uint16_t)v;
+    return true;
+}
+
+// Pure C11 parser (no sscanf/strtoul to stay compatible with GLIBC 2.35+).
+size_t os_lin_parse_proc_net_tcp(const char *path, OsLinListenSock *out, size_t count, size_t cap) {
+    if (!path || !out || count >= cap) return count;
+    FILE *f = fopen(path, "r");
+    if (!f) return count;
+    char line[512];
+    while (count < cap && fgets(line, sizeof(line), f)) {
+        size_t ll = strlen(line);
+        if (ll > 0 && line[ll - 1] != '\n' && !feof(f)) {
+            int ch;
+            while ((ch = fgetc(f)) != EOF && ch != '\n') {}
+        }
+        const char *p = line;
+        const char *local = NULL, *state = NULL, *inode_s = NULL;
+        size_t local_len = 0, state_len = 0, inode_len = 0;
+        for (int field = 0; field <= 9; field++) {
+            while (*p == ' ' || *p == '\t') p++;
+            if (!*p || *p == '\n' || *p == '\r') break;
+            const char *start = p;
+            while (*p && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r') p++;
+            size_t flen = (size_t)(p - start);
+            if (field == 1) { local = start; local_len = flen; }
+            else if (field == 3) { state = start; state_len = flen; }
+            else if (field == 9) { inode_s = start; inode_len = flen; }
+        }
+        if (!local || !state || !inode_s || inode_len == 0) continue;
+        if (state_len != 2u || state[0] != '0' || (state[1] != 'A' && state[1] != 'a')) continue;
+        const char *colon = (const char *)memchr(local, ':', local_len);
+        if (!colon) continue;
+        size_t port_len = local_len - (size_t)(colon + 1 - local);
+        uint16_t port = 0;
+        if (!parse_hex_port(colon + 1, port_len, &port)) continue;
+        const char *end = NULL;
+        uint64_t inode = gui2_parse_u64(inode_s, &end);
+        if (inode == 0uLL || end != inode_s + inode_len) continue;
+        out[count++] = (OsLinListenSock){ .inode = inode, .port = port };
+    }
+    fclose(f);
+    return count;
+}
+
+static int cmp_listen_sock(const void *a, const void *b) {
+    const OsLinListenSock *sa = (const OsLinListenSock *)a;
+    const OsLinListenSock *sb = (const OsLinListenSock *)b;
+    if (sa->inode < sb->inode) return -1;
+    if (sa->inode > sb->inode) return 1;
+    return (int)sa->port - (int)sb->port;
+}
+
+void os_lin_sort_listen_socks(OsLinListenSock *socks, size_t count) {
+    if (socks && count > 1u) qsort(socks, count, sizeof(OsLinListenSock), cmp_listen_sock);
+}
+
+static uint16_t lookup_listen_port(const OsLinListenSock *socks, size_t nsocks, uint64_t inode) {
+    size_t lo = 0, hi = nsocks;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2u;
+        if (socks[mid].inode < inode) lo = mid + 1u;
+        else if (socks[mid].inode > inode) hi = mid;
+        else return socks[mid].port;
+    }
+    return 0;
+}
+
+static bool is_opencode_port(uint16_t port) {
+    return port == OS_LIN_OPENCODE_PORT_V1 || port == OS_LIN_OPENCODE_PORT_V2;
+}
+
+uint16_t os_lin_find_pid_listen_port(const char *proc_root, uint64_t pid, const char *comm,
+                                     const OsLinListenSock *socks, size_t nsocks) {
+    if (!proc_root || !socks || nsocks == 0) return 0;
+    char fd_path[1024];
+    int n = snprintf(fd_path, sizeof(fd_path), "%s/%llu/fd", proc_root, (unsigned long long)pid);
+    if (n <= 0 || (size_t)n >= sizeof(fd_path)) return 0;
+    DIR *d = opendir(fd_path);
+    if (!d) return 0;
+    int dfd = dirfd(d);
+    bool is_oc = comm && strncasecmp(comm, "opencode", 8) == 0;
+    uint16_t best = 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
+        char link[64];
+        ssize_t rl = readlinkat(dfd, de->d_name, link, sizeof(link) - 1u);
+        if (rl <= 9 || rl >= (ssize_t)(sizeof(link) - 1u)) continue;
+        link[rl] = 0;
+        if (memcmp(link, "socket:[", 8) != 0) continue;
+        const char *end = NULL;
+        uint64_t inode = gui2_parse_u64(link + 8, &end);
+        if (inode == 0uLL || !end || end[0] != ']' || end[1] != '\0') continue;
+        uint16_t port = lookup_listen_port(socks, nsocks, inode);
+        if (port == 0) continue;
+        if (is_oc && is_opencode_port(port)) {
+            if (!is_opencode_port(best) || port < best) best = port;
+        } else if (best == 0 || (!(is_oc && is_opencode_port(best)) && port < best)) {
+            best = port;
+        }
+    }
+    closedir(d);
+    return best;
+}
+
+uint64_t switchblade_mac_list_processes(uint64_t host, uint8_t *buf, uint64_t cap) {
+    (void)host;
+    if (!buf || cap == 0) return 0;
+    DIR *d = opendir("/proc");
+    if (!d) return 0;
+
+    OsLinListenSock *socks = (OsLinListenSock *)malloc(OS_LIN_MAX_LISTEN_SOCKS * sizeof(OsLinListenSock));
+    size_t nsocks = 0;
+    if (socks) {
+        nsocks = os_lin_parse_proc_net_tcp("/proc/net/tcp", socks, nsocks, OS_LIN_MAX_LISTEN_SOCKS);
+        nsocks = os_lin_parse_proc_net_tcp("/proc/net/tcp6", socks, nsocks, OS_LIN_MAX_LISTEN_SOCKS);
+        os_lin_sort_listen_socks(socks, nsocks);
+    }
+
+    size_t off = 0;
+    long page_kb = sysconf(_SC_PAGESIZE) / 1024;
+    if (page_kb <= 0) page_kb = 4;
+    uint64_t now_ns = os_lin_mono_ns();
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        uint64_t pid = 0;
+        if (!sysmon_parse_pid_dir(de->d_name, &pid) || pid <= 1uLL) continue;
+        char comm[128] = { 0 };
+        sysmon_read_comm(pid, comm, sizeof(comm));
+        if (!comm[0]) continue;
+        sysmon_sanitize_tsv(comm);
+        uint64_t rss_pages = 0;
+        char spath[128];
+        snprintf(spath, sizeof(spath), "/proc/%llu/statm", (unsigned long long)pid);
+        FILE *sf = fopen(spath, "r");
+        if (sf) {
+            char sb[128];
+            if (fgets(sb, sizeof(sb), sf)) {
+                const char *after = sb;
+                (void)gui2_parse_u64(sb, &after);
+                rss_pages = gui2_parse_u64(after, NULL);
+            }
+            fclose(sf);
+        }
+        uint64_t mem_mb = (rss_pages * (uint64_t)page_kb) / 1024uLL;
+        char epath[128], exe[256] = { 0 };
+        snprintf(epath, sizeof(epath), "/proc/%llu/exe", (unsigned long long)pid);
+        ssize_t el = readlink(epath, exe, sizeof(exe) - 1);
+        if (el > 0) { exe[el] = 0; sysmon_sanitize_tsv(exe); }
+        uint32_t cpu_x10 = os_lin_proc_cpu_x10(pid, now_ns);
+        uint16_t port = (nsocks > 0) ? os_lin_find_pid_listen_port("/proc", pid, comm, socks, nsocks) : 0u;
+        int w = snprintf((char *)buf + off, (size_t)cap - off, "%llu\t%u\t%llu\t%u\t%s\t%s\n",
+                         (unsigned long long)pid, cpu_x10, (unsigned long long)mem_mb, (unsigned)port, comm, exe);
+        if (w > 0 && off + (size_t)w < cap) off += (size_t)w;
+        else break;
+    }
+    free(socks);
+    closedir(d);
+    return (uint64_t)off;
 }

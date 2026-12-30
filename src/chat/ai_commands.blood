@@ -220,9 +220,25 @@ priv fn ai_run_sid(now_ms: u64, seq: u64) -> str {
 priv fn ai_clean_answer(raw: str) -> str {
     let t = std.text.trim(raw)
     if t.starts_with("```") && t.ends_with("```") && t.len() >= 6 {
+        let open_len: u64 = 0
+        while open_len < t.len() && t.byte(open_len) == '`' { open_len = open_len + 1 }
         let nl = (try std.text.find(t, "\n")).ok() ?? return t
-        let end = t.len() - 3
-        if nl < end { return std.text.trim(t[(nl + 1)..end]) }
+        if std.text.contains(t[open_len..nl], "`") { return t }
+        let body_start = nl + 1
+        let pos = body_start
+        while pos < t.len() {
+            let line_end = (try t.find_from("\n", pos)).ok() ?? t.len()
+            let line = t[pos..line_end]
+            if line_end == t.len() {
+                if tr_is_fence_close(line, open_len) {
+                    return std.text.trim(t[body_start..pos])
+                }
+                return t
+            }
+            if tr_is_fence_close(line, open_len) { return t }
+            pos = line_end + 1
+        }
+        return t
     }
     if t.len() >= 2 && ((t.byte(0) == '"' && t.byte(t.len() - 1) == '"') || (t.starts_with("“") && t.ends_with("”"))) {
         let open = if t.byte(0) == '"' { 1 } else { "“".len() }

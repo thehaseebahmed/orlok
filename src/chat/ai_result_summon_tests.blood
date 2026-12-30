@@ -1,0 +1,224 @@
+/// Regression tests for returning to Root search after pasting or dismissing an AI result (#432).
+namespace switchblade
+
+priv fn ars_completed_result(title: str, answer: str, now_ns: u64) -> ChatState {
+    let chat = ChatState.new(1)
+    chat.run_sid = ai_run_sid(100, 1)
+    chat.result_title = title.clone()
+    chat.session_created = true
+    let _ = ChatState.begin_turn(mut chat, title, now_ns)
+    let _ = ChatState.apply_event(mut chat, OcEvent.TextEnded { msg_id: "msg_res", ordinal: 0, text: answer.clone() }, now_ns + 10)
+    let _ = ChatState.apply_event(mut chat, OcEvent.Idle, now_ns + 20)
+    chat
+}
+
+priv fn ars_seed_thread(mut chat: ChatState, prompt: str, answer: str, now_ns: u64) {
+    chat.session_created = true
+    let _ = ChatState.begin_turn(mut chat, prompt, now_ns)
+    let _ = ChatState.apply_event(mut chat, OcEvent.TextEnded { msg_id: "msg_prev", ordinal: 0, text: answer.clone() }, now_ns + 10)
+    let _ = ChatState.apply_event(mut chat, OcEvent.Idle, now_ns + 20)
+}
+
+test "pasting an AI command result returns the next summon to Root and keeps the stashed thread" {
+    provide { std.sys.Host, AppTest } {
+        provide { std.sim.SimClockStore, std.sim.SimClock, ClipboardSimStore, Clipboard.Sim } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            std.sim.ClockCtrl.set_mono(10_000_000_000)
+
+            // Empty stashed thread: Return pastes, hides, and next summon within 5 s opens Root.
+            let empty_st = test_launcher(ViewMode.Root, false)
+            empty_st.visible = true
+            app_ai_show_result(mut empty_st, mut vs, host, ars_completed_result("Fix Grammar", "Fixed text.", 10_000_000_000), 10_000_000_000)
+            assert empty_st.mode is ViewMode.Chat && app_ai_result_open(empty_st)
+            app_handle_key(mut empty_st, mut vs, host, KEY_RETURN, 0, std.sys.Clock.now())
+            assert !empty_st.visible && !app_ai_result_open(empty_st) && empty_st.panel.reset_to_root_on_show
+            std.sim.ClockCtrl.advance(5_000_000_000)
+            app_summon(mut empty_st, mut vs, host, std.sys.Clock.now())
+            assert empty_st.mode is ViewMode.Root && !empty_st.panel.reset_to_root_on_show
+
+            // Non-empty stashed Ask AI thread: next summon still opens Root; opening Ask AI resumes it.
+            let st = test_launcher(ViewMode.Root, false)
+            st.visible = true
+            ars_seed_thread(mut st.chat, "Earlier question", "Earlier answer.", std.sys.Clock.now())
+            app_ai_show_result(mut st, mut vs, host, ars_completed_result("Fix Grammar", "Corrected.", std.sys.Clock.now()), std.sys.Clock.now())
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, std.sys.Clock.now())
+            assert !st.visible && !app_ai_result_open(st) && st.panel.reset_to_root_on_show
+            std.sim.ClockCtrl.advance(5_000_000_000)
+            app_summon(mut st, mut vs, host, std.sys.Clock.now())
+            assert st.mode is ViewMode.Root
+            app_run_system_action(mut st, mut vs, host, SystemAction.OpenChat, std.sys.Clock.now())
+            assert st.mode is ViewMode.Chat && st.chat.result_title == ""
+            assert st.chat.turns.len() == 1 && st.chat.turns[0].user_prompt == "Earlier question"
+
+            // Without Accessibility, AxPrimer stays open over the result instead of dismissing it.
+            provide { Input.Untrusted } {
+                let ax_st = test_launcher(ViewMode.Root, false)
+                ax_st.visible = true
+                app_ai_show_result(mut ax_st, mut vs, host, ars_completed_result("Fix Grammar", "Corrected.", std.sys.Clock.now()), std.sys.Clock.now())
+                app_handle_key(mut ax_st, mut vs, host, KEY_RETURN, 0, std.sys.Clock.now())
+                assert ax_st.visible && (ax_st.overlay.card is PanelCard.AxPrimer { .. })
+                assert app_ai_result_open(ax_st) && !ax_st.panel.reset_to_root_on_show
+            }
+
+            // When paste fails and falls back to copying, the visible result stays open with the toast.
+            ClipboardSimControl.set_reject_pastes(true)
+            let fail_st = test_launcher(ViewMode.Root, false)
+            fail_st.visible = true
+            app_ai_show_result(mut fail_st, mut vs, host, ars_completed_result("Fix Grammar", "Corrected.", std.sys.Clock.now()), std.sys.Clock.now())
+            app_handle_key(mut fail_st, mut vs, host, KEY_RETURN, 0, std.sys.Clock.now())
+            assert fail_st.visible && app_ai_result_open(fail_st) && !fail_st.panel.reset_to_root_on_show
+            assert fail_st.overlay.toast == "Copied answer"
+            ClipboardSimControl.set_reject_pastes(false)
+        }
+    }
+}
+
+test "Escape dismisses an AI command result from Root or direct hotkey and next summon opens Root" {
+    provide { std.sys.Host, AppTest } {
+        provide { std.sim.SimClockStore, std.sim.SimClock } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            std.sim.ClockCtrl.set_mono(20_000_000_000)
+
+            // Launched from Root with a stashed thread.
+            let st = test_launcher(ViewMode.Root, true)
+            st.visible = true
+            st.catalog.exts = ExtRegistry.demo()
+            st.input.context_sel = "The quick brown fox."
+            ars_seed_thread(mut st.chat, "Keep me", "Kept.", std.sys.Clock.now())
+            let explain = ExtRegistry.find_uri(st.catalog.exts, "ext:ai/explain") ?? return ()
+            app_ai_launch(mut st, mut vs, host, explain, "", std.sys.Clock.now())
+            assert st.mode is ViewMode.Chat && app_ai_result_open(st)
+            app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, std.sys.Clock.now())
+            assert st.mode is ViewMode.Root && !app_ai_result_open(st)
+            app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, std.sys.Clock.now())
+            assert !st.visible
+            std.sim.ClockCtrl.advance(5_000_000_000)
+            app_summon(mut st, mut vs, host, std.sys.Clock.now())
+            assert st.mode is ViewMode.Root && st.query == ""
+            assert st.chat.turns.len() == 1 && st.chat.turns[0].user_prompt == "Keep me"
+
+            // Launched while hidden via a direct custom hotkey.
+            let hk = test_launcher(ViewMode.Root, true)
+            hk.visible = false
+            hk.catalog.exts = ExtRegistry.demo()
+            hk.input.context_sel = "The quick brown fox."
+            OverrideStore.set_hotkey(mut hk.overrides, "ext:ai/explain", 14, MOD_CMD | MOD_SHIFT, "⌘⇧E")
+            app_dispatch_event(mut hk, mut vs, host, ui.HostEvent { kind: 11, mods: 0, a: HOTKEY_CUSTOM_BASE.to_i32(), b: 0, t_ns: std.sys.Clock.now() }, std.sys.Clock.now())
+            assert hk.visible && hk.mode is ViewMode.Chat && app_ai_result_open(hk) && hk.panel.root_back is .None
+            app_handle_key(mut hk, mut vs, host, KEY_ESCAPE, 0, std.sys.Clock.now())
+            assert hk.mode is ViewMode.Root && !app_ai_result_open(hk)
+            app_hide(mut hk, host)
+            std.sim.ClockCtrl.advance(5_000_000_000)
+            app_summon(mut hk, mut vs, host, std.sys.Clock.now())
+            assert hk.mode is ViewMode.Root && hk.query == ""
+        }
+    }
+}
+
+test "Continue in Chat stays sticky across blur within the grace window" {
+    provide { std.sys.Host, AppTest } {
+        provide { std.sim.SimClockStore, std.sim.SimClock } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            std.sim.ClockCtrl.set_mono(30_000_000_000)
+
+            let st = test_launcher(ViewMode.Root, false)
+            st.visible = true
+            app_ai_show_result(mut st, mut vs, host, ars_completed_result("Explain", "Here is why.", std.sys.Clock.now()), std.sys.Clock.now())
+            app_ai_continue_in_chat(mut st, host, std.sys.Clock.now())
+            assert !app_ai_result_open(st) && st.chat.result_title == "" && st.mode is ViewMode.Chat
+
+            app_apply_blur(mut st, host, false)
+            assert !st.visible && !st.panel.reset_to_root_on_show
+            std.sim.ClockCtrl.advance(5_000_000_000)
+            app_summon(mut st, mut vs, host, std.sys.Clock.now())
+            assert st.mode is ViewMode.Chat && st.chat.turns.len() == 1 && st.chat.turns[0].user_prompt == "Explain"
+        }
+    }
+}
+
+test "Ask AI returns to Root after Escape or when empty, while non-empty blur stays sticky for 60 s" {
+    provide { std.sys.Host, AppTest } {
+        provide { std.sim.SimClockStore, std.sim.SimClock, ClipboardSimStore, Clipboard.Sim } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            std.sim.ClockCtrl.set_mono(40_000_000_000)
+
+            // Non-empty Ask AI dismissed with Escape -> Root on next summon, thread still resumable.
+            let st = test_launcher(ViewMode.Root, false)
+            st.visible = true
+            app_enter_mode(mut st, mut vs, host, ViewMode.Chat)
+            ars_seed_thread(mut st.chat, "How does this work?", "Like this.", std.sys.Clock.now())
+            app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, std.sys.Clock.now())
+            assert st.mode is ViewMode.Root
+            app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, std.sys.Clock.now())
+            assert !st.visible
+            std.sim.ClockCtrl.advance(5_000_000_000)
+            app_summon(mut st, mut vs, host, std.sys.Clock.now())
+            assert st.mode is ViewMode.Root
+
+            // Reopen Ask AI manually: conversation is intact; blur/hide keeps it sticky within 60 s.
+            app_run_system_action(mut st, mut vs, host, SystemAction.OpenChat, std.sys.Clock.now())
+            assert st.mode is ViewMode.Chat && st.chat.turns.len() == 1
+            st.panel.pending_show = false
+            app_apply_blur(mut st, host, false)
+            assert !st.visible
+            std.sim.ClockCtrl.advance(5_000_000_000)
+            app_summon(mut st, mut vs, host, std.sys.Clock.now())
+            assert st.mode is ViewMode.Chat && st.chat.turns.len() == 1
+
+            // Pasting an answer from normal Ask AI (⌘↵) also resets the next summon to Root.
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, MOD_CMD, std.sys.Clock.now())
+            assert !st.visible && st.panel.reset_to_root_on_show
+            std.sim.ClockCtrl.advance(5_000_000_000)
+            app_summon(mut st, mut vs, host, std.sys.Clock.now())
+            assert st.mode is ViewMode.Root && st.chat.turns.len() == 1
+
+            // Empty Ask AI hidden via blur does not trap the next summon in a blank composer.
+            let blank = test_launcher(ViewMode.Root, false)
+            blank.visible = true
+            app_enter_mode(mut blank, mut vs, host, ViewMode.Chat)
+            app_apply_blur(mut blank, host, false)
+            assert !blank.visible
+            std.sim.ClockCtrl.advance(5_000_000_000)
+            app_summon(mut blank, mut vs, host, std.sys.Clock.now())
+            assert blank.mode is ViewMode.Root
+
+            // An unsent draft in Ask AI still resumes within the grace window.
+            app_enter_mode(mut blank, mut vs, host, ViewMode.Chat)
+            app_set_query_plain(mut blank, "half-typed prompt")
+            blank.panel.pending_show = false
+            app_apply_blur(mut blank, host, false)
+            std.sim.ClockCtrl.advance(5_000_000_000)
+            app_summon(mut blank, mut vs, host, std.sys.Clock.now())
+            assert blank.mode is ViewMode.Chat && blank.query == "half-typed prompt"
+        }
+    }
+}
+
+test "idle reset dismissing a stale hidden AI result resets the next summon to Root" {
+    provide { std.sys.Host, AppTest } {
+        provide { std.sim.SimClockStore, std.sim.SimClock } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let t0: u64 = 100_000_000_000
+            std.sim.ClockCtrl.set_mono(t0)
+
+            let st = test_launcher(ViewMode.Root, false)
+            st.visible = true
+            ars_seed_thread(mut st.chat, "Stashed thread", "Still here.", t0)
+            app_ai_show_result(mut st, mut vs, host, ars_completed_result("Summarize", "Short.", t0), t0)
+            assert app_ai_result_open(st)
+
+            // Result sat idle past CHAT_IDLE_RESET_NS, then was hidden and re-summoned within 5 s.
+            std.sim.ClockCtrl.advance(CHAT_IDLE_RESET_NS + 1_000_000_000)
+            app_hide(mut st, host)
+            std.sim.ClockCtrl.advance(5_000_000_000)
+            app_summon(mut st, mut vs, host, std.sys.Clock.now())
+            assert st.mode is ViewMode.Root && !app_ai_result_open(st)
+            assert st.chat.turns.len() == 1 && st.chat.turns[0].user_prompt == "Stashed thread"
+        }
+    }
+}

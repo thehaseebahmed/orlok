@@ -96,7 +96,9 @@ typedef struct {
     uint64_t         host;
 
     char         home[WW_PATH_CAP];
-    char         root[WW_PATH_CAP];
+    char         custom_roots[WW_MAX_ROOTS][WW_PATH_CAP];
+    int          custom_root_count;
+    bool         has_custom_roots;
     char         cache[WW_PATH_CAP];
 
     WinRoot      roots[WW_MAX_ROOTS];
@@ -770,20 +772,21 @@ static void ww_roots_init(WinWatch *w) {
         }
     }
 
-    const char *file_root = w->root[0] ? w->root : w->home;
-    if (file_root[0]) {
+    int n_file_roots = w->has_custom_roots ? w->custom_root_count : (w->home[0] ? 1 : 0);
+    wchar_t *up = n_file_roots > 0 ? ww_env_dir(L"USERPROFILE", L"") : NULL;
+    for (int i = 0; i < n_file_roots; i++) {
+        const char *file_root = w->has_custom_roots ? w->custom_roots[i] : w->home;
+        if (!file_root[0]) continue;
         wchar_t *wr = ww_utf8_to_wide((const uint8_t *)file_root, (uint64_t)strlen(file_root));
-        if (wr) {
-            wchar_t *up = ww_env_dir(L"USERPROFILE", L"");
-            if (up && ww_paths_equal_ci(wr, up)) {
-                ww_add_userprofile_roots(w, wr, file_root);
-            } else {
-                (void)ww_root_add(w, wr, file_root, WW_KIND_FILES, true);
-            }
-            free(up);
-            free(wr);
+        if (!wr) continue;
+        if (up && ww_paths_equal_ci(wr, up)) {
+            ww_add_userprofile_roots(w, wr, file_root);
+        } else {
+            (void)ww_root_add(w, wr, file_root, WW_KIND_FILES, true);
         }
+        free(wr);
     }
+    free(up);
 }
 
 // ============================================================================
@@ -1267,7 +1270,17 @@ uint64_t switchblade_mac_watch_start(
     for (uint32_t i = 0; i < WW_SET_CAP; i++) w->set_off[i] = UINT32_MAX;
     w->host = host;
     if (home && home_len > 0u) (void)ww_copy_trim_path(w->home, sizeof(w->home), home, home_len);
-    if (custom_root && root_len > 0u) (void)ww_copy_trim_path(w->root, sizeof(w->root), custom_root, root_len);
+    if (custom_root && root_len > 0u) {
+        w->has_custom_roots = true;
+        for (uint64_t off = 0u; off < root_len && w->custom_root_count < WW_MAX_ROOTS; ) {
+            const uint8_t *nul = (const uint8_t *)memchr(custom_root + off, 0, (size_t)(root_len - off));
+            uint64_t slen = nul ? (uint64_t)(nul - (custom_root + off)) : (root_len - off);
+            if (slen > 0u && ww_copy_trim_path(w->custom_roots[w->custom_root_count], WW_PATH_CAP, custom_root + off, slen)) {
+                w->custom_root_count++;
+            }
+            off += slen + (nul ? 1u : 0u);
+        }
+    }
     if (cache_path && cache_len > 0u) (void)ww_copy_trim_path(w->cache, sizeof(w->cache), cache_path, cache_len);
 
     w->apps_buf = (uint8_t *)malloc(WW_APPS_TSV_CAP);

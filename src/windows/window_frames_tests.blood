@@ -305,3 +305,196 @@ test "win_clamp_into keeps windows inside negative-origin display edges" {
     let md = plan_set_rect(mut WindowLayoutState {}, WinCommand.MoveDown, g, 0.0, 1)
     assert md.y == 440.0 && md.bottom() == 540.0
 }
+
+test "Restore still works after 64 other windows have fully restored and evicts oldest when full" {
+    let layout = WindowLayoutState {}
+    let vis = ui.Rect.new(0.0, 0.0, 1440.0, 900.0)
+    let start = ui.Rect.new(100.0, 100.0, 800.0, 600.0)
+    let restored: u64 = 0
+    for wid: u64 in 1..66 {
+        let before = single_display_geom(vis, vis, start, 42, wid)
+        let t = wid * 2_000_000_000
+        let snapped = plan_set_rect(mut layout, WinCommand.LeftHalf, before, 0.0, t)
+        assert snapped.w == 720.0
+        let after = single_display_geom(vis, vis, snapped, 42, wid)
+        let plan = win_plan_command(mut layout, WinCommand.Restore, after, 0.0, t + 1_000_000_000)
+        if plan is WinPlan.SetFrame { rect, .. } {
+            assert win_rects_close(rect, start, 0.0)
+            restored = restored + 1
+        }
+        assert win_plan_command(mut layout, WinCommand.Restore, before, 0.0, t + 1_500_000_000) is WinPlan.NoRestoreHistory
+    }
+    assert restored == 65
+    assert layout.history.len() == 0
+
+    // With 64 still-snapped windows, a 65th distinct window evicts the least-recently-used slot.
+    let full = WindowLayoutState {}
+    for wid: u64 in 1..65 {
+        let before = single_display_geom(vis, vis, start, 42, wid)
+        let _ = plan_set_rect(mut full, WinCommand.LeftHalf, before, 0.0, wid * 1_000_000_000)
+    }
+    assert full.history.len() == WIN_RESTORE_WIN_CAP
+    // Touch window 1 so window 2 becomes least recently used.
+    let w1_mid = single_display_geom(vis, vis, ui.Rect.new(0.0, 0.0, 720.0, 900.0), 42, 1)
+    let _ = plan_set_rect(mut full, WinCommand.RightHalf, w1_mid, 0.0, 65_000_000_000)
+    let w65_before = single_display_geom(vis, vis, start, 42, 65)
+    let w65_snap = plan_set_rect(mut full, WinCommand.LeftHalf, w65_before, 0.0, 66_000_000_000)
+    assert full.history.len() == WIN_RESTORE_WIN_CAP
+    let w65_after = single_display_geom(vis, vis, w65_snap, 42, 65)
+    assert win_plan_command(mut full, WinCommand.Restore, w65_after, 0.0, 67_000_000_000) is WinPlan.SetFrame { .. }
+    let w2_after = single_display_geom(vis, vis, ui.Rect.new(0.0, 0.0, 720.0, 900.0), 42, 2)
+    assert win_plan_command(mut full, WinCommand.Restore, w2_after, 0.0, 68_000_000_000) is WinPlan.NoRestoreHistory
+    let w1_after = single_display_geom(vis, vis, ui.Rect.new(720.0, 0.0, 720.0, 900.0), 42, 1)
+    assert win_plan_command(mut full, WinCommand.Restore, w1_after, 0.0, 69_000_000_000) is WinPlan.SetFrame { .. }
+}
+
+priv fn plan_opts_rect(mut layout: WindowLayoutState, cmd: WinCommand, geom: WinGeometry, now_ns: u64, opts: WinPlanOptions) -> ui.Rect {
+    match win_plan_command_opts(mut layout, cmd, geom, now_ns, opts) {
+        WinPlan.SetFrame { rect, .. } => rect
+        _ => { assert false; ui.Rect.zero() }
+    }
+}
+
+test "centered placements and edge moves honor visible rect, gaps, size and Restore" {
+    let geom = WinGeometry.demo() // display 1 visible: (0, 25, 1440, 805), target: (180, 110, 960, 640)
+    let ch0 = plan_set_rect(mut WindowLayoutState {}, WinCommand.CenterHalf, geom, 0.0, 1)
+    assert ch0.x == 360.0 && ch0.y == 25.0 && ch0.w == 720.0 && ch0.h == 805.0
+    let ctf0 = plan_set_rect(mut WindowLayoutState {}, WinCommand.CenterThreeFourths, geom, 0.0, 1)
+    assert ctf0.x == 180.0 && ctf0.y == 25.0 && ctf0.w == 1080.0 && ctf0.h == 805.0
+    let tcs0 = plan_set_rect(mut WindowLayoutState {}, WinCommand.TopCenterSixth, geom, 0.0, 1)
+    let ct0 = plan_set_rect(mut WindowLayoutState {}, WinCommand.CenterThird, geom, 0.0, 1)
+    let th0 = plan_set_rect(mut WindowLayoutState {}, WinCommand.TopHalf, geom, 0.0, 1)
+    assert tcs0.x == ct0.x && tcs0.w == ct0.w && tcs0.y == th0.y && tcs0.h == th0.h
+
+    // With 12 pt gaps: CenterHalf matches LeftHalf width and stays centered; CenterThreeFourths is 75% of inset width.
+    let lh12 = plan_set_rect(mut WindowLayoutState {}, WinCommand.LeftHalf, geom, 12.0, 1)
+    let ch12 = plan_set_rect(mut WindowLayoutState {}, WinCommand.CenterHalf, geom, 12.0, 1)
+    assert ch12.w == lh12.w && ch12.x == 369.0 && ch12.y == 37.0 && ch12.h == 781.0
+    let ctf12 = plan_set_rect(mut WindowLayoutState {}, WinCommand.CenterThreeFourths, geom, 12.0, 1)
+    assert ctf12.x == 189.0 && ctf12.w == 1062.0 && ctf12.y == 37.0 && ctf12.h == 781.0
+    let tcs12 = plan_set_rect(mut WindowLayoutState {}, WinCommand.TopCenterSixth, geom, 12.0, 1)
+    let ct12 = plan_set_rect(mut WindowLayoutState {}, WinCommand.CenterThird, geom, 12.0, 1)
+    let th12 = plan_set_rect(mut WindowLayoutState {}, WinCommand.TopHalf, geom, 12.0, 1)
+    assert tcs12.x == ct12.x && tcs12.w == ct12.w && tcs12.y == th12.y && tcs12.h == th12.h
+
+    // Edge moves preserve size and the other axis, at gap 0 and gap 12.
+    let el0 = plan_set_rect(mut WindowLayoutState {}, WinCommand.MoveToLeftEdge, geom, 0.0, 1)
+    assert el0.x == 0.0 && el0.y == 110.0 && el0.w == 960.0 && el0.h == 640.0
+    let er0 = plan_set_rect(mut WindowLayoutState {}, WinCommand.MoveToRightEdge, geom, 0.0, 1)
+    assert er0.x == 480.0 && er0.y == 110.0 && er0.w == 960.0 && er0.h == 640.0
+    let et0 = plan_set_rect(mut WindowLayoutState {}, WinCommand.MoveToTopEdge, geom, 0.0, 1)
+    assert et0.x == 180.0 && et0.y == 25.0 && et0.w == 960.0 && et0.h == 640.0
+    let eb0 = plan_set_rect(mut WindowLayoutState {}, WinCommand.MoveToBottomEdge, geom, 0.0, 1)
+    assert eb0.x == 180.0 && eb0.y == 190.0 && eb0.w == 960.0 && eb0.h == 640.0
+
+    let lay = WindowLayoutState {}
+    let el12 = plan_set_rect(mut lay, WinCommand.MoveToLeftEdge, geom, 12.0, 100)
+    assert el12.x == 12.0 && el12.y == 110.0 && el12.w == 960.0 && el12.h == 640.0
+    let back = plan_set_rect(mut lay, WinCommand.Restore, geom, 12.0, 1_000_000_000)
+    assert back.x == 180.0 && back.y == 110.0 && back.w == 960.0 && back.h == 640.0
+    let er12 = plan_set_rect(mut WindowLayoutState {}, WinCommand.MoveToRightEdge, geom, 12.0, 1)
+    assert er12.x == 468.0 && er12.y == 110.0 && er12.w == 960.0 && er12.h == 640.0
+    let et12 = plan_set_rect(mut WindowLayoutState {}, WinCommand.MoveToTopEdge, geom, 12.0, 1)
+    assert et12.x == 180.0 && et12.y == 37.0 && et12.w == 960.0 && et12.h == 640.0
+    let eb12 = plan_set_rect(mut WindowLayoutState {}, WinCommand.MoveToBottomEdge, geom, 12.0, 1)
+    assert eb12.x == 180.0 && eb12.y == 178.0 && eb12.w == 960.0 && eb12.h == 640.0
+}
+
+test "Almost Maximize sizes 60, 70, 80 and 90 percent center on the visible display" {
+    let vis = ui.Rect.new(0.0, 20.0, 1000.0, 800.0)
+    let geom = single_display_geom(vis, vis, ui.Rect.new(100.0, 100.0, 400.0, 300.0), 10, 1)
+    let r60 = plan_opts_rect(mut WindowLayoutState {}, WinCommand.AlmostMaximize, geom, 1, WinPlanOptions { almost_max_pct: 60 })
+    assert r60.x == 200.0 && r60.y == 180.0 && r60.w == 600.0 && r60.h == 480.0
+    let r70 = plan_opts_rect(mut WindowLayoutState {}, WinCommand.AlmostMaximize, geom, 1, WinPlanOptions { almost_max_pct: 70 })
+    assert r70.x == 150.0 && r70.y == 140.0 && r70.w == 700.0 && r70.h == 560.0
+    let r80 = plan_opts_rect(mut WindowLayoutState {}, WinCommand.AlmostMaximize, geom, 1, WinPlanOptions { almost_max_pct: 80 })
+    assert r80.x == 100.0 && r80.y == 100.0 && r80.w == 800.0 && r80.h == 640.0
+    let r90 = plan_opts_rect(mut WindowLayoutState {}, WinCommand.AlmostMaximize, geom, 1, WinPlanOptions { almost_max_pct: 90 })
+    assert r90.x == 50.0 && r90.y == 60.0 && r90.w == 900.0 && r90.h == 720.0
+    let rbad = plan_opts_rect(mut WindowLayoutState {}, WinCommand.AlmostMaximize, geom, 1, WinPlanOptions { almost_max_pct: 55 })
+    assert rbad == r90
+    assert win_almost_max_step(90, true) == 60 && win_almost_max_step(60, false) == 90
+    assert win_almost_max_step(70, true) == 80 && win_almost_max_label(80) == "80%"
+}
+
+test "Half-window cycling supports Displays (horizontal, vertical, gaps, min-width) and None" {
+    // Display A (-1920..0, vis h 1055) left of Display B (0..1440, vis h 805).
+    let geom = WinGeometry.demo()
+    geom.target = Option<WinTarget>.Some(WinTarget { pid: 2001, wid: 101, frame: ui.Rect.new(720.0, 25.0, 720.0, 805.0), app: "Terminal" })
+    let opts = WinPlanOptions { half_cycle: WinHalfCycle.Displays }
+    let l = WindowLayoutState {}
+    // B right -> B left -> A right -> A left -> B right (wrap).
+    let s1 = plan_opts_rect(mut l, WinCommand.LeftHalf, geom, 100, opts)
+    assert s1.x == 0.0 && s1.w == 720.0 && s1.h == 805.0
+    let s2 = plan_opts_rect(mut l, WinCommand.LeftHalf, geom, 200, opts)
+    assert s2.x == -960.0 && s2.w == 960.0 && s2.h == 1055.0
+    let s3 = plan_opts_rect(mut l, WinCommand.LeftHalf, geom, 300, opts)
+    assert s3.x == -1920.0 && s3.w == 960.0 && s3.h == 1055.0
+    let s4 = plan_opts_rect(mut l, WinCommand.LeftHalf, geom, 400, opts)
+    assert s4.x == 720.0 && s4.w == 720.0 && s4.h == 805.0
+
+    // Reverse with RightHalf: B right -> A left -> A right -> B left -> B right.
+    let r1 = plan_opts_rect(mut l, WinCommand.RightHalf, geom, 500, opts)
+    assert r1.x == -1920.0 && r1.w == 960.0
+    let r2 = plan_opts_rect(mut l, WinCommand.RightHalf, geom, 600, opts)
+    assert r2.x == -960.0 && r2.w == 960.0
+    let r3 = plan_opts_rect(mut l, WinCommand.RightHalf, geom, 700, opts)
+    assert r3.x == 0.0 && r3.w == 720.0
+    let r4 = plan_opts_rect(mut l, WinCommand.RightHalf, geom, 800, opts)
+    assert r4.x == 720.0 && r4.w == 720.0
+
+    // Destination display uses its own gap (and DPI scale when physical).
+    let g_opts = WinPlanOptions { gap: 12.0, physical: true, half_cycle: WinHalfCycle.Displays }
+    let lg = WindowLayoutState {}
+    let g1 = plan_opts_rect(mut lg, WinCommand.RightHalf, WinGeometry.demo(), 100, g_opts)
+    assert g1.x == 732.0 && g1.w == 684.0 // 2x display: 24 px gap
+    let g2 = plan_opts_rect(mut lg, WinCommand.RightHalf, WinGeometry.demo(), 200, g_opts)
+    assert g2.x == -1908.0 && g2.w == 942.0 // 1x display: 12 px gap
+
+    // Vertically stacked displays: A (0, -900, 1440, 900) above B (0, 0, 1440, 900).
+    let stacked = WinGeometry {
+        primary_h: 900.0,
+        displays: [
+            WinDisplay { index: 0, frame: ui.Rect.new(0.0, 0.0, 1440.0, 900.0), visible: ui.Rect.new(0.0, 0.0, 1440.0, 900.0), scale: 1.0 },
+            WinDisplay { index: 1, frame: ui.Rect.new(100.0, -900.0, 1440.0, 900.0), visible: ui.Rect.new(100.0, -900.0, 1440.0, 900.0), scale: 1.0 },
+        ],
+        target: Option<WinTarget>.Some(WinTarget { pid: 7, wid: 8, frame: ui.Rect.new(0.0, 450.0, 1440.0, 450.0), app: "App" }),
+    }
+    let lv = WindowLayoutState {}
+    let v1 = plan_opts_rect(mut lv, WinCommand.TopHalf, stacked, 100, opts)
+    assert v1.x == 0.0 && v1.y == 0.0 && v1.h == 450.0
+    let v2 = plan_opts_rect(mut lv, WinCommand.TopHalf, stacked, 200, opts)
+    assert v2.x == 100.0 && v2.y == -450.0 && v2.h == 450.0
+    let v3 = plan_opts_rect(mut lv, WinCommand.TopHalf, stacked, 300, opts)
+    assert v3.x == 100.0 && v3.y == -900.0 && v3.h == 450.0
+    let v4 = plan_opts_rect(mut lv, WinCommand.TopHalf, stacked, 400, opts)
+    assert v4.x == 0.0 && v4.y == 450.0 && v4.h == 450.0
+
+    // Minimum-width-constrained window still crosses displays on repeat, while a moved window re-tiles.
+    let lm = WindowLayoutState {}
+    let _ = plan_opts_rect(mut lm, WinCommand.LeftHalf, WinGeometry.demo(), 100, opts)
+    let stuck = WinGeometry.demo()
+    stuck.target = Option<WinTarget>.Some(WinTarget { pid: 2001, wid: 101, frame: ui.Rect.new(0.0, 25.0, 900.0, 805.0), app: "Terminal" })
+    let crossed = plan_opts_rect(mut lm, WinCommand.LeftHalf, stuck, 1_000_000_000, opts)
+    assert crossed.x == -960.0 && crossed.w == 960.0
+
+    let lm2 = WindowLayoutState {}
+    let _ = plan_opts_rect(mut lm2, WinCommand.LeftHalf, WinGeometry.demo(), 100, opts)
+    let dragged = WinGeometry.demo()
+    dragged.target = Option<WinTarget>.Some(WinTarget { pid: 2001, wid: 101, frame: ui.Rect.new(120.0, 80.0, 900.0, 700.0), app: "Terminal" })
+    let retiled = plan_opts_rect(mut lm2, WinCommand.LeftHalf, dragged, 1_000_000_000, opts)
+    assert retiled.x == 0.0 && retiled.w == 720.0
+
+    // Single-display Displays mode is a clean no-op once on the half; None mode never cycles.
+    let vis = ui.Rect.new(0.0, 0.0, 1440.0, 900.0)
+    let one = single_display_geom(vis, vis, ui.Rect.new(0.0, 0.0, 720.0, 900.0), 1, 1)
+    let lo = WindowLayoutState {}
+    let o1 = plan_opts_rect(mut lo, WinCommand.LeftHalf, one, 100, opts)
+    assert o1.x == 0.0 && o1.w == 720.0 && lo.history.len() == 0
+
+    let none_opts = WinPlanOptions { half_cycle: WinHalfCycle.None }
+    let ln = WindowLayoutState {}
+    let n1 = plan_opts_rect(mut ln, WinCommand.LeftHalf, WinGeometry.demo(), 100, none_opts)
+    let n2 = plan_opts_rect(mut ln, WinCommand.LeftHalf, WinGeometry.demo(), 200, none_opts)
+    assert n1.x == 0.0 && n1.w == 720.0 && n2 == n1
+}

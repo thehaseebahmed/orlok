@@ -1,0 +1,215 @@
+/// Currency symbol parsing, extra (non-core) fiat lookup, ambiguity guards, and whole-unit helpers.
+namespace switchblade
+
+/// Input currency symbols (lowercase, longest-first where prefixes could overlap) mapped to their
+/// canonical lowercase ISO code. Single source of truth for prefix, suffix, target parsing, and
+/// fiat rate prefetching.
+priv const CONV_CURRENCY_SYMBOLS: [(str, str); 7] = [
+    ("r$", "brl"),
+    ("$", "usd"),
+    ("€", "eur"),
+    ("£", "gbp"),
+    ("¥", "jpy"),
+    ("₹", "inr"),
+    ("₩", "krw"),
+]
+
+@budget(max_heap_allocs: 0)
+priv fn conv_symbol_matches(s: str, at: u64, sym: str) -> bool {
+    if at + sym.len() > s.len() { return false }
+    for i: u64 in 0..sym.len() {
+        if std.text.ascii_lower(s.byte(at + i)) != sym.byte(i) { return false }
+    }
+    true
+}
+
+/// Match a currency symbol at byte offset `at` in `s` (ASCII case-insensitive, so `R$` and `r$`
+/// both match), returning `(lowercase_iso_code, end_offset)`.
+@budget(max_heap_allocs: 0)
+priv fn conv_currency_symbol_at(s: str, at: u64) -> Option<(str, u64)> {
+    if at >= s.len() { return .None }
+    let b0 = s.byte(at)
+    // Fast reject for ordinary ASCII queries without scanning the table.
+    if b0 != '$' && b0 != 'r' && b0 != 'R' && b0 != 0xC2 && b0 != 0xE2 { return .None }
+    for i: u64 in 0..CONV_CURRENCY_SYMBOLS.len() {
+        let sym = CONV_CURRENCY_SYMBOLS[i].0
+        if conv_symbol_matches(s, at, sym) {
+            return .Some((CONV_CURRENCY_SYMBOLS[i].1, at + sym.len()))
+        }
+    }
+    .None
+}
+
+/// True when `q` contains any recognized input currency symbol.
+@budget(max_heap_allocs: 0)
+priv fn conv_has_currency_symbol(q: str) -> bool {
+    for i: u64 in 0..q.len() {
+        if conv_currency_symbol_at(q, i) is .Some { return true }
+    }
+    false
+}
+
+/// Parse a unit token at `at` in `lower`: a currency symbol (normalized to its lowercase ISO code)
+/// or an ASCII-letter unit word (with optional leading `°`).
+priv fn conv_parse_unit_token(lower: str, at: u64) -> Option<ConvToken> {
+    if conv_currency_symbol_at(lower, at) is .Some((code, end)) {
+        return .Some(ConvToken { text: code, end })
+    }
+    conv_parse_token(lower, at)
+}
+
+/// Extract the original-case ASCII unit token at byte offset `at` when `raw` and `lower` share
+/// identical byte lengths (always true for ASCII and fixed-case symbols like `€`, `°`, and `→`).
+priv fn conv_raw_token_text(raw: str, lower: str, at: u64) -> str {
+    if raw.len() != lower.len() { return "" }
+    if conv_parse_token(raw, at) is .Some(t) { t.text } else { "" }
+}
+
+/// Optional calculator magnitude suffix after a currency literal, also allowing a single-letter
+/// `k`/`m`/`b`/`t` immediately before a letter-led currency symbol such as `R$` (`10kR$`).
+priv fn conv_scan_money_mag(lower: str, i: u64) -> (u64, u64) {
+    let (exp10, end) = calc_scan_mag_suffix(lower, i)
+    if exp10 > 0 { return (exp10, end) }
+    if i < lower.len() && conv_currency_symbol_at(lower, i + 1) is .Some {
+        match lower.byte(i) {
+            'k' => return (3, i + 1)
+            'm' => return (6, i + 1)
+            'b' => return (9, i + 1)
+            't' => return (12, i + 1)
+            _ => ()
+        }
+    }
+    (0, i)
+}
+
+/// Parse a currency amount at `at` in `lower` using the calculator's number formats: optional sign,
+/// `,` thousands separators, `_` digit separators, and an optional magnitude suffix (`k`/`m`/`b`/`t`
+/// or scale word like `million`). When `shorthand_only` is true, returns `.None` without allocating
+/// unless an underscore separator or magnitude suffix was present.
+priv fn conv_parse_money_number(lower: str, at: u64, shorthand_only: bool) -> Option<ConvNumber> {
+    let n = lower.len()
+    let i = at
+    let negative = false
+    if i < n && lower.byte(i) == '-' {
+        negative = true
+        i = i + 1
+    } else if i < n && lower.byte(i) == '+' {
+        i = i + 1
+    }
+    let start = i
+    let digits: u64 = 0
+    let has_sep = false
+    let has_under = false
+    while i < n {
+        let b = lower.byte(i)
+        if std.text.is_ascii_digit(b) {
+            digits = digits + 1
+            i = i + 1
+        } else if b == '_' && digits > 0 && i + 1 < n && std.text.is_ascii_digit(lower.byte(i + 1)) {
+            has_sep = true
+            has_under = true
+            i = i + 1
+        } else if b == ',' && digits > 0 && calc_is_thousands_comma(lower, i) {
+            has_sep = true
+            i = i + 1
+        } else {
+            break ()
+        }
+    }
+    if i < n && lower.byte(i) == '.' {
+        i = i + 1
+        let frac_digits: u64 = 0
+        while i < n {
+            let b = lower.byte(i)
+            if std.text.is_ascii_digit(b) {
+                digits = digits + 1
+                frac_digits = frac_digits + 1
+                i = i + 1
+            } else if b == '_' && frac_digits > 0 && i + 1 < n && std.text.is_ascii_digit(lower.byte(i + 1)) {
+                has_sep = true
+                has_under = true
+                i = i + 1
+            } else {
+                break ()
+            }
+        }
+    }
+    if digits == 0 { return .None }
+    let (exp10, end) = conv_scan_money_mag(lower, i)
+    if shorthand_only && !has_under && exp10 == 0 { return .None }
+    let mag = calc_parse_number(lower, start, i, has_sep, exp10) ?? return .None
+    if mag != mag || mag == (1.0 / 0.0) { return .None }
+    let value = if negative { -mag } else { mag }
+    .Some(ConvNumber { value, end })
+}
+
+/// Parse a leading shorthand amount (`10k`, `2 million`, `10_000`) only when immediately followed
+/// by an explicit fiat or crypto unit (spaced code/name or suffix symbol like `10k€`, `10kR$`),
+/// leaving physical units like `10k`, `10k to c`, `10kg`, and `2m to ft` untouched.
+priv fn conv_parse_shorthand_money(raw: str, lower: str, rates: RateTable) -> Option<(ConvNumber, ConvUnit, u64, bool)> {
+    let num = conv_parse_money_number(lower, 0, true) ?? return .None
+    let src_at = skip_spaces(lower, num.end)
+    let src = conv_parse_unit_token(lower, src_at) ?? return .None
+    let from_unit = conv_lookup_with(src.text, rates) ?? return .None
+    if !(from_unit.kind is ConvKind.Money) && !(from_unit.kind is ConvKind.Crypto) { return .None }
+    let need_explicit = conv_fx_source_needs_explicit_target(from_unit, conv_raw_token_text(raw, lower, src_at))
+    .Some((num, from_unit, skip_spaces(lower, src.end), need_explicit))
+}
+
+/// Look up an extra fiat currency by exact 3-letter code (ASCII case-insensitive).
+@budget(max_heap_allocs: 0)
+priv fn conv_match_extra_fiat(name: str, rates: RateTable) -> Option<ConvUnit> {
+    let idx = rates_extra_fiat_index(rates, name) ?? return .None
+    .Some(conv_scale(ConvKind.Money, rates.extra_fiat[idx].usd_per, rates.extra_fiat[idx].code.clone()))
+}
+
+/// Look up a core or extra fiat currency directly, bypassing physical units (used for explicit
+/// currency targets such as `default_currency` where `CUP` means Cuban Peso, not volume).
+@budget(max_heap_allocs: 0)
+priv fn conv_match_fiat(name: str, rates: RateTable) -> Option<ConvUnit> {
+    if rates_fiat_index(name) is .Some(i) {
+        return .Some(conv_scale(ConvKind.Money, rates.fiat_usd_per[i], rates_fiat_code(i)))
+    }
+    conv_match_extra_fiat(name, rates)
+}
+
+/// True when a 3-letter uppercase ISO currency code collides with a common English word or unit,
+/// so a lowercase bare query (like `100 all` or `100 try`) must not trigger a conversion without
+/// either uppercase input (`100 ALL`, `100 TRY`) or an explicit currency target (`100 all to usd`).
+@budget(max_heap_allocs: 0)
+priv fn conv_fx_is_ambiguous(code: str) -> bool {
+    match code {
+        "ALL" | "CUP" | "TOP" | "TRY" | "PEN" | "MAD" | "BAM" | "GEL" | "BOB" | "SOS"
+        | "RON" | "ANG" | "MOP" | "STD" | "IMP" | "ERN" | "KID" | "MAN" | "GIP"
+        | "BTN" | "YER" | "TON" | "BAR" | "BIT" => true
+        _ => false
+    }
+}
+
+/// True when `raw` is exactly 3 ASCII uppercase letters.
+@budget(max_heap_allocs: 0)
+priv fn conv_fx_is_upper_code(raw: str) -> bool {
+    raw.len() == 3
+        && std.text.is_ascii_upper(raw.byte(0))
+        && std.text.is_ascii_upper(raw.byte(1))
+        && std.text.is_ascii_upper(raw.byte(2))
+}
+
+/// True when a parsed source unit is an ambiguous extra fiat code typed without all-caps,
+/// meaning it requires an explicit, exact currency target to convert.
+@budget(max_heap_allocs: 0)
+priv fn conv_fx_source_needs_explicit_target(from_unit: ConvUnit, raw_token: str) -> bool {
+    from_unit.kind is ConvKind.Money
+        && conv_fx_is_ambiguous(from_unit.label)
+        && !conv_fx_is_upper_code(raw_token)
+}
+
+/// Currencies written in whole units (ISO 4217 minor-unit 0, plus IDR and HUF).
+@budget(max_heap_allocs: 0)
+priv fn conv_money_is_whole(code: str) -> bool {
+    match code {
+        "BIF" | "CLP" | "DJF" | "GNF" | "HUF" | "IDR" | "ISK" | "JPY" | "KMF" | "KRW"
+        | "PYG" | "RWF" | "UGX" | "VND" | "VUV" | "XAF" | "XOF" | "XPF" => true
+        _ => false
+    }
+}

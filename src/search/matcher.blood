@@ -215,10 +215,33 @@ priv fn m_first_ws_anchor_subseq(low: str, m: u64, ws_mask: u64, term: str) -> u
     if ti == tl { first_j0 } else { m }
 }
 
+/// Matches the caller `min_lex = 210 * len` floor so accepted LooseFuzzy app matches reach ranking,
+/// where unlearned LooseFuzzy stays in Stratum 2 below every Stratum-3 match class.
+priv const LOOSE_FUZZY_MIN_PER_BYTE: i64 = 210
+
+/// Rejects loose-fuzzy jumps that cross a word separator into a mid-word byte (e.g. `ff` -> `Font Info`),
+/// while allowing single compound words (`ff` -> `Firefox`) and jumps onto word starts (`sysm` -> `System Monitor`).
+@budget(max_heap_allocs: 0)
+priv fn m_loose_span_clean(low: str, ws_mask: u64, hl: u64) -> bool {
+    let bits = hl
+    let prev: u64 = 64
+    while bits != 0 {
+        let j = bits.trailing_zeros()
+        if prev < 64 && j > prev + 1 && !m_bit_set(ws_mask, j) {
+            for k: u64 in (prev + 1)..j {
+                if is_word_sep(low.byte(k)) { return false }
+            }
+        }
+        prev = j
+        bits = bits & (bits - 1)
+    }
+    true
+}
+
 /// Anchored affine-gap Smith-Waterman DP over capped <= 64 bytes, enforcing word-boundary start
 /// (j0 in ws_mask) and bounded internal gaps so scattered mid-word subsequences never hijack Stratum 3.
 @budget(max_heap_allocs: 0)
-priv fn match_tight_fuzzy_dp(low: str, ws_mask: u64, term: str, is_file: bool) -> MatchReceipt {
+priv fn match_fuzzy_dp(low: str, ws_mask: u64, term: str, is_file: bool, allow_loose: bool) -> MatchReceipt {
     let tl = term.len()
     let m = std.num.min(low.len(), 64)
     if tl < 2 || tl > 32 || tl > m { return MatchReceipt {} }
@@ -348,11 +371,32 @@ priv fn match_tight_fuzzy_dp(low: str, ws_mask: u64, term: str, is_file: bool) -
     }
     let half_tl = tl / 2
     let max_gaps: u64 = if is_file { 8 } else if half_tl > 2 { half_tl } else { 2 }
-    if !valid || !m_bit_set(ws_mask, last_j) || total_gaps > max_gaps || (is_file && jumps > 2) {
+    if !valid || !m_bit_set(ws_mask, last_j) {
         MatchReceipt { class: MatchClass.LooseFuzzy, lexical_cb: 0, hl_mask64: 0 }
-    } else {
+    } else if total_gaps <= max_gaps && (!is_file || jumps <= 2) {
         MatchReceipt { class: MatchClass.TightFuzzy, lexical_cb: best_sc.to_i64(), hl_mask64: hl }
+    } else if allow_loose && total_gaps <= 8 && jumps <= 2 && m_loose_span_clean(low, ws_mask, hl) {
+        let floor = LOOSE_FUZZY_MIN_PER_BYTE * tl.to_i64()
+        let gap_bonus = (8 - total_gaps).to_i64() * 5
+        let anchor_bonus: i64 = if last_j == 0 { 16 } else { 0 }
+        let jump_bonus = (2 - jumps).to_i64() * 4
+        MatchReceipt { class: MatchClass.LooseFuzzy, lexical_cb: floor + gap_bonus + anchor_bonus + jump_bonus, hl_mask64: hl }
+    } else {
+        MatchReceipt { class: MatchClass.LooseFuzzy, lexical_cb: 0, hl_mask64: 0 }
     }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn match_tight_fuzzy_dp(low: str, ws_mask: u64, term: str, is_file: bool) -> MatchReceipt {
+    match_fuzzy_dp(low, ws_mask, term, is_file, false)
+}
+
+/// Anchored compound-word abbreviation fallback for app titles (e.g. `ff`/`ffx`/`fx` -> `Firefox`,
+/// `sb` -> `Switchblade`, `tb` -> `Thunderbird`, `ps` -> `Photoshop`).
+@budget(max_heap_allocs: 0)
+priv fn match_loose_fuzzy_app(low: str, ws_mask: u64, term: str) -> MatchReceipt {
+    let d = match_fuzzy_dp(low, ws_mask, term, false, true)
+    if (d.class is MatchClass.LooseFuzzy) && d.lexical_cb > 0 { d } else { MatchReceipt {} }
 }
 
 /// Full matcher on one field: contiguous fast path, then Acronym fast path, else anchored TightFuzzy DP.

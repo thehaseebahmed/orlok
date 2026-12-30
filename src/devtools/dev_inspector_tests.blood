@@ -47,6 +47,16 @@ test "Dev Inspector decodes JWT header, claims, expiry tone, and pretty payload"
     if exp_m is .Some(m) {
         assert m.status_pill.contains("Expired 1h ago")
     }
+
+    let frac_pay = base64_encode_str("{\"sub\":\"u\",\"iat\":1699990000.25,\"nbf\":1699990000.5,\"exp\":1699996400.75}")
+    let frac_m = dev_inspect_build("$hdr.$frac_pay.sig", DI_TEST_NOW_S)
+    assert frac_m is .Some(DevInspectModel { kind_badge: "JWT", status_tone: 3, .. })
+    if frac_m is .Some(m) {
+        assert m.status_pill.contains("Expired 1h ago")
+        assert di_find_field(m, "iat") is .Some(DevInspectField { copy_value: "1699990000", .. })
+        assert di_find_field(m, "nbf") is .Some(DevInspectField { copy_value: "1699990000", .. })
+        assert di_find_field(m, "exp") is .Some(DevInspectField { copy_value: "1699996400", .. })
+    }
 }
 
 test "Dev Inspector and eval_devtools handle JSON objects and arrays offline" {
@@ -117,6 +127,32 @@ test "Dev Inspector schedules next 5 Cron runs accurately including weekday and 
     assert leap.len() == 2
     assert dt_ymd(dt_floor_div(leap[0], DT_DAY_S)) == "2024-02-29"
     assert dt_ymd(dt_floor_div(leap[1], DT_DAY_S)) == "2028-02-29"
+
+    // Star-prefixed day fields (including */1 and */2) intersect with the other day field.
+    let mon_star = cron_next_runs(CronFields { minute: "0", hour: "9", dom: "*", month: "*", dow: "1" }, 1700000000, 0, 5)
+    let mon_step1 = cron_next_runs(CronFields { minute: "0", hour: "9", dom: "*/1", month: "*", dow: "1" }, 1700000000, 0, 5)
+    assert mon_step1 == mon_star
+    for r in mon_step1 { assert weekday_index(dt_floor_div(r, DT_DAY_S)) == 1 }
+
+    let first_star = cron_next_runs(CronFields { minute: "0", hour: "9", dom: "1", month: "*", dow: "*" }, 1700000000, 0, 5)
+    let first_step1 = cron_next_runs(CronFields { minute: "0", hour: "9", dom: "1", month: "*", dow: "*/1" }, 1700000000, 0, 5)
+    assert first_step1 == first_star
+    for r in first_step1 {
+        let (_, _, d) = civil_from_days(dt_floor_div(r, DT_DAY_S))
+        assert d == 1
+    }
+
+    let odd_mon = cron_next_runs(CronFields { minute: "0", hour: "9", dom: "*/2", month: "*", dow: "1" }, 1700000000, 0, 3)
+    assert odd_mon.len() == 3
+    for r in odd_mon {
+        let day = dt_floor_div(r, DT_DAY_S)
+        let (_, _, d) = civil_from_days(day)
+        assert weekday_index(day) == 1 && d % 2 == 1
+    }
+    // Two explicit non-star day fields keep OR semantics (2023-11-15 is Wed, 2023-11-20 is Mon).
+    let both_or = cron_next_runs(CronFields { minute: "0", hour: "9", dom: "15", month: "*", dow: "1" }, 1700000000, 0, 2)
+    assert dt_ymd(dt_floor_div(both_or[0], DT_DAY_S)) == "2023-11-15"
+    assert dt_ymd(dt_floor_div(both_or[1], DT_DAY_S)) == "2023-11-20"
 }
 
 test "Dev Inspector inspects Base64, CIDR, Timestamps/ISO-8601, and Colors with WCAG contrast" {
@@ -155,11 +191,29 @@ test "Dev Inspector inspects Base64, CIDR, Timestamps/ISO-8601, and Colors with 
         assert di_find_field(m, "vs Dark") is .Some
         assert di_find_field(m, "vs Light") is .Some
     }
+
+    // Translucent foreground in a contrast pair keeps its own alpha for vs Light / vs Dark.
+    for q in ["#0000 on black", "#0000", "#0000 on white"] {
+        let cm = dev_inspect_build(q, DI_TEST_NOW_S)
+        assert cm is .Some
+        if cm is .Some(m) {
+            assert di_find_field(m, "RGB") is .Some(DevInspectField { copy_value: "rgba(0, 0, 0, 0)", .. })
+            assert di_find_field(m, "vs Light") is .Some(DevInspectField { copy_value: "1:1 (Fail)", .. })
+            assert di_find_field(m, "vs Dark") is .Some(DevInspectField { copy_value: "1:1 (Fail)", .. })
+        }
+    }
+    if dev_inspect_build("#0000 on black", DI_TEST_NOW_S) is .Some(m) {
+        assert di_find_field(m, "Pair Ratio") is .Some(DevInspectField { copy_value: "1:1 (Fail)", .. })
+    }
+    if dev_inspect_build("#000 on black", DI_TEST_NOW_S) is .Some(m) {
+        assert di_find_field(m, "Pair Ratio") is .Some(DevInspectField { copy_value: "1:1 (Fail)", .. })
+        assert di_find_field(m, "vs Light") is .Some(DevInspectField { copy_value: "21:1 (AAA)", .. })
+    }
 }
 
 test "RootTabTarget.DevInspect toggles split-pane, copies fields, closes on Esc without clearing query, and passes ui.audit_frame across all 8 kinds" {
     provide { std.sys.Host } {
-        provide { AppTest } { provide { TextMeasure.Proportional, Clipboard.None, Windows.None, Apps.None } {
+        provide { ClipboardSimStore, AppTest } { provide { TextMeasure.Proportional, Clipboard.Sim, Windows.None, Apps.None } {
             let host = HostHandle { raw: 0 }
             let vs = LauncherViewState.new()
             LauncherViewState.settle_motion(mut vs)
@@ -287,4 +341,94 @@ test "Dev Inspector caches model and highlighted body across hover, scroll, key,
             assert !st.overlay.dev_inspect.cache_body.valid
         } }
     }
+}
+
+test "Dev Inspector reports failure when copying an empty field or when clipboard rejects writes" {
+    let host = HostHandle { raw: 0 }
+    provide { std.sys.Host, switchblade_host.DesktopHost, AppTest } {
+        provide { Clipboard.Live } {
+            let st = di_test_launcher("{\"name\":\"\"}")
+            let vs = LauncherViewState.new()
+            app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 100)
+            assert st.overlay.dev_inspect.open
+            assert st.overlay.dev_inspect.cache_model is .Some(m) && m.fields[0].copy_value == ""
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 200)
+            assert st.overlay.toast == "Couldn’t copy to clipboard"
+        }
+    }
+    provide { std.sys.Host, ClipboardSimStore, AppTest } { provide { Clipboard.Sim } {
+        let vs = LauncherViewState.new()
+        let st = di_test_launcher("{\"a\":1,\"b\":2}")
+        app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 100)
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 200)
+        assert st.overlay.toast == "Copied a" && ClipboardSimControl.read_text() == "1"
+        ClipboardSimControl.set_reject_writes(true)
+        app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 300)
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 400)
+        assert st.overlay.toast == "Couldn’t copy to clipboard" && ClipboardSimControl.read_text() == "1"
+        app_handle_key(mut st, mut vs, host, 'c', MOD_CMD | MOD_SHIFT, 500)
+        assert st.overlay.toast == "Couldn’t copy to clipboard" && ClipboardSimControl.read_text() == "1"
+    } }
+}
+
+test "Dev Inspector Home, Cmd+Up, End, Cmd+Down, and Cmd+1 reveal offscreen selected fields" {
+    provide { std.sys.Host, ClipboardSimStore, AppTest } { provide { TextMeasure.Proportional, Clipboard.Sim } {
+        let host = HostHandle { raw: 0 }
+        let arr = "[100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119]"
+        for key in [KEY_HOME, KEY_UP] {
+            for moved in [false, true] {
+                let vs = LauncherViewState.new()
+                LauncherViewState.settle_motion(mut vs)
+                let st = di_test_launcher(arr)
+                app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 100)
+                assert st.overlay.dev_inspect.open
+                if moved { app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 200) }
+                vs.ptr_in = true
+                vs.ptr_x = SPINE_X + 20.0
+                vs.ptr_y = DEV_INSPECT_TOP + 100.0
+                app_handle_scroll(mut st, mut vs, -900.0, 300)
+                assert st.overlay.dev_inspect.scroll_y > 100.0
+                let mods = if key == KEY_UP { MOD_CMD } else { 0 }
+                app_handle_key(mut st, mut vs, host, key, mods, 400)
+                assert st.overlay.dev_inspect.selected == 0
+                assert st.overlay.dev_inspect.scroll_y == 0.0
+                render_launcher(mut vs, st, FrameOptions { mode: ViewMode.Root, headless: true }, DI_TEST_NOW_S, 500)
+                let text = bytes_into_str(vs.text)
+                assert text.contains("[0]") && !text.contains("[19]")
+                app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 600)
+                assert ClipboardSimControl.read_text() == "100"
+            }
+        }
+        // End / Cmd+Down also reveals an already-selected last row after scrolling back up.
+        for key in [KEY_END, KEY_DOWN] {
+            let vs = LauncherViewState.new()
+            let st = di_test_launcher(arr)
+            app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 100)
+            app_handle_key(mut st, mut vs, host, KEY_DOWN, MOD_CMD, 200)
+            assert st.overlay.dev_inspect.selected == 19
+            vs.ptr_in = true
+            vs.ptr_x = SPINE_X + 20.0
+            vs.ptr_y = DEV_INSPECT_TOP + 100.0
+            app_handle_scroll(mut st, mut vs, 900.0, 300)
+            assert st.overlay.dev_inspect.scroll_y == 0.0
+            let mods = if key == KEY_DOWN { MOD_CMD } else { 0 }
+            app_handle_key(mut st, mut vs, host, key, mods, 400)
+            assert st.overlay.dev_inspect.selected == 19
+            assert st.overlay.dev_inspect.scroll_y > 100.0
+        }
+        // Cmd+1 from the bottom copies item 0, reveals it, and Down then Return copies item 1.
+        let vs = LauncherViewState.new()
+        let st = di_test_launcher("[1,2,3,4,5,6,7,8,9,10,11,12,13,14]")
+        app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 100)
+        app_handle_key(mut st, mut vs, host, KEY_DOWN, MOD_CMD, 200)
+        assert st.overlay.dev_inspect.selected == 13 && st.overlay.dev_inspect.scroll_y > 0.0
+        app_handle_key(mut st, mut vs, host, '1', MOD_CMD, 300)
+        assert st.overlay.dev_inspect.selected == 0
+        assert st.overlay.dev_inspect.scroll_y == 0.0
+        assert ClipboardSimControl.read_text() == "1"
+        app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 400)
+        assert st.overlay.dev_inspect.selected == 1
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 500)
+        assert ClipboardSimControl.read_text() == "2"
+    } }
 }

@@ -164,13 +164,84 @@ static bool fake_get_dword(const wchar_t *fmt_name, DWORD *out) {
     return false;
 }
 
+static HWND g_fake_listener_hwnd = (HWND)(uintptr_t)0x56780u;
+static int g_fake_post_event_calls = 0;
+static uint64_t g_fake_post_event_ret = 1u;
+static uint64_t g_fake_last_ev_host = 0u;
+static uint64_t g_fake_last_ev_kind = 0u;
+static int64_t g_fake_last_ev_a = 0;
+static int g_fake_post_msg_calls = 0;
+static HWND g_fake_last_post_hwnd = NULL;
+static UINT g_fake_last_post_msg = 0u;
+static int g_fake_set_timer_calls = 0;
+static UINT_PTR g_fake_last_timer_id = 0u;
+static UINT g_fake_last_timer_ms = 0u;
+static int g_fake_kill_timer_calls = 0;
+static int g_fake_remove_listener_calls = 0;
+static int g_fake_destroy_window_calls = 0;
+static int g_fake_post_quit_calls = 0;
+
+static BOOL fake_PostMessageW(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    (void)wp; (void)lp;
+    g_fake_post_msg_calls++;
+    g_fake_last_post_hwnd = hwnd;
+    g_fake_last_post_msg = msg;
+    return TRUE;
+}
+
+static UINT_PTR fake_SetTimer(HWND hwnd, UINT_PTR id, UINT elapse, TIMERPROC cb) {
+    (void)hwnd; (void)cb;
+    g_fake_set_timer_calls++;
+    g_fake_last_timer_id = id;
+    g_fake_last_timer_ms = elapse;
+    return id;
+}
+
+static BOOL fake_KillTimer(HWND hwnd, UINT_PTR id) {
+    (void)hwnd; (void)id;
+    g_fake_kill_timer_calls++;
+    return TRUE;
+}
+
+static BOOL fake_RemoveClipboardFormatListener(HWND hwnd) {
+    (void)hwnd;
+    g_fake_remove_listener_calls++;
+    return TRUE;
+}
+
+static BOOL fake_DestroyWindow(HWND hwnd) {
+    (void)hwnd;
+    g_fake_destroy_window_calls++;
+    return TRUE;
+}
+
+static VOID fake_PostQuitMessage(int code) {
+    (void)code;
+    g_fake_post_quit_calls++;
+}
+
 // Host seams linked by clip_win.c in the full binary.
 void *ui_win_hwnd_for_host(uint64_t host) {
     return host == 42u ? (void *)g_fake_panel_hwnd : NULL;
 }
 
+uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b) {
+    (void)mods; (void)b;
+    g_fake_post_event_calls++;
+    g_fake_last_ev_host = host;
+    g_fake_last_ev_kind = kind;
+    g_fake_last_ev_a = a;
+    return g_fake_post_event_ret;
+}
+
+static int g_fake_has_prev_window = 0;
+
 HWND switchblade_win_previous_window(void) {
     return NULL;
+}
+
+int switchblade_win_has_previous_window(void) {
+    return g_fake_has_prev_window;
 }
 
 uint64_t switchblade_mac_write_private_file(const uint8_t *path, uint64_t path_len,
@@ -195,8 +266,15 @@ uint64_t switchblade_mac_write_private_file(const uint8_t *path, uint64_t path_l
 #define GetClipboardOwner          fake_GetClipboardOwner
 #define GetForegroundWindow        fake_GetForegroundWindow
 #define IsWindow                   fake_IsWindow
-#define Sleep                      fake_Sleep
-#define SendInput                  fake_SendInput
+#define Sleep                         fake_Sleep
+#define SendInput                     fake_SendInput
+#define PostMessageW                  fake_PostMessageW
+#define SetTimer                      fake_SetTimer
+#define KillTimer                     fake_KillTimer
+#define RemoveClipboardFormatListener fake_RemoveClipboardFormatListener
+#define DestroyWindow                 fake_DestroyWindow
+#define PostQuitMessage               fake_PostQuitMessage
+#define CLIP_WIN_TEST_HOOKS
 
 #include "clip_win.c"
 
@@ -209,6 +287,7 @@ static int g_failures = 0;
 } while (0)
 
 static void reset_all(void) {
+    g_fake_has_prev_window = 0;
     fake_clear_slots();
     g_fake_seq = 10u;
     g_fake_seq_bump_on_get = 0u;
@@ -222,9 +301,31 @@ static void reset_all(void) {
     g_fake_private_path[0] = 0;
     g_fake_private_len = 0u;
     g_seen_seq = 0u;
+    g_defer_img_seq = 0u;
+    g_text_empty_seq = 0u;
     g_last_text_hash = 0u;
     g_last_img_hash = 0u;
     g_owner_hwnd = NULL;
+    g_listener_host = 0u;
+    g_listener_hwnd = NULL;
+    g_listener_stopping = false;
+    g_retry_seq = 0u;
+    g_retry_count = 0u;
+    g_fake_post_event_calls = 0;
+    g_fake_post_event_ret = 1u;
+    g_fake_last_ev_host = 0u;
+    g_fake_last_ev_kind = 0u;
+    g_fake_last_ev_a = 0;
+    g_fake_post_msg_calls = 0;
+    g_fake_last_post_hwnd = NULL;
+    g_fake_last_post_msg = 0u;
+    g_fake_set_timer_calls = 0;
+    g_fake_last_timer_id = 0u;
+    g_fake_last_timer_ms = 0u;
+    g_fake_kill_timer_calls = 0;
+    g_fake_remove_listener_calls = 0;
+    g_fake_destroy_window_calls = 0;
+    g_fake_post_quit_calls = 0;
 }
 
 static uint32_t mod_bit(WORD vk) {
@@ -421,13 +522,136 @@ static void test_integrity_helper(void) {
     CHECK(!clip_target_blocked_by_uipi(NULL));
 }
 
+static void test_listener_wake_retry_and_teardown(void) {
+    reset_all();
+    // host == 0 and headless/unknown hosts never bind the listener.
+    CHECK(switchblade_mac_clipboard_sync(0u) == 1u);
+    CHECK(g_listener_host == 0u);
+    CHECK(switchblade_mac_clipboard_sync(999u) == 1u);
+    CHECK(g_listener_host == 0u);
+
+    // Boot-time clipboard_sync with a valid host binds the listener (covers --background start).
+    CHECK(switchblade_mac_clipboard_sync(42u) == 1u);
+    CHECK(g_listener_host == 42u);
+    CHECK(clip_seen_seq() == 10u);
+    g_listener_hwnd = g_fake_listener_hwnd;
+
+    // WM_CLIPBOARDUPDATE for an already-seen sequence is ignored (no spurious wake).
+    (void)clip_listener_wndproc(g_fake_listener_hwnd, WM_CLIPBOARDUPDATE, 0u, 0);
+    CHECK(g_fake_post_event_calls == 0);
+
+    // New sequence posts SWITCHBLADE_EV_TICK / SWITCHBLADE_TICK_CLIPBOARD immediately.
+    g_fake_seq = 11u;
+    (void)clip_listener_wndproc(g_fake_listener_hwnd, WM_CLIPBOARDUPDATE, 0u, 0);
+    CHECK(g_fake_post_event_calls == 1);
+    CHECK(g_fake_last_ev_host == 42u);
+    CHECK(g_fake_last_ev_kind == SWITCHBLADE_EV_TICK);
+    CHECK(g_fake_last_ev_a == SWITCHBLADE_TICK_CLIPBOARD);
+
+    // Saturated inbox (post returns 0) schedules a 50 ms one-shot retry timer.
+    g_fake_post_event_ret = 0u;
+    g_fake_seq = 12u;
+    (void)clip_listener_wndproc(g_fake_listener_hwnd, WM_CLIPBOARDUPDATE, 0u, 0);
+    CHECK(g_fake_post_msg_calls == 1);
+    CHECK(g_fake_last_post_hwnd == g_fake_listener_hwnd);
+    CHECK(g_fake_last_post_msg == CLIP_WM_SCHEDULE_RETRY);
+    (void)clip_listener_wndproc(g_fake_listener_hwnd, CLIP_WM_SCHEDULE_RETRY, 0u, 0);
+    CHECK(g_fake_set_timer_calls == 1);
+    CHECK(g_fake_last_timer_id == CLIP_RETRY_TIMER_ID);
+    CHECK(g_fake_last_timer_ms == CLIP_RETRY_DELAY_MS);
+
+    // WM_TIMER re-posts the wake once the inbox accepts it.
+    g_fake_post_event_ret = 1u;
+    g_fake_post_event_calls = 0;
+    (void)clip_listener_wndproc(g_fake_listener_hwnd, WM_TIMER, CLIP_RETRY_TIMER_ID, 0);
+    CHECK(g_fake_post_event_calls == 1);
+    CHECK(g_fake_last_ev_a == SWITCHBLADE_TICK_CLIPBOARD);
+
+    // Retry count is bounded by CLIP_RETRY_MAX per sequence and resets on a new sequence.
+    reset_all();
+    g_listener_host = 42u;
+    g_listener_hwnd = g_fake_listener_hwnd;
+    fake_put_text(L"busy-clip");
+    uint8_t buf[64] = { 0 };
+    for (uint32_t i = 0u; i < CLIP_RETRY_MAX + 3u; i++) {
+        g_fake_open_fail_remaining = 100;
+        CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 0u);
+    }
+    CHECK(g_fake_post_msg_calls == (int)CLIP_RETRY_MAX);
+
+    g_fake_seq = 11u;
+    g_fake_open_fail_remaining = 100;
+    CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 0u);
+    CHECK(g_fake_post_msg_calls == (int)CLIP_RETRY_MAX + 1);
+
+    // Stopping suppresses wakes and timer arming; WM_DESTROY removes listener and quits.
+    g_listener_stopping = true;
+    g_fake_post_event_calls = 0;
+    g_fake_set_timer_calls = 0;
+    (void)clip_listener_wndproc(g_fake_listener_hwnd, CLIP_WM_SCHEDULE_RETRY, 0u, 0);
+    (void)clip_listener_wndproc(g_fake_listener_hwnd, WM_TIMER, CLIP_RETRY_TIMER_ID, 0);
+    CHECK(g_fake_set_timer_calls == 0);
+    CHECK(g_fake_post_event_calls == 0);
+
+    (void)clip_listener_wndproc(g_fake_listener_hwnd, WM_CLOSE, 0u, 0);
+    CHECK(g_fake_destroy_window_calls == 1);
+    (void)clip_listener_wndproc(g_fake_listener_hwnd, WM_DESTROY, 0u, 0);
+    CHECK(g_fake_remove_listener_calls == 1);
+    CHECK(g_fake_post_quit_calls == 1);
+}
+
+static void test_busy_text_not_swallowed_by_image_poll(void) {
+    reset_all();
+    g_listener_hwnd = g_fake_listener_hwnd;
+    fake_put_text(L"keep-me");
+    uint8_t buf[64] = { 0 };
+    uint8_t out[256] = { 0 };
+    const char *dir = "C:/tmp/clip-images";
+
+    // Busy text poll schedules a retry and defers the immediate image poll for the same seq.
+    g_fake_open_fail_remaining = 100;
+    CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 0u);
+    CHECK(g_fake_post_msg_calls == 1);
+    g_fake_open_fail_remaining = 0;
+    g_fake_open_calls = 0;
+    CHECK(switchblade_mac_clipboard_poll_image(42u, (const uint8_t *)dir, strlen(dir), out, sizeof(out)) == 0u);
+    CHECK(g_fake_open_calls == 0);
+    CHECK(clip_seen_seq() == 0u);
+
+    // Next text poll captures the text cleanly.
+    uint64_t n = switchblade_mac_clipboard_poll(42u, buf, sizeof(buf));
+    CHECK(n == 7u && strcmp((const char *)buf, "keep-me") == 0);
+    CHECK(clip_seen_seq() == 10u);
+
+    // A new text-only sequence arriving right before clipboard_poll_image is also left unseen.
+    g_fake_seq = 11u;
+    fake_put_text(L"raced-text");
+    g_fake_post_msg_calls = 0;
+    CHECK(switchblade_mac_clipboard_poll_image(42u, (const uint8_t *)dir, strlen(dir), out, sizeof(out)) == 0u);
+    CHECK(clip_seen_seq() == 10u);
+    CHECK(g_fake_post_msg_calls == 1);
+    n = switchblade_mac_clipboard_poll(42u, buf, sizeof(buf));
+    CHECK(n == 10u && strcmp((const char *)buf, "raced-text") == 0);
+    CHECK(clip_seen_seq() == 11u);
+}
+
+static void test_paste_back_skips_closed_recorded_target(void) {
+    reset_all();
+    g_fake_has_prev_window = 1;
+    CHECK(clip_start_paste_back(0u) == 0u);
+    CHECK(g_fake_send_input_calls == 0);
+}
+
 int main(void) {
     test_paste_inputs();
     test_password_managers_and_shell_classes();
     test_open_backoff_busy_and_toctou();
     test_secret_markers_and_owner_hwnd();
     test_image_poll_busy_toctou_and_private_write();
+    test_listener_wake_retry_and_teardown();
+    test_busy_text_not_swallowed_by_image_poll();
     test_integrity_helper();
+    test_paste_back_skips_closed_recorded_target();
     CHECK(g_fake_send_input_calls == 0);
     fake_clear_slots();
     if (g_failures != 0) {

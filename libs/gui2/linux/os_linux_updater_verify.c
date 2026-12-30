@@ -219,6 +219,38 @@ bool sb_upd_resolve_self_exe(char *out, size_t out_sz) {
     return out[0] == '/';
 }
 
+#ifndef SB_UPD_OPT_PREFIX
+#define SB_UPD_OPT_PREFIX "/opt/"
+#endif
+
+static bool upd_path_owned_by_pkg(const char *exe_path) {
+    Gui2LinuxChildOpts opts = { .timeout_ms = 2000, .merge_stderr = false, .drain_to_eof = true };
+    char sink[128];
+    int code = 127;
+    if (os_lin_has_cmd("dpkg-query")) {
+        char *argv[] = { (char *)"dpkg-query", (char *)"-S", (char *)"--", (char *)exe_path, NULL };
+        (void)gui2_linux_run_child(argv, &opts, sink, sizeof(sink), &code);
+        if (code == 0) return true;
+    } else if (os_lin_has_cmd("dpkg")) {
+        char *argv[] = { (char *)"dpkg", (char *)"-S", (char *)"--", (char *)exe_path, NULL };
+        (void)gui2_linux_run_child(argv, &opts, sink, sizeof(sink), &code);
+        if (code == 0) return true;
+    }
+    if (os_lin_has_cmd("rpm")) {
+        char *argv[] = { (char *)"rpm", (char *)"-qf", (char *)"--", (char *)exe_path, NULL };
+        code = 127;
+        (void)gui2_linux_run_child(argv, &opts, sink, sizeof(sink), &code);
+        if (code == 0) return true;
+    }
+    if (os_lin_has_cmd("pacman")) {
+        char *argv[] = { (char *)"pacman", (char *)"-Qo", (char *)"--", (char *)exe_path, NULL };
+        code = 127;
+        (void)gui2_linux_run_child(argv, &opts, sink, sizeof(sink), &code);
+        if (code == 0) return true;
+    }
+    return false;
+}
+
 bool sb_upd_check_exe_replaceable(const char *exe_path, char *err_out, size_t err_sz) {
     if (err_out && err_sz > 0) err_out[0] = 0;
     const char *appimage = getenv("APPIMAGE");
@@ -232,11 +264,18 @@ bool sb_upd_check_exe_replaceable(const char *exe_path, char *err_out, size_t er
     }
     if (strncmp(exe_path, "/nix/store/", 11) == 0 ||
         strncmp(exe_path, "/usr/bin/", 9) == 0 ||
-        strncmp(exe_path, "/usr/lib/", 9) == 0 ||
-        strncmp(exe_path, "/opt/", 5) == 0) {
+        strncmp(exe_path, "/usr/lib/", 9) == 0) {
         if (err_out) snprintf(err_out, err_sz, "Managed by your system package manager; update through it");
         return false;
     }
+    const size_t opt_len = strlen(SB_UPD_OPT_PREFIX);
+    const bool in_opt = (strncmp(exe_path, SB_UPD_OPT_PREFIX, opt_len) == 0);
+    const uid_t euid = geteuid();
+    if (in_opt && euid == 0) {
+        if (err_out) snprintf(err_out, err_sz, "Managed by your system package manager; update through it");
+        return false;
+    }
+
     char parent[LINUX_UPD_PATH_MAX];
     snprintf(parent, sizeof(parent), "%s", exe_path);
     char *slash = strrchr(parent, '/');
@@ -246,6 +285,62 @@ bool sb_upd_check_exe_replaceable(const char *exe_path, char *err_out, size_t er
     }
     if (slash == parent) strcpy(parent, "/");
     else *slash = 0;
+
+    if (in_opt) {
+        // Standalone user-owned installs under /opt/<dir>/ are replaceable only when the parent
+        // directory is a real, canonical, non-symlink subdirectory and both parent and binary are
+        // owned by the current non-root user, not group/world-writable, and not package-owned.
+        if (strlen(parent) < opt_len) {
+            if (err_out) snprintf(err_out, err_sz, "Managed by your system package manager; update through it");
+            return false;
+        }
+        struct stat pst;
+        if (lstat(parent, &pst) != 0 || !S_ISDIR(pst.st_mode)) {
+            if (err_out) snprintf(err_out, err_sz, "%s is not a real directory", parent);
+            return false;
+        }
+        char real_parent[PATH_MAX];
+        if (!realpath(parent, real_parent) || strcmp(real_parent, parent) != 0) {
+            if (err_out) snprintf(err_out, err_sz, "%s contains a symlink or non-canonical segment", parent);
+            return false;
+        }
+        if (pst.st_uid != euid) {
+            if (err_out) {
+                if (pst.st_uid == 0) snprintf(err_out, err_sz, "Managed by your system package manager; update through it");
+                else snprintf(err_out, err_sz, "%s is owned by another user", parent);
+            }
+            return false;
+        }
+        if ((pst.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+            if (err_out) snprintf(err_out, err_sz, "%s must not be group- or world-writable", parent);
+            return false;
+        }
+        if (access(parent, W_OK | X_OK) != 0) {
+            if (err_out) snprintf(err_out, err_sz, "%s is not writable", parent);
+            return false;
+        }
+        struct stat est;
+        if (lstat(exe_path, &est) != 0 || !S_ISREG(est.st_mode)) {
+            if (err_out) snprintf(err_out, err_sz, "%s is not a regular file", exe_path);
+            return false;
+        }
+        if (est.st_uid != euid) {
+            if (err_out) {
+                if (est.st_uid == 0) snprintf(err_out, err_sz, "Managed by your system package manager; update through it");
+                else snprintf(err_out, err_sz, "%s is owned by another user", exe_path);
+            }
+            return false;
+        }
+        if ((est.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+            if (err_out) snprintf(err_out, err_sz, "%s must not be group- or world-writable", exe_path);
+            return false;
+        }
+        if (upd_path_owned_by_pkg(exe_path)) {
+            if (err_out) snprintf(err_out, err_sz, "Managed by your system package manager; update through it");
+            return false;
+        }
+        return true;
+    }
 
     struct stat pst;
     if (stat(parent, &pst) != 0 || !S_ISDIR(pst.st_mode) || access(parent, W_OK | X_OK) != 0) {
@@ -262,7 +357,7 @@ bool sb_upd_check_exe_replaceable(const char *exe_path, char *err_out, size_t er
             if (err_out) snprintf(err_out, err_sz, "%s is not a regular file", exe_path);
             return false;
         }
-        if (est.st_uid != geteuid()) {
+        if (est.st_uid != euid) {
             if (err_out) snprintf(err_out, err_sz, "%s is owned by another user", exe_path);
             return false;
         }

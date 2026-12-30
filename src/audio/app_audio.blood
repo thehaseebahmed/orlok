@@ -57,19 +57,42 @@ priv fn app_audio_restore_selection(mut st: LauncherState, keep: Option<AudioDev
     st.scroll_y = if st.live.audio.filtered.len() == 0 { 0.0 } else { lv.reveal(st.scroll_y, st.selected) }
 }
 
-/// Re-read CoreAudio into `st.live.audio` and refilter it by the Audio query. Demo and headless runs keep
-/// the demo desk.
+/// Re-read the host audio snapshot into `st.live.audio` and refilter it by the Audio query. Demo and
+/// headless runs keep the demo desk; an empty live read means the background probe has not finished
+/// yet, so any prior snapshot (or unloaded state) stays intact until `MENU_AUDIO_READY`.
 priv fn app_audio_reload(mut st: LauncherState) needs { Devices, std.sys.Clock } {
     let keep = app_audio_selection(st)
     if !st.is_live() {
         if !st.live.audio.loaded && st.live.audio.devices.len() == 0 { st.live.audio = AudioState.demo() }
     } else {
-        AudioState.parse_tsv(mut st.live.audio, host_audio_read())
+        let raw = host_audio_read()
+        if raw.len() == 0 { return () }
+        AudioState.parse_tsv(mut st.live.audio, raw)
         st.live.audio.fetched_ns = std.sys.Clock.now()
     }
     AudioState.rebuild_filtered(mut st.live.audio, if st.mode is ViewMode.Audio { st.query } else { "" })
     app_sync_audio_cmds(mut st)
     app_audio_restore_selection(mut st, keep)
+    st.dirty = true
+}
+
+/// Apply a completed background audio snapshot posted via `MENU_AUDIO_READY`.
+priv fn app_audio_on_ready(mut st: LauncherState, host: HostHandle) needs { AppServices, std.sys.Clock } {
+    if !st.is_live() { return () }
+    let raw = host_audio_read()
+    if raw.len() == 0 { return () }
+    let keep = app_audio_selection(st)
+    AudioState.parse_tsv(mut st.live.audio, raw)
+    st.live.audio.fetched_ns = std.sys.Clock.now()
+    AudioState.rebuild_filtered(mut st.live.audio, if st.mode is ViewMode.Audio { st.query } else { "" })
+    app_sync_audio_cmds(mut st)
+    app_audio_restore_selection(mut st, keep)
+    if st.mode is ViewMode.Root {
+        let keep_uri = root_selected_uri(st)
+        app_refresh_root_selection(mut st, host, keep_uri)
+    } else if st.mode is ViewMode.Widgets {
+        app_sync_live_widgets(mut st, now_epoch_s())
+    }
     st.dirty = true
 }
 
@@ -254,9 +277,10 @@ priv fn app_start_screen_ocr(mut st: LauncherState, host: HostHandle, now_ns: u6
 priv fn app_finish_screen_ocr(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, raw: str, now_ns: u64) needs { AppServices, std.sys.Clock } {
     match screen_ocr_parse(raw) {
         ScreenOcrResult.Cancelled => ()
-        ScreenOcrResult.Failed => {
+        ScreenOcrResult.Failed { reason } => {
             if !st.visible { app_summon(mut st, mut vs, host, now_ns) }
-            app_set_toast(mut st, "Screen capture or text recognition failed", now_ns)
+            let msg = if reason.len() > 0 { reason } else { "Screen capture or text recognition failed" }
+            app_set_toast(mut st, msg, now_ns)
         }
         ScreenOcrResult.Empty => {
             if !st.visible { app_summon(mut st, mut vs, host, now_ns) }

@@ -42,7 +42,7 @@ priv fn app_chat_history_resume(mut st: LauncherState, sum: PiSessionSummary, no
     let turns = pi_parse_session_turns(raw)
     let next = app_chat_reset_state(st, st.chat.gen)
     next.session_created = true
-    next.model = sum.model.clone()
+    next.model = if sum.model.len() > 0 { .Some(sum.model.clone()) } else { .None }
     next.turns = turns
     next.phase = ChatPhase.Complete
     next.last_activity_ns = now_ns

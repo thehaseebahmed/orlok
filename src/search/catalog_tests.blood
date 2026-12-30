@@ -23,6 +23,23 @@ test "Finder keeps its system path over a newer Applications copy in either scan
     }
 }
 
+test "Finder Go destinations hide their parent directory unless another app shares the title" {
+    let dir = "/System/Library/CoreServices/Finder.app/Contents/Applications"
+    let airdrop = "$dir/AirDrop.app"
+    let row = "$airdrop\t$airdrop\t$dir\tcom.apple.finder.Open-AirDrop\tAirDrop\t\t\t1\t1\t0\t100"
+    let cat = CatalogIndex.parse_tsv("$row\n", "/Users/alex")
+    assert cat.apps.len() == 1
+    assert cat.apps[0].uri_key == "app:$airdrop"
+    assert cat.apps[0].dir_display == ""
+    assert cat.apps[0].has_icon
+
+    let twin = "/Users/alex/Applications/AirDrop.app\t/Users/alex/Applications/AirDrop.app\t/Users/alex/Applications\tcom.example.airdrop\tAirDrop\t\t\t1\t1\t0\t200"
+    let both = CatalogIndex.parse_tsv("$row\n$twin\n", "/Users/alex")
+    assert both.apps.len() == 2
+    assert both.apps[0].dir_display == dir
+    assert both.apps[1].dir_display == "~/Applications"
+}
+
 test "catalog disambiguates colliding app titles with distinct bundle IDs via dir_display" {
     let a = "/System/Applications/Notes.app\t/System/Applications/Notes.app\t/System/Applications\tcom.apple.Notes\tNotes\t\t\t2\t1\t0\t100"
     let b = "/Users/alex/Applications/Notes.app\t/Users/alex/Applications/Notes.app\t/Users/alex/Applications\tcom.custom.notes\tNotes\t\t\t1\t1\t1\t200"

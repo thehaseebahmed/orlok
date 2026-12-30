@@ -209,17 +209,85 @@ priv fn ext_applescript_escape(raw: str) -> str {
     bytes_into_str(buf)
 }
 
+@derive(Eq, Copy)
+priv enum ExtToken {
+    Arg,
+    Selection,
+    Clipboard,
+}
+
 priv struct ExtTokenValues { arg_val: str, arg_name: str, sel_val: str, clip_val: str }
 
-priv fn ext_replace_tokens(template: str, vals: ExtTokenValues) -> str {
-    let out = std.text.replace(template, "{arg}", vals.arg_val)
-    out = std.text.replace(out, "{query}", vals.arg_val)
-    if vals.arg_name.len() > 0 && vals.arg_name != "arg" && vals.arg_name != "query" {
-        out = std.text.replace(out, "{${vals.arg_name}}", vals.arg_val)
+@budget(max_heap_allocs: 0)
+priv fn ext_at_token(s: str, at: u64, name: str) -> bool {
+    let total = name.len() + 2
+    if name.len() == 0 || at + total > s.len() { return false }
+    if s.byte(at) != '{' || s.byte(at + 1 + name.len()) != '}' { return false }
+    for k: u64 in 0..name.len() {
+        if s.byte(at + 1 + k) != name.byte(k) { return false }
     }
-    out = std.text.replace(out, "{selection}", vals.sel_val)
-    out = std.text.replace(out, "{clipboard}", vals.clip_val)
-    out
+    true
+}
+
+/// Match a placeholder at byte `at`, returning `(token, byte_len)`.
+/// `{arg}`, `{query}`, and `{<arg_name>}` take precedence over `{selection}` and `{clipboard}`.
+@budget(max_heap_allocs: 0)
+priv fn ext_match_token(template: str, at: u64, arg_name: str) -> Option<(ExtToken, u64)> {
+    if template.byte(at) != '{' { return .None }
+    if ext_at_token(template, at, "arg") { return .Some((ExtToken.Arg, 5)) }
+    if ext_at_token(template, at, "query") { return .Some((ExtToken.Arg, 7)) }
+    if ext_at_token(template, at, arg_name) { return .Some((ExtToken.Arg, arg_name.len() + 2)) }
+    if ext_at_token(template, at, "selection") { return .Some((ExtToken.Selection, 11)) }
+    if ext_at_token(template, at, "clipboard") { return .Some((ExtToken.Clipboard, 11)) }
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ext_template_uses_token(template: str, arg_name: str, want: ExtToken) -> bool {
+    let i: u64 = 0
+    while i < template.len() {
+        if ext_match_token(template, i, arg_name) is .Some((tok, len)) {
+            if tok == want { return true }
+            i = i + len
+        } else {
+            i = i + 1
+        }
+    }
+    false
+}
+
+/// True when `exec` expands `want` (accounting for named-argument precedence).
+priv fn ext_exec_uses_token(exec: ExtExec, arg_name: str, want: ExtToken) -> bool {
+    match exec {
+        ExtExec.Url { template } => ext_template_uses_token(template, arg_name, want)
+        ExtExec.Argv { argv } => {
+            for elem in argv {
+                if ext_template_uses_token(elem, arg_name, want) { break true }
+            } else { false }
+        }
+        ExtExec.AppleScript { script } => ext_template_uses_token(script, arg_name, want)
+        ExtExec.Prompt { .. } | ExtExec.Wasm { .. } => false
+    }
+}
+
+/// Single-pass placeholder substitution so inserted values stay literal and are never re-expanded.
+priv fn ext_replace_tokens(template: str, vals: ExtTokenValues) -> str {
+    let buf = std.bytes.Bytes.with_capacity(template.len())
+    let i: u64 = 0
+    while i < template.len() {
+        if ext_match_token(template, i, vals.arg_name) is .Some((tok, len)) {
+            match tok {
+                ExtToken.Arg => buf.push_str(vals.arg_val)
+                ExtToken.Selection => buf.push_str(vals.sel_val)
+                ExtToken.Clipboard => buf.push_str(vals.clip_val)
+            }
+            i = i + len
+        } else {
+            buf.push_byte(template.byte(i))
+            i = i + 1
+        }
+    }
+    bytes_into_str(buf)
 }
 
 /// Expand `{arg}`, `{<arg_name>}`, `{query}`, `{selection}`, `{clipboard}` in a URL template with RFC-3986 encoding.

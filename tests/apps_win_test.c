@@ -46,6 +46,7 @@ extern void     sb_apps_win_test_compute_bid(const wchar_t *target, const wchar_
 extern bool     sb_apps_win_test_is_game_url(const wchar_t *url);
 extern bool     sb_apps_win_test_is_crisp_alt(const wchar_t *s, const wchar_t *title);
 extern bool     sb_apps_win_test_is_generic_host(const wchar_t *exe);
+extern const wchar_t *sb_apps_win_test_match_sys_tool_title(const wchar_t *target, const wchar_t *args, const wchar_t *aumid);
 extern bool     sb_apps_win_test_is_protected_proc(const wchar_t *exe);
 extern bool     sb_apps_win_test_is_runas_allowed(const wchar_t *path);
 extern bool     sb_apps_win_test_split_uninstall_cmd(const wchar_t *cmd, wchar_t *exe, size_t ecap, wchar_t *params, size_t pcap);
@@ -208,6 +209,18 @@ static void test_bid_urls_alts_hosts(void) {
     assert(sb_apps_win_test_is_generic_host(L"C:\\Windows\\System32\\mmc.exe"));
     assert(sb_apps_win_test_is_generic_host(L"powershell.exe"));
     assert(!sb_apps_win_test_is_generic_host(L"C:\\Windows\\System32\\notepad.exe"));
+
+    // System tool matching: parameterized control.exe (Windows Tools / Administrative Tools.lnk)
+    // must NOT inherit Control Panel's alts/keywords, while bare control.exe and the virtual-PIDL
+    // Control Panel.lnk AUMID must match Control Panel, and .msc /s shortcuts still match.
+    assert(sb_apps_win_test_match_sys_tool_title(L"C:\\Windows\\System32\\control.exe", L"/name Microsoft.AdministrativeTools", L"Microsoft.Windows.AdministrativeTools") == NULL);
+    assert(sb_apps_win_test_match_sys_tool_title(L"C:\\Windows\\System32\\control.exe", L"admintools", L"") == NULL);
+    const wchar_t *cpl1 = sb_apps_win_test_match_sys_tool_title(L"C:\\Windows\\System32\\control.exe", L"", L"");
+    assert(cpl1 && wcscmp(cpl1, L"Control Panel") == 0);
+    const wchar_t *cpl2 = sb_apps_win_test_match_sys_tool_title(L"C:\\SM\\Control Panel.lnk", L"", L"Microsoft.Windows.ControlPanel");
+    assert(cpl2 && wcscmp(cpl2, L"Control Panel") == 0);
+    const wchar_t *cm = sb_apps_win_test_match_sys_tool_title(L"C:\\Windows\\System32\\compmgmt.msc", L"/s", L"");
+    assert(cm && wcscmp(cm, L"Computer Management") == 0);
 }
 
 static void test_lifecycle_denylist_and_runas(void) {
@@ -356,11 +369,35 @@ static void test_cpu_delta_and_hidden_and_assoc(const wchar_t *tmp) {
     DeleteFileW(f);
 }
 
-static void test_scan_apps_contract(void) {
+static void test_scan_apps_contract(const wchar_t *tmp) {
+    wchar_t cpath_w[MAX_PATH];
+    swprintf(cpath_w, MAX_PATH, L"%ls\\catalog.tsv", tmp);
+    char cpath_u8[MAX_PATH * 3] = {0};
+    int cn = WideCharToMultiByte(CP_UTF8, 0, cpath_w, -1, cpath_u8, (int)sizeof(cpath_u8), NULL, NULL);
+    assert(cn > 1);
+
     size_t cap = 1024u * 1024u;
     uint8_t *buf = (uint8_t *)malloc(cap);
-    assert(buf != NULL);
-    uint64_t n = switchblade_mac_scan_apps(NULL, 0u, buf, (uint64_t)cap);
+    uint8_t *buf2 = (uint8_t *)malloc(cap);
+    assert(buf != NULL && buf2 != NULL);
+    uint64_t n = switchblade_mac_scan_apps((const uint8_t *)cpath_u8, (uint64_t)(cn - 1), buf, (uint64_t)cap);
+    assert(GetFileAttributesW(cpath_w) != INVALID_FILE_ATTRIBUTES);
+    // Warm cache hit must return the exact same byte length and rows (no header leaked).
+    uint64_t n2 = switchblade_mac_scan_apps((const uint8_t *)cpath_u8, (uint64_t)(cn - 1), buf2, (uint64_t)cap);
+    assert(n2 == n && buf2[0] != '#');
+    // Corrupt/stale cache header must fall back to a fresh scan and rewrite the cache.
+    {
+        HANDLE hf = CreateFileW(cpath_w, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        assert(hf != INVALID_HANDLE_VALUE);
+        const char *stale = "#SB_WIN_CAT_V1\t0000000000000000\nbad\n";
+        DWORD wr = 0u;
+        assert(WriteFile(hf, stale, (DWORD)strlen(stale), &wr, NULL));
+        CloseHandle(hf);
+    }
+    uint64_t n3 = switchblade_mac_scan_apps((const uint8_t *)cpath_u8, (uint64_t)(cn - 1), buf2, (uint64_t)cap);
+    assert(n3 == n && buf2[0] != '#');
+    free(buf2);
+    DeleteFileW(cpath_w);
     assert(n > 0u && n < cap);
     buf[n] = 0;
 
@@ -494,7 +531,7 @@ int main(void) {
     test_lifecycle_denylist_and_runas();
     test_uninstall_split(tmp);
     test_cpu_delta_and_hidden_and_assoc(tmp);
-    test_scan_apps_contract();
+    test_scan_apps_contract(tmp);
     test_watch_win(tmp);
 
     RemoveDirectoryW(tmp);

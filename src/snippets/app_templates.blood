@@ -29,6 +29,12 @@ priv fn app_template_still_current(st: LauncherState) -> bool {
         TemplateTarget.Quicklink { ql, .. } => {
             for link in st.catalog.quicklinks { if same_quicklink(link, ql) { break true } } else { false }
         }
+        TemplateTarget.Script { sc, .. } => {
+            match ScriptCatalog.find_path(st.catalog.scripts, sc.path) {
+                .Some(cur) => cur.title == sc.title && cur.args == sc.args
+                .None => false
+            }
+        }
     }
 }
 
@@ -79,6 +85,26 @@ priv fn app_open_quicklink_template(mut st: LauncherState, ql: Quicklink, query:
     ActionsMenuState.close(mut st.overlay.actions)
     TemplateFormState.open_quicklink(mut st.overlay.tpl_form, ql, query, copy_only, move spec)
     st.dirty = true
+}
+
+/// Open the 1-3 field argument form for Script Command `sc`.
+priv fn app_open_script_form(mut st: LauncherState, sc: ScriptCmd, stdin_text: str, mode: ScriptMode, reply: ScriptReply) {
+    if sc.args.len() == 0 { return () }
+    ActionsMenuState.close(mut st.overlay.actions)
+    TemplateFormState.open_script(mut st.overlay.tpl_form, sc, stdin_text, mode, reply)
+    st.dirty = true
+}
+
+/// Tab entry for a Script Command: open the form for multi-arg, optional, or password scripts,
+/// else stage the inline single-argument chip on Root.
+priv fn app_stage_or_prompt_script(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, sc: ScriptCmd) needs { AppServices, std.sys.Clock } {
+    if script_uses_arg_form(sc) {
+        let stdin_text = app_resolve_script_stdin(st, host, sc.input)
+        let reply = if sc.mode is ScriptMode.Paste { ScriptReply.Paste } else { ScriptReply.Default }
+        app_open_script_form(mut st, sc, stdin_text, sc.mode, reply)
+    } else {
+        app_stage_root_arg(mut st, mut vs, host, StagedRootArg.Script { sc: sc.clone() })
+    }
 }
 
 /// Tab entry for a Quicklink: prompt named fields immediately when there is no `{query}`, else
@@ -139,19 +165,20 @@ priv fn app_template_form_submit(mut st: LauncherState, mut vs: LauncherViewStat
             UsageStore.record_launch(mut st.catalog.usage, usage_key, st.query, now_epoch_s())
             save_usage_store(st.home, st.catalog.usage)
             let ctx = app_snippet_live_ctx(mut st, host)
+            let clip_truncated = snippet_uses_clipboard(content) && st.catalog.snippet_clip_truncated
             let exp = snippet_expand_with_args(content, ctx, fields, values)
             if exp.text.len() == 0 {
                 app_set_toast(mut st, "$name is empty", now_ns)
             } else if copy_only {
-                app_copy_to_clipboard(mut st, host, exp.text, "Copied $name", now_ns)
+                app_copy_to_clipboard(mut st, host, exp.text, snippet_clip_toast("Copied $name", clip_truncated), now_ns)
             } else {
-                app_paste_back_snippet(mut st, host, exp, name, now_ns)
+                app_paste_back_snippet(mut st, host, exp, name, clip_truncated, now_ns)
             }
         }
         TemplateTarget.Quicklink { ql, query, copy_only } => {
             let url = quicklink_url_with_args(ql, tpl_quicklink_query(ql, query, values), fields, values)
-            if !quicklink_url_allowed(url) {
-                app_set_toast(mut st, "URL must start with https:// or http://", now_ns)
+            if !quicklink_expanded_allowed(ql.url, url) {
+                app_set_toast(mut st, QUICKLINK_INVALID_TARGET_ERR, now_ns)
                 return ()
             }
             if copy_only {
@@ -173,6 +200,10 @@ priv fn app_template_form_submit(mut st: LauncherState, mut vs: LauncherViewStat
                     app_set_toast(mut st, quicklink_opened_toast(ql), now_ns)
                 }
             }
+        }
+        TemplateTarget.Script { sc, stdin_text, mode, reply } => {
+            let argv = script_build_argv(sc, values)
+            app_launch_script_req(mut st, mut vs, host, sc, argv, stdin_text, mode, reply is ScriptReply.Paste, reply is ScriptReply.Copy, now_ns)
         }
         TemplateTarget.None => ()
     }

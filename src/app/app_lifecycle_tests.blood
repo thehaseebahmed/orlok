@@ -139,7 +139,13 @@ test "direct Root shortcuts (⌘⌫, ⌥⌘⌫, ⌘H, ⌘R) and Return on inline
 
             app_set_query_plain(mut st, "safari")
             app_refresh_results(mut st, mut vs, host)
-            assert st.rows[0].title == "Safari" && st.rows[0].is_running
+            let safari_row = st.rows[0].clone()
+            assert safari_row.title == "Safari" && safari_row.is_running
+            // With text in the search field, ⌘⌫ clears the query instead of quitting.
+            app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_CMD, 50)
+            assert st.query == "" && st.catalog.quitting.next_ns == 0
+            st.rows = [safari_row]
+            st.selected = 0
             app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_CMD, 100)
             assert st.overlay.toast == "" && st.rows[0].is_running
             app_quit_tick(mut st, mut vs, host, 1_300_000_000)
@@ -149,7 +155,11 @@ test "direct Root shortcuts (⌘⌫, ⌥⌘⌫, ⌘H, ⌘R) and Return on inline
 
             app_set_query_plain(mut st, "figma")
             app_refresh_results(mut st, mut vs, host)
-            assert st.rows[0].title == "Figma" && st.rows[0].is_running
+            let figma_row = st.rows[0].clone()
+            assert figma_row.title == "Figma" && figma_row.is_running
+            app_set_query_plain(mut st, "")
+            st.rows = [figma_row]
+            st.selected = 0
             app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_CMD | MOD_ALT, 200)
             assert st.overlay.toast == "" && st.rows[0].is_running
             app_quit_tick(mut st, mut vs, host, 100_000_000)

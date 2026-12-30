@@ -74,6 +74,13 @@ test "Root search deep-links specific Switchblade settings with expected labels 
         assert r_acc[0].subtitle == "$BRAND_NAME Settings › Appearance"
     }
 
+    for q: str in ["hide applications", "settings applications"] {
+        let r_apps = ss_test_rows(q)
+        assert r_apps.len() >= 1 && r_apps[0].setting_row == Option<SettingRow>.Some(SettingRow.Applications)
+        assert r_apps[0].subtitle == "$BRAND_NAME Settings › Search"
+    }
+    assert ss_test_find(ss_test_rows("hidden apps"), SettingRow.Applications) is .Some
+
     let r_ac = ss_test_rows("settings ac")
     assert ss_test_find(r_ac, SettingRow.Accent) is .Some
 }
@@ -108,7 +115,7 @@ test "Root settings search preserves normal apps, commands, and OS pane rankings
     assert ss_test_find(ss_test_rows("appearance settings"), SettingRow.Appearance) is .Some
 }
 
-test "Switchblade settings rows are visually distinct from OS System Settings panes in labels and icons" {
+test "Switchblade settings rows share the OS panes' tile and stay distinct in their labels" {
     let rows = ss_test_rows("settings accent")
     let sb_row = rows[0].clone()
     let os_idx = for i: u64 in 0..rows.len() {
@@ -123,31 +130,24 @@ test "Switchblade settings rows are visually distinct from OS System Settings pa
 
     let st = ss_test_launcher(Platform.MacOS)
     st.panel.app_icon_paths = ["v", "vel", "vb", "velb"]
-    st.overrides.app_icon = "velvet"
-    st.overrides.app_icon_blood = false
     let slot = root_row_icon_rect(LIST_TOP)
     let full = ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H }
 
     let vs_sb = LauncherViewState.new()
     view_emit_row_icon(mut vs_sb, sb_row, st, slot, false, full, LAYER_BASE)
-    assert vs_sb.icons.len() == 2
-    assert vs_sb.icons[0].kind == ICON_APP_THUMB && ss_test_payload(vs_sb, vs_sb.icons[0]) == "vel"
-    assert vs_sb.icons[1].kind == (ICON_SF_SYMBOL | RUN_OV) && ss_test_payload(vs_sb, vs_sb.icons[1]) == SettingRow.Accent.symbol()
+    assert vs_sb.icons.len() == 1 && vs_sb.icons[0].kind == ICON_SF_SYMBOL && ss_test_payload(vs_sb, vs_sb.icons[0]) == SettingRow.Accent.symbol()
 
     let vs_os = LauncherViewState.new()
     view_emit_row_icon(mut vs_os, os_row, st, slot, false, full, LAYER_BASE)
     assert vs_os.icons.len() == 1 && vs_os.icons[0].kind == ICON_SF_SYMBOL && ss_test_payload(vs_os, vs_os.icons[0]) == os_row.sf_symbol
-
-    st.panel.app_icon_paths = []
-    let vs_fb = LauncherViewState.new()
-    view_emit_row_icon(mut vs_fb, sb_row, st, slot, false, full, LAYER_BASE)
-    assert vs_fb.icons.len() == 1 && vs_fb.icons[0].kind == ICON_SF_SYMBOL && ss_test_payload(vs_fb, vs_fb.icons[0]) == "sb.settings"
+    assert vs_sb.buffers.quads.len() == vs_os.buffers.quads.len()
+    assert uh_rect_from_simd(vs_sb.buffers.quads[0].rect) == uh_rect_from_simd(vs_os.buffers.quads[0].rect)
 }
 
 test "Root settings search reuses platform gates, titles, keywords, and hidden overrides" {
     let ov = OverrideStore.new()
     assert ss_test_find(ss_test_rows_with(Platform.Linux, ov, "dock icon", SearchScope.Root, 12), SettingRow.DockIcon) is .None
-    assert ss_test_find(ss_test_rows_with(Platform.Linux, ov, "settings appearance", SearchScope.Root, 12), SettingRow.Appearance) is .None
+    assert ss_test_find(ss_test_rows_with(Platform.Linux, ov, "settings appearance", SearchScope.Root, 12), SettingRow.Appearance) is .Some
     assert ss_test_find(ss_test_rows_with(Platform.Linux, ov, "settings glass", SearchScope.Root, 12), SettingRow.Glass) is .None
     assert ss_test_find(ss_test_rows_with(Platform.Linux, ov, "settings spotlight", SearchScope.Root, 12), SettingRow.LabsFocusedSearch) is .None
     assert ss_test_find(ss_test_rows_with(Platform.Linux, ov, "clipboard retention", SearchScope.Root, 12), SettingRow.ClipRetention) is .Some(0)
@@ -183,7 +183,7 @@ test "Activating a Switchblade setting deep link opens its section, scrolls to i
             let before_ret = st.overrides.clip_retention
             app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 1000)
             assert st.mode is ViewMode.Settings && st.visible && st.query == ""
-            assert st.panel.settings.tab == SettingsSection.Clipboard && st.selected == 1
+            assert st.panel.settings.tab == SettingsSection.Clipboard && st.selected == 3
             assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.ClipRetention)
             assert st.overrides.clip_retention == before_ret && (st.panel.settings.page is SettingsPage.None)
 
@@ -198,16 +198,16 @@ test "Activating a Switchblade setting deep link opens its section, scrolls to i
             assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.LinkPreviews)
             assert st.overrides.link_previews == before_lp
 
-            // Below-the-fold sub-page row: opens General, selects Fallback Commands (row 9), scrolls, does not open sub-page.
+            // Sub-page row: opens Search, selects Fallback Commands (row 8), does not open sub-page.
             app_enter_mode(mut st, mut vs, host, ViewMode.Root)
             st.panel.settings.tab = SettingsSection.Appearance
             app_set_query_plain(mut st, "fallback commands")
             app_refresh_results(mut st, mut vs, host)
             assert st.rows.len() >= 1 && st.rows[0].setting_row == Option<SettingRow>.Some(SettingRow.FallbackCommands)
             app_activate_root_row(mut st, mut vs, host, 0, false, 3000)
-            assert st.mode is ViewMode.Settings && st.panel.settings.tab == SettingsSection.General && st.selected == 11
+            assert st.mode is ViewMode.Settings && st.panel.settings.tab == SettingsSection.Search && st.selected == 8
             assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.FallbackCommands)
-            assert st.scroll_y > 0.0 && st.scroll_y == settings_list_viewport(13).reveal(0.0, 11)
+            assert st.scroll_y == settings_list_viewport(9).reveal(0.0, 8)
             assert st.panel.settings.page is SettingsPage.None
 
             // Unsupported platform row stays put instead of navigating.

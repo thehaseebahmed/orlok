@@ -1,6 +1,7 @@
-// Synchronous macOS NSOpenPanel and bounded in-memory raw reader for Raycast JSON and Alfred
-// .alfredsnippets archives. Reads only the file chosen by the user and prefixes raw bytes with
-// "J\n" or "A\n" for Blood to validate and parse; no extraction, Apple Events, subprocesses,
+// Synchronous macOS NSOpenPanel and bounded in-memory raw reader for Raycast JSON, Alfred
+// .alfredsnippets archives, and text exports (YAML, CSV/TSV, plist, TextExpander). Reads only the
+// file chosen by the user and prefixes raw bytes with "J\n", "A\n", "C\n", "V\n", or "T\n" for Blood to validate
+// and parse; no extraction, Apple Events, subprocesses,
 // or access to private app directories.
 #if !__has_feature(objc_arc)
 #error "libs/switchblade_host/mac requires -fobjc-arc"
@@ -93,6 +94,16 @@ int64_t launcher_import_read_path(const char *path, uint8_t *buf, uint64_t cap) 
         } else if ([ext isEqualToString:@"alfredsnippets"] || [ext isEqualToString:@"zip"]) {
             tag = (uint8_t)'A';
             max_bytes = (size_t)LAUNCHER_IMPORT_MAX_INPUT_BYTES;
+        } else if ([ext isEqualToString:@"csv"]) {
+            tag = (uint8_t)'C';
+            max_bytes = (size_t)LAUNCHER_IMPORT_MAX_TEXT_BYTES;
+        } else if ([ext isEqualToString:@"tsv"]) {
+            tag = (uint8_t)'V';
+            max_bytes = (size_t)LAUNCHER_IMPORT_MAX_TEXT_BYTES;
+        } else if ([ext isEqualToString:@"yml"] || [ext isEqualToString:@"yaml"] ||
+                   [ext isEqualToString:@"plist"] || [ext isEqualToString:@"textexpander"]) {
+            tag = (uint8_t)'T';
+            max_bytes = (size_t)LAUNCHER_IMPORT_MAX_TEXT_BYTES;
         } else {
             return -1;
         }
@@ -121,10 +132,19 @@ int64_t launcher_import_pick_modal(uint8_t *buf, uint64_t cap) {
         panel.treatsFilePackagesAsDirectories = NO;
         panel.allowsOtherFileTypes = NO;
 
-        NSMutableArray<UTType *> *types = [NSMutableArray arrayWithCapacity:2u];
+        NSMutableArray<UTType *> *types = [NSMutableArray arrayWithCapacity:10u];
         [types addObject:UTTypeJSON];
-        UTType *alfredType = [UTType typeWithFilenameExtension:@"alfredsnippets"];
-        if (alfredType) [types addObject:alfredType];
+        [types addObject:UTTypeZIP];
+        [types addObject:UTTypeCommaSeparatedText];
+        [types addObject:UTTypeTabSeparatedText];
+        [types addObject:UTTypePropertyList];
+        [types addObject:UTTypeYAML];
+        NSArray<NSString *> *exts = @[@"rayconfig", @"alfredsnippets", @"yml", @"yaml",
+                                      @"csv", @"tsv", @"plist", @"textexpander"];
+        for (NSString *ext in exts) {
+            UTType *t = [UTType typeWithFilenameExtension:ext];
+            if (t && ![types containsObject:t]) [types addObject:t];
+        }
         panel.allowedContentTypes = types;
 
         panel.level = NSModalPanelWindowLevel;

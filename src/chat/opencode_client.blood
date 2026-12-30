@@ -6,6 +6,9 @@ priv const OC_SSE_BACKOFF_MIN_MS: u64 = 500
 priv const OC_SSE_BACKOFF_MAX_MS: u64 = 30_000
 priv const OC_SSE_WAIT_LIVE_MS: u64 = 2500
 priv const OC_SSE_TIMEOUT_MS: u64 = 3_600_000
+priv const OC_GENERATE_TIMEOUT_MS: u64 = 30_000
+priv const OC_GENERATE_TEXT_PATH: str = "/api/experimental/generate/text"
+priv const OC_GENERATE_LEGACY_PATH: str = "/api/experimental/generate"
 priv const OC_NO_WAIT_MS: u64 = 60_000
 priv const OC_NS_PER_MS: u64 = 1_000_000
 priv const OC_MAX_REDIRECTS: u64 = 3
@@ -62,7 +65,8 @@ pub enum OcOpKind {
     ListPerm { gen: u64, row_idx: u64 },
     CreateSession { ask: OcAskSpec, is_retry_404: bool },
     Prompt { ask: OcAskSpec },
-    Interrupt,
+    GenerateText { seq: u64, legacy: bool, retried_ep: bool },
+    Interrupt { sid: str },
     Delete { sid: str },
     Unrestrict,
     GradInterrupt { sid: str, title: str, dir: str },
@@ -91,7 +95,7 @@ pub struct OcInflight {
     pub redirects: u64 = 0
     pub retried_401: bool = false
     pub disp: str = ""
-    pub kind: OcOpKind = OcOpKind.Interrupt
+    pub kind: OcOpKind = OcOpKind.Interrupt { sid: "" }
 }
 
 /// Complete mutable state of the pure-Blood OpenCode client.
@@ -110,6 +114,7 @@ pub struct OcNetState {
     pub probe_inflight: bool = false
     pub models_inflight: bool = false
     pub default_model_inflight: bool = false
+    pub generate_seq: u64 = 0
     pub last_now_ns: u64 = 0
     pub next_op_id: u64 = 1
     pub next_list_gen: u64 = 1
@@ -120,6 +125,7 @@ pub struct OcNetState {
     pub pending_records: Vec<OcEvent> = []
     pub pending_turns: Vec<u64> = []
     pub waiting_ask: Option<OcAskSpec> = .None
+    pub waiting_for_interrupt: bool = false
     pub deferred: Vec<OcDeferredOp> = []
 }
 
@@ -182,6 +188,7 @@ priv fn occ_rollback_graduated(mut s: OcNetState, sid: str) {
 priv fn occ_clear_waiting(mut s: OcNetState, sid: str) {
     if s.waiting_ask is .Some(wa) && (sid.len() == 0 || wa.sid == sid) {
         s.waiting_ask = .None
+        s.waiting_for_interrupt = false
         s.sse_wait_deadline_ns = 0
     }
 }
@@ -450,6 +457,7 @@ priv fn occ_end_if_active(mut s: OcNetState, sid: str, turn: u64) -> bool {
     if active {
         s.sse_dec.streaming = false
         s.sse_dec.prompt_pending = false
+        s.sse_dec.await_fresh_turn = false
     }
     active
 }
@@ -461,6 +469,7 @@ priv fn occ_ask_current(s: OcNetState, ask: OcAskSpec) -> bool {
 priv fn occ_inflight_current(s: OcNetState, kind: OcOpKind) -> bool {
     match kind {
         OcOpKind.CreateSession { ask, .. } | OcOpKind.Prompt { ask } => occ_ask_current(s, ask)
+        OcOpKind.GenerateText { seq, .. } => s.generate_seq != 0 && s.generate_seq == seq
         _ => true
     }
 }
@@ -493,7 +502,11 @@ priv fn occ_try_redirect(mut s: OcNetState, infl: OcInflight, status: u16, meta:
 }
 
 priv fn occ_send_create(mut s: OcNetState, ask: OcAskSpec, is_retry_404: bool, env: OcEnv, mut out: Vec<OcEffect>) {
-    let body = "{\"id\":${jstr(ask.sid)},\"title\":\"Switchblade Chat\",\"location\":{\"directory\":${jstr(ask.dir)}}${ask.create_extra}}"
+    // Local paths only apply to a loopback server; omit `location` for remote servers so OpenCode
+    // uses its own working directory instead of rejecting prompts with LocationNotFoundError.
+    let is_local = oc_resolve_endpoint_cached(s.auth, env).trust_local
+    let loc = if is_local && ask.dir.len() > 0 { ",\"location\":{\"directory\":${jstr(ask.dir)}}" } else { "" }
+    let body = "{\"id\":${jstr(ask.sid)},\"title\":\"Switchblade Chat\"$loc${ask.create_extra}}"
     let _ = occ_send(mut s, env, false, "POST", "/api/session", body, 2500, 0, "application/json", OcOpKind.CreateSession { ask: ask.clone(), is_retry_404 }, mut out)
 }
 
@@ -501,6 +514,36 @@ priv fn occ_send_prompt(mut s: OcNetState, ask: OcAskSpec, env: OcEnv, mut out: 
     s.sse_dec.prompt_pending = false
     let body = "{\"text\":${jstr(ask.prompt)},\"delivery\":\"steer\",\"resume\":true}"
     let _ = occ_send(mut s, env, false, "POST", "/api/session/${ask.sid}/prompt", body, 15_000, 0, "application/json", OcOpKind.Prompt { ask: ask.clone() }, mut out)
+}
+
+priv fn occ_interrupt_inflight(s: OcNetState, sid: str) -> bool {
+    if sid.len() == 0 { return false }
+    for i in 0..s.inflight.len() {
+        if s.inflight[i].kind is OcOpKind.Interrupt { sid: isid } && isid == sid { return true }
+    }
+    false
+}
+
+/// Dispatch `waiting_ask` once no interrupt for its session is in flight and SSE is ready (or
+/// arm the cold-SSE deadline once only SSE remains).
+priv fn occ_try_resume_waiting(mut s: OcNetState, env: OcEnv, now_ns: u64, mut out: Vec<OcEffect>) {
+    let .Some(wa) = std.mem.take(mut s.waiting_ask) else {
+        s.waiting_for_interrupt = false
+        return ()
+    }
+    if occ_interrupt_inflight(s, wa.sid) {
+        s.waiting_ask = .Some(wa)
+        s.waiting_for_interrupt = true
+        return ()
+    }
+    s.waiting_for_interrupt = false
+    if s.sse_connected || (wa.is_command && wa.needs_create) {
+        s.sse_wait_deadline_ns = 0
+        occ_proceed_ask(mut s, wa, env, mut out)
+    } else {
+        s.waiting_ask = .Some(wa)
+        if s.sse_wait_deadline_ns == 0 { occ_arm_wait(mut s, now_ns) }
+    }
 }
 
 priv fn occ_proceed_ask(mut s: OcNetState, ask: OcAskSpec, env: OcEnv, mut out: Vec<OcEffect>) {
@@ -548,6 +591,7 @@ priv fn occ_handle_sse(mut s: OcNetState, infl: OcInflight, ev: HttpEvent, env: 
                     let was_s = s.sse_dec.streaming
                     s.sse_dec.streaming = false
                     s.sse_dec.prompt_pending = false
+                    s.sse_dec.await_fresh_turn = false
                     occ_clear_waiting(mut s, "")
                     if was_s { occ_err(mut s, mut out, s.sse_dec.active_turn, 401, oc_conn_error_msg(OcConnState.AuthRequired, "OpenCode auth failed")) }
                 }
@@ -561,6 +605,7 @@ priv fn occ_handle_sse(mut s: OcNetState, infl: OcInflight, ev: HttpEvent, env: 
                 let was_s = s.sse_dec.streaming
                 s.sse_dec.streaming = false
                 s.sse_dec.prompt_pending = false
+                s.sse_dec.await_fresh_turn = false
                 occ_clear_waiting(mut s, "")
                 if was_s { occ_err(mut s, mut out, s.sse_dec.active_turn, ev.status.to_u64(), "SSE error (HTTP ${ev.status})") }
                 if s.sse_wanted || was_s { s.sse_retry_at_ns = now_ns + occ_next_backoff_ms(mut s) * OC_NS_PER_MS }
@@ -575,7 +620,7 @@ priv fn occ_handle_sse(mut s: OcNetState, infl: OcInflight, ev: HttpEvent, env: 
             s.inflight.push(infl.clone())
             let next_conn = if s.status.models_loaded && s.status.models.len() == 0 { OcConnState.NoModels } else { OcConnState.Connected }
             occ_set_conn(mut s, env, next_conn, mut out)
-            if std.mem.take(mut s.waiting_ask) is .Some(wa) { occ_proceed_ask(mut s, wa, env, mut out) }
+            occ_try_resume_waiting(mut s, env, now_ns, mut out)
         }
         HttpEventKind.Chunk => {
             let payloads = oc_sse_feed_bytes(mut s.sse_parser, ev.body.view_of())
@@ -607,6 +652,7 @@ priv fn occ_handle_sse(mut s: OcNetState, infl: OcInflight, ev: HttpEvent, env: 
             if s.sse_dec.streaming {
                 s.sse_dec.streaming = false
                 s.sse_dec.prompt_pending = false
+                s.sse_dec.await_fresh_turn = false
                 occ_clear_waiting(mut s, "")
                 let msg = if was_connected {
                     "OpenCode connection interrupted. Press ↵ to retry."

@@ -1,4 +1,4 @@
-/// Hyperkey's controller: the full-panel editor under Settings › General (keys, clicks, persistence)
+/// Hyperkey's controller: the full-panel editor under Settings › Hotkeys (keys, clicks, persistence)
 /// and keeping the host's remap in step with `OverrideStore.hyperkey`, at boot, on every change and
 /// after a crash. Demo, headless and Linux runs never reach the host: they only keep the setting.
 namespace switchblade
@@ -32,11 +32,13 @@ priv fn app_hyperkey_sync(mut st: LauncherState, host: HostHandle) needs { Input
     let c = st.overrides.hyperkey
     if !hyperkey_host_allowed(st) {
         st.panel.hyperkey_status = hyperkey_offline_status(c, st.panel.ax_trusted, st.platform)
+        app_sync_hotkey_cmds(mut st)
         return ()
     }
     st.panel.hyperkey_poll_ns = 0
     let marker = if st.platform.is_macos() { host_data_path(st.home, HYPERKEY_MARKER_FILE) } else { "" }
     st.panel.hyperkey_status = host_hyperkey_set(host, c, HyperkeyRemap { apply: "", restore: "" }, marker, false)
+    app_sync_hotkey_cmds(mut st)
 }
 
 /// The Mac worker acquires the crash guard's lease and replays any undo even
@@ -46,10 +48,33 @@ priv fn app_hyperkey_boot(mut st: LauncherState, host: HostHandle) needs { Input
     app_hyperkey_sync(mut st, host)
 }
 
+/// Whether live macOS Hyperkey needs periodic polling. While paused on missing Accessibility,
+/// `app_hyperkey_on_ax_change` re-arms it once trust returns instead of polling the worker.
+@budget(max_heap_allocs: 0)
+priv fn hyperkey_wants_poll(st: LauncherState) -> bool {
+    if !st.is_live() || !st.platform.is_macos() || st.panel.hyperkey_status == HyperkeyStatus.Off { return false }
+    st.panel.hyperkey_status != HyperkeyStatus.NeedsAccessibility || st.panel.ax_trusted
+}
+
+/// Re-arm or restore Hyperkey only when an enabled macOS remap crosses an Accessibility boundary.
+priv fn app_hyperkey_on_ax_change(mut st: LauncherState, host: HostHandle, trusted: bool) needs { Input } {
+    if !st.is_live() || !st.platform.is_macos() || !st.overrides.hyperkey.enabled { return () }
+    let cur = st.panel.hyperkey_status
+    let should_sync = if trusted {
+        cur == HyperkeyStatus.NeedsAccessibility || cur == HyperkeyStatus.Off || cur == HyperkeyStatus.Failed
+    } else {
+        cur != HyperkeyStatus.Off && cur != HyperkeyStatus.NeedsAccessibility
+    }
+    if !should_sync { return () }
+    app_hyperkey_sync(mut st, host)
+    if st.panel.settings.page is SettingsPage.Hyperkey { sel, .. } { app_hyperkey_page_show(mut st, sel) }
+    if st.mode is ViewMode.Settings { st.dirty = true }
+}
+
 /// The host publishes a verified baseline after recovery. Blood owns the
 /// mapping policy; no driver or child-process wait lives on this path.
 priv fn app_hyperkey_tick(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Input } {
-    if !st.is_live() || !st.platform.is_macos() || st.panel.hyperkey_status == HyperkeyStatus.Off || now_ns < st.panel.hyperkey_poll_ns { return () }
+    if !hyperkey_wants_poll(st) || now_ns < st.panel.hyperkey_poll_ns { return () }
     let cfg = st.overrides.hyperkey
     let marker = host_data_path(st.home, HYPERKEY_MARKER_FILE)
     let status = host_hyperkey_set(host, cfg, HyperkeyRemap { apply: "", restore: "" }, marker, true)
@@ -65,6 +90,7 @@ priv fn app_hyperkey_tick(mut st: LauncherState, host: HostHandle, now_ns: u64) 
     st.panel.hyperkey_poll_ns = now_ns + (if status == HyperkeyStatus.Pending { 60_000_000 } else { 500_000_000 })
     if status == st.panel.hyperkey_status { return () }
     st.panel.hyperkey_status = status
+    app_sync_hotkey_cmds(mut st)
     if st.panel.settings.page is SettingsPage.Hyperkey { sel, .. } { app_hyperkey_page_show(mut st, sel) }
     if st.mode is ViewMode.Settings { st.dirty = true }
 }
@@ -108,7 +134,7 @@ priv fn app_open_hyperkey_page(mut st: LauncherState) {
 /// ↵, ←, → or a click on row `sel`: change it, save, re-arm the host and say what changed.
 priv fn app_hyperkey_change(mut st: LauncherState, host: HostHandle, sel: u64, forward: bool, now_ns: u64) needs { AppServices } {
     let row = HyperkeyRow.from_ix(sel)
-    let next = hyperkey_apply_row(st.overrides.hyperkey, row, forward)
+    let next = hyperkey_apply_row_for(st.overrides.hyperkey, row, forward, st.platform)
     st.overrides.hyperkey = next
     save_override_store(st.home, st.overrides)
     app_hyperkey_sync(mut st, host)
