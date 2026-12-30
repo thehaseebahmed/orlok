@@ -96,7 +96,7 @@ test("pressing the key opens the live launcher", async ({ page }) => {
   const feedback = page.locator("#launcher-feedback");
   await expect(feedback).toHaveAttribute("role", "status");
   await expect(feedback).toContainText("Notes");
-  await key.click();
+  await page.keyboard.press("Escape");
   await expect(key).toHaveAttribute("aria-pressed", "false");
   await expect(stage).toBeHidden();
   await key.click();
@@ -112,6 +112,7 @@ test("the stage has no backdrop and view buttons match the system tabs", async (
   await expect(scene).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await expect(scene).toHaveCSS("border-top-width", "0px");
   await expect(scene).toHaveCSS("padding-top", "0px");
+  await expect(page.locator("#stage .live")).toHaveCSS("background-color", "rgb(15, 15, 15)");
   const look = (locator: ReturnType<typeof page.locator>) =>
     locator.evaluate((el) => {
       const s = getComputedStyle(el);
@@ -128,6 +129,29 @@ test("the stage has no backdrop and view buttons match the system tabs", async (
   const gap = (locator: ReturnType<typeof page.locator>) =>
     locator.evaluate((el) => getComputedStyle(el).gap);
   expect(await gap(page.locator("#stage .stage-views"))).toBe(await gap(page.locator("[data-systems]")));
+});
+
+test("the launcher floats over the page and closes from outside", async ({ page }) => {
+  const key = page.getByRole("button", { name: "Press it & Try" });
+  const keys = page.locator("#keys");
+  const top = await keys.evaluate((el) => el.getBoundingClientRect().top + scrollY);
+  await key.click();
+  const stage = page.locator("#stage");
+  await expect(stage).toHaveCSS("position", "fixed");
+  const viewport = page.viewportSize()!;
+  const box = (await stage.boundingBox())!;
+  expect(Math.round(box.width)).toBe(viewport.width);
+  expect(Math.round(box.height)).toBe(viewport.height);
+  const launcher = (await page.locator("#stage .stage-launcher").boundingBox())!;
+  expect(launcher.x).toBeGreaterThanOrEqual(0);
+  expect(launcher.y).toBeGreaterThanOrEqual(0);
+  expect(launcher.x + launcher.width).toBeLessThanOrEqual(viewport.width);
+  expect(launcher.y + launcher.height).toBeLessThanOrEqual(viewport.height);
+  const after = await keys.evaluate((el) => el.getBoundingClientRect().top + scrollY);
+  expect(after).toBe(top);
+  await page.mouse.click(5, 5);
+  await expect(stage).toBeHidden();
+  await expect(key).toHaveAttribute("aria-pressed", "false");
 });
 
 test("typing a sum answers in the launcher", async ({ page }) => {

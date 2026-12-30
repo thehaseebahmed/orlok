@@ -14,12 +14,21 @@ const poster = document.querySelector<HTMLButtonElement>(".poster");
 const stage = document.querySelector<HTMLElement>("#stage");
 if (poster && stage) {
   let launcher: Promise<{ focus: () => void }> | undefined;
+  const close = () => {
+    poster.setAttribute("aria-pressed", "false");
+    stage.hidden = true;
+    play("open", { transpose: -5 });
+    poster.focus({ preventScroll: true });
+  };
   poster.addEventListener("click", async () => {
     const shown = poster.getAttribute("aria-pressed") !== "true";
-    poster.setAttribute("aria-pressed", String(shown));
-    stage.hidden = !shown;
-    play("open", shown ? {} : { transpose: -5 });
-    if (!shown) return;
+    if (!shown) {
+      close();
+      return;
+    }
+    poster.setAttribute("aria-pressed", "true");
+    stage.hidden = false;
+    play("open");
     if (!launcher) {
       const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
       launcher = import(/* @vite-ignore */ `${base}app/launcher.js`).then(({ openStage }) =>
@@ -29,6 +38,21 @@ if (poster && stage) {
     const handle = await launcher;
     if (poster.getAttribute("aria-pressed") === "true") handle.focus();
   });
+  // The launcher floats over the page. A click outside it or Escape closes it.
+  stage.addEventListener("pointerdown", (event) => {
+    if (event.target === stage) close();
+  });
+  addEventListener(
+    "keydown",
+    (event) => {
+      if (event.key === "Escape" && !stage.hidden) {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }
+    },
+    true,
+  );
 }
 
 // A choice of systems shows one of them, the visitor's own first.

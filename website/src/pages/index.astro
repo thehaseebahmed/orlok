@@ -135,7 +135,7 @@ const homes = [
         </button>
       </section>
 
-      <section class="stage wrap" id="stage" aria-label="Orlok live launcher" hidden>
+      <section class="stage" id="stage" aria-label="Orlok live launcher" hidden>
         <div class="stage-scene">
           <div class="stage-launcher" data-stage-launcher></div>
           <p class="stage-fallback" data-stage-fallback role="status" tabindex="-1" hidden>
@@ -149,7 +149,9 @@ const homes = [
                 </button>
               ))}
             </div>
-            <p class="stage-hint">Type to search, use the arrow keys to move, and press Return to choose.</p>
+            <p class="stage-hint">
+              Type to search, use the arrow keys to move, and press Return to choose. Esc closes.
+            </p>
           </div>
           <p class="sr" id="launcher-feedback" role="status" aria-atomic="true"></p>
         </div>
