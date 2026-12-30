@@ -8,6 +8,8 @@ priv const ONB_STAGE_X: f32 = INSET_OUTER
 priv const ONB_STAGE_Y: f32 = 52.0
 priv const ONB_STAGE_W: f32 = 360.0
 priv const ONB_STAGE_H: f32 = 364.0
+/// The app icon on the stage, its clear margin included.
+priv const ONB_ICON: f32 = 128.0
 /// Quiet import link beneath the App Icon row on the final macOS page.
 priv const ONB_IMPORT_Y: f32 = 366.0
 priv const ONB_IMPORT_H: f32 = 24.0
@@ -511,7 +513,7 @@ priv fn render_onboarding_view(mut vs: LauncherViewState, st: LauncherState, _op
     let ix = std.num.min(st.onboarding.ix, n - 1)
     let step = onb_step_at(ix, linux)
     onb_emit_chrome(mut vs, ix, n, full_clip)
-    view_app_icon_preview(mut vs, st.panel.app_icon_paths, st.overrides.app_icon, st.overrides.app_icon_blood, onb_stage_rect(), full_clip)
+    view_app_icon_preview(mut vs, st.panel.app_icon_paths, st.overrides.app_icon, st.overrides.app_icon_blood, onb_stage_rect(), ONB_ICON, full_clip)
     match step {
         OnbStep.Deploy => onb_emit_deploy(mut vs, st, st.panel.glass, full_clip)
         OnbStep.TryIt => onb_emit_try(mut vs, st.onboarding, full_clip)

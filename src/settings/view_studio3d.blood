@@ -37,9 +37,9 @@ priv fn hit_test_studio3d_finish_card(px: f32, py: f32) -> Option<u64> {
 }
 
 /// Show the actual artwork in the studio and the walkthrough, including the matching Thread variant.
-priv fn view_app_icon_preview(mut vs: LauncherViewState, paths: Vec<str>, slug: str, blood: bool, stage: ui.Rect, clip: ui.Rect) {
+priv fn view_app_icon_preview(mut vs: LauncherViewState, paths: Vec<str>, slug: str, blood: bool, stage: ui.Rect, icon_size: f32, clip: ui.Rect) {
     let path = active_app_icon_thumb(paths, slug, blood)
-    let size: f32 = if path.len() > 0 { 256.0 } else { 96.0 }
+    let size: f32 = if path.len() > 0 { icon_size } else { 96.0 }
     let rect = ui.Rect { x: stage.x + (stage.w - size) * 0.5, y: stage.y + (stage.h - size) * 0.5, w: size, h: size }
     if path.len() > 0 {
         view_emit_icon(mut vs, rect, clip, path, ICON_THUMB, 0, 1.0, IconTint.Native)
@@ -67,7 +67,7 @@ priv fn render_studio3d_view(
         mut vs, ui.Rect { x: MODE_SEARCH_X, y: 17.0, w: 220.0, h: 22.0 }, full_clip,
         "App Icon", TYPE_HEADLINE, 1, 0, Ink.Title, State.Selected,
     )
-    view_app_icon_preview(mut vs, all_icon_paths, active_slug, blood_on, studio3d_stage_rect(), full_clip)
+    view_app_icon_preview(mut vs, all_icon_paths, active_slug, blood_on, studio3d_stage_rect(), 256.0, full_clip)
 
     let active_ix = app_icon_ix(normalize_app_icon(active_slug)) ?? 0
     let path_base: u64 = if blood_on { APP_ICON_COUNT } else { 0 }
