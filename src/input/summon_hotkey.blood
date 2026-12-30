@@ -574,7 +574,7 @@ priv fn app_apply_summon_hotkey(mut st: LauncherState, host: HostHandle, next: S
         st.overrides.summon_hotkey = next
         app_sync_hotkey_cmds(mut st)
         if st.panel.summon_hyprland {
-            return .Ok("Saved $next_lbl — bind switchblade --toggle in Hyprland")
+            return .Ok("Saved $next_lbl — bind $BRAND_CLI --toggle in Hyprland")
         }
         return .Ok(if next is SummonHotkey.Auto { "Summon hotkey reset to $next_lbl" } else { "Summon hotkey set to $next_lbl" })
     }
