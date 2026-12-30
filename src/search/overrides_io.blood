@@ -45,6 +45,10 @@ priv fn OverrideStore.decode_flag(mut o: OverrideStore, tag: str, raw: str) -> b
             o.cmd_tab_switcher_set = true
             true
         }
+        "TI" => {
+            o.tiling = v
+            true
+        }
         "HV" => {
             o.hotkey_toggle_visibility = v
             true
@@ -185,6 +189,7 @@ pub fn OverrideStore.encode_tsv(o: OverrideStore) -> str {
     ov_put_flag(mut buf, "CT", o.cmd_tab_switcher, o.cmd_tab_switcher_set, false)
     if !o.hyperkey.is_default() { buf.push_str("HK\t${o.hyperkey.encode()}\n") }
     ov_put_flag(mut buf, "HV", o.hotkey_toggle_visibility, false, false)
+    ov_put_flag(mut buf, "TI", o.tiling, false, false)
     if o.window_gaps_pt > 0 { buf.push_str("WG\t${o.window_gaps_pt}\n") }
     let am_pct = win_almost_max_normalize(o.almost_maximize_pct)
     if am_pct != WIN_ALMOST_MAX_DEFAULT_PCT { buf.push_str("WA\t$am_pct\n") }

@@ -354,6 +354,18 @@ pub extern service DesktopHost {
     fn windows_read(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_windows_read"
     /// Perform a window action (`WIN_OP_FOCUS`..`WIN_OP_QUIT`) on window `wid` of process `pid`.
     fn windows_action(host: u64, wid: u64, pid: u64, op: u64) -> u64 = "switchblade_mac_windows_action"
+    /// Watch windows for automatic tiling: this process's id, or 0 without Accessibility access to all apps. `ledger` is the file that brings windows back after a crash.
+    fn tiling_start(host: u64, ledger: [u8]) -> u64 = "switchblade_mac_tiling_start"
+    /// Read the latest TILING_V1 report into `buf`; returns bytes written.
+    fn tiling_read(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_tiling_read"
+    /// Carry out a batch of window moves.
+    fn tiling_apply(host: u64, moves: [u8]) -> u64 = "switchblade_mac_tiling_apply"
+    /// Stop watching once the moves asked for are done, or after `wait_ms`; 1 when they are done.
+    fn tiling_stop(host: u64, wait_ms: u64) -> u64 = "switchblade_mac_tiling_stop"
+    /// Put windows back from the ledger of process `owner` (0 for any) and delete it; the number of windows moved.
+    fn tiling_restore(ledger: [u8], owner: u64) -> u64 = "switchblade_mac_tiling_restore"
+    /// Wait for process `pid` to end, then restore from its ledger if it is still there.
+    fn tiling_guard(pid: u64, ledger: [u8]) -> u64 = "switchblade_mac_tiling_guard"
     /// Read a WINFRAME_V1 display/window snapshot for window management frame math.
     fn window_metrics_read(host: u64, scan: u64, mut buf: [u8]) -> u64 = "switchblade_mac_window_metrics_read"
     /// Apply a frame or fullscreen transition (op 0..3) to the previously focused window.

@@ -350,6 +350,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
             if custom_icon { let _ = host_apply_app_icon(st.overrides.app_icon, st.overrides.app_icon_blood) }
         }
         host_set_menu_bar_visible(host, st.overrides.show_menu_bar_icon)
+        app_tiling_sync(mut st, host)
         app_sync_menu_bar_timer(mut st, host, now_epoch_s())
         app_sync_menu_bar_meeting(mut st, host, now_epoch_s())
         if st.overrides.screen_share_private { host_set_screen_share_private(host, true) }

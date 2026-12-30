@@ -162,6 +162,8 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 // The system switched between Dark and Light Mode: b is 1 for Dark, 0 for Light.
 #define SWITCHBLADE_MENU_APPEARANCE_CHANGED 334
 #define SWITCHBLADE_MENU_AUDIO_READY        335
+// Windows, displays or focus changed while tiling is on; read them with switchblade_mac_tiling_read.
+#define SWITCHBLADE_MENU_TILING_CHANGED     341
 #define SWITCHBLADE_MENU_CONTEXT_READY      401
 #define SWITCHBLADE_MENU_EMOJI_SEMANTIC_READY 411
 // A scheduled paste returns a ticket (>1). Event b is +ticket for dispatch or -ticket for cancellation.
@@ -451,6 +453,16 @@ uint64_t switchblade_mac_hyperkey_read_mapping(uint64_t host, uint8_t *buf, uint
 uint64_t switchblade_mac_windows_request(uint64_t host);
 uint64_t switchblade_mac_windows_read(uint64_t host, uint8_t *buf, uint64_t cap);
 uint64_t switchblade_mac_windows_action(uint64_t host, uint64_t wid, uint64_t pid, uint64_t op);
+// Automatic tiling. Start watching windows: this process's id, or 0 without Accessibility access to all apps; `ledger` is the file that brings
+// windows back after a crash. Reports are TILING_V1 rows; moves are `P|H|F wid pid x y w h` rows under a batch number.
+uint64_t switchblade_mac_tiling_start(uint64_t host, const uint8_t *ledger, uint64_t len);
+uint64_t switchblade_mac_tiling_read(uint64_t host, uint8_t *buf, uint64_t cap);
+uint64_t switchblade_mac_tiling_apply(uint64_t host, const uint8_t *moves, uint64_t len);
+uint64_t switchblade_mac_tiling_stop(uint64_t host, uint64_t wait_ms);
+// Put windows back from a ledger written by process `owner` (0 for any) and delete it; the number of windows moved.
+uint64_t switchblade_mac_tiling_restore(const uint8_t *ledger, uint64_t len, uint64_t owner);
+// Wait for process `pid` to end, then restore from its ledger if it is still there.
+uint64_t switchblade_mac_tiling_guard(uint64_t pid, const uint8_t *ledger, uint64_t len);
 // Storage: a scan supersedes its predecessor, and an empty path cancels it.
 uint64_t switchblade_mac_import_review(uint64_t host, const uint8_t *text, uint64_t len, uint64_t ready, uint64_t skipped, uint64_t expanding);
 uint64_t switchblade_mac_storage_scan(uint64_t host, const uint8_t *path, uint64_t len);

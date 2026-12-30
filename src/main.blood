@@ -281,6 +281,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
     }
     match kind {
         HostEventKind.Tick => {
+            if ev.a == TICK_AX_CHANGED { app_tiling_sync(mut st, host) }
             if ev.a == TICK_AX_CHANGED && app_sync_ax_trust(mut st, host, latest_t) && st.panel.ax_trusted {
                 app_menu_items_on_focus(mut st, host, now_epoch_s())
             }
@@ -324,6 +325,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
             if st.overlay.actions.recording() {
                 // A registered summon chord arrives via Carbon, not the local key path.
                 if ev.a == HOTKEY_TOGGLE_ID.to_i32() { app_recorder_summon_note(mut st) }
+            } else if app_tiling_hotkey(mut st, host, ev.a, latest_t) {
             } else if ev.a > 0 && ev.a.to_u64() >= HOTKEY_CUSTOM_BASE {
                 let slot = ev.a.to_u64() - HOTKEY_CUSTOM_BASE
                 if !app_try_run_quit_all_hotkey(mut st, host, slot, latest_t) {
@@ -663,6 +665,7 @@ pub fn app_shutdown(host: HostHandle, mut st: LauncherState, vs: LauncherViewSta
     if st.mode is ViewMode.Translate { app_tr_leave(mut st, host) }
     app_dev_session_flush(mut st, vs, host)
     app_watch_stop(mut st, host)
+    app_tiling_stop(mut st, host)
     if close_host && st.rt.ctl_started { host_ctl_stop(host) }
     app_oc_shutdown(mut st, host)
     if st.chat.session_created && !ChatState.is_adopted(st.chat) {
@@ -696,6 +699,9 @@ priv fn app_main(args: Vec<str>) -> u8 needs { AppServices, ui.WindowHost, switc
         return code
     }
     if cli_try_gif_subcommand(args, sub_home) is .Some(code) {
+        return code
+    }
+    if tiling_try_guard_subcommand(args) is .Some(code) {
         return code
     }
     let opts = parse_cli(args)

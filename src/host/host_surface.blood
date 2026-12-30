@@ -84,6 +84,7 @@ pub enum HostReadOp {
     MediaRead
     TabsRead
     WindowsRead
+    TilingRead
     WindowMetricsRead { scan: u64 }
     UninstallRead
     BluetoothRead
@@ -111,7 +112,7 @@ pub fn HostReadOp.default_cap(op: HostReadOp) -> u64 {
         HostReadOp.ScriptRead => 73728
         HostReadOp.WatchDrainFiles => 131072
         HostReadOp.TabsRead => TABS_READ_BUF_CAP
-        HostReadOp.WindowsRead => WINDOWS_READ_BUF_CAP
+        HostReadOp.WindowsRead | HostReadOp.TilingRead => WINDOWS_READ_BUF_CAP
         HostReadOp.UninstallRead => UNINSTALL_READ_BUF_CAP
         HostReadOp.BluetoothRead => BLUETOOTH_READ_BUF_CAP
         HostReadOp.MenuItemsRequest { .. } => 2048
@@ -135,7 +136,7 @@ priv fn HostReadOp.is_single_line(op: HostReadOp) -> bool {
         | HostReadOp.ListProcesses | HostReadOp.ReadClipboard | HostReadOp.ReadClipboardForPaste | HostReadOp.AxReadContext
         | HostReadOp.DictLookup | HostReadOp.DictRead
         | HostReadOp.ScheduleRead | HostReadOp.ScanScripts | HostReadOp.ScriptRead | HostReadOp.ScreenOcrRead
-        | HostReadOp.StorageRead | HostReadOp.AudioRead | HostReadOp.CameraDevices | HostReadOp.MediaRead | HostReadOp.TabsRead | HostReadOp.WindowsRead | HostReadOp.UninstallRead | HostReadOp.BluetoothRead
+        | HostReadOp.StorageRead | HostReadOp.AudioRead | HostReadOp.CameraDevices | HostReadOp.MediaRead | HostReadOp.TabsRead | HostReadOp.WindowsRead | HostReadOp.TilingRead | HostReadOp.UninstallRead | HostReadOp.BluetoothRead
         | HostReadOp.MenuItemsRead | HostReadOp.HyperkeyMapping
         | HostReadOp.UpdateEnv | HostReadOp.CtlTake | HostReadOp.CtlCall | HostReadOp.WindowMetricsRead { .. } | HostReadOp.ContactsRead | HostReadOp.SysmonRead => false
     }
@@ -199,6 +200,7 @@ priv fn host_fill_read_op(op: HostReadOp, host: u64, a: str, b: str, mut buf: [u
         HostReadOp.MediaRead => switchblade_host.DesktopHost.media_read(host, mut buf)
         HostReadOp.TabsRead => switchblade_host.DesktopHost.tabs_read(host, mut buf)
         HostReadOp.WindowsRead => switchblade_host.DesktopHost.windows_read(host, mut buf)
+        HostReadOp.TilingRead => switchblade_host.DesktopHost.tiling_read(host, mut buf)
         HostReadOp.WindowMetricsRead { scan } => switchblade_host.DesktopHost.window_metrics_read(host, scan, mut buf)
         HostReadOp.StorageRead => switchblade_host.DesktopHost.storage_read(host, mut buf)
         HostReadOp.UninstallRead => switchblade_host.DesktopHost.uninstall_read(host, mut buf)

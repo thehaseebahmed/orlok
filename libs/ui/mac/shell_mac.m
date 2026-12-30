@@ -41,7 +41,7 @@
 
 #define INBOX_CAP 256
 #define BENCH_MAX 512
-#define MAX_HOTKEYS 96
+#define MAX_HOTKEYS 160
 // 'BlUI': the signature on every hotkey a shell registers.
 #define HOTKEY_SIGNATURE 0x426C5549u
 
