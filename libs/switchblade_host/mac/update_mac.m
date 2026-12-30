@@ -333,7 +333,14 @@ static BOOL upd_check_bundle(NSString *app_path, NSString *expected_version, NSS
         if (err_out) *err_out = [NSString stringWithFormat:@"version mismatch (got %@, expected %@)", ver ?: @"(missing)", expected_version];
         return NO;
     }
-    return YES;
+    // An app that can't start here must not replace one that works.
+    NSString *exe = info[@"CFBundleExecutable"];
+    if (![exe isKindOfClass:[NSString class]] || exe.length == 0) {
+        if (err_out) *err_out = @"update Info.plist names no executable";
+        return NO;
+    }
+    return upd_run_tool([[app_path stringByAppendingPathComponent:@"Contents/MacOS"] stringByAppendingPathComponent:exe], @[@"--version"],
+                        UPD_VERIFY_TIMEOUT_S, @"the new version doesn’t start here, so this one stays", err_out);
 }
 
 static BOOL upd_move_dir(NSString *from, NSString *to, NSString **err_out) {
@@ -474,11 +481,12 @@ static BOOL upd_relaunch_and_exit(NSString *dest_app, NSString **err_out) {
     NSString *exe_name = [info isKindOfClass:[NSDictionary class]] ? info[@"CFBundleExecutable"] : nil;
     if (![exe_name isKindOfClass:[NSString class]] || exe_name.length == 0) exe_name = @"switchblade";
     NSString *exe_path = [[dest_app stringByAppendingPathComponent:@"Contents/MacOS"] stringByAppendingPathComponent:exe_name];
+    // comm= lists programs without their arguments, or this script would find itself.
     static const char *kScript =
         "i=0; while kill -0 \"$1\" 2>/dev/null && [ \"$i\" -lt \"$4\" ]; do "
         "i=$((i + 1)); sleep 0.1; done; "
         "if \"$3\" -g -n \"$2\" --args --background; then "
-        "sleep 2; if ps -axo command= | grep -F -- \"$6\" >/dev/null 2>&1; then exit 0; fi; "
+        "sleep 2; if ps -axwwo comm= | grep -F -- \"$6\" >/dev/null 2>&1; then exit 0; fi; "
         "fi; "
         "if [ -d \"$5\" ]; then "
         "rm -rf \"$2.failed\"; mv \"$2\" \"$2.failed\" && mv \"$5\" \"$2\" && rm -rf \"$2.failed\"; "
@@ -633,6 +641,8 @@ uint64_t switchblade_mac_update_env(uint8_t *buf, uint64_t cap) {
         double idle = CGEventSourceSecondsSinceLastEventType(
             kCGEventSourceStateCombinedSessionState, kCGAnyInputEventType);
         uint64_t idle_s = (idle > 0.0 && idle < 1e9) ? (uint64_t)idle : 0;
+        const char *idle_env = brand_getenv("ORLOK_UPDATE_IDLE_SECS", "SWITCHBLADE_UPDATE_IDLE_SECS");
+        if (idle_env && idle_env[0] >= '0' && idle_env[0] <= '9') idle_s = strtoull(idle_env, NULL, 10);
         BOOL display_busy = upd_display_sleep_prevented();
         NSString *repErr = @"";
         BOOL repOk = upd_check_replaceable(bundle, &repErr);

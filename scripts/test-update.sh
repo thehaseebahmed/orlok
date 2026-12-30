@@ -42,6 +42,9 @@ node -e '
     fs.readFile(path.join(root, q.url), (e, b) => { r.writeHead(e ? 404 : 200); r.end(e ? "" : b); });
   }).listen(+port, "127.0.0.1");' "$www" "$work/requests" "$port" &
 server=$!
+touch "$work/requests"
+curl -s -o /dev/null --noproxy 127.0.0.1 --retry 30 --retry-delay 1 --retry-connrefused "http://127.0.0.1:$port/" ||
+  { echo "FAIL: the feed on this computer doesn't start" >&2; exit 1; }
 
 digest() { if command -v sha256sum > /dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 running() { "$ctl" ctl status 2> /dev/null | grep '"running":true' | sed -nE 's/.*"version":"([^"]*)".*/\1/p' || true; }
@@ -79,6 +82,8 @@ stand_in() {
 old=$("$ctl" --version | sed -E 's/^orlok ([^ ]+) .*/\1/')
 before=$(digest "$app")
 export ORLOK_UPDATE_SERVICE="http://127.0.0.1:$port"
+# Someone is at the computer. Nobody touches GitHub's machines, so Orlok would install at once.
+export ORLOK_UPDATE_IDLE_SECS=0
 "$app" --background > "$work/orlok.log" 2>&1 &
 started=$!
 until_true 60 "the installed copy starts" is_running "$old"
@@ -161,6 +166,13 @@ if kill -0 "$started" 2> /dev/null; then echo "FAIL: the old copy is still runni
 [ "$("$ctl" --version | sed -E 's/^orlok ([^ ]+) .*/\1/')" = "$version" ] || { echo "FAIL: the installed copy isn't $version" >&2; exit 1; }
 echo "ok - Orlok replaced itself with $version and started again"
 
+if [ "$(uname -s)" = Darwin ]; then
+  # macOS started the new version, without this script's settings.
+  "$ctl" ctl quit > /dev/null
+  until_true 30 "the new version quits" is_running ""
+  "$app" --background > "$work/orlok.log" 2>&1 &
+  until_true 60 "the new version starts again" is_running "$version"
+fi
 downloads=$(grep -c /release/ "$work/requests")
 check
 until_true 60 "the new version is up to date" says_like "is up to date"

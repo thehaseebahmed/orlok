@@ -28,7 +28,7 @@ Orlok updates from its own GitHub releases and trusts only its own key ([UPDATES
 
 - **`src/build_info.blood`, `scripts/write-build-info.sh`:** the `SWITCHBLADE_RELEASE_*` values are Orlok's. Upstream's address must not come back: a test checks both files.
 - **`src/updater/updater.blood`:** a signature is always required, `update_only_forward` wraps `release_decide`, downloads go through `update_download_url`, and a service from the environment counts only on this computer.
-- **`update_mac.m`:** an update must meet the running app's own code requirement. Upstream's Team ID, notarization and Gatekeeper checks can't pass, because Orlok's certificate is self-made.
+- **`update_mac.m`:** an update must meet the running app's own code requirement. Upstream's Team ID, notarization and Gatekeeper checks can't pass, because Orlok's certificate is self-made. The new program must also start before the swap, and the relaunch script looks for it with `comm=`, because `command=` also finds the script itself.
 - **`os_win.c`:** no Authenticode check, for the same reason. `sb_starts` tries the new program first.
 - **`os_linux_updater*.c`:** AppImages are replaced in place, and `sb_upd_starts` tries the new program first.
 

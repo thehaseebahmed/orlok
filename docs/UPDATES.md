@@ -23,7 +23,7 @@ An installed copy of Orlok looks for a newer version on GitHub, downloads it, an
 | Linux AppImage | The AppImage is replaced where it is. |
 | Linux `.deb` or `.rpm`, or a folder Orlok can't write to | Orlok says that there is a newer version and opens its page on GitHub. |
 
-A failed or interrupted update leaves the installed copy as it was. On Windows and Linux the new program must first start and print its version.
+A failed or interrupted update leaves the installed copy as it was. The new program must first start and answer with its version.
 
 ## Why an update is trusted
 
