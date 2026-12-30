@@ -252,7 +252,9 @@ priv fn ff_write_synthetic_profile(root: str) -> bool needs { std.sys.Fs } {
 test "app_bookmarks_refresh finds Linux Firefox 147+ XDG profiles and honors legacy precedence" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("sb-ffxdg-test-")?
-        let home = tmp.path().clone()
+        let host_home = tmp.path().clone()
+        let home = test_slash_dir(host_home.clone())
+        defer { if home != host_home { let _ = std.sys.Fs.remove_tree(home) ?? () } }
         assert ff_write_synthetic_profile("${home}/.config/mozilla/firefox")
         assert ff_write_synthetic_profile("${home}/custom-cfg/mozilla/firefox")
 

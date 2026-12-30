@@ -43,8 +43,10 @@ test "rc_normalize_image_path accepts safe absolute paths and file URLs only" {
 
 test "import_clipboard_plan merges pinned text, PNG image, and newer link idempotently" {
     provide { std.sys.Host, std.os.Libc } {
-        let tmp = std.os.temp_dir("/tmp", "sb_rc_clip")?
-        defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
+        let host_tmp = std.os.temp_dir("/tmp", "sb_rc_clip")?
+        defer { let _ = (try std.os.remove_all(host_tmp)).is_ok() }
+        let tmp = test_slash_dir(host_tmp.clone())
+        defer { if tmp != host_tmp { let _ = (try std.os.remove_all(tmp)).is_ok() } }
         let map_png = "$tmp/map.png"
         let png_bytes = rcc_t_png_header(320, 200)
         std.sys.Fs.write(map_png, png_bytes)?
@@ -99,8 +101,10 @@ test "import_clipboard_plan merges pinned text, PNG image, and newer link idempo
 
 test "import_clipboard_plan preserves pins, rejects unsafe/unsupported entries, and warns on limits" {
     provide { std.sys.Host, std.os.Libc } {
-        let tmp = std.os.temp_dir("/tmp", "sb_rc_clip_edge")?
-        defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
+        let host_tmp = std.os.temp_dir("/tmp", "sb_rc_clip_edge")?
+        defer { let _ = (try std.os.remove_all(host_tmp)).is_ok() }
+        let tmp = test_slash_dir(host_tmp.clone())
+        defer { if tmp != host_tmp { let _ = (try std.os.remove_all(tmp)).is_ok() } }
         let real_png = "$tmp/ok.png"
         std.sys.Fs.write(real_png, rcc_t_png_header(16, 16))?
         let big_png = "$tmp/big.png"

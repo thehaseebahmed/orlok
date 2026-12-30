@@ -122,7 +122,9 @@ test "project_parse_jetbrains_xml expands USER_HOME, unescapes entities, sorts b
 test "projects_refresh_from_env skips uninstalled editors and missing folders, respects XDG, caches, and isolates demo/headless" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("sb-proj-test-")?
-        let home = tmp.path().clone()
+        let host_home = tmp.path().clone()
+        let home = test_slash_dir(host_home.clone())
+        defer { if home != host_home { let _ = std.sys.Fs.remove_tree(home) ?? () } }
         let xdg = "${home}/xdg"
         let existing_a = "${home}/code/acme-web"
         let existing_b = "${home}/code/go-svc"
