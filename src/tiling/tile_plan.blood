@@ -101,7 +101,7 @@ priv fn tile_stop(mut m: TileModel) -> Vec<TileMove> {
 }
 
 /// One line per window with the place it goes back to, for the file that survives a crash.
-pub fn tile_ledger(m: TileModel) -> str {
+priv fn tile_ledger(m: TileModel) -> str {
     let out: str = ""
     for w in m.wins {
         let h = w.home
