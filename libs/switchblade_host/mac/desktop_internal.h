@@ -180,6 +180,8 @@ DESKTOP_INTERNAL void ax_access_watch(SwitchbladeDesktop *d);
 DESKTOP_INTERNAL void ax_access_unwatch(SwitchbladeDesktop *d);
 DESKTOP_INTERNAL void ax_access_on_key(void);
 DESKTOP_INTERNAL void ax_request_access(void);
+// True when Accessibility covers every app, not only a few (macOS 27.3).
+DESKTOP_INTERNAL bool ax_allowed_everywhere(void);
 
 // desktop_mac.m
 DESKTOP_INTERNAL void     desktop_position_panel_on_active_screen(SwitchbladeDesktop *d);

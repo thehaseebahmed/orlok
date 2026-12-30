@@ -16,6 +16,22 @@ static const uint64_t AX_TCC_SETTLE_MS = 100;
 static const uint64_t AX_TCC_RECENT_MS = 500;
 static const uint64_t AX_TIMER_SLACK_MS = 20;
 
+// macOS 27.3 lets a person allow a few apps instead of all of them. AXIsProcessTrusted() then says
+// yes although nearly every call fails, so ask about all apps. The names of that question exist only
+// from 27.3 on and are looked up here, which keeps older systems and SDKs working.
+static CFStringRef ax_name(CFStringRef name) {
+    CFBundleRef b = CFBundleGetBundleWithIdentifier(CFSTR("com.apple.ApplicationServices"));
+    CFStringRef *value = b ? (CFStringRef *)CFBundleGetDataPointerForName(b, name) : NULL;
+    return value ? *value : NULL;
+}
+
+bool ax_allowed_everywhere(void) {
+    CFStringRef key = ax_name(CFSTR("kAXTrustedCheckOptionTargetBundleIdentifier"));
+    CFStringRef all = ax_name(CFSTR("kAXTrustedCheckTargetAllApplications"));
+    if (!key || !all) return AXIsProcessTrusted();
+    return AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{ (__bridge id)key: (__bridge id)all });
+}
+
 static _Atomic bool ax_trusted;
 static _Atomic bool ax_on_console;
 static _Atomic uint64_t ax_next_probe;
@@ -112,7 +128,7 @@ static void ax_probe_access(bool force) {
         uint64_t seq = atomic_load(&ax_notify_seq);
         if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < atomic_load(&ax_settle_until)) return;
         if (seq != atomic_load(&ax_notify_seq)) return;
-        bool trusted = AXIsProcessTrusted();
+        bool trusted = ax_allowed_everywhere();
         dispatch_async(dispatch_get_main_queue(), ^{
             if (generation != atomic_load(&ax_generation) ||
                 seq != atomic_load(&ax_notify_seq) ||
@@ -291,7 +307,24 @@ static void ax_prompt(void) {
     }
 }
 
+// From 27.3 on macOS shows no question of its own and doesn't list the app, so say what to do.
+static void ax_explain_steps(void) {
+    if (@available(macOS 27.3, *)) {} else return;
+    if (atomic_load(&ax_trusted)) return;
+    NSString *app = NSRunningApplication.currentApplication.localizedName ?: NSProcessInfo.processInfo.processName;
+    NSAlert *a = [[NSAlert alloc] init];
+    a.messageText = [NSString stringWithFormat:@"Allow %@ to work with other apps", app];
+    a.informativeText = [NSString stringWithFormat:
+        @"In System & App Protection Override:\n\n1. Click + and choose %@.\n2. Choose Bypass System Protections.\n"
+        @"3. Confirm with your password.\n\nWith single apps allowed, %@ can't see your other windows.", app, app];
+    [a addButtonWithTitle:@"Open System Settings"];
+    a.window.level = NSModalPanelWindowLevel;
+    [NSApp activateIgnoringOtherApps:YES];
+    (void)[a runModal];
+}
+
 void ax_request_access(void) {
+    if ([NSThread isMainThread]) ax_explain_steps();
     if ([NSThread isMainThread]) ax_begin_wait_activity();
     else dispatch_async(dispatch_get_main_queue(), ^{ ax_begin_wait_activity(); });
     // A prompt can wait for the user. Keep the status queue free to observe
