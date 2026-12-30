@@ -106,8 +106,29 @@ static CFMachPortRef fake_tap(CGEventTapOptions options, CGEventMask mask, CGEve
     return CFMachPortCreate(NULL, no_messages, NULL, NULL);
 }
 
+// macOS 27.3: AXIsProcessTrusted() says yes as soon as one app is allowed, and only the question
+// about all apps tells the difference.
+static _Atomic bool per_app_system;
+static _Atomic bool all_granted;
+static CFStringRef target_key = CFSTR("AXTrustedCheckOptionTargetBundleIdentifier");
+static CFStringRef target_all = CFSTR("AXTrustedCheckTargetAllApplications");
+
+static void *fake_ax_name(CFStringRef name) {
+    if (!atomic_load(&per_app_system)) return NULL;
+    if (CFEqual(name, CFSTR("kAXTrustedCheckOptionTargetBundleIdentifier"))) return &target_key;
+    return CFEqual(name, CFSTR("kAXTrustedCheckTargetAllApplications")) ? &target_all : NULL;
+}
+
+static bool probe_options(CFDictionaryRef opts) {
+    if (!atomic_load(&per_app_system)) return probe();
+    CFTypeRef target = CFDictionaryGetValue(opts, target_key);
+    assert(target && CFEqual(target, target_all));
+    return atomic_load(&all_granted);
+}
+
+#define CFBundleGetDataPointerForName(bundle, name) ((void)(bundle), fake_ax_name(name))
 #define AXIsProcessTrusted() probe()
-#define AXIsProcessTrustedWithOptions(opts) ((void)(opts), probe())
+#define AXIsProcessTrustedWithOptions(opts) probe_options(opts)
 #define CGRequestPostEventAccess() (++requests, true)
 #define CGPreflightPostEventAccess() (++preflights, true)
 #define addGlobalMonitorForEventsMatchingMask testClicks
@@ -410,6 +431,18 @@ static void check_hyper_quick_summon(void) {
     assert(switchblade_session_on_console() && !atomic_load(&g_sk_running));
 }
 
+static void check_all_apps(void) {
+    atomic_store(&granted, true);
+    assert(ax_allowed_everywhere());
+    atomic_store(&per_app_system, true);
+    assert(!ax_allowed_everywhere());
+    atomic_store(&all_granted, true);
+    assert(ax_allowed_everywhere());
+    atomic_store(&per_app_system, false);
+    atomic_store(&granted, false);
+    assert(!ax_allowed_everywhere());
+}
+
 int main(void) {
     @autoreleasepool {
         SwitchbladeDesktop desktop = { .host = 1 };
@@ -419,6 +452,12 @@ int main(void) {
         ax_access_watch(&desktop);
         refresh(false);
         check_posting(false, 0);
+        dispatch_semaphore_t checked = dispatch_semaphore_create(0);
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+            check_all_apps();
+            dispatch_semaphore_signal(checked);
+        });
+        dispatch_semaphore_wait(checked, DISPATCH_TIME_FOREVER);
         check_listeners(&desktop);
         check_console_switching(&desktop);
         check_hyper_quick_summon();

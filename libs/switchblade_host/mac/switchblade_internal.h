@@ -13,6 +13,10 @@ void switchblade_confetti_shutdown(uint64_t host);
 // Shared async HTTP client (http_mac.m): cancels in-flight requests and clears queued frames.
 void switchblade_http_shutdown(uint64_t host);
 
+// True when Accessibility covers every app, not only a few (macOS 27.3). ax_access_mac.m. Ask this
+// rather than AXIsProcessTrusted, which says yes for both.
+__attribute__((visibility("hidden"))) bool ax_allowed_everywhere(void);
+
 // Glass Knobs HUD panel (knobs_mac.m).
 typedef void (*Gui2KnobsCallback)(void *ctx, int32_t menu_a, int32_t menu_b, const SwitchbladeGlassKnobs *knobs);
 void *gui2_knobs_create(Gui2KnobsCallback cb, void *ctx);
