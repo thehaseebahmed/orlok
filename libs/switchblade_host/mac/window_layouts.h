@@ -100,7 +100,7 @@ static inline uint32_t wins_win_caps_from_wframe_flags(uint32_t flags) {
 static inline void wins_append_window_frames(NSMutableString *out, uint32_t req_flags, const SbWinTargetHint *target) {
     bool want_win = (req_flags & SB_WM_REQ_WIN) != 0u;
     bool want_wframe = (req_flags & SB_WM_REQ_WFRAME) != 0u;
-    if (!out || (!want_win && !want_wframe) || !AXIsProcessTrusted()) return;
+    if (!out || (!want_win && !want_wframe) || !ax_allowed_everywhere()) return;
 
     pid_t self_pid = getpid();
     NSMutableDictionary<NSNumber *, NSRunningApplication *> *appsByPid = [NSMutableDictionary dictionary];

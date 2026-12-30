@@ -217,7 +217,7 @@ static void ax_on_tcc_changed(void) {
 // Quartz can remember a pre-grant denial until relaunch. Check live AX trust
 // first, even when the UI cache still says granted during revocation.
 bool ax_can_post_events(void) {
-    return AXIsProcessTrusted() && CGPreflightPostEventAccess();
+    return ax_allowed_everywhere() && CGPreflightPostEventAccess();
 }
 
 uint64_t switchblade_mac_ax_is_trusted(void) {
