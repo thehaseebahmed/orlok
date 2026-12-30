@@ -201,7 +201,7 @@ test "Linux onboarding Deploy step shows summon choices, switches when supported
         let (hx, hy_y) = onb_test_center(onb_hotkey_rect(0))
         assert app_onboarding_click(mut hy, mut hvs, host, hx, hy_y, 300)
         assert !hy.panel.active_hotkey_registered
-        assert hy.overlay.toast.contains("Hyprland") && hy.overlay.toast.contains("switchblade --toggle")
+        assert hy.overlay.toast.contains("Hyprland") && hy.overlay.toast.contains("$BRAND_CLI --toggle")
     }
 }
 

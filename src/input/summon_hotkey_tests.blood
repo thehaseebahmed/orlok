@@ -677,7 +677,7 @@ test "Hyprland Wayland stays unbound without a portal trigger and directs users 
             rvs.linux_keys = true
             render_settings_view(mut rvs, snap, "", 0.0, FrameOptions { mode: ViewMode.Settings }, 0, 0.0, GlassConfig {}, "", ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H })
             let txt = bytes_into_str(rvs.text)
-            assert txt.contains("Not bound") && txt.contains("Hyprland") && txt.contains("switchblade --toggle")
+            assert txt.contains("Not bound") && txt.contains("Hyprland") && txt.contains("$BRAND_CLI --toggle")
             assert !has_macos_leak(txt)
 
             // If a future portal reports a non-empty trigger, honor it.
