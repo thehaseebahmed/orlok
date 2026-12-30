@@ -57,7 +57,7 @@ sequenceDiagram
 ## Steps
 
 1. **Remove the Works today and drawn stage sections, and rename the key.** Goals: G1 G2. After: none. Layers: Website page, Website documentation. Check: "the page has no Works today section or drawn demo" passes. It asserts the new key name and the missing sections. It fails before this step. Done.
-2. **Build Orlok's WebAssembly bundle and its website app assets.** Goals: G3. After: 1. Layers: Web build tool and bundled launcher, Website live stage and app assets. Check: `tools/web/build.sh` builds the bundle. `node tools/web/check.mjs` passes.
+2. **Build Orlok's WebAssembly bundle and its website app assets.** Goals: G3. After: 1. Layers: Web build tool and bundled launcher, Website live stage and app assets. Check: `tools/web/build.sh` builds the bundle. `node tools/web/check.mjs` passes. Done.
 3. **Open the live launcher from the key and let visitors play.** Goals: G3. After: 2. Layers: Website page, Website live stage and app assets. Check: "pressing the key opens the live launcher" passes. "typing a sum answers in the launcher" passes. "the launcher switches views and opens an app window" passes. `npm test` passes at five sizes.
 
 ## Decisions

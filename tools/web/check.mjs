@@ -2,13 +2,12 @@
 // Drives the committed launcher through the page's own binding, without a browser.
 // Run `bun tools/web/check.mjs` after `build.sh`.
 import { readFileSync } from 'node:fs'
-import { session, KEY, MOD } from '../../site/assets/app/session.js'
+import { session, KEY, MOD } from '../../website/public/app/session.js'
 globalThis.Path2D ??= class {}
-const { known } = await import('../../site/assets/app/icons.js')
-const { flick, motion, weight } = await import('../../site/assets/app/motion.js')
-const { chart, normal, own, sculpt, skull, trace } = await import('../../site/assets/app/head.js')
+const { known } = await import('../../website/public/app/icons.js')
+const { flick, motion, weight } = await import('../../website/public/app/motion.js')
 
-const wasm = new WebAssembly.Module(readFileSync(new URL('../../site/assets/app/switchblade.wasm', import.meta.url)))
+const wasm = new WebAssembly.Module(readFileSync(new URL('../../website/public/app/orlok.wasm', import.meta.url)))
 const decoder = new TextDecoder()
 let now = 1000, failed = 0
 const ok = (pass, what, detail = '') => { if (!pass) failed++; console.log(`${pass ? 'ok  ' : 'FAIL'} ${what}${pass ? '' : ` ${detail}`}`) }
@@ -113,7 +112,7 @@ page.app.control({ op: 'show' }); page.run()
 page.clear(); page.type('terminal'); page.key(KEY.Enter)
 ok(page.said('open').join() === 'Terminal', 'Return on Terminal opens it', JSON.stringify(page.heard))
 page.app.control({ op: 'show' }); page.run()
-for (const name of ['System Settings', 'Activity Monitor', 'Calendar', 'Calculator', 'Clock', 'Preview', 'Dax']) {
+for (const name of ['System Settings', 'Activity Monitor', 'Calendar', 'Calculator', 'Clock', 'Preview']) {
   page.mode('root'); page.clear(); page.type(name)
   // Schedule outranks the Calendar app it stands in for.
   if (name === 'Calendar') page.key(KEY.ArrowDown)
@@ -121,13 +120,6 @@ for (const name of ['System Settings', 'Activity Monitor', 'Calendar', 'Calculat
   ok(page.said('open').join() === name, `Return on ${name} opens it`, JSON.stringify(page.heard))
   page.app.control({ op: 'show' }); page.run()
 }
-
-page.mode('root'); page.clear()
-page.app.move(300, 200); page.app.scroll(0, -600)
-const listed = page.run().runs.map(r => r[0])
-ok(listed.indexOf('Dax') > listed.indexOf('Preview') && listed.includes('Preview'), 'Dax comes after the apps in the still', listed)
-page.mode('root')
-ok(page.type('beard').icons.some(i => i.endsWith('Dax.app')), 'Dax answers to beard')
 
 page.mode('root'); page.clear()
 page.key(107, MOD.cmd)
@@ -267,7 +259,10 @@ ok(extra.said('toast').at(-1) === 'Pasted into Notes', 'snippet toast stays Past
 
 const calm = await open(true)
 calm.app.control({ op: 'mode', mode: 'storage' })
-ok(calm.run(3).text.includes('Scan complete'), 'reduced motion skips the staged scan')
+const calmStates = calm.said('state').map(s => s.split('\t')[2])
+const calmFrame = calm.run(3)
+ok(calmStates.every(scan => scan === '0') && calmFrame.text.includes('Library'),
+  'reduced motion skips the staged scan', JSON.stringify(calmStates))
 // The windows, on a 1200 by 800 page with a clock that only moves when asked.
 let paint = null, time = 0, gentle = false
 globalThis.requestAnimationFrame = run => { paint = run; return 1 }
@@ -333,12 +328,4 @@ moves.toss(calmWindow, [3000, 0]); moves.hide(calmWindow, tuck, true)
 ok(gone.length === 2 && !moves.busy && !paint, 'reduced motion closes a window at once')
 performance.now = realNow
 
-const bust = sculpt(), { points } = bust.face, came = own(bust.at)
-let off = 0
-for (let p = 0; p < points.length; p += 9) off = Math.max(off, Math.abs(skull(points[p], points[p + 1], points[p + 2])) || 0)
-ok(points.every(Number.isFinite) && bust.ear.points.every(Number.isFinite) && off < .02, 'the mesh of Dax’s head sits on its shape', `${off}`)
-const nose = trace([0, -.17, 5], [0, 0, -1]), [u, v] = chart(...nose), found = bust.at(u, v)
-ok(nose[2] > .9 && normal(...nose)[2] > .8 && Math.hypot(...nose.map((n, i) => found[i] - n)) < .02, 'a ray finds his nose, and so does the mesh', `${nose} ${found}`)
-ok(trace([1.2, 0, 5], [0, 0, -1]) === null, 'a ray past his ear misses')
-ok(came.filter(h => h.kind === 1).length === 13000 && !came.some(h => h.root[1] > .4), 'he has a beard and nothing on top')
 process.exit(failed ? 1 : 0)
