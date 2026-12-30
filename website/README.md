@@ -27,7 +27,7 @@ On a phone the key is hidden and the drawn stage show in `src/demo/` plays inste
 
 ## The downloads
 
-Every merge to `dev` publishes a pre-release with a new version in its file names, and GitHub's `releases/latest`
+Every merge to `dev` that can change the app publishes a pre-release with a new version in its file names, and GitHub's `releases/latest`
 address skips pre-releases. So `src/scripts/page.ts` asks GitHub's API for the newest dev build when the page opens,
 and points the links at its files. Without an answer, or without scripts, they lead to the Releases page.
 
