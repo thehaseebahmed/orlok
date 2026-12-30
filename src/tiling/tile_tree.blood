@@ -181,12 +181,13 @@ priv fn tile_need(t: TileTree, ix: u64, r: ui.Rect, gap: f32, limits: Vec<TileLi
 @budget(max_heap_allocs: 0)
 priv fn tile_splits_wide(r: ui.Rect) -> bool { r.w >= r.h }
 
-/// The first child's share of `total` points after the gap, respecting smallest sizes when both fit.
+/// The first child's share of `total` points after the gap, respecting smallest sizes. When both can't
+/// fit, they share the room as their smallest sizes compare, so neither is squeezed to a sliver.
 @budget(max_heap_allocs: 0)
 priv fn tile_first_span(total: f32, gap: f32, ratio: f32, min_a: f32, min_b: f32) -> f32 {
     let room = std.num.max(total - gap, 2.0)
     let want = (room * ratio).round()
-    if min_a + min_b > room { return want }
+    if min_a + min_b > room { return (room * min_a / (min_a + min_b)).round() }
     std.num.clamp(want, min_a.ceil(), (room - min_b).floor())
 }
 

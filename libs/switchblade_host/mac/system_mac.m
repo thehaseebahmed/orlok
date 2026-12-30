@@ -349,7 +349,7 @@ static void system_ax_dismiss_node(AXUIElementRef el, uint64_t *dismissed, uint6
 }
 
 static uint64_t system_dismiss_notifications(void) {
-    if (!AXIsProcessTrusted()) return 1uLL;
+    if (!ax_allowed_everywhere()) return 1uLL;
     ax_init_global_timeout();
     NSRunningApplication *nc = [NSRunningApplication
         runningApplicationsWithBundleIdentifier:@"com.apple.notificationcenterui"].firstObject;
