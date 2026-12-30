@@ -1,7 +1,8 @@
 name: Release
 
 # Builds Orlok for macOS, Linux and Windows (docs/RELEASING.md):
-# - every push to dev publishes a pre-release, v<next version>-dev.<run number>;
+# - a push to dev that can change the app publishes a pre-release,
+#   v<next version>-dev.<run number>; one that changes only the website or docs doesn't;
 # - publishing a GitHub release by hand attaches the files to that release;
 # - a pull request that touches packaging, or a manual run, publishes nothing;
 #   its files are on the run's page.
@@ -9,6 +10,18 @@ name: Release
 on:
   push:
     branches: [dev]
+    # Paths that never end up in the app or its packages. Not every Markdown
+    # file: changelog/*.md is compiled into the app as its release notes.
+    paths-ignore:
+      - .github/workflows/deploy.yml
+      - .github/workflows/website.yml
+      - AGENTS.md
+      - README.md
+      - docs/**
+      - site/**
+      - site-deploy/**
+      - tools/web/**
+      - website/**
   release:
     types: [published]
   pull_request:

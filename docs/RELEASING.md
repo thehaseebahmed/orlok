@@ -2,7 +2,7 @@
 
 ## Pre-releases
 
-Every merge to `dev` publishes a pre-release such as `v0.2.1-dev.57`, once all platforms have built. Its version is the patch after the newest full release (`VERSION` before the first one) plus the run number.
+Every merge to `dev` that can change the app publishes a pre-release such as `v0.2.1-dev.57`, once all platforms have built. A merge that changes only the website or docs doesn't; the paths are under `paths-ignore` in the [Release workflow](../.github/workflows/release.yml). Its version is the patch after the newest full release (`VERSION` before the first one) plus the run number.
 
 ## Full releases
 
@@ -23,7 +23,7 @@ Publishing starts the [Release workflow](../.github/workflows/release.yml), whic
 | Linux x64 | `orlok-<version>-linux-x64.AppImage`, `.deb`, `.rpm` |
 | All | `SHA256SUMS.txt` |
 
-Nothing is published until every platform has built. If a job fails for a passing reason, use **Re-run failed jobs** on the run. If the code needs a fix, the next merge publishes its own pre-release; for a full release, delete it and its tag, then publish again from the fixed commit.
+Nothing is published until every platform has built. If a job fails for a passing reason, use **Re-run failed jobs** on the run. If the code needs a fix, the merge that brings it publishes its own pre-release; for a full release, delete it and its tag, then publish again from the fixed commit.
 
 GitHub is short of Mac runners and gives up on a Mac job after about 15 minutes without one. The [Retry Mac build workflow](../.github/workflows/retry-mac.yml) then restarts it, for up to 5 hours, so a release or pre-release can arrive late. Pull requests are not retried.
 

@@ -68,6 +68,9 @@ static void fake_dispatch_after(dispatch_time_t when, dispatch_queue_t queue, di
     [g_deferred_blocks addObject:[block copy]];
 }
 
+// Orlok checks Accessibility with ax_allowed_everywhere() (macOS 27.3); trusted here, like AXIsProcessTrusted below.
+bool ax_allowed_everywhere(void) { return true; }
+
 #define NSRunningApplication FakeRunningApp
 #define NSWorkspace FakeWorkspace
 #define IsSecureEventInputEnabled() false
