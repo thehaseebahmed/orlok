@@ -111,7 +111,7 @@ static RunResult run_child(const char *exe, const char *const *args,
 
     char *argv[16];
     int argc = 0;
-    argv[argc++] = (char *)"switchblade";
+    argv[argc++] = (char *)BRAND_CLI;
     for (int i = 0; args && args[i]; i++) {
         if (argc + 1 >= (int)(sizeof(argv) / sizeof(argv[0]))) {
             fprintf(stderr, "too many test args\n");
@@ -296,7 +296,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     char daemon_sock[128];
-    snprintf(daemon_sock, sizeof(daemon_sock), "%s/switchblade.sock", rt_dir);
+    snprintf(daemon_sock, sizeof(daemon_sock), "%s/" BRAND_CLI ".sock", rt_dir);
     int daemon_lfd = bind_unix_listener(daemon_sock);
 
     static const Case kCases[] = {
