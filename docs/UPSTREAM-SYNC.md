@@ -15,12 +15,24 @@ To keep `git merge` conflicts minimal and preserve ABI/data compatibility, these
 - **Blood packages & namespaces:** `workspace.blood`, `package.blood`, `namespace switchblade`, `libs/switchblade_host/`, `switchblade.main`, `switchblade_hot.hot_abi_entry`, `switchblade.LauncherState`.
 - **Native ABI & FFI:** `libs/switchblade_host/host.blood`, `libs/switchblade_host/mac/switchblade_abi.h`, `switchblade_mac_*`, `switchblade_win_*`, `SWITCHBLADE_MENU_*`, `SWITCHBLADE_TICK_*`, `SWITCHBLADE_EV_*`, `SWITCHBLADE_KNOWN_*`, `switchblade-runas:`.
 - **CLI arg parser & MCP tool table:** `src/cli_args.blood` and the raw `MCP_TOOLS` table in `src/control/mcp.blood` (rewritten at the output boundary via `brand_cli_text`, `brand_mcp_tool_name`, and `brand_mcp_desc`).
-- **On-disk formats & internal identifiers:** TSV/cache headers (`SWITCHBLADE_CLIP_V2`, `SWITCHBLADE_SNIPPETS_V1`, `SWITCHBLADE_TIMERS_V1`, etc.), `ses_switchblade_*` / `"Switchblade Chat"`, `SWITCHBLADE_VERSION` / `SWITCHBLADE_BUILD_CHANNEL` build identifiers, `switchblade.mark`, `src/switchblade.ico`, `assets/Switchblade.entitlements`, `switchblade.bench.v1` / `switchblade.screens.v1`, `libs/switchblade_host/mac/hot_mac.m`, `kReleaseBundleId` / `kCodeSignRequirement` in `update_mac.m`, and internal `LogRing` messages.
+- **On-disk formats & internal identifiers:** TSV/cache headers (`SWITCHBLADE_CLIP_V2`, `SWITCHBLADE_SNIPPETS_V1`, `SWITCHBLADE_TIMERS_V1`, etc.), `ses_switchblade_*` / `"Switchblade Chat"`, `SWITCHBLADE_VERSION` / `SWITCHBLADE_BUILD_CHANNEL` build identifiers, `switchblade.mark`, `src/switchblade.ico`, `assets/Switchblade.entitlements`, `switchblade.bench.v1` / `switchblade.screens.v1`, `libs/switchblade_host/mac/hot_mac.m`, and internal `LogRing` messages.
 - **Website deploy workflow:** `.github/workflows/deploy.yml` and the `.github/release/` scripts it uses.
 
 ## Replaced by Orlok
 
 `.github/workflows/release.yml` is Orlok's own ([RELEASING.md](RELEASING.md)): upstream's needs Anomaly's Mac runners, signing accounts and release service. When a merge conflicts there, keep Orlok's file and leave the upstream-only `.github/release/` scripts deleted. Keep `push-aur.sh` and `push-homebrew.sh`, which are [for later](RELEASING.md#later-homebrew-and-aur). Check whether upstream's build steps gained a new dependency.
+
+## Updates
+
+Orlok updates from its own GitHub releases and trusts only its own key ([UPDATES.md](UPDATES.md)). The protocol and the state machine are upstream's. Orlok's rules are in `src/updater/orlok_updates.blood`, with tests beside it. When a merge conflicts in one of these, keep Orlok's side:
+
+- **`src/build_info.blood`, `tools/write_build_info.blood`:** the `SWITCHBLADE_RELEASE_*` values are Orlok's. Upstream's address must not come back: a test checks both files.
+- **`src/updater/updater.blood`:** a signature is always required, `update_only_forward` wraps `release_decide`, downloads go through `update_download_url`, and a service from the environment counts only on this computer.
+- **`update_mac.m`:** an update must meet the running app's own code requirement. Upstream's Team ID, notarization and Gatekeeper checks can't pass, because Orlok's certificate is self-made. The new program must also start before the swap, and the relaunch script looks for it with `comm=`, because `command=` also finds the script itself.
+- **`os_win.c`:** no Authenticode check, for the same reason. `sb_starts` tries the new program first.
+- **`os_linux_updater*.c`:** AppImages are replaced in place, and `sb_upd_starts` tries the new program first.
+
+The Updates workflow tries a real update on each system whenever these files change.
 
 ## Artwork
 

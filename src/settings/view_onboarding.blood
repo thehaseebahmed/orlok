@@ -463,6 +463,7 @@ priv fn onb_emit_segments(mut vs: LauncherViewState, row: u64, labels: Vec<str>,
 /// Page four: accent, size, default panel and (macOS) blade finish, each applied live.
 priv fn onb_emit_personalize(mut vs: LauncherViewState, st: LauncherState, clip: ui.Rect) needs { TextMeasure } {
     let _ = onb_emit_heading(mut vs, "Set your feel.", ONB_HEAD_SIZE, "Every change applies right away.", clip)
+    view_text(mut vs, ui.Rect { x: SPINE_X, y: ONB_IMPORT_Y + ONB_IMPORT_H + 4.0, w: PANEL_W - 2.0 * SPINE_X, h: 18.0 }, clip, update_welcome_note(st.rt.updater), size: TYPE_CHIP, align: 1, ink: Ink.Faint)
     onb_emit_feel_label(mut vs, 0, "Accent", clip)
     for i: u64 in 0..ACCENT_PRESET_COUNT {
         let acc = AccentPreset.from_ix(i)

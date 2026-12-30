@@ -1,0 +1,132 @@
+/// Where Orlok's own updates come from, and which ones count. The rest of the updater is Switchblade's,
+/// so this stays apart from `updater.blood` to keep syncs small (docs/UPDATES.md).
+namespace switchblade
+
+/// The public half of the key that signs Orlok's updates: the whole line of the `.pub` file, starting
+/// with `ssh-ed25519` (docs/RELEASING.md). While it is empty, no build updates itself.
+priv const ORLOK_UPDATE_KEY: str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKu0DM/BYcazGu+N/5I+fkJsimBa1NjPykYq+V/ZCPFO orlok updates"
+
+priv const ORLOK_RELEASES: str = "https://github.com/thehaseebahmed/orlok/releases"
+
+/// The 19 bytes in front of the key in a decoded `ssh-ed25519` line: its name and the key's length.
+priv const SSH_ED25519_LEAD_HEX: str = "0000000b7373682d6564323535313900000020"
+
+/// The key in an `ssh-ed25519 AAAA… comment` line as 64 hex digits, or "" when it isn't one.
+priv fn update_key_hex(line: str) -> str {
+    let words = std.text.split(std.text.trim(line), " ")
+    if words.len() < 2 || words[0] != "ssh-ed25519" { return "" }
+    let raw: Vec<u8> = Vec.with_capacity(64)
+    let n = (try std.enc.base64_decode(words[1], std.enc.Base64.Standard, mut raw.items)).ok() ?? return ""
+    if n != 51 || raw.len() != 51 { return "" }
+    let hex = std.text.to_hex(raw)
+    let lead = SSH_ED25519_LEAD_HEX.len()
+    if hex.starts_with(SSH_ED25519_LEAD_HEX) { hex[lead..hex.len()].clone() } else { "" }
+}
+
+/// Only a feed on this computer may stand in for Orlok's own, for tests. Anything else is ignored, so
+/// that a leftover `SWITCHBLADE_UPDATE_SERVICE` can't reach Switchblade's service.
+priv fn update_is_local_feed(service: str) -> bool {
+    for host in ["http://127.0.0.1", "http://localhost"] {
+        if service.starts_with("$host:") || service.starts_with("$host/") { return true }
+    }
+    false
+}
+
+/// Where the file named by a manifest's `/release/<app>/files/<sha256>/<file>` is downloaded: from the
+/// GitHub release of that version, or from the test feed.
+priv fn update_download_url(service: str, version: str, target_url: str) -> Option<str> {
+    if update_is_local_feed(service) { return release_resolve_target_url(service, target_url) }
+    let parts = std.text.split(target_url, "/")
+    let file = parts[parts.len() - 1]
+    if release_is_valid_semver(version) && release_is_valid_filename(file) {
+        .Some("$ORLOK_RELEASES/download/v$version/$file")
+    } else { .None }
+}
+
+priv fn update_page_url(version: str) -> str { "$ORLOK_RELEASES/tag/v$version" }
+
+/// SemVer precedence of two pre-release parts, such as `dev.9` and `dev.16`; "" sorts above any.
+priv fn update_pre_is_newer(a: str, b: str) -> bool {
+    if a.len() == 0 || b.len() == 0 { return a.len() == 0 && b.len() > 0 }
+    let xs = std.text.split(a, ".")
+    let ys = std.text.split(b, ".")
+    for i: u64 in 0..std.num.min(xs.len(), ys.len()) {
+        if xs[i] == ys[i] { continue }
+        return match (release_parse_safe_uint(xs[i]), release_parse_safe_uint(ys[i])) {
+            (.Some(x), .Some(y)) => x > y
+            (.Some(_), .None) => false
+            (.None, .Some(_)) => true
+            (.None, .None) => xs[i].cmp(ys[i]) is Ordering.Greater
+        }
+    }
+    xs.len() > ys.len()
+}
+
+priv fn update_split_version(v: str) -> (str, str) {
+    match find_byte_at(v, '-', 0) {
+        .Some(at) => (v[0..at].clone(), v[(at + 1)..v.len()].clone())
+        .None => (v.clone(), "")
+    }
+}
+
+/// Whether version `a` comes after `b`. False when either isn't a version.
+priv fn update_is_newer(a: str, b: str) -> bool {
+    if !release_is_valid_semver(a) || !release_is_valid_semver(b) { return false }
+    let (a_core, a_pre) = update_split_version(a)
+    let (b_core, b_pre) = update_split_version(b)
+    let xs = std.text.split(a_core, ".")
+    let ys = std.text.split(b_core, ".")
+    for i: u64 in 0..3 {
+        let x = release_parse_safe_uint(xs[i]) ?? return false
+        let y = release_parse_safe_uint(ys[i]) ?? return false
+        if x != y { return x > y }
+    }
+    update_pre_is_newer(a_pre, b_pre)
+}
+
+/// Upstream installs whatever the feed names. Orlok only moves forward, and a full release only to
+/// another full release.
+priv fn update_only_forward(dec: ReleaseDecision, installed: str, channel: str) -> ReleaseDecision {
+    let version = match dec {
+        ReleaseDecision.Install { version, .. } => version.clone()
+        ReleaseDecision.Notify { version, .. } => version.clone()
+        _ => return dec.clone()
+    }
+    let fits = channel == "dev" || find_byte_at(version, '-', 0) is .None
+    if fits && update_is_newer(version, installed) { dec.clone() } else { ReleaseDecision.None { reason: ReleaseNoneReason.UpToDate } }
+}
+
+/// A Linux package or a folder Orlok can't write to: it can only say that there is a newer version.
+/// On a Mac the reason, such as not being in Applications, is something to fix, so that is shown.
+priv fn update_by_hand(st: UpdateState) -> bool {
+    !st.replaceable_ok && st.target != SWITCHBLADE_RELEASE_TARGET
+}
+
+priv fn update_every(channel: str) -> str {
+    if update_check_interval_s(channel) == UPDATE_DEV_CHECK_INTERVAL_S { "every 10 minutes" } else { "every hour" }
+}
+
+/// What the updater does, for the Updates settings.
+priv fn update_note(st: UpdateState) -> str {
+    if !st.enabled { return "This copy can’t update itself. New versions are on GitHub." }
+    if !st.automatic { return "Never looks by itself. Check for Updates asks GitHub once." }
+    let every = update_every(st.channel)
+    if update_by_hand(st) { return "Looks on GitHub $every and tells you here. Installing it is up to you." }
+    "Looks on GitHub $every. Installs and restarts once you’ve been away for 5 minutes."
+}
+
+/// The same for the welcome, or "" when there is nothing to say.
+priv fn update_welcome_note(st: UpdateState) -> str {
+    if !st.enabled { return "" }
+    if !st.automatic { return "Updates are off. Turn them on in Settings, under Updates." }
+    "$BRAND_NAME looks for updates on GitHub ${update_every(st.channel)}. Turn it off in Settings, under Updates."
+}
+
+/// Remove downloads that an earlier run left behind.
+priv fn update_sweep(work_root: str) needs { Updater, std.sys.Fs } {
+    if work_root.len() == 0 { return () }
+    let sep = if work_root.contains("\\") { "\\" } else { "/" }
+    for e in (std.sys.Fs.list(work_root) ?? []) {
+        if e.kind is std.sys.FileKind.Dir { host_update_remove_dir("$work_root$sep${e.name}") }
+    }
+}

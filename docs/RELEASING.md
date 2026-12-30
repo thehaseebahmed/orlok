@@ -19,13 +19,13 @@ Publishing starts the [Release workflow](../.github/workflows/release.yml), whic
 | Platform | Files |
 | --- | --- |
 | macOS 15+, Apple silicon | `Orlok-<version>-macos-arm64.dmg`, `.zip` |
-| Windows 11 x64 | `Orlok-<version>-windows-x64-setup.exe`, `.zip` |
+| Windows 11 x64 | `Orlok-<version>-windows-x64-setup.exe`, `.zip`, and `-update.exe` for installed copies |
 | Linux x64 | `orlok-<version>-linux-x64.AppImage`, `.deb`, `.rpm` |
 | All | `SHA256SUMS.txt` |
 
 Nothing is published until every platform has built. If a job fails for a passing reason, use **Re-run failed jobs** on the run. If the code needs a fix, the merge that brings it publishes its own pre-release; for a full release, delete it and its tag, then publish again from the fixed commit.
 
-GitHub is short of Mac runners and gives up on a Mac job after about 15 minutes without one. The [Retry Mac build workflow](../.github/workflows/retry-mac.yml) then restarts it, for up to 5 hours, so a release or pre-release can arrive late. Pull requests are not retried.
+The Mac app is built on [Namespace](https://namespace.so), with the runner profile `orlok` in Haseeb's account there, because GitHub rarely has a Mac free. If a Mac job stays queued, look at that profile. The job loads the signing certificate, so its two secrets reach that machine for merges and releases, never for pull requests. The update key doesn't: a GitHub machine signs the feed.
 
 To try the builds without releasing, run the workflow by hand from the Actions tab and download the files from the run's page.
 
@@ -36,7 +36,31 @@ To try the builds without releasing, run the workflow by hand from the Actions t
 
 ## Updates
 
-Releases are stamped with the `github` channel, which keeps the in-app updater off. Never use `stable` or `dev`: they poll upstream's release service and would replace Orlok with Switchblade.
+Installed copies update themselves from these releases ([UPDATES.md](UPDATES.md)). Pre-releases of `dev` go to people on pre-releases of `dev`, and full releases to people on full releases. A beta goes to nobody by itself.
+
+### The update key
+
+Every release signs its update feed with one key. Its public half is in the source since December 30, 2026. Without the private half as the secret `ORLOK_UPDATE_KEY`, releases still build and publish, but no copy hears of them.
+
+To make a new one, on your own computer:
+
+1. Make the key. This writes `orlok-update-key`, which is secret, and `orlok-update-key.pub`, which isn't:
+   ```sh
+   ssh-keygen -t ed25519 -N "" -C "orlok updates" -f ~/orlok-update-key
+   ```
+2. Give the secret file to the Release workflow, as the repository secret `ORLOK_UPDATE_KEY`:
+   ```sh
+   gh secret set ORLOK_UPDATE_KEY --repo thehaseebahmed/orlok < ~/orlok-update-key
+   ```
+   Without `gh`: **Settings › Secrets and variables › Actions › New repository secret**, with everything in the file, first and last line included.
+3. Put the one line of `orlok-update-key.pub` between the quotes of `ORLOK_UPDATE_KEY` in [`src/updater/orlok_updates.blood`](../src/updater/orlok_updates.blood), and merge that into `dev`.
+4. Keep `orlok-update-key` in a password manager and delete the file.
+
+The first release after that has to be installed by hand. Later ones arrive by themselves.
+
+- **If the key is lost**, make a new one the same way. Everyone installs by hand once more.
+- **If someone else gets it**, replace it at once. To send out an update of their own they would also need to change this repository.
+- **If the secret and the public line don't belong together**, the release is still published, and its **Offer the update** job fails and says so.
 
 ## Later: Homebrew and AUR
 
@@ -47,7 +71,7 @@ Orlok is not on Homebrew or the AUR yet. Switchblade's files for both are in the
 - Create a tap repository, such as `thehaseebahmed/homebrew-tap`, and a deploy key that can write to it.
 - Rename the cask to `orlok`, with Orlok's bundle ID and folders.
 - Download the `.dmg` from the GitHub release, and check for new versions there.
-- Remove `auto_updates true`, because Orlok's updater is off.
+- Keep `auto_updates true`: Orlok replaces its own app.
 
 **AUR** (`packaging/aur/`, `scripts/release-aur.sh`, `.github/release/push-aur.sh`)
 

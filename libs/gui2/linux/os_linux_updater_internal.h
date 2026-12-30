@@ -43,6 +43,7 @@ int  sb_upd_run_curl(
     size_t err_sz
 );
 bool sb_upd_is_elf64_bin(const char *path);
+bool sb_upd_starts(const char *path, const char *version);
 bool sb_upd_scan_unpacked_tree(
     const char *dir, int depth, uint64_t *io_bytes, char *elf_out, size_t elf_sz, int *io_elf_count
 );

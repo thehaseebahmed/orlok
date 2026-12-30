@@ -1,0 +1,184 @@
+name: Updates
+
+# An installed copy of Orlok updates itself on each system (docs/UPDATES.md):
+# two versions built with a throwaway key, a feed on the runner itself, and
+# scripts/test-update.sh in between. No secrets, and nothing is published.
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - .github/workflows/updates.yml
+      - libs/gui2/linux/os_linux_updater*
+      - libs/switchblade_host/mac/update_*
+      - libs/switchblade_host/win/os_win.c
+      - scripts/*update*.sh
+      - scripts/package-linux.sh
+      - scripts/package-mac.sh
+      - src/updater/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: updates-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  ORLOK_BUILD_CHANNEL: dev
+  ORLOK_RUN_TESTS: "0"
+  OLD: 0.0.2-dev.1
+  NEW: 0.0.2-dev.2
+
+jobs:
+  linux:
+    name: Linux x64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install native libraries, packaging tools and wgpu-native
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld pkg-config unzip wayland-protocols \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev \
+            libxcb1-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
+            libcairo2-dev libpng-dev libvulkan-dev rpm squashfs-tools \
+            mesa-vulkan-drivers xvfb fuse3
+          curl -fsSL --retry 3 https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip -o "$RUNNER_TEMP/wgpu.zip"
+          echo "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a  $RUNNER_TEMP/wgpu.zip" | sha256sum -c -
+          unzip -qo "$RUNNER_TEMP/wgpu.zip" -d "$RUNNER_TEMP/wgpu"
+          echo "WGPU_NATIVE_PREFIX=$RUNNER_TEMP/wgpu" >> "$GITHUB_ENV"
+      - name: Install the pinned Blood toolchain
+        run: bash scripts/install-toolchain.sh linux-x86_64
+      - name: Make a throwaway key
+        run: bash scripts/test-update-key.sh "$RUNNER_TEMP/key"
+      - name: Build two versions
+        run: |
+          for version in "$OLD" "$NEW"; do
+            ORLOK_VERSION=$version bash scripts/build-linux.sh --release
+            ORLOK_VERSION=$version bash scripts/package-linux.sh .build/orlok "$RUNNER_TEMP/$version"
+          done
+      - name: Update an AppImage
+        run: |
+          mkdir -p ~/Applications "$RUNNER_TEMP/run" && chmod 700 "$RUNNER_TEMP/run"
+          cp "$RUNNER_TEMP/$OLD"/*.AppImage ~/Applications/orlok.AppImage
+          XDG_RUNTIME_DIR="$RUNNER_TEMP/run" xvfb-run -a bash scripts/test-update.sh \
+            ~/Applications/orlok.AppImage "$RUNNER_TEMP/$NEW" "$NEW" "$RUNNER_TEMP/key"
+
+  macos:
+    name: macOS arm64
+    # The machine and Xcode that release.yml builds with. One Namespace profile has one macOS, so
+    # nothing here runs on macOS 15, the oldest that Orlok supports.
+    runs-on: namespace-profile-orlok
+    timeout-minutes: 90
+    steps:
+      - name: Choose Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.5.app
+          xcodebuild -version
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Blood toolchain
+        run: bash scripts/install-toolchain.sh macos-arm64
+      - name: Install the Metal toolchain
+        run: xcrun --sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+      - name: Make a throwaway key
+        run: bash scripts/test-update-key.sh "$RUNNER_TEMP/key"
+      # Self-made like Orlok's own, and as unknown to this Mac as that one is to
+      # everyone else's: it is trusted only while signing.
+      - name: Make a throwaway certificate
+        run: |
+          cd "$RUNNER_TEMP"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=Orlok Update Test" -keyout cert.key -out cert.crt \
+            -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=critical,codeSigning"
+          openssl pkcs12 -export -legacy -inkey cert.key -in cert.crt -out cert.p12 -passout pass:test 2> /dev/null ||
+            openssl pkcs12 -export -inkey cert.key -in cert.crt -out cert.p12 -passout pass:test
+          security create-keychain -p test test.keychain-db
+          security set-keychain-settings -lut 21600 test.keychain-db
+          security unlock-keychain -p test test.keychain-db
+          security import cert.p12 -k test.keychain-db -P test -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k test test.keychain-db > /dev/null
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s test.keychain-db $(security list-keychains -d user | tr -d '"')
+          sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain cert.crt
+      - name: Build two versions
+        run: |
+          for version in "$OLD" "$NEW"; do
+            ORLOK_VERSION=$version bash scripts/build.sh --release --unsigned
+            ORLOK_CODESIGN_ID="Orlok Update Test" bash scripts/package-mac.sh .build/Orlok.app "$RUNNER_TEMP/$version"
+          done
+          sudo security remove-trusted-cert -d "$RUNNER_TEMP/cert.crt"
+          sudo security delete-certificate -c "Orlok Update Test" /Library/Keychains/System.keychain || true
+          security delete-keychain "$HOME/Library/Keychains/test.keychain-db" || security delete-keychain test.keychain-db
+      - name: Update Orlok.app
+        run: |
+          ditto -x -k "$RUNNER_TEMP/$OLD/Orlok-$OLD-macos-arm64.zip" /Applications
+          codesign -d -r- /Applications/Orlok.app 2>&1 | tee "$RUNNER_TEMP/before"
+          bash scripts/test-update.sh /Applications/Orlok.app "$RUNNER_TEMP/$NEW" "$NEW" "$RUNNER_TEMP/key"
+          # macOS keeps permissions such as Accessibility for as long as this stays the same.
+          codesign -d -r- /Applications/Orlok.app 2>&1 | diff "$RUNNER_TEMP/before" -
+
+  windows:
+    name: Windows x64
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      SOURCE_DATE_EPOCH: "1700000000"
+    steps:
+      - name: Keep LF line endings
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Find LLVM and keep Blood's cache outside the checkout
+        run: |
+          llvm='/c/Program Files/LLVM/bin'
+          temp="$(cygpath -u "$RUNNER_TEMP")"
+          mkdir -p "$temp/blood-cache" "$temp/blood-store"
+          cygpath -w "$llvm" >> "$GITHUB_PATH"
+          {
+            echo "BLOOD_CC=$(cygpath -w "$llvm/clang.exe")"
+            echo "BLOOD_CACHE_DIR=$(cygpath -w "$temp/blood-cache")"
+            echo "BLOOD_DB=$(cygpath -w "$temp/blood-store")"
+          } >> "$GITHUB_ENV"
+      - name: Install the pinned Blood toolchain
+        run: bash scripts/install-toolchain.sh windows-x86_64
+      - name: Make a throwaway key
+        run: bash scripts/test-update-key.sh "$(cygpath -u "$RUNNER_TEMP")/key"
+      - name: Build two versions
+        run: |
+          temp="$(cygpath -u "$RUNNER_TEMP")"
+          for version in "$OLD" "$NEW"; do
+            ORLOK_VERSION=$version bash scripts/build-windows.sh --release -o "$temp/stage-$version/orlok.exe"
+            cp LICENSE "$temp/stage-$version/LICENSE"
+          done
+          mkdir -p "$temp/$NEW"
+          cp "$temp/stage-$NEW/orlok.exe" "$temp/$NEW/Orlok-$NEW-windows-x64-update.exe"
+      - name: Install the old version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:ORLOK_VERSION = $env:OLD
+          scripts/build-windows-installer.ps1 -SourceDir "$env:RUNNER_TEMP\stage-$env:OLD" -OutDir "$env:RUNNER_TEMP\setup" -Version $env:OLD
+          $p = Start-Process "$env:RUNNER_TEMP\setup\Orlok-$env:OLD-windows-x64-setup.exe" -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=""'
+          if ($p.ExitCode -ne 0) { throw "setup exited with $($p.ExitCode)" }
+      - name: Update the installed orlok.exe
+        run: |
+          temp="$(cygpath -u "$RUNNER_TEMP")"
+          bash scripts/test-update.sh "$(cygpath -u "$LOCALAPPDATA")/Programs/Orlok" "$temp/$NEW" "$NEW" "$temp/key"
+      - name: Windows lists the new version
+        shell: pwsh
+        run: |
+          $entry = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{5A6D1D8C-306C-4F8F-A935-13621731B906}_is1'
+          if ($entry.DisplayVersion -ne $env:NEW) { throw "Apps & Features says $($entry.DisplayVersion)" }
+          "Apps & Features says $($entry.DisplayVersion)"

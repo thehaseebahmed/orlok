@@ -498,6 +498,42 @@ static void test_screen_ocr(const char *root) {
     printf("PASS test_screen_ocr\n");
 }
 
+// ---- Orlok: AppImages update in place, and a new version has to start first ----
+static void test_updater_appimage(const char *root) {
+    char exe[LINUX_UPD_PATH_MAX], out[LINUX_UPD_PATH_MAX], dir[LINUX_UPD_PATH_MAX], image[512], other[512];
+    unsetenv("APPIMAGE");
+    unsetenv("APPDIR");
+    CHECK(sb_upd_resolve_self_exe(exe, sizeof(exe)));
+    snprintf(dir, sizeof(dir), "%s", exe);
+    *strrchr(dir, '/') = '\0';
+    snprintf(image, sizeof(image), "%s/Orlok.AppImage", root);
+    write_file(image, "\x7f" "ELF\x02\x01\x01\x01" "AI\x02 and more", 0755);
+    snprintf(other, sizeof(other), "%s/not-an-appimage", root);
+    write_file(other, "\x7f" "ELF\x02\x01\x01\x01plain", 0755);
+
+    setenv("APPIMAGE", image, 1);
+    CHECK(sb_upd_resolve_self_exe(out, sizeof(out)) && strcmp(out, exe) == 0);
+    // Inherited from another AppImage, such as a terminal.
+    setenv("APPDIR", "/tmp/.mount_other", 1);
+    CHECK(sb_upd_resolve_self_exe(out, sizeof(out)) && strcmp(out, exe) == 0);
+    setenv("APPDIR", dir, 1);
+    CHECK(sb_upd_resolve_self_exe(out, sizeof(out)) && strcmp(out, image) == 0);
+    CHECK(sb_upd_check_exe_replaceable(out, NULL, 0));
+    setenv("APPIMAGE", other, 1);
+    CHECK(sb_upd_resolve_self_exe(out, sizeof(out)) && strcmp(out, exe) == 0);
+    unsetenv("APPIMAGE");
+    unsetenv("APPDIR");
+
+    char good[512], silent[512];
+    write_script(root, "good", "#!/bin/sh\necho 'orlok 1.2.3 (dev)'\n");
+    write_script(root, "silent", "#!/bin/sh\necho 'orlok 1.2.3 (dev)'\nexit 1\n");
+    snprintf(good, sizeof(good), "%s/good", root);
+    snprintf(silent, sizeof(silent), "%s/silent", root);
+    CHECK(sb_upd_starts(good, "1.2.3"));
+    CHECK(!sb_upd_starts(good, "1.2.4") && !sb_upd_starts(silent, "1.2.3") && !sb_upd_starts(other, "1.2.3"));
+    printf("PASS test_updater_appimage\n");
+}
+
 // ---- #91: Self-updater /opt replaceability ----
 static void test_updater_opt(const char *root) {
     char err[256];
@@ -702,6 +738,7 @@ int main(int argc, char **argv) {
     test_clip_image_cap(root);
     test_active_app_wayland(root);
     test_screen_ocr(root);
+    test_updater_appimage(root);
     test_updater_opt(root);
     test_clip_mime_and_recopy(root);
     test_color_picker(root);

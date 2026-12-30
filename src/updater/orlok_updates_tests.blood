@@ -1,0 +1,189 @@
+/// Orlok's own update rules: where updates come from, whose signature counts, and that they only
+/// move forward.
+namespace switchblade
+
+/// A key made for these tests, and what `scripts/update-feed.sh` signed with its private half.
+priv const OUP_KEY: str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOv4DVqTaLzzF2rOtVxL2lHrx5nsd4WLcFCqOEpsBevh test-only"
+priv const OUP_FEED: str = "{\"schema\":1,\"app\":\"orlok\",\"artifact\":\"desktop\",\"channel\":\"dev\",\"sequence\":7,\"published_at\":\"2026-12-30T12:59:54Z\",\"signature\":\"fK7c+6p7Tf85zfOG8N6xuV6uPxidcA3DVdpxRm30AA91//UybWQO+MSEk8Bl1RIElht8X96M/3TQg5hL8myUAA==\",\"release\":{\"version\":\"0.2.1-dev.7\",\"rollout_percent\":100,\"notes_url\":\"https://github.com/thehaseebahmed/orlok/releases/tag/v0.2.1-dev.7\",\"targets\":{\"linux-x64\":{\"url\":\"/release/orlok/files/caf90169eefa5f807d577486b9f795ab86ae2983c5c20806cff959117e90af18/orlok-0.2.1-dev.7-linux-x64.AppImage\",\"size\":5,\"sha256\":\"caf90169eefa5f807d577486b9f795ab86ae2983c5c20806cff959117e90af18\"},\"macos-arm64\":{\"url\":\"/release/orlok/files/348a629f5ceed032c3e8706ec47d9bfafb00fb4250b018dd965435ca50cb836e/Orlok-0.2.1-dev.7-macos-arm64.zip\",\"size\":3,\"sha256\":\"348a629f5ceed032c3e8706ec47d9bfafb00fb4250b018dd965435ca50cb836e\"},\"windows-x64\":{\"url\":\"/release/orlok/files/340d600392818df2413382dc7d8325c360d83ea49a262d31760348484bbc10b5/Orlok-0.2.1-dev.7-windows-x64-update.exe\",\"size\":7,\"sha256\":\"340d600392818df2413382dc7d8325c360d83ea49a262d31760348484bbc10b5\"}},\"distributions\":[{\"kind\":\"direct\"}]}}"
+priv const OUP_LINUX: str = "linux\t/home/alex/Apps/orlok.AppImage\t0\t320\t1\t\t"
+priv const OUP_WINDOWS: str = "windows\tC:\\\\Orlok\\\\orlok.exe\t0\t320\t1\t\t\t0"
+priv const OUP_MAC: str = "com.thehaseebahmed.orlok\t/Applications/Orlok.app\t0\t320\t1\t\t\t0"
+
+priv fn oup_env(raw: str) -> UpdateEnv {
+    let env = parse_update_env(raw)
+    env.signing_key = update_key_hex(OUP_KEY)
+    env
+}
+
+priv fn oup_state(raw: str, channel: str, version: str) -> UpdateState {
+    let st = update_init_state_with_build(oup_env(raw), "/home/alex", true, channel, channel, 5, 1000, .Live)
+    st.version = version.clone()
+    st
+}
+
+priv fn oup_install(version: str) -> ReleaseDecision {
+    ReleaseDecision.Install { reason: ReleaseActionReason.Update, version: version.clone(), target: ReleaseTarget { name: "linux-x64", url: "", size: 1, sha256: "" } }
+}
+
+priv fn oup_feed(mut st: UpdateState, feed: str) -> UpdateEventResult {
+    let _ = update_begin_check(mut st, true, 1000)
+    update_apply_wire_event(mut st, "MANIFEST\t\"e\"\t$feed", 1005)
+}
+
+test "the feed that update-feed.sh signs is accepted on every system and downloads from Orlok's release" {
+    let files: Vec<(str, str)> = [
+        (OUP_LINUX, "orlok-0.2.1-dev.7-linux-x64.AppImage"),
+        (OUP_WINDOWS, "Orlok-0.2.1-dev.7-windows-x64-update.exe"),
+        (OUP_MAC, "Orlok-0.2.1-dev.7-macos-arm64.zip"),
+    ]
+    for (raw, file) in files {
+        let st = oup_state(raw, "dev", "0.2.1-dev.6")
+        assert st.enabled
+        let r = oup_feed(mut st, OUP_FEED)
+        assert st.status == UpdateStatus.Downloading { version: "0.2.1-dev.7" }
+        if r.action is UpdateAction.Stage { url, .. } {
+            assert url == "https://github.com/thehaseebahmed/orlok/releases/download/v0.2.1-dev.7/$file"
+        } else { assert false }
+    }
+}
+
+test "a feed that was changed, isn't signed, or is signed by someone else installs nothing" {
+    let bad: Vec<str> = [
+        std.text.replace(OUP_FEED, "0.2.1-dev.7", "0.2.1-dev.8"),
+        std.text.replace(OUP_FEED, "\"size\":7", "\"size\":8"),
+        std.text.replace(OUP_FEED, "caf90169", "caf90168"),
+        std.text.replace(OUP_FEED, "\"sequence\":7", "\"sequence\":8"),
+        std.text.replace(OUP_FEED, "\"signature\"", "\"unsigned\""),
+        std.text.replace(OUP_FEED, "\"signature\":\"fK7c", "\"signature\":\"fK7d"),
+    ]
+    for raw in [OUP_LINUX, OUP_WINDOWS, OUP_MAC] {
+        for feed in bad {
+            assert feed != OUP_FEED
+            let st = oup_state(raw, "dev", "0.2.1-dev.6")
+            let r = oup_feed(mut st, feed)
+            assert st.status is UpdateStatus.Failed && r.action == UpdateAction.None
+        }
+        // Someone else's key, or none.
+        for key in [UPD_ED_PUB_HEX, ""] {
+            let st = oup_state(raw, "dev", "0.2.1-dev.6")
+            st.sig_policy = update_sig_policy(key)
+            let r = oup_feed(mut st, OUP_FEED)
+            assert st.status is UpdateStatus.Failed && r.action == UpdateAction.None
+        }
+    }
+}
+
+test "without a key in the source, no build updates itself" {
+    assert update_key_hex("") == "" && update_key_hex("ssh-ed25519 AAAA test") == "" && update_key_hex("ssh-rsa AAAA") == ""
+    assert update_key_hex(OUP_KEY).len() == 64
+    assert ORLOK_UPDATE_KEY.len() == 0 || update_key_hex(ORLOK_UPDATE_KEY).len() == 64
+    for raw in [OUP_LINUX, OUP_WINDOWS, OUP_MAC] {
+        for ch in ["dev", "stable", "github", "local"] {
+            assert !update_init_state_with_build(parse_update_env(raw), "/home/alex", true, ch, ch, 5, 1000, .Live).enabled
+        }
+    }
+}
+
+test "no build, setting or leftover value reaches Switchblade's service" {
+    let services: Vec<str> = ["", "https://anoma.ly/release", "https://anoma.ly/release/switchblade", "http://127.0.0.1.anoma.ly/release", "http://localhost.anoma.ly/", "https://127.0.0.1/"]
+    for raw in [OUP_LINUX, OUP_WINDOWS, OUP_MAC] {
+        for ch in ["dev", "stable", "github", "local", "beta"] {
+            for service in services {
+                let env = oup_env(raw)
+                env.override_service = service.clone()
+                let st = update_init_state_with_build(env, "/home/alex", true, "beta", ch, 5, 1000, .Live)
+                assert st.enabled == (ch == "dev" || ch == "stable")
+                // An old settings file can't move a release to another channel either.
+                if st.enabled { assert st.channel == ch }
+                st.enabled = true
+                if update_begin_check(mut st, true, 1000) is UpdateAction.Fetch { url, .. } {
+                    assert url == "https://raw.githubusercontent.com/thehaseebahmed/orlok/updates/orlok/desktop/${st.channel}.json"
+                } else { assert false }
+            }
+        }
+    }
+    // build_info.blood is written again for every release.
+    provide { std.sys.FsSys, std.sys.SystemFs } {
+        for path in ["src/build_info.blood", "tools/write_build_info.blood"] {
+            let text: str = std.sys.Fs.read_text(path)?
+            assert !text.contains("anoma.ly") && text.contains(SWITCHBLADE_RELEASE_SERVICE)
+        }
+    }
+}
+
+test "updates only move forward, and full releases only to full releases" {
+    let order: Vec<str> = ["0.1.9", "0.2.0-beta.1", "0.2.0-dev.9", "0.2.0-dev.10", "0.2.0-dev.10.1", "0.2.0-rc", "0.2.0", "0.2.1-dev.2", "0.10.0"]
+    for i: u64 in 0..order.len() {
+        for j: u64 in 0..order.len() { assert update_is_newer(order[i], order[j]) == (i > j) }
+    }
+    assert !update_is_newer("0.2", "0.1.0") && !update_is_newer("0.2.0", "")
+
+    for installed in ["0.2.1-dev.7", "0.2.1-dev.10", "0.2.1", "0.3.0"] {
+        let st = oup_state(OUP_LINUX, "dev", installed)
+        let r = oup_feed(mut st, OUP_FEED)
+        assert st.status == UpdateStatus.UpToDate && r.action == UpdateAction.None
+    }
+    assert update_only_forward(oup_install("0.3.0-dev.1"), "0.2.0", "stable") is ReleaseDecision.None
+    assert update_only_forward(oup_install("0.3.0"), "0.2.0", "stable") is ReleaseDecision.Install
+    assert update_only_forward(oup_install("0.3.0-dev.1"), "0.2.0", "dev") is ReleaseDecision.Install
+
+    // A dev feed handed to a full release is refused, though its signature is good.
+    let st = oup_state(OUP_LINUX, "stable", "0.2.0")
+    let r = oup_feed(mut st, OUP_FEED)
+    assert st.status is UpdateStatus.Failed && r.action == UpdateAction.None
+}
+
+test "a copy that can't be replaced says that there is a newer version and offers its page" {
+    let st = oup_state("linux\t/usr/bin/orlok\t0\t320\t0\tManaged by your system package manager; update through it\t", "dev", "0.2.1-dev.6")
+    let r = oup_feed(mut st, OUP_FEED)
+    assert st.status == UpdateStatus.Elsewhere { version: "0.2.1-dev.7" } && r.action == UpdateAction.None
+    assert r.toast == "Orlok 0.2.1-dev.7 is out" && st.status.pill_label("0.2.1-dev.6") == "v0.2.1-dev.6 · Get 0.2.1-dev.7"
+    assert st.status.installable() is .None && update_begin_install(mut st, 1010) == UpdateAction.None
+    assert update_page_url("0.2.1-dev.7") == "https://github.com/thehaseebahmed/orlok/releases/tag/v0.2.1-dev.7"
+
+    // On a Mac there is something to do about it.
+    let mac = oup_state("com.thehaseebahmed.orlok\t/Volumes/Orlok/Orlok.app\t0\t320\t0\tMove Orlok to Applications and open it again\t", "dev", "0.2.1-dev.6")
+    let r = oup_feed(mut mac, OUP_FEED)
+    assert mac.status == UpdateStatus.Failed { message: "Move Orlok to Applications and open it again" } && r.action == UpdateAction.None
+}
+
+test "with automatic updates off, Orlok asks nobody until it is told to" {
+    provide { std.sys.Host, AppTest } {
+        let st = test_launcher(ViewMode.Root, true)
+        let host = HostHandle { raw: 0 }
+        st.rt.updater = oup_state(OUP_LINUX, "dev", "0.2.1-dev.6")
+        st.rt.updater.automatic = false
+        app_update_tick(mut st, host, 90000, 1)
+        assert st.rt.updater.status == UpdateStatus.Idle && st.rt.updater.failures == 0
+        // The demo updater starts nothing, so an attempt shows as a failure.
+        st.rt.updater.automatic = true
+        app_update_tick(mut st, host, 90000, 2)
+        assert st.rt.updater.failures == 1
+    }
+}
+
+test "Settings and the welcome say what is looked up and when" {
+    let st = oup_state(OUP_LINUX, "stable", "0.2.0")
+    assert update_note(st).starts_with("Looks on GitHub every hour. Installs")
+    assert update_welcome_note(st).contains("every hour")
+    st.channel = "dev"
+    assert update_note(st).contains("every 10 minutes")
+    st.replaceable_ok = false
+    assert update_note(st).contains("up to you")
+    st.automatic = false
+    assert update_note(st).starts_with("Never looks by itself")
+    st.enabled = false
+    assert update_note(st).contains("can’t update itself") && update_welcome_note(st) == ""
+}
+
+test "the windows go back before an update restarts Orlok" {
+    provide { std.sys.Host, AppTest } {
+        let st = test_launcher(ViewMode.Root, true)
+        let host = HostHandle { raw: 0 }
+        st.live.tiling.model.on = true
+        host_update_exec(mut st, host, UpdateAction.Fetch { url: "", ua: "", etag: "" }, 1000, 1)
+        assert st.live.tiling.model.on
+        host_update_exec(mut st, host, UpdateAction.Install { staged_app: "", staged_dir: "", dest_app: "", version: "", sha256: "" }, 1000, 1)
+        assert !st.live.tiling.model.on
+    }
+}
