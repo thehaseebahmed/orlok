@@ -38,6 +38,7 @@ git rm --ignore-unmatch assets/AppIcon.icon/Assets/Dusk.png assets/AppIcon.icon/
 - `assets/Assets.car` is compiled from `assets/AppIcon.icon`. After changing that, run on a Mac with Xcode 26 or newer:
   `xcrun actool assets/AppIcon.icon --compile assets --app-icon AppIcon --platform macosx --minimum-deployment-target 15.0 --output-partial-info-plist /tmp/icon.plist`, then restore `assets/AppIcon.icns`, which `actool` also writes.
 - `site/` is Switchblade's own website and keeps its artwork: `deploy.yml` publishes it to Anomaly's addresses only. Orlok's site is `website/`.
+- Switchblade's alternate app icons (Comb, Spork, Bubble Wand, Tulip) are left out of Orlok's App Icon picker: `src/settings/app_icon.blood` lists only Vamp and Velvet, and `ctl config set app_icon` accepts only those. The PNGs stay in `assets/icons/` so merges stay small. When upstream adds another finish, leave it out the same way.
 - A sync can bring new pictures. List them with `git diff --name-status ORIG_HEAD -- '*.png' '*.svg' '*.ico' '*.icns' '*.webp' '*.car'` and look at each one.
 
 ## Compatibility Fallbacks

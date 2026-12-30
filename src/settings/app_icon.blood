@@ -1,15 +1,13 @@
 namespace switchblade
 
 priv const DEFAULT_APP_ICON: str = "vamp"
-priv const APP_ICON_COUNT: u64 = 6
+priv const APP_ICON_COUNT: u64 = 2
 
-priv const APP_ICON_META: [(str, str, bool); 6] = [
+/// Orlok ships only its own coffin finishes; Switchblade's Comb, Spork, Bubble Wand and Tulip are left out
+/// (docs/UPSTREAM-SYNC.md), and saved slugs for them normalize to the default.
+priv const APP_ICON_META: [(str, str, bool); 2] = [
     (DEFAULT_APP_ICON, "Vamp", true),
     ("velvet", "Velvet", true),
-    ("comb", "Comb", false),
-    ("spork", "Spork", false),
-    ("bubble-wand", "Bubble Wand", false),
-    ("tulip", "Tulip", false),
 ]
 
 /// The first finish is the bundle default.

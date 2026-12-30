@@ -164,7 +164,7 @@ proofs (synthetic data only):
   --headless-weather 0..7|week select a forecast hour or the five-day view in a Weather proof
   --weather-units c|f          show the demo weather in °C or °F (default °F)
   --accent NAME                draw with an accent: sapphire, monochrome, copper, teal
-  --icon FINISH                App icon: vamp, velvet, comb, spork, bubble-wand, tulip
+  --icon FINISH                App icon: vamp, velvet
   --blood                      enable the Thread icon variant in demo/headless proofs
   --light, --dark              hold the Light or the Dark appearance (demo or headless only)
   --headless-confetti MS       draw Confetti's Flood frozen MS milliseconds in

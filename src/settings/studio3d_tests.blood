@@ -21,7 +21,6 @@ test "ViewMode.AppIcon renders finishes with 0 layout warnings and syncs finish 
                 let selected = for e in snap.elements { if e.ref_id == "finish:vamp" { break e.selected } } else { false }
                 let actions = build_studio3d_actions("vamp", false)
                 assert selected && actions.len() == 1 && actions[0].title == "Show Thread"
-                assert build_studio3d_actions("comb", false).len() == 0
                 assert vs.buffers.images.len() == 0
                 for i in 0..APP_ICON_COUNT {
                     let card = studio3d_finish_card_rect(i)
@@ -36,26 +35,10 @@ test "ViewMode.AppIcon renders finishes with 0 layout warnings and syncs finish 
             assert !app_studio3d_key(mut st, mut vs, host, ' ', false, 30)
             assert app_studio3d_key(mut st, mut vs, host, 'b', false, 40)
             assert app_studio3d_key(mut st, mut vs, host, KEY_RIGHT, false, 50)
-            assert st.overrides.app_icon == "comb"
-            assert !app_studio3d_key(mut st, mut vs, host, 'b', false, 60)
-            assert !st.overrides.app_icon_blood
-            assert app_studio3d_key(mut st, mut vs, host, '5', false, 70)
-            assert st.overrides.app_icon == "bubble-wand"
-            provide { Studio3DFixedMeasure } {
-                let _ = render_launcher(mut vs, st, FrameOptions { mode: ViewMode.AppIcon, headless: true }, 1700000000, 1000000000)
-                let snap_alt = build_ui_snapshot(st, vs)
-                assert snap_alt.audit_warnings.len() == 0
-                let has_thread_alt = for e in snap_alt.elements { if e.ref_id == "studio3d:thread" { break true } } else { false }
-                let has_bw = for e in snap_alt.elements { if e.ref_id == "finish:bubble-wand" { break e.selected } } else { false }
-                assert !has_thread_alt && has_bw
-            }
-            assert app_studio3d_key(mut st, mut vs, host, '6', false, 80)
-            assert st.overrides.app_icon == "tulip"
-            assert app_studio3d_key(mut st, mut vs, host, KEY_RIGHT, false, 90)
             assert st.overrides.app_icon == "vamp"
             assert app_studio3d_key(mut st, mut vs, host, '2', false, 100)
             assert st.overrides.app_icon == "velvet"
-            assert !app_studio3d_key(mut st, mut vs, host, '7', false, 150)
+            assert !app_studio3d_key(mut st, mut vs, host, '3', false, 150)
             assert st.overrides.app_icon == "velvet"
             assert app_studio3d_key(mut st, mut vs, host, 'b', false, 200)
             assert st.overrides.app_icon_blood

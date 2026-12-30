@@ -208,7 +208,7 @@ priv fn config_allowed(id: ConfigKey, platform: Platform) -> Vec<str> {
         ConfigKey.Accent => ["sapphire", "monochrome", "copper", "teal"]
         ConfigKey.UiScale => ["small", "default", "large", "xlarge"]
         ConfigKey.DefaultPanel => ["expanded", "compact"]
-        ConfigKey.AppIcon => ["vamp", "velvet", "comb", "spork", "bubble-wand", "tulip"]
+        ConfigKey.AppIcon => ["vamp", "velvet"]
         ConfigKey.GlassPreset => ["mist", "dusk", "obsidian", "carbon", "solid"]
         ConfigKey.GlassBackdrop => ["auto", "mica", "acrylic", "tabbed", "none"]
         ConfigKey.HyperkeyKey => ["caps", "rcmd", "ropt"]
