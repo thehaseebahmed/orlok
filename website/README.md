@@ -23,7 +23,14 @@ the app does. `src/stageshow/` holds the parts they use from
 - `src/data/progress.ts` says what works where, and what is on the roadmap. Keep its roadmap titles in
   sync with `README.md`.
 - `src/data/keys.ts` lists the keys.
-- `src/data/install.ts` has the build-from-source commands. A test checks them against `README.md`.
+- `src/data/install.ts` has the ends of the download files' names and the build-from-source commands. Tests check
+  them against `release.yml` and `README.md`.
+
+## The downloads
+
+Every merge to `dev` publishes a pre-release with a new version in its file names, and GitHub's `releases/latest`
+address skips pre-releases. So `src/scripts/page.ts` asks GitHub's API for the newest dev build when the page opens,
+and points the links at its files. Without an answer, or without scripts, they lead to the Releases page.
 
 ## Where it lives
 

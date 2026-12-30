@@ -3,8 +3,23 @@ import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { installs } from "../src/data/install.ts";
 import { next } from "../src/data/progress.ts";
+import { site } from "../src/data/site.ts";
+
+/** GitHub's list, with a build that came late, a full release and a build of an older version. */
+const builds = ["v0.1.0-dev.9", "v0.2.0", "v0.1.0-dev.12", "v0.1.0-dev.10"].map((tag_name) => ({
+  tag_name,
+  html_url: `${site.releases}/tag/${tag_name}`,
+  published_at: "2026-12-30T12:19:06Z",
+  assets: installs
+    .flatMap(({ files }) => files)
+    .map((file) => ({
+      name: `Orlok-${tag_name.slice(1)}-${file}`,
+      browser_download_url: `${site.releases}/download/${tag_name}/Orlok-${tag_name.slice(1)}-${file}`,
+    })),
+}));
 
 test.beforeEach(async ({ page }) => {
+  await page.route(site.releasesApi, (route) => route.fulfill({ json: builds }));
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("./");
   await page.evaluate(() => document.fonts.ready);
@@ -98,11 +113,51 @@ test("each system has its line to paste, and the button copies it", async ({ pag
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   for (const { name, line } of installs) {
     await page.getByRole("button", { name, exact: true }).click();
+    await page.locator("summary:visible").click();
     await expect(page.locator("#get code:visible")).toHaveText([line]);
     await page.getByRole("button", { name: "Copy", exact: true }).click();
     await expect(page.getByRole("button", { name: "Copied" })).toBeVisible();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(line);
   }
+});
+
+test("the downloads are the newest dev build's files", async ({ page }) => {
+  await expect(page.locator("[data-build]")).toHaveText("Newest: 0.1.0-dev.12, 30 December.");
+  for (const { name, files } of installs) {
+    await page.getByRole("button", { name, exact: true }).click();
+    const links = page.locator("[data-file]:visible");
+    await expect(links).toHaveCount(files.length);
+    for (const [i, file] of files.entries())
+      await expect(links.nth(i)).toHaveAttribute(
+        "href",
+        `${site.releases}/download/v0.1.0-dev.12/Orlok-0.1.0-dev.12-${file}`,
+      );
+  }
+});
+
+for (const [when, answer] of [
+  ["limits the visitor", { status: 403, json: { message: "API rate limit exceeded" } }],
+  ["has no dev build", { json: [builds[1]] }],
+  ["sends something else", { body: "<html>" }],
+  ["is down", undefined],
+] as const)
+  test(`the downloads lead to the Releases page when GitHub ${when}`, async ({ page }) => {
+    let asked = 0;
+    await page.route(site.releasesApi, (route) => {
+      asked++;
+      return answer ? route.fulfill(answer) : route.abort();
+    });
+    await page.reload({ waitUntil: "networkidle" });
+    expect(asked).toBe(1);
+    await expect(page.locator("[data-build]")).toBeHidden();
+    for (const link of await page.locator("[data-file]").all())
+      await expect(link).toHaveAttribute("href", site.releases);
+  });
+
+test("a release has every file the page offers", () => {
+  const workflow = readFileSync(new URL("../../.github/workflows/release.yml", import.meta.url), "utf8");
+  for (const file of installs.flatMap(({ files }) => files))
+    expect(workflow).toMatch(new RegExp(`"[Oo]rlok-\\$VERSION-${file.replaceAll(".", "\\.")}"`));
 });
 
 test("the build scripts and roadmap match README.md", () => {
@@ -159,7 +214,8 @@ test("without scripts, everything is still there", async ({ browser, baseURL }) 
   await page.goto(baseURL!);
   await expect(page.locator("[data-panel]:visible")).toHaveCount(3);
   await expect(page.locator(".caps:visible")).toHaveCount(14);
-  await expect(page.locator("#get code:visible")).toHaveCount(3);
+  await expect(page.locator(`[data-file][href="${site.releases}"]:visible`)).toHaveCount(7);
+  await expect(page.locator("summary:visible")).toHaveCount(3);
 });
 
 test("pictures", async ({ page }, { project }) => {

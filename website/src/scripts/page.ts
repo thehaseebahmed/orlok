@@ -1,4 +1,6 @@
 import { isMuted, play, setMuted, start } from "tonette/vanilla";
+import { site } from "../data/site";
+import { newestDev, type Release } from "../lib/releases";
 
 const all = <T extends HTMLElement>(selector: string, from: ParentNode = document) => [
   ...from.querySelectorAll<T>(selector),
@@ -37,6 +39,25 @@ const choose = (group: string, parts: string, key: string, first: string) => {
 };
 choose("[data-layouts]", "#keys [data-layout]", "layout", onMac ? "mac" : "pc");
 choose("[data-systems]", "#get [data-system]", "system", onMac ? "mac" : onWindows ? "windows" : "linux");
+
+// Every merge publishes a dev build with a new file name, so the page asks GitHub for the newest one.
+// Until it answers, or if it doesn't, the links lead to the page that lists all builds.
+const linkBuilds = async () => {
+  const answer = await fetch(site.releasesApi, { signal: AbortSignal.timeout(10_000) });
+  if (!answer.ok) return;
+  const newest = newestDev((await answer.json()) as Release[]);
+  if (!newest) return;
+  for (const link of all<HTMLAnchorElement>("[data-file]")) {
+    const file = newest.assets.find(({ name }) => name.endsWith(`-${link.dataset["file"]}`));
+    link.href = file?.browser_download_url ?? newest.html_url;
+  }
+  const build = document.querySelector<HTMLElement>("[data-build]");
+  if (!build) return;
+  const day = new Date(newest.published_at).toLocaleDateString("en-GB", { day: "numeric", month: "long" });
+  build.textContent = `Newest: ${newest.tag_name.slice(1)}, ${day}.`;
+  build.hidden = false;
+};
+linkBuilds().catch(() => {});
 
 // Copying needs a page that came over HTTPS. Without it there is no button, and the line can still be selected.
 if (navigator.clipboard)
