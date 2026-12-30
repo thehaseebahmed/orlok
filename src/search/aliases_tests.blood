@@ -232,7 +232,7 @@ test "Settings › General › Aliases lists every alias with its item; ↵ edit
             let st = al_launcher()
             app_enter_mode(mut st, mut vs, host, ViewMode.Settings)
             st.overrides = OverrideStore.new().with_demo_aliases()
-            app_settings_set_tab(mut st, mut vs, host, SettingsSection.General)
+            app_settings_set_tab(mut st, mut vs, host, SettingsSection.Search)
             let rows = settings_state_rows(st)
             let at: u64 = for i: u64 in 0..rows.len() { if rows[i] == SettingRow.Aliases { break i } } else { 99 }
             assert at < rows.len() && settings_enter_label(SettingRow.Aliases) == "Edit"
@@ -289,9 +289,9 @@ test "Settings › General › Aliases lists every alias with its item; ↵ edit
     }
 }
 
-test "Linux shows General with Aliases right after Window Gaps, and the empty Aliases page names Ctrl+K" {
-    let rows = settings_active_rows(SettingsSection.General, "", Platform.Linux)
-    assert rows.len() == 4 && rows[1] == SettingRow.WindowGaps && rows[2] == SettingRow.Aliases
+test "Linux shows Search with Aliases right before Fallback Commands, and the empty Aliases page names Ctrl+K" {
+    let rows = settings_active_rows(SettingsSection.Search, "", Platform.Linux)
+    assert rows.len() == 9 && rows[7] == SettingRow.Aliases && rows[8] == SettingRow.FallbackCommands
     provide { TextMeasure.Proportional } {
         let vs = LauncherViewState.new()
         vs.linux_keys = true
@@ -427,7 +427,7 @@ test "The same popover cancels, edits and clears over Settings without clicks re
             assert st.overlay.actions.alias_ed.draft == "new" && st.overlay.actions.query == "" && st.query == ""
             let ed = al_snapshot(mut vs, st)
             let pop = actions_popover_rect(st.overlay.actions)
-            assert pop.w == POP_W && pop.h < PANEL_H * 0.3 && ed.audit_warnings.len() == 0
+            assert pop.w == alias_pop_w(st.overlay.actions.alias_ed) && pop.h < PANEL_H * 0.3 && ed.audit_warnings.len() == 0
             assert al_find(ed, "settings:alias:gt") is .Some(UiElement { selected: true, .. })
             assert al_find(ed, "alias:input") is .Some(UiElement { rect, .. }) && rect == alias_input_rect(PopLayout.of(pop))
             for h in vs.footer_hits {
@@ -576,9 +576,9 @@ test "prefix, fallback and Ask AI actions remove only their owner's alias withou
         provide { AppTest } {
             let host = HostHandle { raw: 0 }
             let vs = LauncherViewState.new()
-            for q in ["gh project", "unknown query", "ask this"] {
+            for q in ["gh project", "unknown query", "ask this", "find note"] {
                 let st = al_launcher()
-                let owner = if q == "ask this" { fallback_ask_ai_key() } else { "ql:gh" }
+                let owner = if q == "ask this" { fallback_ask_ai_key() } else if q == "find note" { fallback_search_files_key() } else { "ql:gh" }
                 OverrideStore.set_fallback_keys(mut st.overrides, [owner.clone()])
                 OverrideStore.set_alias(mut st.overrides, "zz", owner)
                 OverrideStore.set_alias(mut st.overrides, "gg", "ql:g")
@@ -607,8 +607,7 @@ test "Settings Aliases and Hotkeys manage both bindings and keep each list in ra
             st.overrides = OverrideStore.demo()
             let key = "cmd:clipboard"
             OverrideStore.set_alias(mut st.overrides, "cb", key)
-            st.panel.settings.tab = SettingsSection.Hotkeys
-            st.selected = 1
+            app_settings_select_hotkey(mut st, key)
             app_open_actions(mut st, host)
             assert filter_actions(st.overlay.actions.all_items, "delete").len() == 2
             app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 100)
@@ -676,6 +675,103 @@ test "deleting the alias that matched a Settings filter leaves its shortcut save
             assert settings_state_viewport(st).count == 0 && st.selected == 0 && st.scroll_y == 0.0
             assert st.query == "xxclip9" && OverrideStore.get_hotkey(st.overrides, "cmd:clipboard") is Option.Some
             assert build_settings_actions(st).len() == 0
+        }
+    }
+}
+
+test "Settings › Aliases resolves Windows MSIX app display names instead of raw AUMIDs" {
+    let st = al_launcher()
+    st.platform = Platform.Windows
+    st.catalog.cat = CatalogIndex.demo_for(Platform.Windows)
+    st.catalog.cmds = builtin_commands_for(Platform.Windows)
+    st.overrides = OverrideStore.with_demo_aliases_for(OverrideStore.new(), Platform.Windows)
+    let items = alias_list_items(st)
+    let wt_title = for it in items { if it.alias == "wt" { break it.title.clone() } } else { "" }
+    assert wt_title == "Windows Terminal"
+}
+
+test "Edit Alias popover footer controls never overlap on Windows and Set Alias keeps POP_W" {
+    assert alias_pop_w(AliasEditorState { active: true }) == POP_W
+    let ed = AliasEditorState { active: true, key: "cmd:clipboard", title: "Clipboard", symbol: "doc.on.clipboard", current: "cb", draft: "cb", cursor: 2 }
+    assert alias_pop_w(ed) == (if std.os.windows() { ALIAS_POP_W_WIN_EDIT } else { POP_W })
+    let actions = ActionsMenuState { open: true, alias_ed: ed.clone() }
+    let pop = actions_popover_rect(actions)
+    let vs = LauncherViewState.new()
+    vs.actions_open = true
+    vs.linux_keys = std.os.windows()
+    provide { TextMeasure.Proportional } {
+        view_emit_alias_editor(mut vs, ed, PopLayout.of(pop), pop)
+    }
+    let rm = for h in vs.footer_hits { if h.label == "Remove" { break h.rect } } else { ui.Rect.zero() }
+    let cancel = for h in vs.footer_hits { if h.label == "Cancel" { break h.rect } } else { ui.Rect.zero() }
+    let save = for h in vs.footer_hits { if h.label == "Save" { break h.rect } } else { ui.Rect.zero() }
+    assert rm.w > 0.0 && cancel.w > 0.0 && save.w > 0.0
+    assert rm.right() <= cancel.x && cancel.right() <= save.x && save.right() <= pop.right()
+}
+
+test "saved colon alias puts its command first in Root while unassigned shortcodes stay emoji" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = al_launcher()
+            st.catalog.emojis = builtin_emojis()
+            al_select(mut st, mut vs, host, "clipboard history", "cmd:clipboard")
+            assert st.rows[st.selected].uri_key == "cmd:clipboard"
+            app_open_alias_editor_for_row(mut st, st.selected)
+            al_type(mut st, mut vs, host, ":zxqv")
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 100)
+            assert st.overlay.toast == "Type \":zxqv\" to open Clipboard"
+            assert OverrideStore.get_alias(st.overrides, "cmd:clipboard") == ":zxqv"
+
+            app_set_query_plain(mut st, ":zxqv")
+            app_refresh_results(mut st, mut vs, host)
+            assert st.rows.len() >= 1 && st.rows[0].uri_key == "cmd:clipboard"
+
+            app_set_query_plain(mut st, ":ZXQV")
+            app_refresh_results(mut st, mut vs, host)
+            assert st.rows.len() >= 1 && st.rows[0].uri_key == "cmd:clipboard"
+
+            app_set_query_plain(mut st, ":zxqv ")
+            app_refresh_results(mut st, mut vs, host)
+            assert st.rows.len() >= 1 && st.rows[0].uri_key == "cmd:clipboard"
+
+            app_set_query_plain(mut st, ":fire")
+            app_refresh_results(mut st, mut vs, host)
+            assert st.rows.len() >= 1 && st.rows[0].kind is DisplayRowKind.Emoji
+        }
+    }
+}
+
+test "exact alias outranks inline color answer while unassigned color stays first" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = al_launcher()
+
+            app_set_query_plain(mut st, "red")
+            app_refresh_results(mut st, mut vs, host)
+            assert st.rows.len() >= 1 && st.rows[0].kind is DisplayRowKind.Color && st.rows[0].copy_text == "#FF0000"
+
+            al_select(mut st, mut vs, host, "clipboard history", "cmd:clipboard")
+            assert st.rows[st.selected].uri_key == "cmd:clipboard"
+            app_open_alias_editor_for_row(mut st, st.selected)
+            al_type(mut st, mut vs, host, "red")
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 100)
+            assert st.overlay.toast == "Type \"red\" to open Clipboard"
+
+            app_set_query_plain(mut st, "red")
+            app_refresh_results(mut st, mut vs, host)
+            assert st.selected == 0 && st.rows.len() >= 2
+            assert st.rows[0].uri_key == "cmd:clipboard" && st.rows[0].receipt.stratum == 6
+            assert st.rows[1].kind is DisplayRowKind.Color && st.rows[1].copy_text == "#FF0000"
+            assert al_snapshot(mut vs, st).audit_warnings.len() == 0
+
+            let fresh = al_launcher()
+            app_set_query_plain(mut fresh, "red")
+            app_refresh_results(mut fresh, mut vs, host)
+            assert fresh.rows.len() >= 1 && fresh.rows[0].kind is DisplayRowKind.Color && fresh.rows[0].copy_text == "#FF0000"
         }
     }
 }

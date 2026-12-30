@@ -85,7 +85,29 @@ static void test_ae_permission_policy(void) {
     // Blur suppression starts inactive.
     SEC_CHECK(!gui2_tabs_perm_prompt_active());
 
-    // Media AppleScript fallbacks address targets by bundle id to match the preflight check.
+    // Media fallbacks address targets by bundle id to match the preflight check.
     SEC_CHECK([media_music_source(@"com.spotify.client") containsString:@"tell application id \"com.spotify.client\""]);
-    SEC_CHECK([media_tab_source(@"com.brave.Browser", false) containsString:@"tell application id \"com.brave.Browser\""]);
+    // Compile-check the AppleScript against installed players without executing it. Music ships
+    // with macOS; guard Spotify so missing-app dictionary lookup cannot prompt in headless runs.
+    NSWorkspace *ws = [NSWorkspace sharedWorkspace];
+    SEC_CHECK([ws URLForApplicationWithBundleIdentifier:@"com.apple.Music"] != nil);
+    for (NSString *app_id in @[@"com.apple.Music", @"com.spotify.client"]) {
+        if (![ws URLForApplicationWithBundleIdentifier:app_id]) continue;
+        NSAppleScript *script = [[NSAppleScript alloc] initWithSource:media_music_source(app_id)];
+        NSDictionary *err = nil;
+        SEC_CHECK(script != nil && [script compileAndReturnError:&err] && err == nil);
+    }
+    for (NSString *bundle in @[@"com.brave.Browser", @"com.google.Chrome", @"com.apple.Safari"]) {
+        bool is_safari = [bundle isEqualToString:@"com.apple.Safari"];
+        NSAppleEventDescriptor *event = media_tab_event(bundle, false);
+        NSAppleEventDescriptor *target = [event attributeDescriptorForKeyword:keyAddressAttr];
+        SEC_CHECK(target.descriptorType == typeApplicationBundleID);
+        SEC_CHECK([target.data isEqualToData:[bundle dataUsingEncoding:NSUTF8StringEncoding]]);
+        NSAppleEventDescriptor *url = [event paramDescriptorForKeyword:keyDirectObject];
+        SEC_CHECK([url descriptorForKeyword:keyAEKeyData].typeCodeValue == (is_safari ? 'pURL' : 'URL '));
+        NSAppleEventDescriptor *tab = [url descriptorForKeyword:keyAEContainer];
+        SEC_CHECK([tab descriptorForKeyword:keyAEKeyData].typeCodeValue == (is_safari ? 'cTab' : 'acTa'));
+        NSAppleEventDescriptor *name = [media_tab_event(bundle, true) paramDescriptorForKeyword:keyDirectObject];
+        SEC_CHECK([name descriptorForKeyword:keyAEKeyData].typeCodeValue == pName);
+    }
 }

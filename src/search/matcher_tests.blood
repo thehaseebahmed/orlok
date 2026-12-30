@@ -79,3 +79,54 @@ test "match_sw_full returns Acronym directly on decisive word-start initials" {
     assert ((m.hl_mask64 >> 7) & 1) == 1
     assert ((m.hl_mask64 >> 14) & 1) == 1
 }
+
+test "match_loose_fuzzy_app matches anchored compound-word abbreviations and rejects noisy spans" {
+    let ff_ws = compute_word_starts("Firefox")
+    // Non-app match_sw_full keeps rejecting gap > 2 so commands and other fields stay crisp.
+    assert match_sw_full("Firefox", "firefox", ff_ws, "ff", false).lexical_cb == 0
+
+    let m_ff = match_loose_fuzzy_app("firefox", ff_ws, "ff")
+    assert m_ff.class is MatchClass.LooseFuzzy
+    assert m_ff.lexical_cb >= 420
+    assert m_ff.hl_mask64 == ((1 << 0) | (1 << 4))
+
+    let m_ffx = match_loose_fuzzy_app("firefox", ff_ws, "ffx")
+    assert m_ffx.class is MatchClass.LooseFuzzy
+    assert m_ffx.lexical_cb >= 630
+    assert m_ffx.hl_mask64 == ((1 << 0) | (1 << 4) | (1 << 6))
+
+    let m_fx = match_loose_fuzzy_app("firefox", ff_ws, "fx")
+    assert m_fx.class is MatchClass.LooseFuzzy
+    assert m_fx.lexical_cb >= 420
+    assert m_fx.hl_mask64 == ((1 << 0) | (1 << 6))
+
+    let m_sb = match_loose_fuzzy_app("switchblade", compute_word_starts("Switchblade"), "sb")
+    assert m_sb.class is MatchClass.LooseFuzzy && m_sb.lexical_cb >= 420
+    assert m_sb.hl_mask64 == ((1 << 0) | (1 << 6))
+
+    let m_tb = match_loose_fuzzy_app("thunderbird", compute_word_starts("Thunderbird"), "tb")
+    assert m_tb.class is MatchClass.LooseFuzzy && m_tb.lexical_cb >= 420
+    assert m_tb.hl_mask64 == ((1 << 0) | (1 << 7))
+
+    let m_ps = match_loose_fuzzy_app("photoshop", compute_word_starts("Photoshop"), "ps")
+    assert m_ps.class is MatchClass.LooseFuzzy && m_ps.lexical_cb >= 420
+    assert m_ps.hl_mask64 == ((1 << 0) | (1 << 5))
+
+    let m_aps = match_loose_fuzzy_app("adobe photoshop", compute_word_starts("Adobe Photoshop"), "ps")
+    assert m_aps.class is MatchClass.LooseFuzzy && m_aps.lexical_cb >= 420
+    assert m_ps.lexical_cb > m_aps.lexical_cb
+    assert m_aps.hl_mask64 == ((1 << 6) | (1 << 11))
+
+    let m_bw = match_sw_full("Bitwarden", "bitwarden", compute_word_starts("Bitwarden"), "bw", false)
+    assert m_bw.class is MatchClass.TightFuzzy && m_bw.lexical_cb > m_ff.lexical_cb
+
+    // Reject unanchored, cross-word mid-word, wide-gap (> 8), and > 2-jump spans.
+    assert match_loose_fuzzy_app("about this mac", compute_word_starts("About This Mac"), "smac").lexical_cb == 0
+    assert match_loose_fuzzy_app("after effects", compute_word_starts("After Effects"), "ff").lexical_cb == 0
+    assert match_loose_fuzzy_app("font info", compute_word_starts("Font Info"), "ff").lexical_cb == 0
+    assert match_loose_fuzzy_app("font book", compute_word_starts("Font Book"), "fk").lexical_cb == 0
+    assert match_loose_fuzzy_app("fictionalstuff", compute_word_starts("Fictionalstuff"), "ff").lexical_cb == 0
+    assert match_loose_fuzzy_app("firefox", ff_ws, "frfx").lexical_cb == 0
+    let branch = "OpenCode (Desktop) · fix-percent-decode-utf8-panic"
+    assert match_loose_fuzzy_app(std.text.lower(branch), compute_word_starts(branch), "opnecode").lexical_cb == 0
+}

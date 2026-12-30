@@ -56,7 +56,8 @@ pub fn brand_mcp_tool_name(upstream_name: str) -> str {
 
 /// Rebrand an upstream MCP tool description for `tools/list`.
 pub fn brand_mcp_desc(desc: str) -> str {
-    std.text.replace(desc, "Switchblade", BRAND_NAME)
+    let s = std.text.replace(desc, "switchblade --toggle", "$BRAND_CLI --toggle")
+    std.text.replace(s, "Switchblade", BRAND_NAME)
 }
 
 /// True when `argv0` names an Orlok or legacy Switchblade dev executable.

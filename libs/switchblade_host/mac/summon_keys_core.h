@@ -25,8 +25,8 @@
 // F18) becomes ⌃⌥⌘ (optionally ⇧). Its down and up are swallowed; while it is held every other key,
 // modifier change and click carries those flags (`SK_FX_HYPER_MODS`: the caller adds
 // `sk_hyper_mods`), and the summon hotkey and the ⌘Tab switcher see them too. Pressed and released
-// alone within `SK_HYPER_QUICK_NS` it asks for its quick-press action (`SK_FX_HYPER_QUICK`: Escape or
-// a Caps Lock toggle). Under Secure Event Input F18 passes through untouched; a tap macOS switched
+// alone within `SK_HYPER_QUICK_NS` it asks for its quick-press action (`SK_FX_HYPER_QUICK`: Escape,
+// a Caps Lock toggle, or toggling Switchblade). Under Secure Event Input F18 passes through untouched; a tap macOS switched
 // off, or a release the tap never saw (`SkInput.hyper_released`), lets go of the flags.
 //
 // Not thread-safe: the caller serializes every call (summon_keys_mac.m holds one mutex). Payloads
@@ -64,6 +64,7 @@ typedef enum {
     SK_QUICK_NONE = 0,
     SK_QUICK_ESCAPE = 1,
     SK_QUICK_CAPS_LOCK = 2,
+    SK_QUICK_SUMMON = 3,
 } SkQuick;
 
 typedef enum {
@@ -105,7 +106,7 @@ enum {
     SK_FX_CMD_TAB_CANCEL = 1u << 9,   // Esc pressed while Cmd+Tab switcher gesture is active
     SK_FX_CMD_TAB_SWALLOW = 1u << 10, // event was swallowed by Cmd+Tab (not pushed into `payload[]`)
     SK_FX_HYPER_MODS = 1u << 11,      // Hyperkey held: add `sk_hyper_mods` to this event's flags first
-    SK_FX_HYPER_QUICK = 1u << 12,     // Hyperkey pressed alone: run `c->hyper_quick` (Escape or Caps Lock)
+    SK_FX_HYPER_QUICK = 1u << 12,     // Hyperkey pressed alone: run `c->hyper_quick` (Escape, Caps Lock, or summon)
 };
 
 typedef enum {

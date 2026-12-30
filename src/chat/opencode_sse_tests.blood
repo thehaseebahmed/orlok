@@ -505,3 +505,86 @@ test "opencode redirect auth capture, endpoint reset, split SSE chunk, ring cap,
         assert drg_sid == "ses_switchblade_dg" && drg_msg == "OpenCode request failed" && s.graduated_sids.len() == 0
     }
 }
+test "mid-stream follow-up waits for interrupt response and ignores trailing idle events" {
+    provide { std.sys.Host } {
+        let env = OcEnv {}
+        let s = OcNetState {}
+        let w = oc_net_warm(mut s, true, env, 1_000_000)
+        let (sse_id, _, _) = oct_send(w, "/api/event")
+        let _ = oc_net_on_http(mut s, sse_id, oct_hdr(sse_id, 200, ""), env, 2_000_000)
+        let _ = oc_net_drain(mut s)
+
+        let sid = "ses_switchblade_quick_7"
+        s.created_sids.push(sid.clone())
+        let chat = ChatState.new(7)
+        chat.session_created = true
+
+        // Start turn 1 and stream a first chunk with message ID m1.
+        let _ = ChatState.begin_turn(mut chat, "Write a long story", 3_000_000)
+        let a1 = oc_net_ask(mut s, OcPrompt { sid: sid.clone(), dir: "/tmp", prompt: "Write a long story", model: "" }, env)
+        let (p1, _, _) = oct_send(a1, "/prompt")
+        let _ = oc_net_on_http(mut s, p1, oct_resp(p1, 200, "{}", ""), env, 4_000_000)
+        let d1 = "data: {\"type\":\"session.text.delta\",\"data\":{\"sessionID\":\"$sid\",\"assistantMessageID\":\"m1\",\"ordinal\":0,\"delta\":\"Once \"}}\n\n"
+        let _ = oc_net_on_http(mut s, sse_id, oct_chunk(sse_id, d1), env, 5_000_000)
+        assert ChatState.apply_batch(mut chat, oc_net_drain(mut s), 5_000_000)
+        assert chat.phase == ChatPhase.Streaming && ChatState.last_assistant_text(chat) == "Once "
+
+        // Interrupt turn 1 and immediately send a follow-up: POST /prompt must wait for /interrupt.
+        let i1 = oc_net_interrupt(mut s, sid, env)
+        let (iop1, _, _) = oct_send(i1, "/interrupt")
+        ChatState.interrupt(mut chat, 6_000_000)
+        let _ = ChatState.begin_turn(mut chat, "Say hello", 6_000_000)
+        let a2 = oc_net_ask(mut s, OcPrompt { sid: sid.clone(), dir: "/tmp", prompt: "Say hello", model: "" }, env)
+        assert (oct_find_send(a2, "/prompt") is .None) && (s.waiting_ask is .Some)
+        assert s.waiting_for_interrupt && s.sse_dec.prompt_pending && s.sse_dec.await_fresh_turn
+
+        // Ticking past the cold-SSE deadline while waiting on /interrupt must not fail the turn.
+        assert oc_net_next_wait_ms(s, 6_000_000) == OC_NO_WAIT_MS
+        let tk = oc_net_tick(mut s, env, 6_000_000 + (OC_SSE_WAIT_LIVE_MS + 500) * OC_NS_PER_MS)
+        assert (oct_find_send(tk, "/prompt") is .None) && oct_errors(oct_emits(tk)).len() == 0
+
+        // A second interrupt + follow-up waits until both in-flight interrupts finish.
+        let i2 = oc_net_interrupt(mut s, sid, env)
+        let (iop2, _, _) = oct_send(i2, "/interrupt")
+        ChatState.interrupt(mut chat, 7_000_000)
+        let _ = ChatState.begin_turn(mut chat, "Only hello", 7_000_000)
+        let a3 = oc_net_ask(mut s, OcPrompt { sid: sid.clone(), dir: "/tmp", prompt: "Only hello", model: "" }, env)
+        assert oct_find_send(a3, "/prompt") is .None
+        let after_i1 = oc_net_on_http(mut s, iop1, oct_resp(iop1, 200, "{}", ""), env, 8_000_000)
+        assert (oct_find_send(after_i1, "/prompt") is .None) && s.waiting_for_interrupt
+        let after_i2 = oc_net_on_http(mut s, iop2, oct_resp(iop2, 200, "{}", ""), env, 9_000_000)
+        let (p3, _, p3_body) = oct_send(after_i2, "/prompt")
+        assert p3_body.contains("\"text\":\"Only hello\"") && !s.waiting_for_interrupt && !s.sse_dec.prompt_pending
+        let _ = oc_net_on_http(mut s, p3, oct_resp(p3, 200, "{}", ""), env, 10_000_000)
+
+        // Late events from turn 1 arriving after POST /prompt must not bleed text or clear streaming.
+        let late_d = "data: {\"type\":\"session.text.delta\",\"data\":{\"sessionID\":\"$sid\",\"assistantMessageID\":\"m1\",\"ordinal\":0,\"delta\":\"stale\"}}\n\n"
+        let late_st = "data: {\"type\":\"session.status\",\"data\":{\"sessionID\":\"$sid\",\"status\":{\"type\":\"idle\"}}}\n\n"
+        let _ = oc_net_on_http(mut s, sse_id, oct_chunk(sse_id, late_d), env, 11_000_000)
+        let _ = oc_net_on_http(mut s, sse_id, oct_chunk(sse_id, oct_sse_line(sid, "session.execution.interrupted", "")), env, 12_000_000)
+        let _ = oc_net_on_http(mut s, sse_id, oct_chunk(sse_id, oct_sse_line(sid, "session.idle", "")), env, 13_000_000)
+        let _ = oc_net_on_http(mut s, sse_id, oct_chunk(sse_id, late_st), env, 14_000_000)
+        assert s.sse_dec.streaming && s.sse_dec.await_fresh_turn && oc_net_drain(mut s).len() == 0
+
+        // Fresh turn text clears await_fresh_turn and its completion transitions Chat to Complete.
+        let d2 = "data: {\"type\":\"session.text.delta\",\"data\":{\"sessionID\":\"$sid\",\"assistantMessageID\":\"m2\",\"ordinal\":0,\"delta\":\"hello\"}}\n\n"
+        let _ = oc_net_on_http(mut s, sse_id, oct_chunk(sse_id, d2), env, 15_000_000)
+        let _ = oc_net_on_http(mut s, sse_id, oct_chunk(sse_id, oct_sse_line(sid, "session.execution.succeeded", "")), env, 16_000_000)
+        let evs = oc_net_drain(mut s)
+        assert !s.sse_dec.streaming && !s.sse_dec.await_fresh_turn
+        assert ChatState.apply_batch(mut chat, evs, 16_000_000)
+        assert chat.phase == ChatPhase.Complete && ChatState.last_assistant_text(chat) == "hello"
+
+        // An interrupt on one session does not block an ask on another; a dropped interrupt unblocks on tick.
+        let ia = oc_net_interrupt(mut s, "ses_a", env)
+        let (ia_op, _, _) = oct_send(ia, "/interrupt")
+        let ab = oc_net_ask(mut s, OcPrompt { sid: "ses_b", dir: "/tmp", prompt: "other", model: "" }, env)
+        assert oct_find_send(ab, "/api/session/ses_b/prompt") is .Some
+        let aa = oc_net_ask(mut s, OcPrompt { sid: "ses_a", dir: "/tmp", prompt: "resume", model: "" }, env)
+        assert (oct_find_send(aa, "/prompt") is .None) && s.waiting_for_interrupt
+        oc_net_drop_failed_send(mut s, ia_op)
+        assert !s.waiting_for_interrupt && oc_net_next_wait_ms(s, 17_000_000) == 1
+        let flushed = oc_net_tick(mut s, env, 17_000_000)
+        assert oct_find_send(flushed, "/api/session/ses_a/prompt") is .Some
+    }
+}

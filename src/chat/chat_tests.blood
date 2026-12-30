@@ -61,6 +61,14 @@ test "chat root Tab target covers quicklink, dictionary keywords, ask prefix, su
     assert chat_root_tab_target("#ff5500", RootTabOptions { has_rows: true, sel_ql_takes_arg: true, sel_ql_id: 7, sel_is_inspectable: true }) == RootTabTarget.DevInspect
     assert chat_root_tab_target("explain monads", RootTabOptions { has_rows: true }) == RootTabTarget.AskSubmit
     assert chat_root_tab_target("", RootTabOptions {}) == RootTabTarget.AskStage
+    assert chat_root_tab_target("~/Doc", RootTabOptions { in_files_scope: true, has_rows: true, sel_has_path_completion: true }) == RootTabTarget.PathComplete
+    assert chat_root_tab_target("g", RootTabOptions { in_files_scope: true, keyword_ql_id: Option<u64>.Some(0) }) == RootTabTarget.None
+    assert chat_root_tab_target("def", RootTabOptions { in_files_scope: true, sel_is_dict_cmd: true }) == RootTabTarget.None
+    assert chat_root_tab_target("? ask", RootTabOptions { in_files_scope: true }) == RootTabTarget.None
+    assert chat_root_tab_target("", RootTabOptions { in_files_scope: true, has_rows: true }) == RootTabTarget.None
+    assert chat_root_tab_target("~/Doc", RootTabOptions { is_path_query: true, has_rows: true, sel_has_path_completion: true }) == RootTabTarget.PathComplete
+    assert chat_root_tab_target("~/missing", RootTabOptions { is_path_query: true }) == RootTabTarget.None
+    assert chat_root_tab_target("? /etc/hosts", RootTabOptions { is_path_query: true }) == RootTabTarget.AskSubmit
     assert chat_has_ask_prefix("?x") && !chat_has_ask_prefix("x?")
     assert chat_strip_ask_prefix("?  hello ") == "hello"
     assert chat_strip_ask_prefix(" plain ") == "plain"

@@ -40,13 +40,13 @@ priv fn snip_known_placeholder(word: str) -> bool {
 }
 
 /// True when `content[at..]` starts a known placeholder name followed by something that means it
-/// was meant as a placeholder (space, tab, `=`, brace or end of text), but it failed to parse.
+/// was meant as a placeholder (space, tab, `=`, `|`, brace or end of text), but it failed to parse.
 priv fn snip_placeholder_intent(content: str, at: u64, word: str) -> bool {
     let end = at + 1 + word.len()
     if !snip_known_placeholder(word) { return false }
     if end >= content.len() { return true }
     let b = content.byte(end)
-    b == ' ' || b == '\t' || b == '=' || b == '}' || b == '\n' || b == '\r'
+    b == ' ' || b == '\t' || b == '=' || b == '|' || b == '}' || b == '\n' || b == '\r'
 }
 
 /// A quiet, non-blocking note for the first malformed known placeholder in `content`, or "" when
@@ -82,6 +82,7 @@ priv fn snippet_editor_placeholder_issue(content: str) -> str {
                 return "$shown won't expand. Use format=\"…\" or offset=+1d."
             }
             if word == "argument" { return "Give the field a name: {argument name=\"Name\"}" }
+            if word == "clipboard" { return "$shown won't expand. Write {clipboard} or {clipboard | trim}." }
             let exact = "{".concat(word).concat("}")
             return "$shown won't expand. Write $exact exactly."
         }

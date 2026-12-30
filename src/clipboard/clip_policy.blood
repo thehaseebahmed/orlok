@@ -404,6 +404,13 @@ priv fn clip_should_ignore_text(text: str, patterns: Vec<str>) -> bool {
     false
 }
 
+/// True when copied `text` should be skipped by clipboard history under `o`'s ignore rules
+/// (high-confidence API keys and secrets when `o.ignore_secrets` is on, plus configured patterns).
+@budget(max_heap_allocs: 0)
+priv fn clip_should_skip_text(o: OverrideStore, text: str) -> bool {
+    (o.ignore_secrets && clip_contains_secret(text)) || clip_should_ignore_text(text, o.ignored_patterns)
+}
+
 /// True when the source app bundle ID or name is on the ignore list, compared lowercased.
 priv fn clip_should_skip_source(o: OverrideStore, bundle: str, name: str) -> bool {
     OverrideStore.clip_ignored(o, bundle, name)
@@ -411,7 +418,7 @@ priv fn clip_should_skip_source(o: OverrideStore, bundle: str, name: str) -> boo
 
 /// Sync the clipboard policy from the overrides, prune and evict to it, drop evicted files, save
 /// when anything went, and sweep orphaned preview art.
-priv fn app_clip_apply_limits(mut st: LauncherState, host: HostHandle, now_s: i64) needs { Store, std.sys.Fs } {
+priv fn app_clip_apply_limits(mut st: LauncherState, host: HostHandle, now_s: i64) needs { Store, std.sys.Fs, std.sys.Clock } {
     let _ = host
     st.clipboard.retention = st.overrides.clip_retention
     st.clipboard.max_items = st.overrides.clip_max_items
@@ -421,12 +428,15 @@ priv fn app_clip_apply_limits(mut st: LauncherState, host: HostHandle, now_s: i6
     let pruned = ClipboardHistory.prune_expired(mut st.clipboard, now_s)
     let evicted = ClipboardHistory.enforce_limits(mut st.clipboard)
     paste_deck_sync_total(mut st.overlay.paste_deck, st.clipboard.paste_stack.len())
-    if pruned > 0 || evicted > 0 || refreshed > 0 {
-        app_unlink_evicted_clip_files(mut st)
-        app_save_clipboard(st)
+    let saved = if pruned > 0 || evicted > 0 || refreshed > 0 {
+        let ok = app_save_clipboard(st)
+        if ok { app_unlink_evicted_clip_files(mut st) }
+        ok
+    } else {
+        true
     }
-    if st.mode is ViewMode.Clipboard { app_refresh_clip_keep_at(mut st, Option<ClipId>.None, now_s) }
-    app_clip_cache_sweep(st)
+    if st.mode is ViewMode.Clipboard { app_refresh_clip_keep_local(mut st, Option<ClipId>.None, now_s) }
+    if saved { app_clip_cache_sweep(st) }
     st.dirty = true
 }
 

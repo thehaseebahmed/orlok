@@ -108,10 +108,7 @@ priv fn di_json_scalar_summary(v: std.json.Value) -> (str, str) {
 }
 
 priv fn di_jwt_epoch(jobj: std.json.Value, key: str) -> Option<i64> {
-    match json_u64_coerce(jobj, key) {
-        .Some(u) => .Some(u.to_i64())
-        .None => .None
-    }
+    json_numeric_date_i64(jobj, key)
 }
 
 priv fn di_is_std_jwt_claim(k: str) -> bool {
@@ -442,7 +439,13 @@ priv fn di_inspect_cidr(trimmed: str) -> Option<DevInspectModel> {
 
 priv fn di_inspect_color(query: str) -> Option<DevInspectModel> {
     let col = eval_color(query) ?? return .None
-    let fg = ColorRgba { r: col.r, g: col.g, b: col.b, a: col.a }
+    // Contrast pairs store the composited foreground in col.r/g/b for swatch rendering;
+    // compare vs Dark/Light against the original uncomposited foreground from col.hex.
+    let fg = if col.is_contrast {
+        color_parse(std.text.lower(col.hex)) ?? ColorRgba { r: col.r, g: col.g, b: col.b, a: col.a }
+    } else {
+        ColorRgba { r: col.r, g: col.g, b: col.b, a: col.a }
+    }
     let dark_bg = ColorRgba { r: 15, g: 18, b: 22, a: 255 }
     let light_bg = ColorRgba { r: 255, g: 255, b: 255, a: 255 }
     let dark_c = color_contrast(fg, dark_bg)

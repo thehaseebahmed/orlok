@@ -58,15 +58,16 @@ priv fn row_from_cmd_rc(cmds: Vec<SystemCmd>, id: CmdId, pinned: bool, rc: RankR
     }
 }
 
-priv fn row_from_emoji(e: EmojiEntry) -> DisplayRow {
+priv fn row_from_emoji(e: EmojiEntry, tone: EmojiSkinTone) -> DisplayRow {
+    let glyph = emoji_entry_glyph(e, tone)
     DisplayRow {
         kind: DisplayRowKind.Emoji,
         title: e.name.clone(),
         subtitle: emoji_category_name(e.category),
         kind_label: "Emoji",
-        copy_text: e.glyph.clone(),
+        copy_text: glyph.clone(),
         uri_key: emoji_usage_key(e.glyph),
-        emoji_glyph: e.glyph.clone(),
+        emoji_glyph: glyph,
     }
 }
 
@@ -92,8 +93,10 @@ priv fn row_from_color(move col: ColorAnswer) -> DisplayRow {
 }
 
 priv fn quicklink_host_display(url: str) -> str {
-    let start: u64 = if std.text.starts_with(url, "https://") { "https://".len() }
-        else if std.text.starts_with(url, "http://") { "http://".len() }
+    if !quicklink_is_http_url(url) { return url.clone() }
+    let low = std.text.lower(url)
+    let start: u64 = if std.text.starts_with(low, "https://") { "https://".len() }
+        else if std.text.starts_with(low, "http://") { "http://".len() }
         else { 0 }
     let host_start = if std.text.starts_with(url[start..url.len()], "www.") { start + "www.".len() } else { start }
     let end: u64 = host_start

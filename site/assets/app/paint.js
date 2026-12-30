@@ -1,6 +1,6 @@
 // Paints the launcher's display list. WebGPU runs the desktop's own shaders for every shape, and
 // the browser supplies the two things it does best: text and frosted backdrops.
-import { symbol, appIcon } from './icons.js'
+import { symbol, appIcon } from './icons.js?v=4'
 
 export const width = 750, height = 460
 const decoder = new TextDecoder()

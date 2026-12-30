@@ -1,0 +1,350 @@
+/// `switchblade [ctl] import` and MCP `switchblade_import`: bounded regular-file loading,
+/// format auto-detection, dry-run preview, and atomic live/offline persistence.
+namespace switchblade
+
+priv const CTL_IMPORT_USAGE: str = "usage: switchblade [ctl] import <path> [--format auto|raycast|alfred|espanso|csv|macos-plist|textexpander|json] [--dry-run]"
+priv const CTL_IMPORT_MAX_WARNINGS: u64 = 32
+priv const CTL_IMPORT_READ_CHUNK: u64 = 65_536
+
+@derive(std.Json)
+priv struct CtlImportReply {
+    format: str
+    dry_run: bool
+    imported: u64
+    imported_snippets: u64
+    imported_quicklinks: u64
+    skipped: u64
+    warnings: Vec<str>
+}
+
+priv fn ctl_import_cli_help() -> str {
+    "$CTL_IMPORT_USAGE
+
+Import snippets and quicklinks from an export file without overwriting existing entries.
+
+Formats:
+  auto           detect from file extension and content (default)
+  raycast        Raycast snippets/quicklinks JSON export
+  alfred         Alfred .alfredsnippets archive or snippet JSON
+  espanso        Espanso YAML matches file (skips vars, shell, and script matches)
+  csv            RFC 4180 CSV or TSV (header-detected, or 2-column keyword,text)
+  macos-plist    macOS Text Replacements XML .plist or NSUserReplacementItems JSON
+  textexpander   TextExpander .textexpander XML plist (plain-text snippets only)
+  json           standard {snippets, quicklinks} or array JSON (including Tinycast quicklinks)
+
+Options:
+  --format FMT   override format auto-detection
+  --dry-run      preview counts and warnings without modifying config files
+"
+}
+
+priv fn ctl_parse_import_cli(args: Vec<str>) -> Result<str, str> {
+    let path = ""
+    let format = "auto"
+    let dry_run = false
+    let i: u64 = 1
+    while i < args.len() {
+        let tok = args[i]
+        if tok == "--dry-run" {
+            dry_run = true
+            i += 1
+        } else if tok == "--format" {
+            if i + 1 >= args.len() || std.text.trim(args[i + 1]).len() == 0 {
+                return .Err("$BRAND_CLI: --format needs a value")
+            }
+            format = std.text.trim(args[i + 1])
+            i += 2
+        } else if tok.starts_with("--format=") {
+            let val = std.text.trim(tok[9..tok.len()])
+            if val.len() == 0 { return .Err("$BRAND_CLI: --format needs a value") }
+            format = val
+            i += 1
+        } else if tok.starts_with("-") {
+            return .Err("$BRAND_CLI: unknown flag '$tok'\n$CTL_IMPORT_USAGE")
+        } else if path.len() == 0 {
+            path = tok.clone()
+            i += 1
+        } else {
+            return .Err(CTL_IMPORT_USAGE)
+        }
+    }
+    if path.len() == 0 { return .Err(CTL_IMPORT_USAGE) }
+    if ImportFormat.parse(format) is .None {
+        return .Err("$BRAND_CLI: unknown import format '$format'\n$CTL_IMPORT_USAGE")
+    }
+    .Ok(ctl_req_json("import", CtlImportArgs { path, format, dry_run }))
+}
+
+/// Read a regular, non-symlink file up to `LAUNCHER_IMPORT_MAX_INPUT_BYTES`, rejecting files that
+/// are empty, non-regular, or grow past the cap while reading.
+priv fn ctl_read_import_file(path: str) -> Result<std.bytes.Bytes, str> needs { std.sys.Fs } {
+    if path.len() == 0 { return .Err("path is required") }
+    if std.text.find_byte_in(path, 0, path.len(), 0) < path.len() {
+        return .Err("invalid import path")
+    }
+    let meta = try { std.sys.Fs.lstat(path)? } catch {
+        std.sys.IoError { kind, .. } => {
+            return if kind is std.sys.IoKind.NotFound {
+                .Err("import file not found: $path")
+            } else {
+                .Err("could not stat import file: $path")
+            }
+        }
+    }
+    if meta.kind is std.sys.FileKind.Symlink {
+        return .Err("import path must be a regular file, not a symlink")
+    }
+    if !(meta.kind is std.sys.FileKind.File) {
+        return .Err("import path must be a regular file")
+    }
+    if meta.len == 0 { return .Err("import file is empty") }
+    if meta.len > LAUNCHER_IMPORT_MAX_INPUT_BYTES {
+        return .Err("import file exceeds 8 MiB limit")
+    }
+    let fd = try { std.sys.Fs.open(path, std.sys.OpenHow.Read)? } catch {
+        std.sys.IoError { .. } => return .Err("could not open import file: $path")
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let buf = std.bytes.Bytes.with_capacity(meta.len)
+    let off: u64 = 0
+    while off <= LAUNCHER_IMPORT_MAX_INPUT_BYTES {
+        let remain = (LAUNCHER_IMPORT_MAX_INPUT_BYTES + 1) - off
+        let want = std.num.min(CTL_IMPORT_READ_CHUNK, remain)
+        let got = try { std.sys.Fs.read_at(fd, off, want, mut buf)? } catch {
+            std.sys.IoError { .. } => return .Err("could not read import file: $path")
+        }
+        if got == 0 { break () }
+        off += got
+    }
+    if buf.len() == 0 { return .Err("import file is empty") }
+    if buf.len() > LAUNCHER_IMPORT_MAX_INPUT_BYTES {
+        return .Err("import file exceeds 8 MiB limit")
+    }
+    .Ok(buf)
+}
+
+priv fn ctl_import_push_warning(mut out: Vec<str>, msg: str) {
+    if msg.len() == 0 { return () }
+    if out.len() < CTL_IMPORT_MAX_WARNINGS {
+        out.push(msg.clone())
+    } else if out.len() == CTL_IMPORT_MAX_WARNINGS {
+        out.push("more warnings omitted")
+    }
+}
+
+priv fn ctl_import_collect_plan_warnings(plan: ImportPlan, mut out: Vec<str>) {
+    if plan.review.len() == 0 { return () }
+    for block in std.text.split(plan.review, "\n\n") {
+        if block.starts_with("Only the first 512") || block.starts_with("Skip   ") {
+            ctl_import_push_warning(mut out, block)
+        }
+    }
+}
+
+priv fn ctl_import_load(req: std.json.Value) -> Result<(ImportFormat, MigrationBatch, bool), str> needs { std.sys.Fs } {
+    let path = json_trimmed(req, "path")
+    if path.len() == 0 { return .Err("path is required") }
+    let fmt_raw = json_trimmed(req, "format")
+    let fmt = ImportFormat.parse(fmt_raw) ?? return .Err("unknown import format: $fmt_raw")
+    let dry_run = json_bool(req, "dry_run", false)
+    let raw = match ctl_read_import_file(path) {
+        .Ok(b) => b
+        .Err(msg) => return .Err(msg)
+    }
+    let (resolved, batch) = import_decode_bytes(raw.view_of(), path, fmt)
+    if batch.issue.len() > 0 { return .Err(batch.issue) }
+    if batch.items.len() == 0 && batch.rejected == 0 && (resolved is ImportFormat.Json | ImportFormat.Raycast | ImportFormat.Alfred) {
+        let is_zip = import_is_zip_magic(raw.view_of())
+        if !is_zip {
+            let text = (try std.bytes.to_str(raw.view_of())).ok() ?? ""
+            let trimmed = std.text.trim(mig_strip_bom(text))
+            if !mig_raw_container_ok(trimmed) || json_parse(trimmed) is .None {
+                return .Err("unrecognized or malformed import file")
+            }
+        }
+    }
+    .Ok((resolved, batch, dry_run))
+}
+
+priv fn ctl_import_partition(items: Vec<MigrationItem>) -> (Vec<MigrationItem>, Vec<MigrationItem>) {
+    let snips: Vec<MigrationItem> = []
+    let links: Vec<MigrationItem> = []
+    for item in items {
+        if item.kind is MigrationKind.Snippet {
+            snips.push(item.clone())
+        } else {
+            links.push(item.clone())
+        }
+    }
+    (snips, links)
+}
+
+priv fn ctl_import_build_reply(
+    resolved: ImportFormat,
+    dry_run: bool,
+    batch: MigrationBatch,
+    snip_plan: ImportPlan,
+    link_plan: ImportPlan,
+) -> str {
+    let warnings: Vec<str> = []
+    for w in batch.warnings { ctl_import_push_warning(mut warnings, w) }
+    for s in batch.skips { ctl_import_push_warning(mut warnings, s) }
+    ctl_import_collect_plan_warnings(snip_plan, mut warnings)
+    ctl_import_collect_plan_warnings(link_plan, mut warnings)
+    let imported_snippets = snip_plan.ready
+    let imported_quicklinks = link_plan.ready
+    let reply = CtlImportReply {
+        format: ImportFormat.name(resolved),
+        dry_run,
+        imported: imported_snippets + imported_quicklinks,
+        imported_snippets,
+        imported_quicklinks,
+        skipped: batch.rejected + snip_plan.skipped + link_plan.skipped,
+        warnings,
+    }
+    ctl_ok_encode(reply)
+}
+
+priv fn ctl_import_apply_disk(
+    home: str,
+    resolved: ImportFormat,
+    batch: MigrationBatch,
+    snip_items: Vec<MigrationItem>,
+    link_items: Vec<MigrationItem>,
+    dry_run: bool,
+    missing_snippets_seed: str,
+) -> (u64, str) needs { Store, std.sys.Fs } {
+    let link_expected: Option<str> = .None
+    let link_plan = ImportPlan {}
+    if link_items.len() > 0 {
+        link_expected = match host_read_config(home, "quicklinks.tsv") {
+            ConfigRead.Text { text } => .Some(text)
+            ConfigRead.Missing => .None
+            ConfigRead.Failed => return (0, ctl_err_json("Could not read quicklinks"))
+        }
+        let before = link_expected.clone() ?? ""
+        link_plan = import_plan(link_items, false, before)
+    }
+    let snip_expected: Option<str> = .None
+    let snip_plan = ImportPlan {}
+    if snip_items.len() > 0 {
+        snip_expected = match host_read_config(home, "snippets.tsv") {
+            ConfigRead.Text { text } => .Some(text)
+            ConfigRead.Missing => .None
+            ConfigRead.Failed => return (0, ctl_err_json("Could not read snippets"))
+        }
+        let before = snip_expected.clone() ?? missing_snippets_seed.clone()
+        snip_plan = import_plan(snip_items, true, before)
+    }
+    if !dry_run {
+        if link_plan.ready > 0 && !save_config_if_unchanged(home, "quicklinks.tsv", link_expected, link_plan.after) {
+            return (0, ctl_err_json("failed to persist quicklinks (file changed or unreadable)"))
+        }
+        if snip_plan.ready > 0 && !save_config_if_unchanged(home, "snippets.tsv", snip_expected, snip_plan.after) {
+            // Roll back quicklinks if we just wrote them in the same mixed import.
+            if link_plan.ready > 0 {
+                let prev_links = link_expected ?? ""
+                let _ = save_config_if_unchanged(home, "quicklinks.tsv", .Some(link_plan.after.clone()), prev_links)
+            }
+            return (0, ctl_err_json("failed to persist snippets (file changed or unreadable)"))
+        }
+    }
+    let total = snip_plan.ready + link_plan.ready
+    (total, ctl_import_build_reply(resolved, dry_run, batch, snip_plan, link_plan))
+}
+
+priv fn ctl_import_offline_with_snip_lock(
+    home: str,
+    resolved: ImportFormat,
+    batch: MigrationBatch,
+    snip_items: Vec<MigrationItem>,
+    link_items: Vec<MigrationItem>,
+    seed: str,
+) -> str needs { Store, std.sys.Fs } {
+    if snip_items.len() == 0 {
+        return ctl_import_apply_disk(home, resolved, batch, snip_items, link_items, false, seed).1
+    }
+    let fd = try { ctl_lock_offline_config(home, "snippets.tsv")? } catch {
+        std.sys.IoError { .. } => return ctl_err_json("failed to lock snippets")
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    ctl_import_apply_disk(home, resolved, batch, snip_items, link_items, false, seed).1
+}
+
+/// Offline `ctl import` handler: acquires advisory locks in canonical order (`quicklinks.tsv` then
+/// `snippets.tsv`) before reading and atomically saving.
+priv fn ctl_import_offline(home: str, req: std.json.Value) -> str needs { Store, std.sys.Fs } {
+    let (resolved, batch, dry_run) = match ctl_import_load(req) {
+        .Ok(v) => v
+        .Err(msg) => return ctl_err_json(msg)
+    }
+    let (snip_items, link_items) = ctl_import_partition(batch.items)
+    let seed = if snip_items.len() > 0 { SnippetStore.encode_tsv(SnippetStore.demo()) } else { "" }
+    if dry_run || home.len() == 0 || (snip_items.len() == 0 && link_items.len() == 0) {
+        if !dry_run && home.len() == 0 && (snip_items.len() > 0 || link_items.len() > 0) {
+            return ctl_err_json("no config home directory configured")
+        }
+        return ctl_import_apply_disk(home, resolved, batch, snip_items, link_items, dry_run, seed).1
+    }
+    if link_items.len() > 0 {
+        let fd = try { ctl_lock_offline_config(home, "quicklinks.tsv")? } catch {
+            std.sys.IoError { .. } => return ctl_err_json("failed to lock quicklinks")
+        }
+        defer std.sys.Fs.close_quiet(move fd)
+        return ctl_import_offline_with_snip_lock(home, resolved, batch, snip_items, link_items, seed)
+    }
+    ctl_import_offline_with_snip_lock(home, resolved, batch, snip_items, link_items, seed)
+}
+
+/// Live `ctl import` handler: persists and reloads when `st.is_live()`, or updates in-memory state
+/// in demo/headless sessions without touching disk.
+priv fn ctl_import_live(
+    mut st: LauncherState,
+    host: HostHandle,
+    req: std.json.Value,
+    now_ns: u64,
+) -> str needs { AppServices, std.sys.Fs, std.sys.Clock } {
+    let (resolved, batch, dry_run) = match ctl_import_load(req) {
+        .Ok(v) => v
+        .Err(msg) => return ctl_err_json(msg)
+    }
+    let (snip_items, link_items) = ctl_import_partition(batch.items)
+    if st.is_live() && st.home.len() > 0 {
+        let seed = if snip_items.len() > 0 && st.catalog.snippets.source is .None && !st.catalog.snippets.read_failed {
+            SnippetStore.encode_tsv(st.catalog.snippets)
+        } else {
+            ""
+        }
+        let (imported, reply) = ctl_import_apply_disk(st.home, resolved, batch, snip_items, link_items, dry_run, seed)
+        if !dry_run && imported > 0 {
+            app_reload_user_config(mut st, host)
+            app_refresh_catalog_targets(mut st, host, now_ns)
+            st.dirty = true
+        }
+        return reply
+    }
+    let link_plan = if link_items.len() > 0 {
+        import_plan(link_items, false, quicklinks_encode_tsv(st.catalog.quicklinks))
+    } else {
+        ImportPlan {}
+    }
+    let snip_plan = if snip_items.len() > 0 {
+        import_plan(snip_items, true, SnippetStore.encode_tsv(st.catalog.snippets))
+    } else {
+        ImportPlan {}
+    }
+    if !dry_run && (link_plan.ready > 0 || snip_plan.ready > 0) {
+        if link_plan.ready > 0 {
+            st.catalog.quicklinks = merge_quicklinks_tsv(link_plan.after)
+            if st.mode is ViewMode.Quicklinks { app_refilter_quicklinks(mut st, "") }
+        }
+        if snip_plan.ready > 0 {
+            st.catalog.snippets = SnippetStore.decode_tsv(snip_plan.after)
+            app_sync_snippet_expander(st, host)
+            if st.mode is ViewMode.Snippets { app_refilter_snippets(mut st, Option<SnippetId>.None) }
+        }
+        app_refresh_catalog_targets(mut st, host, now_ns)
+        st.dirty = true
+    }
+    ctl_import_build_reply(resolved, dry_run, batch, snip_plan, link_plan)
+}

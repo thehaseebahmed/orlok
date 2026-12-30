@@ -40,6 +40,9 @@ priv struct ColorPair {
 @derive(Copy)
 priv struct ColorNum {
     value: f64,
+    mant: u64,
+    scale: u64,
+    neg: bool,
     pct: bool,
     end: u64,
 }
@@ -47,6 +50,9 @@ priv struct ColorNum {
 @derive(Copy)
 priv struct ColorArg {
     value: f64,
+    mant: u64,
+    scale: u64,
+    neg: bool,
     pct: bool,
 }
 
@@ -79,31 +85,42 @@ priv fn color_parse_num(s: str, at: u64) -> Option<ColorNum> {
         i = i + 1
     }
     let whole: f64 = 0.0
+    let mant: u64 = 0
     let digits: u64 = 0
     while i < s.len() && std.text.is_ascii_digit(s.byte(i)) {
-        whole = whole * 10.0 + (s.byte(i) - '0').to_f64()
+        let d = (s.byte(i) - '0').to_u64()
+        whole = whole * 10.0 + d.to_f64()
+        if digits < 12 { mant = mant * 10 + d }
         digits = digits + 1
         i = i + 1
     }
     let frac_ok = true
+    let dec_scale: u64 = 0
     if i < s.len() && s.byte(i) == '.' {
         i = i + 1
         let scale: f64 = 1.0
         let frac_digits: u64 = 0
         while i < s.len() && std.text.is_ascii_digit(s.byte(i)) {
+            let d = (s.byte(i) - '0').to_u64()
             scale = scale / 10.0
-            whole = whole + (s.byte(i) - '0').to_f64() * scale
+            whole = whole + d.to_f64() * scale
+            if digits + frac_digits < 12 { mant = mant * 10 + d }
             frac_digits = frac_digits + 1
             i = i + 1
         }
         frac_ok = frac_digits > 0
+        dec_scale = frac_digits
         digits = digits + frac_digits
     }
     if !frac_ok || digits == 0 || digits > 12 { return .None }
+    while dec_scale > 0 && mant % 10 == 0 {
+        mant = mant / 10
+        dec_scale = dec_scale - 1
+    }
     let pct = i < s.len() && s.byte(i) == '%'
     if pct { i = i + 1 }
     let value = if neg { -whole } else { whole }
-    Option<ColorNum>.Some(ColorNum { value, pct, end: i })
+    Option<ColorNum>.Some(ColorNum { value, mant, scale: dec_scale, neg, pct, end: i })
 }
 
 /// Three or four components, either all comma-separated or space-separated with the
@@ -121,7 +138,7 @@ priv fn color_parse_args(inner: str) -> Option<ColorArgs> {
             .Some(n) => n,
             .None => { ok = false; break () },
         }
-        items.push(ColorArg { value: num.value, pct: num.pct })
+        items.push(ColorArg { value: num.value, mant: num.mant, scale: num.scale, neg: num.neg, pct: num.pct })
         let next = skip_spaces(inner, num.end)
         if next >= inner.len() {
             done = true
@@ -180,19 +197,23 @@ priv fn color_parse_rgb(inner: str) -> Option<ColorRgba> {
     Option<ColorRgba>.Some(ColorRgba { r, g, b, a })
 }
 
-/// A saturation or lightness of 0..=100, with or without "%", as a fraction.
+/// A saturation or lightness of 0..=100, with or without "%", kept in 0..=100 to avoid
+/// premature rounding before HSL conversion.
 priv fn color_unit_pct(arg: ColorArg) -> Option<f64> {
     if arg.value < 0.0 || arg.value > 100.0 { return .None }
-    Option<f64>.Some(arg.value / 100.0)
+    Option<f64>.Some(arg.value)
 }
 
 priv fn color_parse_hsl(inner: str) -> Option<ColorRgba> {
     let args = color_parse_args(inner) ?? return .None
     let hue = args.items[0]
     if hue.pct { return .None }
-    let s = color_unit_pct(args.items[1]) ?? return .None
-    let l = color_unit_pct(args.items[2]) ?? return .None
+    let s_arg = args.items[1]
+    let l_arg = args.items[2]
+    let s = color_unit_pct(s_arg) ?? return .None
+    let l = color_unit_pct(l_arg) ?? return .None
     let a = color_args_alpha(args) ?? return .None
+    if color_from_hsl_exact(hue, s_arg, l_arg, a) is .Some(c) { return .Some(c) }
     Option<ColorRgba>.Some(color_from_hsl(color_wrap_hue(hue.value), s, l, a))
 }
 

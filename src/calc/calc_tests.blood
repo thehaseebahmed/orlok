@@ -138,6 +138,13 @@ test "format_calc_number handles integers, decimals, trimming, and negative zero
     assert format_calc_number(-2.5) == "-2.5"
     assert format_calc_number(1000000000000000.0) == "1000000000000000"
     assert format_calc_number(-1000000000000000.0) == "-1000000000000000"
+    // Large sums and products hide IEEE 754 rounding noise past 14 significant digits.
+    assert calc_matches("728836.18 - 434.87", "728401.31", "728836.18 - 434.87")
+    assert calc_matches("1234567.89 + 0.01", "1234567.9", "1234567.89 + 0.01")
+    assert calc_matches("$8,245,045.98 + $1", "8245046.98", "$8,245,045.98 + $1")
+    assert calc_matches("19999.99 * 65", "1299999.35", "19999.99 * 65")
+    assert calc_matches("72883.18 - 434.87", "72448.31", "72883.18 - 434.87")
+    assert calc_matches("123456789012.34 + 0.01", "123456789012.35", "123456789012.34 + 0.01")
 }
 
 test "raw_value and struct equality match exact IEEE f64 result" {
@@ -259,6 +266,14 @@ test "math functions, constants, factorials, squared/cubed, and prefix words" {
     assert calc_matches("round(3.5)", "4", "round(3.5)")
     assert calc_matches("min(10, 3, 7)", "3", "min(10, 3, 7)")
     assert calc_matches("max(2, 9)", "9", "max(2, 9)")
+    assert calc_matches("max(100,200,50)", "200", "max(100,200,50)")
+    assert calc_matches("max(5,100,3)", "100", "max(5,100,3)")
+    assert calc_matches("max(100,200)", "200", "max(100,200)")
+    assert calc_matches("max(100, 200, 50)", "200", "max(100, 200, 50)")
+    assert calc_matches("min(100,200,50)", "50", "min(100,200,50)")
+    assert calc_matches("max(100,min(200,300))", "200", "max(100,min(200,300))")
+    assert calc_matches("max((1,000), 500)", "1000", "max((1,000), 500)")
+    assert calc_matches("sqrt(1,000,000)", "1000", "sqrt(1,000,000)")
     assert calc_matches("pi", "3.1415926536", "pi")
     assert calc_matches("π", "3.1415926536", "π")
     assert calc_matches("2π", "6.2831853072", "2π")
@@ -377,4 +392,79 @@ test "base conversions preserve exact 64-bit integer literals above 2^53" {
     assert calc_is_none("0x10000000000000000 in hex")
     assert calc_is_none("18446744073709551616 in hex")
     assert calc_is_none("(0x20000000000000 + 1) to octal")
+}
+
+test "compact percentage subtraction is not mistaken for a YYYY-MM date" {
+    assert calc_matches("1000-10%", "900", "1000-10%")
+    assert calc_matches("1000-11%", "890", "1000-11%")
+    assert calc_matches("1000-12%", "880", "1000-12%")
+    assert calc_matches("1000-9%", "910", "1000-9%")
+    assert calc_matches("1000-13%", "870", "1000-13%")
+    assert calc_matches("1000-10.5%", "895", "1000-10.5%")
+    assert calc_is_none("2024-11")
+    assert calc_is_none("2024-11-25")
+    assert calc_is_none("2024-11 - 2024-05")
+    // Fractional digits, digit separators, and base prefixes before YYYY-MM are arithmetic, not dates.
+    assert calc_matches("0.1250-10", "-9.875", "0.1250-10")
+    assert calc_matches("0.1250 - 10", "-9.875", "0.1250 - 10")
+    assert calc_matches("0.125-10", "-9.875", "0.125-10")
+    assert calc_matches("0.1250-13", "-12.875", "0.1250-13")
+    assert calc_matches("0x1000-10", "4086", "0x1000-10")
+    assert calc_matches("0b1000-10", "-2", "0b1000-10")
+    assert calc_matches("0o1000-10", "502", "0o1000-10")
+    assert calc_matches("0x1000-13", "4083", "0x1000-13")
+    assert calc_matches("1_1000-10", "10990", "1_1000-10")
+}
+
+test "ungrouped implicit multiplication with pi and tau evaluates" {
+    assert calc_matches("2pi", "6.2831853072", "2pi")
+    assert calc_matches("(2pi)", "6.2831853072", "(2pi)")
+    assert calc_matches("2tau", "12.5663706144", "2tau")
+    assert calc_matches("(2tau)", "12.5663706144", "(2tau)")
+    assert calc_matches("2PI", "6.2831853072", "2PI")
+    assert calc_matches("0.5tau", "3.1415926536", "0.5tau")
+    assert calc_is_none("2pie")
+    assert calc_is_none("2api")
+    assert calc_is_none("2é")
+}
+
+test "bases near one raised to exponents at or above 2^53 stay accurate" {
+    assert calc_matches("(1-2^-53)^(2^53-1)", "0.3678794412", "(1-2^-53)^(2^53-1)")
+    assert calc_matches("(1-2^-53)^(2^53)", "0.3678794412", "(1-2^-53)^(2^53)")
+    assert calc_matches("(1-2^-53)^(-2^53)", "2.7182818285", "(1-2^-53)^(-2^53)")
+    assert calc_matches("(-(1-2^-53))^(2^53)", "0.3678794412", "(-(1-2^-53))^(2^53)")
+    assert calc_matches("(-1)^(2^53-1)", "-1", "(-1)^(2^53-1)")
+    assert calc_matches("(-1)^(2^53)", "1", "(-1)^(2^53)")
+    assert calc_is_none("2^(2^53)")
+    assert calc_matches("0.5^(2^53)", "0", "0.5^(2^53)")
+}
+
+test "magnitude suffixes shift the decimal point before parsing" {
+    assert calc_matches("1.001k + 0", "1001", "1.001k + 0")
+    assert calc_matches("1.001k mod 7", "0", "1.001k mod 7")
+    assert calc_matches("1.001 thousand mod 7", "0", "1.001 thousand mod 7")
+    assert calc_matches("1001 mod 7", "0", "1001 mod 7")
+    assert calc_matches("floor(1.001k)", "1001", "floor(1.001k)")
+    assert calc_matches("floor(1001)", "1001", "floor(1001)")
+    assert calc_matches("1.001k in hex", "0x3E9", "1.001k in hex")
+    assert calc_matches("1001 in hex", "0x3E9", "1001 in hex")
+    assert calc_matches("1.001m mod 7", "0", "1.001m mod 7")
+    assert calc_matches("1.001b mod 7", "0", "1.001b mod 7")
+    assert calc_matches("1.001t mod 7", "0", "1.001t mod 7")
+    assert calc_matches(".0005k + 0", "0.5", ".0005k + 0")
+    assert calc_matches("1.0015k + 0", "1001.5", "1.0015k + 0")
+    assert calc_is_none(".k + 0")
+}
+
+test "non-finite powers do not collapse to finite results in outer expressions" {
+    assert calc_is_none("0^-1")
+    assert calc_is_none("1 / (0^-1)")
+    assert calc_is_none("1 / (1 / 0)")
+    assert calc_is_none("10 + 1 / (0^-1)")
+    assert calc_is_none("10 + 1 / (1 / 0)")
+    assert calc_is_none("1 / (0^-0.5)")
+    assert calc_is_none("(0^-1)^0")
+    assert calc_is_none("1 / (10^400)")
+    assert calc_matches("1 / (2^-1)", "2", "1 / (2^-1)")
+    assert calc_matches("1 / (1 / 2)", "2", "1 / (1 / 2)")
 }

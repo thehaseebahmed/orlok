@@ -1,0 +1,50 @@
+/// Which Settings rows belong to the selected AI engine, and keeping the selection when it changes.
+/// Split from `settings.blood`, which upstream keeps near the 800-line limit.
+namespace switchblade
+
+/// The AI engine this row sets up, or `.None` when the row applies to every engine.
+@budget(max_heap_allocs: 0)
+pub fn SettingRow.engine(r: SettingRow) -> Option<AiEngine> {
+    match r {
+        .PiSetup | .PiApiKeys | .PiOAuth | .PiLocalModels | .PiMcpConsent => .Some(AiEngine.Pi)
+        .OpenCodeUrl | .OpenCodePassword | .OpenCodeCliHint => .Some(AiEngine.OpenCode)
+        _ => .None
+    }
+}
+
+/// Whether the row applies while `selected` is the AI engine.
+@budget(max_heap_allocs: 0)
+pub fn SettingRow.applies_to(r: SettingRow, selected: AiEngine) -> bool { (r.engine() ?? selected) == selected }
+
+/// After the setting rows change from `before`, keep the same row selected and in view, or select the
+/// first row when it's gone. Extension and hotkey rows sit below the setting rows, so they shift with them.
+priv fn app_settings_reselect(mut st: LauncherState, before: Vec<SettingRow>) {
+    if !(st.mode is ViewMode.Settings) { return () }
+    let rows = settings_state_rows(st)
+    let lv = settings_state_viewport(st)
+    let next: u64 = 0
+    if st.selected >= before.len() {
+        next = rows.len() + (st.selected - before.len())
+    } else {
+        for i: u64 in 0..rows.len() {
+            if rows[i] == before[st.selected] { next = i }
+        }
+    }
+    st.selected = if next < lv.count { next } else { 0 }
+    st.scroll_y = lv.reveal(st.scroll_y, st.selected)
+    st.dirty = true
+}
+
+priv fn app_activate_opencode_cli_hint(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Clipboard } {
+    let url = opencode_effective_url(st.overrides.opencode_url)
+    app_copy_to_clipboard(mut st, host, "$BRAND_CLI ctl opencode-url $url", "Copied CLI command", now_ns)
+}
+
+/// The rows the Settings list shows for `st`'s tab, query, platform and AI engine.
+priv fn settings_state_rows(st: LauncherState) -> Vec<SettingRow> {
+    let out: Vec<SettingRow> = []
+    for r in settings_active_rows(st.panel.settings.tab, st.query, st.platform) {
+        if r.applies_to(st.overrides.ai_engine) { out.push(r) }
+    }
+    out
+}

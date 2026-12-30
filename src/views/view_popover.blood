@@ -78,8 +78,9 @@ priv fn pop_visible_content_h(actions: ActionsMenuState) -> f32 {
 /// each editor keeps the anchor and width with its own height.
 @budget(max_heap_allocs: 0)
 priv fn actions_popover_rect(actions: ActionsMenuState) -> ui.Rect {
+    let pop_w = if actions.alias_ed.active { alias_pop_w(actions.alias_ed) } else { POP_W }
     let pop_h = if actions.alias_ed.active { alias_pop_h(actions.alias_ed) } else if actions.rec.active { hotkey_recorder_pop_h() } else { pop_visible_content_h(actions) + POP_PAD * 2.0 + POP_INPUT_H }
-    ui.Rect { x: PANEL_W - POP_W - POP_INSET, y: PANEL_H - POP_INSET - pop_h, w: POP_W, h: pop_h }
+    ui.Rect { x: PANEL_W - pop_w - POP_INSET, y: PANEL_H - POP_INSET - pop_h, w: pop_w, h: pop_h }
 }
 
 /// Settled screen rect of visible row `vis_idx` (`0..actions_popover_rows(actions)`) inside the ⌘K popover.
@@ -130,11 +131,12 @@ priv fn actions_content_alpha(p: f32) -> f32 {
 pub struct PopLayout {
     pub ox: f32
     pub oy: f32
+    pub w: f32 = POP_W
 }
 
 @budget(max_heap_allocs: 0)
 pub fn PopLayout.of(shell: ui.Rect) -> PopLayout {
-    PopLayout { ox: shell.x, oy: shell.y }
+    PopLayout { ox: shell.x, oy: shell.y, w: shell.w }
 }
 
 /// Place an element rigidly at popover coordinates (`lx`, `ly`).
@@ -264,10 +266,11 @@ priv fn view_emit_actions_popover_content(mut vs: LauncherViewState, actions: Ac
             let st_role = if is_sel { State.Selected } else { State.Rest }
             let ic_tint = IconTint.Role { ink: ic_ink, state: st_role }
             view_emit_icon(mut vs, lay.place(POP_SPINE_X, ly + 8.0, 14.0, 14.0), clip, act.symbol, ICON_SF_SYMBOL | RUN_OV, 1, 12.0, ic_tint)
-            let caps_w: f32 = if act.shortcut.len() > 0 { mini_keycaps_w_for(act.shortcut, vs.linux_keys) + POP_CAPS_GAP } else { 0.0 }
+            let show_sc = act_shortcut_visible(act.shortcut, vs.linux_keys && std.os.windows())
+            let caps_w: f32 = if show_sc { mini_keycaps_w_for(act.shortcut, vs.linux_keys) + POP_CAPS_GAP } else { 0.0 }
             let title_w = POP_W - POP_CAPS_RIGHT - caps_w - POP_TEXT_X
             view_text(mut vs, lay.place(POP_TEXT_X, ly + (POP_ROW_H - 20.0) * 0.5, title_w, 20.0), clip, act.title, align: RUN_OV, ink: tx_ink, state: st_role)
-            if act.shortcut.len() > 0 {
+            if show_sc {
                 let cap = lay.place(POP_W - POP_CAPS_RIGHT, ly + 6.0, 0.0, 18.0)
                 let _ = view_emit_mini_keycaps(mut vs, cap.x, cap.y, act.shortcut, clip, LAYER_OV, is_sel)
             }

@@ -205,6 +205,13 @@ test "migration_parse keeps supported snippet placeholders, ignores code braces,
     assert ok[2].warning == ""
     assert ok[3].value == shell_snip && ok[3].warning == ""
 
+    let wrapped = migration_parse("[{\"name\":\"Wrap selection\",\"keyword\":\";wrap\",\"text\":\"<{clipboard | trim}>\"},{\"name\":\"Tight\",\"keyword\":\";tight\",\"text\":\"<{clipboard|trim}>\"}]")
+    assert wrapped.len() == 2
+    assert wrapped[0].keyword == ";wrap" && wrapped[0].value == "<{clipboard | trim}>" && wrapped[0].warning == ""
+    assert wrapped[1].keyword == ";tight" && wrapped[1].value == "<{clipboard|trim}>" && wrapped[1].warning == ""
+    let wrap_ctx = SnippetExpandContext { now_s: 0, tz_offset_s: 0, clipboard: "  a  b\n" }
+    assert snippet_expand(wrapped[0].value, wrap_ctx) == "<a  b>"
+
     let bad_toks: Vec<str> = [
         "{uuid}",
         "{uid}",
@@ -215,6 +222,9 @@ test "migration_parse keeps supported snippet placeholders, ignores code braces,
         "{clipboard offset=1}",
         "{clipboard:1}",
         "{clipboard | uppercase}",
+        "{clipboard | unknown}",
+        "{clipboard|unknown}",
+        "{clipboard | trimmed}",
         "{date:short}",
         "{date +1d}",
         "{date style=\"short\"}",
@@ -421,4 +431,19 @@ test "import_plan caps auto-expand snippet keywords at 32 UTF-16 units" {
     ]
     let emoji_over_plan = import_plan(emoji_over_items, true, "")
     assert emoji_over_plan.ready == 1 && emoji_over_plan.skipped == 0 && emoji_over_plan.triggers == 0
+}
+
+test "migration_parse keeps a repeated Quicklink argument shared across subdomain and path" {
+    let same = mig_t_link_json("Same", "https://{argument name=\"org\"}.example.org/{argument name=\"org\"}/docs")
+    let diff = mig_t_link_json("Different", "https://{argument name=\"team\"}.example.org/{argument name=\"org\"}/docs")
+    let shared = mig_t_link_json("Shared", "https://{Query}.example.org/{Query}/docs")
+    let enc = mig_t_link_json("Encoded", "https://{argument name=\"org\"}.example.org/{argument name=\"org\" percent-encoded=true}/docs")
+    let with_def = mig_t_link_json("Default", "https://{argument name=\"org\"}.example.org/{argument name=\"org\" default=\"acme\"}/docs")
+    let items = migration_parse("[$same,$diff,$shared,$enc,$with_def]")
+    assert items.len() == 5
+    assert items[0].value == "https://{query}.example.org/{query}/docs" && items[0].warning == ""
+    assert items[1].value == "https://{query}.example.org/{argument name=\"org\"}/docs" && items[1].warning == ""
+    assert items[2].value == "https://{query}.example.org/{query}/docs" && items[2].warning == ""
+    assert items[3].value == "https://{query}.example.org/{query}/docs" && items[3].warning == ""
+    assert items[4].value == "https://{query}.example.org/{query}/docs" && items[4].warning.contains("unsupported placeholder option")
 }

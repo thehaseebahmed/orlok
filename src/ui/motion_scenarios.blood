@@ -645,6 +645,7 @@ priv fn motion_trace_scenario(name: str) -> Option<MotionTrace> {
     else if name == "mode_switch" { .Some(ma_trace_mode_switch()) }
     else if name == "scroll_down" { .Some(ma_trace_scroll_down()) }
     else if name == "pin_reorder" { .Some(ma_trace_pin_reorder()) }
+    else if name == "pin_drag" { .Some(ma_trace_pin_drag()) }
     else if name == "storage_scan" { .Some(ma_trace_storage()) }
     else { .None }
 }

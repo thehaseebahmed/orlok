@@ -28,20 +28,42 @@ priv fn ext_slug_to_title(slug: str) -> str {
     if out.len() == 0 { slug.clone() } else { out }
 }
 
-/// Convert a validated slug into a valid Blood namespace identifier (avoiding reserved names).
+/// True when `name` is a Blood keyword, a reserved workspace namespace, or a local binding name
+/// used inside the generated `sb_plugin_entry` shim in `scripts/build-plugin.sh`.
+priv fn ext_is_reserved_namespace(name: str) -> bool {
+    match name {
+        "plugin" | "std" | "sb_plugin_entry"
+        | "as" | "assert" | "break" | "catch" | "const" | "continue" | "default" | "defer"
+        | "else" | "ensures" | "enum" | "errdefer" | "extern" | "fail" | "fails" | "false"
+        | "fn" | "for" | "from" | "if" | "impl" | "in" | "invariant" | "is" | "layer" | "let"
+        | "linear" | "loop" | "match" | "move" | "mut" | "namespace" | "needs" | "priv"
+        | "provide" | "pub" | "recur" | "region" | "requires" | "return" | "self" | "service"
+        | "shareable" | "struct" | "super" | "test" | "trait" | "true" | "try" | "type"
+        | "unloaded" | "unsafe" | "use" | "where" | "while"
+        | "state" | "ctx" | "event" | "launch" | "handle" | "input_length" | "slot_id"
+        | "status" | "rendered" | "boxed" | "q" | "id" | "item_id" => true
+        _ => false
+    }
+}
+
+/// Convert a validated slug into a valid Blood namespace identifier (avoiding leading digits and reserved names).
 priv fn ext_slug_to_namespace(slug: str) -> str {
     let clean = std.text.replace(slug, "-", "_")
-    if clean == "plugin" || clean == "std" || clean == "sb_plugin_entry" {
+    if clean.len() > 0 && std.text.is_ascii_digit(clean.byte(0)) {
+        "ext_$clean"
+    } else if ext_is_reserved_namespace(clean) {
         "${clean}_ext"
     } else {
         clean
     }
 }
 
-/// Convert a validated slug into a Blood package name (avoiding staged-workspace collisions).
+/// Convert a validated slug into a Blood package name (avoiding leading digits and backing-store/workspace collisions).
 priv fn ext_slug_to_package_name(slug: str) -> str {
     let clean = std.text.replace(slug, "_", "-")
-    if clean == "plugin" || clean == "plugin-wasm" || clean == "sb-plugin-entry" {
+    if clean.len() > 0 && std.text.is_ascii_digit(clean.byte(0)) {
+        "ext-$clean"
+    } else if clean == "std" || clean == "plugin" || clean == "plugin-wasm" || clean == "sb-plugin-entry" {
         "$clean-ext"
     } else {
         clean

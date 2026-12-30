@@ -91,6 +91,9 @@ priv fn dispatch_http_send(
             || plugin.header_is_reserved(request.secret_header) {
             return err_reply(.InvalidInput, "invalid or reserved secret header name")
         }
+        if inst.secrets.is_corrupt() {
+            return err_reply(.Io, inst.secrets.load_error())
+        }
         let .Some(secret_bytes) = inst.secrets.get(request.secret_key) else {
             return err_reply(.NotFound, "requested secret not found")
         }
@@ -185,6 +188,9 @@ priv fn dispatch_host_call(
             if !inst.grants.store {
                 return err_reply(.Denied, "store capability not granted")
             }
+            if inst.kv.is_corrupt() {
+                return err_reply(.Io, inst.kv.load_error())
+            }
             .OptBytes(inst.kv.get(key))
         },
         .StoreCommit { ops, expect_rev } => {
@@ -203,11 +209,17 @@ priv fn dispatch_host_call(
             if !inst.grants.store {
                 return err_reply(.Denied, "store capability not granted")
             }
+            if inst.kv.is_corrupt() {
+                return err_reply(.Io, inst.kv.load_error())
+            }
             .Entries(inst.kv.scan(prefix, after, limit))
         },
         .StoreClearPrefix { prefix } => {
             if !inst.grants.store {
                 return err_reply(.Denied, "store capability not granted")
+            }
+            if inst.kv.is_corrupt() {
+                return err_reply(.Io, inst.kv.load_error())
             }
             let previous: u64 = inst.kv.rev()
             let updated: u64 = inst.kv.clear_prefix(prefix)
@@ -219,6 +231,9 @@ priv fn dispatch_host_call(
         .StoreUsage => {
             if !inst.grants.store {
                 return err_reply(.Denied, "store capability not granted")
+            }
+            if inst.kv.is_corrupt() {
+                return err_reply(.Io, inst.kv.load_error())
             }
             let (used, limit) = inst.kv.usage()
             .Usage { used: used, limit: limit }
@@ -278,6 +293,9 @@ priv fn dispatch_host_call(
         .SecretGet { key } => {
             if !inst.grants.secrets {
                 return err_reply(.Denied, "secrets capability not granted")
+            }
+            if inst.secrets.is_corrupt() {
+                return err_reply(.Io, inst.secrets.load_error())
             }
             match inst.secrets.get(key) {
                 .None => .OptText(.None),

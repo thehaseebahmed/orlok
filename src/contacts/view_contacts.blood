@@ -33,8 +33,8 @@ priv fn contacts_emit_row(mut vs: LauncherViewState, c: ContactEntry, ry: f32, i
     let cy = ry + ROW_H * 0.5
     let text_w = SPLIT_ROW_RIGHT - ROW_TEXT_X - 8.0
     if sub.len() > 0 {
-        view_ink_text(mut vs, ui.Rect { x: ROW_TEXT_X, y: ry + 2.5, w: text_w, h: 18.0 }, clip, name, TYPE_LABEL, 1, 0, if is_sel { Ink.Title } else { Ink.Text }, if is_sel { State.Selected } else { State.Rest })
-        view_ink_text(mut vs, ui.Rect { x: ROW_TEXT_X, y: ry + 17.5, w: text_w, h: 15.0 }, clip, sub, TYPE_CHIP, 0, 0, if is_sel { Ink.Quiet } else { Ink.Faint }, State.Rest)
+        view_ink_text(mut vs, ui.Rect { x: ROW_TEXT_X, y: ry + 1.0, w: text_w, h: 18.0 }, clip, name, TYPE_LABEL, 1, 0, if is_sel { Ink.Title } else { Ink.Text }, if is_sel { State.Selected } else { State.Rest })
+        view_ink_text(mut vs, ui.Rect { x: ROW_TEXT_X, y: ry + 19.0, w: text_w, h: 16.0 }, clip, sub, TYPE_CHIP, 0, 0, if is_sel { Ink.Quiet } else { Ink.Faint }, State.Rest)
     } else {
         view_ink_text(mut vs, ui.Rect { x: ROW_TEXT_X, y: cy - 10.0, w: text_w, h: 20.0 }, clip, name, TYPE_ROW, 0, 0, if is_sel { Ink.Title } else { Ink.Text }, if is_sel { State.Selected } else { State.Rest })
     }
@@ -58,19 +58,19 @@ priv fn contacts_emit_detail(mut vs: LauncherViewState, c: ContactEntry, full_cl
     }
     let mut_y = card.y + 66.0
     if c.birthday.has_date() {
-        view_ink_text(mut vs, ui.Rect { x: lx, y: mut_y, w, h: 13.0 }, full_clip, "Birthday", TYPE_MICRO, 1, 0, Ink.Faint, State.Rest)
-        view_ink_text(mut vs, ui.Rect { x: lx, y: mut_y + 15.0, w, h: 16.0 }, full_clip, contact_birthday_label(c.birthday), TYPE_UI, 0, 0, Ink.Text, State.Rest)
+        view_ink_text(mut vs, ui.Rect { x: lx, y: mut_y, w, h: 15.0 }, full_clip, "Birthday", TYPE_MICRO, 1, 0, Ink.Faint, State.Rest)
+        view_ink_text(mut vs, ui.Rect { x: lx, y: mut_y + 15.0, w, h: 17.0 }, full_clip, contact_birthday_label(c.birthday), TYPE_UI, 0, 0, Ink.Text, State.Rest)
         mut_y = mut_y + 34.0
     }
-    // Reserve the bottom strip for "+N more" so a 16 pt value line stops cleanly above it.
+    // Reserve the bottom strip for "+N more" so a 17 pt value line stops cleanly above it.
     let line_limit = card.bottom() - 44.0
     let hidden: u64 = 0
     for em in c.emails {
         if hidden > 0 || mut_y + 15.0 > line_limit {
             hidden = hidden + 1
         } else {
-            view_ink_text(mut vs, ui.Rect { x: lx, y: mut_y, w, h: 13.0 }, full_clip, contact_field_label(em.label, "Email"), TYPE_MICRO, 1, 0, Ink.Faint, State.Rest)
-            view_ink_text(mut vs, ui.Rect { x: lx, y: mut_y + 15.0, w, h: 16.0 }, full_clip, em.value, TYPE_UI, 0, 0, Ink.Text, State.Rest)
+            view_ink_text(mut vs, ui.Rect { x: lx, y: mut_y, w, h: 15.0 }, full_clip, contact_field_label(em.label, "Email"), TYPE_MICRO, 1, 0, Ink.Faint, State.Rest)
+            view_ink_text(mut vs, ui.Rect { x: lx, y: mut_y + 15.0, w, h: 17.0 }, full_clip, em.value, TYPE_UI, 0, 0, Ink.Text, State.Rest)
             mut_y = mut_y + 33.0
         }
     }
@@ -78,8 +78,8 @@ priv fn contacts_emit_detail(mut vs: LauncherViewState, c: ContactEntry, full_cl
         if hidden > 0 || mut_y + 15.0 > line_limit {
             hidden = hidden + 1
         } else {
-            view_ink_text(mut vs, ui.Rect { x: lx, y: mut_y, w, h: 13.0 }, full_clip, contact_field_label(ph.label, "Phone"), TYPE_MICRO, 1, 0, Ink.Faint, State.Rest)
-            view_ink_text(mut vs, ui.Rect { x: lx, y: mut_y + 15.0, w, h: 16.0 }, full_clip, ph.value, TYPE_UI, 0, 0, Ink.Text, State.Rest)
+            view_ink_text(mut vs, ui.Rect { x: lx, y: mut_y, w, h: 15.0 }, full_clip, contact_field_label(ph.label, "Phone"), TYPE_MICRO, 1, 0, Ink.Faint, State.Rest)
+            view_ink_text(mut vs, ui.Rect { x: lx, y: mut_y + 15.0, w, h: 17.0 }, full_clip, ph.value, TYPE_UI, 0, 0, Ink.Text, State.Rest)
             mut_y = mut_y + 33.0
         }
     }
@@ -87,13 +87,13 @@ priv fn contacts_emit_detail(mut vs: LauncherViewState, c: ContactEntry, full_cl
         if hidden > 0 || mut_y + 15.0 > line_limit {
             hidden = hidden + 1
         } else {
-            view_ink_text(mut vs, ui.Rect { x: lx, y: mut_y, w, h: 13.0 }, full_clip, contact_field_label(ad.label, "Address"), TYPE_MICRO, 1, 0, Ink.Faint, State.Rest)
+            view_ink_text(mut vs, ui.Rect { x: lx, y: mut_y, w, h: 15.0 }, full_clip, contact_field_label(ad.label, "Address"), TYPE_MICRO, 1, 0, Ink.Faint, State.Rest)
             mut_y = mut_y + 15.0
             for line in std.text.split(ad.value, "\n") {
                 if hidden > 0 || mut_y > line_limit {
                     hidden = hidden + 1
                 } else {
-                    view_ink_text(mut vs, ui.Rect { x: lx, y: mut_y, w, h: 16.0 }, full_clip, line, TYPE_UI, 0, 0, Ink.Text, State.Rest)
+                    view_ink_text(mut vs, ui.Rect { x: lx, y: mut_y, w, h: 17.0 }, full_clip, line, TYPE_UI, 0, 0, Ink.Text, State.Rest)
                     mut_y = mut_y + 17.0
                 }
             }
@@ -101,7 +101,7 @@ priv fn contacts_emit_detail(mut vs: LauncherViewState, c: ContactEntry, full_cl
         }
     }
     if hidden > 0 {
-        view_ink_text(mut vs, ui.Rect { x: lx, y: card.bottom() - 24.0, w, h: 14.0 }, full_clip, "+$hidden more", TYPE_MICRO, 1, 0, Ink.Faint, State.Rest)
+        view_ink_text(mut vs, ui.Rect { x: lx, y: card.bottom() - 24.0, w, h: 15.0 }, full_clip, "+$hidden more", TYPE_MICRO, 1, 0, Ink.Faint, State.Rest)
     }
 }
 

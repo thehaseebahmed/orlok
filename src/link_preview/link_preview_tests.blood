@@ -716,3 +716,44 @@ test "lp_net_decide handles async DecodeThumb and DecodeAvatar completions and n
         assert lp_net_evict_oldest(mut http, HostHandle { raw: 0 }) == Option<str>.Some("https://example.com/e2")
     }
 }
+test "clipboard link rows and cards give single-line text boxes room for Windows descenders" {
+    let st = test_launcher(ViewMode.Clipboard, true)
+    st.platform = Platform.Windows
+    st.clipboard = ClipboardHistory.demo(1000)
+    st.input.clip_indices = ClipboardHistory.filter_by(st.clipboard, "", ClipFilter.All)
+    let full = ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H }
+    let saw_link = false
+    provide { TextMeasure.Fixed } {
+        for i: u64 in 0..st.input.clip_indices.len() {
+            let item = st.clipboard.items[st.input.clip_indices[i]]
+            if !(item.kind is ClipKind.Link) || item.link_meta.title.len() == 0 { continue }
+            saw_link = true
+            let rvs = LauncherViewState.new()
+            vm_emit_clip_link_row(mut rvs, item, ClipLinkRowOptions { ry: CLIP_LIST_TOP, selected: true, headless: true }, full)
+            assert rvs.buffers.runs.len() >= 2
+            for run in rvs.buffers.runs {
+                let sz = run.size_milli.to_f32() / 16.0
+                let h = vt_rect(run.rect).h
+                assert h >= (sz * 1.35).ceil() && h < sz * 2.2
+            }
+            let title_r = vt_rect(rvs.buffers.runs[0].rect)
+            let sub_r = vt_rect(rvs.buffers.runs[1].rect)
+            assert title_r.bottom() <= sub_r.y && sub_r.bottom() <= CLIP_LIST_TOP + ROW_H
+
+            st.selected = i
+            let vs = LauncherViewState.new()
+            LauncherViewState.settle_motion(mut vs)
+            render_launcher(mut vs, st, FrameOptions { mode: ViewMode.Clipboard, headless: true }, 1000, 1000)
+            let snap = build_ui_snapshot(st, vs)
+            assert snap.audit_warnings.len() == 0
+            for run in vs.buffers.runs {
+                let sz = run.size_milli.to_f32() / 16.0
+                let h = vt_rect(run.rect).h
+                if h <= sz * 2.2 {
+                    assert h >= (sz * 1.35).ceil()
+                }
+            }
+        }
+    }
+    assert saw_link
+}

@@ -191,6 +191,17 @@ test "now shifts keep the local time of day" {
     assert a.copy_text == "2026-11-25 05:30"
     assert dtt("now - 5h").title == "Tue Nov 24, 2026 11:00 PM"
     assert dtt("now + 1 day").subtitle == "now + 1 day  ·  2026-11-26 04:00"
+    let z0 = dtt("now + 0 business days")
+    assert z0.copy_text == dtt("now + 0 days").copy_text
+    assert z0.title == "Wed Nov 25, 2026 4:00 AM" && z0.copy_text == "2026-11-25 04:00"
+    let b5 = dtt("now + 5 business days")
+    assert b5.title == "Wed Dec 2, 2026 4:00 AM" && b5.copy_text == "2026-12-02 04:00"
+    assert dtt("now + 5 weekdays").copy_text == "2026-12-02 04:00"
+    assert dtt("now - 5 business days").title == "Wed Nov 18, 2026 4:00 AM"
+    assert dtt("now - 5 business days").copy_text == "2026-11-18 04:00"
+    assert dtt("now + 3 business days?").copy_text == "2026-11-30 04:00"
+    let t5 = dtt("today + 5 business days")
+    assert t5.title == "Wed Dec 2, 2026" && t5.copy_text == "2026-12-02"
 }
 
 test "days until dec 25 counts whole local days" {
@@ -424,4 +435,147 @@ test "Vancouver stays on permanent UTC-7 year-round while Seattle follows US DST
     assert from_utc.title == "5:00 AM Vancouver" && from_utc.copy_text == "5:00 AM Vancouver"
     assert dtt_at("12pm seattle to utc", dec_2026, 0).title == "8:00 PM UTC"
     assert dtt_at("time in vancouver", DTT_SUMMER, 0).subtitle == "Vancouver (UTC-7)  ·  7h behind"
+}
+
+test "Calgary stays on permanent UTC-6 and Morocco on permanent UTC+0 after 2026 changes" {
+    let dec_2026: i64 = days_from_civil(2026, 12, 28) * DT_DAY_S + 12 * 3600
+    let jul_2027: i64 = days_from_civil(2027, 7, 15) * DT_DAY_S + 12 * 3600
+    assert dtt_at("time in calgary", dec_2026, 0).subtitle == "Calgary (UTC-6)  ·  6h behind"
+    assert dtt_at("time in calgary", jul_2027, 0).subtitle == "Calgary (UTC-6)  ·  6h behind"
+    let cal_utc = dtt_at("2pm calgary to utc", dec_2026, 0)
+    assert cal_utc.title == "8:00 PM UTC" && cal_utc.copy_text == "8:00 PM UTC"
+    assert dtt_at("time in denver", dec_2026, 0).subtitle == "Denver (UTC-7)  ·  7h behind"
+    assert dtt_at("time in casablanca", dec_2026, 0).subtitle == "Morocco (UTC+0)  ·  same as local"
+    assert dtt_at("time in morocco", jul_2027, 0).subtitle == "Morocco (UTC+0)  ·  same as local"
+    let cas_lon = dtt_at("2pm casablanca in london", dec_2026, 0)
+    assert cas_lon.title == "2:00 PM London" && cas_lon.copy_text == "2:00 PM London"
+}
+
+priv layer DttNewYorkClock: std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } {
+        let secs = dt_floor_div(t.ns, 1_000_000_000)
+        let ny = DtZone { name: "New York", std_offset_s: -18000, rule: DtRule.Us }
+        dt_offset_at(ny, secs)
+    }
+    fn sleep(_d: std.time.Duration) { () }
+}
+
+test "timestamps and sub-day shifts use the target instant's local DST offset" {
+    let dec_2026: i64 = days_from_civil(2026, 12, 28) * DT_DAY_S + 12 * 3600
+    let est: i64 = -18000
+    provide { DttNewYorkClock } {
+        let off_sum = dt_query_target_offset_s("1720000000", dec_2026, est)
+        assert off_sum == Option<i64>.Some(-14400)
+        assert eval_datetime_with_target("1720000000", dec_2026, est, off_sum) is .Some(DateTimeAnswer { title: "Wed Jul 3, 2024 05:46:40", .. })
+
+        let off_iso = dt_query_target_offset_s("2026-07-01T16:00:00Z", dec_2026, est)
+        assert off_iso == Option<i64>.Some(-14400)
+        assert eval_datetime_with_target("2026-07-01T16:00:00Z", dec_2026, est, off_iso) is .Some(DateTimeAnswer { title: "Wed Jul 1, 2026 12:00:00", .. })
+
+        let off_win = dt_query_target_offset_s("1700000000", dec_2026, est)
+        assert off_win == Option<i64>.Some(-18000)
+        assert eval_datetime_with_target("1700000000", dec_2026, est, off_win) is .Some(DateTimeAnswer { title: "Tue Nov 14, 2023 17:13:20", .. })
+
+        let off_shift = dt_query_target_offset_s("now + 5000 hours", dec_2026, est)
+        assert off_shift == Option<i64>.Some(-14400)
+        assert eval_datetime_with_target("now + 5000 hours", dec_2026, est, off_shift) is .Some(DateTimeAnswer { title: "Sat Jul 24, 2027 4:00 PM", copy_text: "2027-07-24 16:00", .. })
+
+        // Synthetic caller offset that disagrees with Clock at now_s stays untouched.
+        assert dt_query_target_offset_s("1720000000", dec_2026, 32400) is .None
+        // Out-of-range Timestamp falls back cleanly without overflowing nanoseconds.
+        assert dt_local_offset_at(253402300799, est) == est
+    }
+}
+
+test "local-source time zone conversion accepts the as separator" {
+    let now_s: i64 = days_from_civil(2026, 6, 15) * DT_DAY_S + 6 * 3600
+    let jst: i64 = 32400
+    for q in ["3pm as utc", "15:00 as utc", "3pm tokyo as utc", "3pm in utc", "3pm to utc", "3pm -> utc"] {
+        let ans = dtt_at(q, now_s, jst)
+        assert ans.title == "6:00 AM UTC" && ans.copy_text == "6:00 AM UTC"
+    }
+    assert dtt_at("3pm as jst", now_s, 0).copy_text == "12:00 AM JST +1d"
+}
+
+test "Israel daylight saving follows Asia/Jerusalem Friday-before-last-Sunday rule" {
+    let il = DtZone { name: "Israel", std_offset_s: 7200, rule: DtRule.Israel }
+    let spring_2026: i64 = days_from_civil(2026, 3, 27) * DT_DAY_S
+    assert dt_offset_at(il, spring_2026 - 1) == 7200
+    assert dt_offset_at(il, spring_2026) == 10800
+    let fall_2026: i64 = days_from_civil(2026, 10, 24) * DT_DAY_S + 23 * 3600
+    assert dt_offset_at(il, fall_2026 - 1) == 10800
+    assert dt_offset_at(il, fall_2026) == 7200
+    // In 2029 the last Sunday of March is Mar 25, so DST starts Fri Mar 23 (not Mar 30).
+    let spring_2029: i64 = days_from_civil(2029, 3, 23) * DT_DAY_S
+    assert dt_offset_at(il, spring_2029 - 1) == 7200
+    assert dt_offset_at(il, spring_2029) == 10800
+
+    assert dtt_at("12pm utc to tel aviv", 1774526400, 0).copy_text == "2:00 PM Israel"
+    assert dtt_at("12pm utc to tel aviv", 1774612800, 0).copy_text == "3:00 PM Israel"
+    assert dtt_at("time in jerusalem", 1774612800, 0).title == "3:00 PM  ·  Fri Mar 27"
+    assert dtt_at("3pm israel to utc", 1774612800, 0).copy_text == "12:00 PM UTC"
+    assert dtt_at("12pm utc to athens", 1774612800, 0).copy_text == "2:00 PM Greece"
+    assert dtt_at("12pm utc to jerusalem", 1774785600, 0).copy_text == "3:00 PM Israel"
+}
+
+test "trailing question mark keeps the time on now shifts" {
+    let now_s: i64 = days_from_civil(2026, 12, 28) * DT_DAY_S + 14 * 3600 + 30 * 60
+    let day_plain = dtt_at("now + 1 day", now_s, 0)
+    let day_q = dtt_at("now + 1 day?", now_s, 0)
+    let day_sp_q = dtt_at("now + 1 day ?", now_s, 0)
+    assert day_q.title == day_plain.title && day_q.copy_text == day_plain.copy_text
+    assert day_sp_q.copy_text == day_plain.copy_text
+
+    let hr_plain = dtt_at("now + 1 hour", now_s, 0)
+    let hr_q = dtt_at("now + 1 hour?", now_s, 0)
+    assert hr_q.title == hr_plain.title && hr_q.copy_text == hr_plain.copy_text
+
+    let today_plain = dtt_at("today + 1 day", now_s, 0)
+    let today_q = dtt_at("today + 1 day?", now_s, 0)
+    assert today_q.copy_text == today_plain.copy_text && today_q.copy_text == "2026-12-29"
+
+    provide { DttNewYorkClock } {
+        assert dt_query_target_offset_s("now + 5000 hours?", now_s, -18000) == Option<i64>.Some(-14400)
+    }
+}
+
+test "implicit local time conversion uses the local DST offset at the requested wall time" {
+    provide { DttNewYorkClock } {
+        // 2026-03-08 00:30 EST (before spring forward) and 2026-11-01 00:30 EDT (before fall back).
+        let cases = [
+            (1772947800i64, "7:00 PM UTC", "5:15 AM UTC"),
+            (1793507400i64, "8:00 PM UTC", "4:15 AM UTC"),
+        ]
+        for (now_s, want_pm, want_am) in cases {
+            let off = dt_local_offset_at(now_s, 0)
+            let pm_off = dt_query_target_offset_s("3pm in utc", now_s, off)
+            let pm_loc = eval_datetime_with_target("3pm in utc", now_s, off, pm_off)
+            let pm_ny = eval_datetime_with_target("3pm new york in utc", now_s, off, .None)
+            assert pm_loc is .Some(a) && a.title == want_pm && a.copy_text == want_pm
+            assert pm_ny is .Some(b) && b.title == want_pm && b.copy_text == want_pm
+
+            let am_off = dt_query_target_offset_s("12:15am in utc", now_s, off)
+            let am_loc = eval_datetime_with_target("12:15am in utc", now_s, off, am_off)
+            let am_ny = eval_datetime_with_target("12:15am new york in utc", now_s, off, .None)
+            assert am_loc is .Some(c) && c.title == want_am && c.copy_text == want_am
+            assert am_ny is .Some(d) && d.title == want_am && d.copy_text == want_am
+        }
+    }
+}
+
+test "tab after leading in or is matches space-separated datetime queries" {
+    let w_sp = dtt_at("in 2 weeks", DTT_NOW, DTT_PST)
+    let w_t1 = dtt_at("in\t2 weeks", DTT_NOW, DTT_PST)
+    let w_t2 = dtt_at("in 2\tweeks", DTT_NOW, DTT_PST)
+    assert w_t1.title == w_sp.title && w_t1.copy_text == w_sp.copy_text
+    assert w_t2.title == w_sp.title && w_t2.copy_text == w_sp.copy_text
+
+    let l_sp = dtt_at("is 2024 a leap year", DTT_NOW, DTT_PST)
+    let l_t1 = dtt_at("is\t2024 a leap year", DTT_NOW, DTT_PST)
+    let l_t2 = dtt_at("is 2024\ta leap year", DTT_NOW, DTT_PST)
+    assert l_sp.title == "Yes"
+    assert l_t1.title == l_sp.title && l_t1.copy_text == l_sp.copy_text
+    assert l_t2.title == l_sp.title && l_t2.copy_text == l_sp.copy_text
 }

@@ -149,6 +149,20 @@
 .lines{width:340px;display:grid;gap:8px;font-size:13px;line-height:1.5}
 .lines p b{color:var(--word);font-weight:600;margin-right:6px}
 .lines p.you b{color:var(--type)}
+.dax{width:308px}
+.stage{position:relative;height:340px;overflow:hidden;border-radius:12px;background:radial-gradient(90% 78% at 50% 40%,#EFE2D0,#DCC8AF 62%,#C2A98C);box-shadow:inset 0 0 0 1px rgba(255,255,255,.12);cursor:grab}
+.stage canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:none;-webkit-user-select:none;user-select:none}
+.stage>i{position:absolute;left:50%;bottom:7px;width:170px;height:22px;margin-left:-85px;border-radius:50%;background:radial-gradient(closest-side,rgba(70,38,20,.42),transparent)}
+.stage .held{position:absolute;left:-60px;top:-60px;width:120px;height:120px;opacity:0;pointer-events:none;filter:drop-shadow(0 4px 5px rgba(60,25,10,.35));transition:opacity .12s}
+.stage.on .held{opacity:1}
+.stage.turning canvas{cursor:grabbing}
+.stage.turning .held{opacity:0}
+.dax .bar2{justify-content:space-between}
+.picks{display:flex;gap:2px;padding:2px;border-radius:10px;background:rgba(0,0,0,.3)}
+.bar2 .picks button{width:44px;padding:0;background:none;color:var(--stone)}
+.bar2 .picks button:hover{color:var(--ink)}
+.bar2 .picks [aria-pressed=true]{background:rgba(255,255,255,.17);color:var(--ink)}
+.picks svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.2;stroke-linejoin:round;stroke-linecap:round}
 
 /* full-page secrets: confetti flood, screen saver, lock screen, sleep */
 .flood{position:fixed;inset:0;z-index:40;width:100%;height:100%;pointer-events:none}
@@ -180,4 +194,5 @@
   .win{max-width:calc(100vw - 24px)}
   .term,.web,.doc,.lines{width:min(400px,100vw - 56px)}
   .notes,.bin,.prefs,.call,.load{width:min(320px,100vw - 56px)}
+  .dax{width:min(308px,100vw - 56px)}
 }

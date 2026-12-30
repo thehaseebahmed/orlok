@@ -15,14 +15,14 @@ priv fn mode_list(move lv: ListViewport, count: u64) -> Option<ModeListInfo> {
 /// The list the active mode shows, if it has one (Camera, Weather and Chat do not; Chat scrolls its
 /// transcript through `ChatState`, and Dictionary and Timers scroll themselves).
 priv fn app_mode_list_info(st: LauncherState) -> Option<ModeListInfo> {
-    if snip_editor_open(st) || template_form_open(st) { return .None }
+    if snip_editor_open(st) || template_form_open(st) || script_output_open(st) { return .None }
     match st.mode {
-        ViewMode.Root => { let lv = root_viewport(st); let n = lv.count; mode_list(lv, n) }
+        ViewMode.Root => mode_list(root_viewport(st), root_visible_count(st))
         ViewMode.Widgets => { let n = widget_row_count(st); mode_list(widgets_list_viewport(n), n) }
         ViewMode.Processes => mode_list(root_list_viewport(st.live.proc_indices.len()), st.live.proc_indices.len())
         ViewMode.Clipboard => if st.overlay.paste_deck.open { .None } else { mode_list(clip_list_viewport(st.input.clip_indices.len()), st.input.clip_indices.len()) }
         ViewMode.Schedule => mode_list(sched_viewport(st.live.schedule), st.live.schedule.rows.len())
-        ViewMode.Emoji => if st.overlay.combo_ed.open { .None } else { mode_list(emoji_list_viewport_ex(st.catalog.emoji_hits.len(), emoji_draft_active(st)), st.catalog.emoji_hits.len()) }
+        ViewMode.Emoji => if st.overlay.combo_ed.open { .None } else { mode_list(emoji_viewport_for(st), st.catalog.emoji_hits.len()) }
         ViewMode.Audio => mode_list(audio_viewport(st.live.audio, st.query), st.live.audio.filtered.len())
         ViewMode.Bluetooth => mode_list(bluetooth_viewport(st.live.bt, st.query), st.live.bt.filtered.len())
         ViewMode.Snippets => mode_list(snip_list_viewport(st.catalog.snippet_indices.len()), st.catalog.snippet_indices.len())
@@ -58,6 +58,13 @@ priv fn app_list_viewport(st: LauncherState) -> Option<ListViewport> {
     .Some(info.viewport)
 }
 
+/// The list on screen and its scroll: an open Settings sub-view's own, else the mode's.
+priv fn app_scroll_list(st: LauncherState) -> Option<(ListViewport, f32)> {
+    if settings_has_page(st) { return settings_page_list(st.panel.settings.page) }
+    let lv = app_list_viewport(st) ?? return .None
+    .Some((lv, st.scroll_y))
+}
+
 /// True when the pointer is within `SCROLLBAR_HOVER_PT` of the active list's scrollbar track and the
 /// list can scroll.
 priv fn app_hit_scrollbar(st: LauncherState, px: f32, py: f32) -> bool {
@@ -68,10 +75,9 @@ priv fn app_hit_scrollbar(st: LauncherState, px: f32, py: f32) -> bool {
     let (lv, tx) = if st.mode is ViewMode.Root && st.overlay.dev_inspect.open {
         let m = app_dev_inspect_model(st) ?? return false
         (dev_inspect_viewport(m.fields), CLIP_SPLIT_X - SCROLLBAR_X_INSET)
-    } else if app_list_viewport(st) is .Some(lv) {
-        (lv, app_scrollbar_x(st))
     } else {
-        return false
+        let (lv, _) = app_scroll_list(st) ?? return false
+        (lv, app_scrollbar_x(st))
     }
     lv.overflows() && px >= tx - SCROLLBAR_HOVER_PT && px <= tx + SCROLLBAR_W + SCROLLBAR_HOVER_PT && py >= lv.top && py <= lv.top + lv.h
 }
@@ -114,7 +120,8 @@ priv fn root_row_same(a: DisplayRow, b: DisplayRow) -> bool {
         DisplayRowKind.Extension => a.ext_id == b.ext_id && a.ext_arg_mode() == b.ext_arg_mode()
         DisplayRowKind.PluginInline => a.plugin_uri == b.plugin_uri && a.plugin_item_id == b.plugin_item_id
         DisplayRowKind.Quicklink => a.quicklink_takes_arg == b.quicklink_takes_arg && a.quicklink_key == b.quicklink_key && a.url == b.url
-        DisplayRowKind.Command => a.cmd_id == b.cmd_id && a.ask_prompt == b.ask_prompt
+        DisplayRowKind.Bookmark => a.url == b.url && a.title == b.title
+        DisplayRowKind.Command => a.cmd_id == b.cmd_id && a.ask_prompt == b.ask_prompt && a.files_query == b.files_query
         DisplayRowKind.Clipboard => a.clip_id == b.clip_id && a.copy_text == b.copy_text
         DisplayRowKind.Snippet => a.snippet_id == b.snippet_id && a.copy_text == b.copy_text
         DisplayRowKind.Contact => a.contact_has_email == b.contact_has_email && a.contact_has_phone == b.contact_has_phone
@@ -146,7 +153,7 @@ priv fn app_refresh_root_selection(mut st: LauncherState, host: HostHandle, uri:
     if uri.len() == 0 || st.live.strip_sel is .Some { return () }
     let limit = root_visible_count(st)
     st.selected = if limit == 0 { 0 } else { root_back_find_row(st.rows, limit, uri, false, 0) }
-    st.scroll_y = if limit == 0 { 0.0 } else { root_viewport(st).reveal(st.scroll_y, st.selected) }
+    st.scroll_y = if limit == 0 { 0.0 } else { root_viewport(st).reveal(st.scroll_y, root_viewport_row(st, st.selected)) }
     st.dirty = true
 }
 
@@ -258,7 +265,7 @@ priv fn app_restore_root_action_target(mut st: LauncherState, host: HostHandle, 
                     }
                     st.selected = idx
                     let lv = root_viewport(st)
-                    st.scroll_y = if idx != prev_sel { lv.reveal(st.scroll_y, idx) } else { lv.clamp(st.scroll_y) }
+                    st.scroll_y = if idx != prev_sel { lv.reveal(st.scroll_y, root_viewport_row(st, idx)) } else { lv.clamp(st.scroll_y) }
                 }
                 .None => {
                     app_close_stale_actions(mut st, host)
@@ -516,10 +523,15 @@ priv fn app_apply_context_ready(mut st: LauncherState, mut vs: LauncherViewState
     if st.mode is ViewMode.Root {
         app_rebuild_rows(mut st, host)
         app_restore_root_action_target(mut st, host, keep, false)
+    } else if st.mode is ViewMode.Translate {
+        app_tr_on_context(mut st, host, parsed, now_ns)
     }
     st.dirty = true
     if st.live.ai.awaiting is .Some {
         app_ai_on_context(mut st, mut vs, host, parsed, now_ns)
+    }
+    if st.live.translator.pending_open_seq != 0 {
+        app_tr_on_pending_open(mut st, mut vs, host, parsed, now_ns)
     }
 }
 
@@ -546,6 +558,9 @@ priv fn app_apply_opencode_ready(mut st: LauncherState, host: HostHandle, evs: V
             OcEvent.GraduateFailed { msg, .. } => {
                 app_set_toast(mut st, "Couldn't open in OpenCode: $msg", now_ns)
                 status_changed = true
+            }
+            OcEvent.GenerateResult { seq, outcome } => {
+                app_tr_apply_generate(mut st, host, seq, outcome, now_ns)
             }
             _ => ()
         }

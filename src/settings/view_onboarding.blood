@@ -46,10 +46,13 @@ priv const ONB_CHIP_H: f32 = 26.0
 priv const ONB_CHIP_GAP: f32 = 6.0
 priv const ONB_RULE_Y: f32 = 294.0
 
-/// The Accessibility button.
+/// The Accessibility button and the quiet manual re-check link beneath it.
 priv const ONB_AX_BTN_Y: f32 = 236.0
 priv const ONB_AX_BTN_W: f32 = 236.0
 priv const ONB_AX_BTN_H: f32 = 36.0
+priv const ONB_AX_CHECK_Y: f32 = ONB_AX_BTN_Y + ONB_AX_BTN_H + 12.0
+priv const ONB_AX_CHECK_W: f32 = 120.0
+priv const ONB_AX_CHECK_H: f32 = 24.0
 
 /// The `Set your feel` rows: label column, then the control from `ONB_CTRL_X` to the column edge.
 priv const ONB_FEEL_Y: f32 = 182.0
@@ -116,6 +119,11 @@ priv fn onb_ax_btn_rect() -> ui.Rect {
     ui.Rect { x: ONB_COL_X, y: ONB_AX_BTN_Y, w: ONB_AX_BTN_W, h: ONB_AX_BTN_H }
 }
 
+@budget(max_heap_allocs: 0)
+priv fn onb_ax_check_rect() -> ui.Rect {
+    ui.Rect { x: ONB_COL_X, y: ONB_AX_CHECK_Y, w: ONB_AX_CHECK_W, h: ONB_AX_CHECK_H }
+}
+
 /// Top of `Set your feel` row `row` (0 Accent, 1 Size, 2 Panel, 3 Finish).
 @budget(max_heap_allocs: 0)
 priv fn onb_feel_row_y(row: u64) -> f32 {
@@ -164,9 +172,8 @@ priv fn hit_test_onb_import(px: f32, py: f32) -> bool {
     hit_test_rect(onb_import_rect(), 4.0, px, py)
 }
 
-/// The hotkey choice under the pointer; Linux shows none.
-priv fn hit_test_onb_hotkey(px: f32, py: f32, linux: bool) -> Option<u64> {
-    if linux { return .None }
+/// The hotkey choice under the pointer on the first onboarding page.
+priv fn hit_test_onb_hotkey(px: f32, py: f32) -> Option<u64> {
     for i: u64 in 0..2 {
         if hit_test_rect(onb_hotkey_rect(i), 0.0, px, py) { return .Some(i) }
     }
@@ -184,6 +191,11 @@ priv fn hit_test_onb_chip(px: f32, py: f32) -> Option<u64> needs { TextMeasure }
 @budget(max_heap_allocs: 0)
 priv fn hit_test_onb_ax_btn(px: f32, py: f32) -> bool {
     hit_test_rect(onb_ax_btn_rect(), 4.0, px, py)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hit_test_onb_ax_check(px: f32, py: f32) -> bool {
+    hit_test_rect(onb_ax_check_rect(), 4.0, px, py)
 }
 
 priv fn hit_test_onb_feel(px: f32, py: f32, linux: bool) -> Option<OnbFeelHit> {
@@ -277,22 +289,15 @@ priv fn onb_emit_chrome(mut vs: LauncherViewState, ix: u64, n: u64, clip: ui.Rec
 /// Page one: the brand, one line of what it is, and how to summon it.
 priv fn onb_emit_deploy(mut vs: LauncherViewState, st: LauncherState, glass: GlassConfig, clip: ui.Rect) needs { TextMeasure } {
     let _ = onb_emit_heading(mut vs, BRAND_NAME, ONB_BRAND_SIZE, "A fast, native launcher built in Blood.", clip)
-    if st.platform.is_linux() {
-        onb_emit_eyebrow(mut vs, 196.0, "Summon", clip)
-        dict_text(mut vs, ONB_COL_X, 222.0, ONB_COL_W, clip, "Bind this command to a shortcut", size: TYPE_LABEL, ink: Ink.Text)
-        dict_text(mut vs, ONB_COL_X, 241.0, ONB_COL_W, clip, "in your compositor settings:", size: TYPE_LABEL, ink: Ink.Text)
-        let code = "$BRAND_CLI --show"
-        let cr = ui.Rect { x: ONB_COL_X, y: 256.0, w: (view_text_w(code, TYPE_UI, 4) + 24.0).ceil(), h: 30.0 }
-        view_fill(mut vs, cr, clip, RADIUS_INNER, view_glass_themed(vs.th, GlassTone.Control))
-        view_text(mut vs, cr.offset(0.0, 5.0).with_h(20.0), clip, code, size: TYPE_UI, weight: 4, align: 1, ink: Ink.Title, state: State.Selected)
-        return ()
-    }
+    let linux = st.platform.is_linux()
     let win = st.platform.is_windows()
+    let pc = win || linux
     onb_emit_eyebrow(mut vs, 196.0, "Summon with", clip)
     for i: u64 in 0..2 {
         let r = onb_hotkey_rect(i)
         let is_cmd = i == 0
-        let sel = is_cmd == st.panel.active_hotkey_is_cmd
+        let want = if is_cmd { SummonHotkey.CmdSpace } else { SummonHotkey.OptSpace }
+        let sel = (!linux || st.panel.active_hotkey_registered) && st.panel.active_summon_hotkey == want
         let hov = view_track_hover(mut vs, r)
         if sel {
             view_emit_selection_surface(mut vs, glass, r, RADIUS_PILL, clip)
@@ -300,16 +305,18 @@ priv fn onb_emit_deploy(mut vs: LauncherViewState, st: LauncherState, glass: Gla
             view_fill(mut vs, r, clip, RADIUS_PILL, view_glass_themed(vs.th, GlassTone.Hover))
         }
         let ky = r.y + (r.h - 20.0) * 0.5
-        let mod_lbl = if win { if is_cmd { "Ctrl" } else { "Alt" } } else { if is_cmd { "⌘" } else { "⌥" } }
-        let mod_w: f32 = if win { footer_keycap_w(mod_lbl) } else { 20.0 }
+        let mod_lbl = if pc { if is_cmd { "Ctrl" } else { "Alt" } } else { if is_cmd { "⌘" } else { "⌥" } }
+        let mod_w: f32 = if pc { footer_keycap_w(mod_lbl) } else { 20.0 }
         view_emit_keycap(mut vs, ONB_COL_X, ky, mod_w, mod_lbl, clip, 0)
         view_emit_keycap(mut vs, ONB_COL_X + mod_w + 3.0, ky, 46.0, "Space", clip, 0)
-        let tx = ONB_COL_X + (if win { 96.0 } else { 84.0 })
-        let title = if win {
+        let tx = ONB_COL_X + (if pc { 96.0 } else { 84.0 })
+        let title = if pc {
             if is_cmd { "Ctrl+Space" } else { "Alt+Space" }
         } else if is_cmd { "Replace Spotlight" } else { "Alongside Spotlight" }
         let sub = if win {
             if is_cmd { "Alternative launcher shortcut" } else { "Default on Windows" }
+        } else if linux {
+            if is_cmd { "Alternative launcher shortcut" } else { "Default on Linux" }
         } else if is_cmd {
             if st.panel.spotlight_owns_cmd_space { "Turns off Spotlight’s shortcut" } else { "The classic launcher chord" }
         } else {
@@ -321,7 +328,28 @@ priv fn onb_emit_deploy(mut vs: LauncherViewState, st: LauncherState, glass: Gla
             view_emit_icon(mut vs, ui.Rect { x: ONB_COL_R - 14.0, y: r.y + (r.h - 14.0) * 0.5, w: 14.0, h: 14.0 }, clip, "checkmark", ICON_SF_SYMBOL, 2, 12.0, IconTint.Role { ink: Ink.AccentSoft, state: State.Rest })
         }
     }
-    dict_text(mut vs, ONB_COL_X, 344.0, ONB_COL_W, clip, "Change it anytime in Settings.", size: TYPE_UI, ink: Ink.Faint)
+    if linux {
+        let bound = st.panel.active_hotkey_registered
+        let note = if bound {
+            "Uses X11 or GlobalShortcuts. Change in Settings, or bind $BRAND_CLI --toggle in your compositor."
+        } else {
+            "No shortcut bound. If your compositor lacks GlobalShortcuts, bind:"
+        }
+        let lines = onb_wrap(note, TYPE_UI, 0, ONB_COL_W)
+        let base: f32 = 338.0
+        for i: u64 in 0..lines.len() {
+            base = 338.0 + i.to_f32() * 17.0
+            dict_text(mut vs, ONB_COL_X, base, ONB_COL_W, clip, lines[i], size: TYPE_UI, ink: if bound { Ink.Faint } else { Ink.Warn })
+        }
+        if !bound {
+            let code = "$BRAND_CLI --toggle"
+            let cr = ui.Rect { x: ONB_COL_X, y: base + 10.0, w: (view_text_w(code, TYPE_UI, 4) + 24.0).ceil(), h: 28.0 }
+            view_fill(mut vs, cr, clip, RADIUS_INNER, view_glass_themed(vs.th, GlassTone.Control))
+            view_text(mut vs, cr.offset(0.0, 4.0).with_h(20.0), clip, code, size: TYPE_UI, weight: 4, align: 1, ink: Ink.Title, state: State.Selected)
+        }
+    } else {
+        dict_text(mut vs, ONB_COL_X, 344.0, ONB_COL_W, clip, "Change it anytime in Settings.", size: TYPE_UI, ink: Ink.Faint)
+    }
 }
 
 /// Page two: a real field over Root's own engines, four chips to try, and the live answer.
@@ -371,8 +399,8 @@ priv fn onb_emit_try(mut vs: LauncherViewState, onb: OnboardingState, clip: ui.R
     }
 }
 
-/// Page three (macOS): why Accessibility, whether it is on, and the one button that opens it.
-priv fn onb_emit_permissions(mut vs: LauncherViewState, ax_trusted: bool, clip: ui.Rect) needs { TextMeasure } {
+/// Page three (macOS): why Accessibility, whether it is on, the button that opens it, and a quiet re-check link.
+priv fn onb_emit_permissions(mut vs: LauncherViewState, ax_trusted: bool, ax_requested: bool, clip: ui.Rect) needs { TextMeasure } {
     let last = onb_emit_heading(mut vs, "Paste & expand anywhere.", ONB_HEAD_SIZE, "Accessibility lets $BRAND_NAME paste clipboard items and auto-expand snippets in other apps.", clip)
     let sy = last + 36.0
     let dot_r = ui.Rect { x: ONB_COL_X, y: sy - 8.5, w: 8.0, h: 8.0 }
@@ -387,9 +415,21 @@ priv fn onb_emit_permissions(mut vs: LauncherViewState, ax_trusted: bool, clip: 
         let w = ControlWeight.Solid
         view_control_pill(mut vs, br, clip, RADIUS_INNER, 0, w)
         view_text(mut vs, br.offset(0.0, (br.h - 20.0) * 0.5).with_h(20.0), clip, "Open Accessibility Settings", size: TYPE_LABEL, weight: 2, align: 1, ink: w.ink())
+        let cr = onb_ax_check_rect()
+        let hov = view_track_hover(mut vs, cr.inset(-4.0))
+        let ink = if hov { Ink.Title } else { Ink.Faint }
+        let st_i = if hov { State.Selected } else { State.Rest }
+        view_emit_icon(mut vs, ui.Rect { x: cr.x, y: cr.y + 6.0, w: 12.0, h: 12.0 }, clip, "arrow.clockwise", ICON_SF_SYMBOL, 1, 11.0, IconTint.Role { ink, state: st_i })
+        dict_text(mut vs, cr.x + 18.0, cr.y + 16.0, cr.w - 18.0, clip, "Check Again", size: TYPE_UI, ink: ink)
     }
-    let note = if ax_trusted { "$BRAND_NAME can paste and expand snippets now." } else { "Optional. You can grant it later in Settings." }
-    dict_text(mut vs, ONB_COL_X, if ax_trusted { sy + 30.0 } else { ONB_AX_BTN_Y + ONB_AX_BTN_H + 26.0 }, ONB_COL_W, clip, note, size: TYPE_UI, ink: Ink.Faint)
+    let note = if ax_trusted {
+        "$BRAND_NAME can paste and expand snippets now."
+    } else if ax_requested {
+        "Checking automatically while you enable it."
+    } else {
+        "Optional. You can grant it later in Settings."
+    }
+    dict_text(mut vs, ONB_COL_X, if ax_trusted { sy + 30.0 } else { ONB_AX_CHECK_Y + ONB_AX_CHECK_H + 22.0 }, ONB_COL_W, clip, note, size: TYPE_UI, ink: Ink.Faint)
 }
 
 /// One `Set your feel` row's label on the spine, centred on the control beside it.
@@ -475,7 +515,7 @@ priv fn render_onboarding_view(mut vs: LauncherViewState, st: LauncherState, _op
     match step {
         OnbStep.Deploy => onb_emit_deploy(mut vs, st, st.panel.glass, full_clip)
         OnbStep.TryIt => onb_emit_try(mut vs, st.onboarding, full_clip)
-        OnbStep.Permissions => onb_emit_permissions(mut vs, st.panel.ax_trusted, full_clip)
+        OnbStep.Permissions => onb_emit_permissions(mut vs, st.panel.ax_trusted, st.onboarding.ax_requested, full_clip)
         OnbStep.Personalize => onb_emit_personalize(mut vs, st, full_clip)
     }
     let pos = if ix + 1 >= n { OnbPagePos.Final } else { OnbPagePos.Step }
@@ -488,6 +528,9 @@ priv fn render_onboarding_view(mut vs: LauncherViewState, st: LauncherState, _op
 
 /// The walkthrough's semantic elements for `ctl inspect`: dots, Skip, the stage, and the step's controls.
 priv fn ui_onboarding_elements(st: LauncherState, mut els: Vec<UiElement>) needs { TextMeasure } {
+    if st.onboarding.ix == 0 {
+        els.retain(|el: UiElement| -> bool { el.ref_id != "chrome:back" })
+    }
     let linux = !st.platform.is_macos()
     let n = onb_step_count(linux)
     for i: u64 in 0..n {
@@ -498,10 +541,11 @@ priv fn ui_onboarding_elements(st: LauncherState, mut els: Vec<UiElement>) needs
     }
     els.push(UiElement { ref_id: "onboarding:stage", role: UiRole.Widget, label: "App Icon", value: app_icon_variant_slug(st.overrides.app_icon, st.overrides.app_icon_blood), rect: onb_stage_rect() })
     match st.onb_step() {
-        OnbStep.Deploy => if !st.platform.is_linux() {
-            let win = st.platform.is_windows()
-            els.push(UiElement { ref_id: "onboarding:hotkey:cmd", role: UiRole.Row, label: if win { "Ctrl+Space" } else { "⌘ Space" }, rect: onb_hotkey_rect(0), selected: st.panel.active_hotkey_is_cmd })
-            els.push(UiElement { ref_id: "onboarding:hotkey:opt", role: UiRole.Row, label: if win { "Alt+Space" } else { "⌥ Space" }, rect: onb_hotkey_rect(1), selected: !st.panel.active_hotkey_is_cmd })
+        OnbStep.Deploy => {
+            let pc = !st.platform.is_macos()
+            let bound = !st.platform.is_linux() || st.panel.active_hotkey_registered
+            els.push(UiElement { ref_id: "onboarding:hotkey:cmd", role: UiRole.Row, label: if pc { "Ctrl+Space" } else { "⌘ Space" }, rect: onb_hotkey_rect(0), selected: bound && st.panel.active_summon_hotkey is SummonHotkey.CmdSpace })
+            els.push(UiElement { ref_id: "onboarding:hotkey:opt", role: UiRole.Row, label: if pc { "Alt+Space" } else { "⌥ Space" }, rect: onb_hotkey_rect(1), selected: bound && st.panel.active_summon_hotkey is SummonHotkey.OptSpace })
         }
         OnbStep.TryIt => {
             els.push(UiElement { ref_id: "onboarding:field", role: UiRole.SearchBox, label: "Try It", value: st.onboarding.query.clone(), rect: onb_field_rect() })
@@ -512,6 +556,7 @@ priv fn ui_onboarding_elements(st: LauncherState, mut els: Vec<UiElement>) needs
         }
         OnbStep.Permissions => if !st.panel.ax_trusted {
             els.push(UiElement { ref_id: "onboarding:ax_btn", role: UiRole.Button, label: "Open Accessibility Settings", rect: onb_ax_btn_rect() })
+            els.push(UiElement { ref_id: "onboarding:ax_check", role: UiRole.Button, label: "Check Again", shortcut: "⌘R", rect: onb_ax_check_rect() })
         }
         OnbStep.Personalize => {
             for i: u64 in 0..ACCENT_PRESET_COUNT {

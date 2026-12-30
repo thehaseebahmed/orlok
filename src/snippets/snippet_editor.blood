@@ -242,8 +242,9 @@ priv fn snip_line_of(text: str, pos: u64) -> (u64, u64) {
 
 /// ↵: save with a name and some text; the keyword is optional but must be one word no other snippet uses.
 priv fn snippet_edit_verdict(store: SnippetStore, ed: SnippetEditorState) -> SnippetEditVerdict {
-    let name = std.text.trim(ed.name.text)
-    let kw = std.text.trim(ed.keyword.text)
+    // Match macOS snip_parse_tsv and ctl snippets add, which trim Unicode whitespace (including U+00A0).
+    let name = mig_trim_ws(ed.name.text)
+    let kw = mig_trim_ws(ed.keyword.text)
     let kw_low = std.text.lower(kw)
     if name.len() == 0 {
         SnippetEditVerdict.Refused { field: SnippetField.Name, note: "Give the snippet a name" }
@@ -259,7 +260,7 @@ priv fn snippet_edit_verdict(store: SnippetStore, ed: SnippetEditorState) -> Sni
             .None => SnippetId { raw: 0 }
         }
         let owner = for s in store.items {
-            if kw_low.len() > 0 && s.id != self_id && s.keyword_lower == kw_low { break Option<str>.Some(s.name.clone()) }
+            if kw_low.len() > 0 && s.id != self_id && std.text.lower(mig_trim_ws(s.keyword)) == kw_low { break Option<str>.Some(s.name.clone()) }
         } else { Option<str>.None }
         if owner is .Some(other) {
             SnippetEditVerdict.Refused { field: SnippetField.Keyword, note: "\"$kw\" already expands $other" }

@@ -4,6 +4,7 @@ namespace switchblade
 
 priv const WEATHER_TTL_S: i64 = 900
 priv const WEATHER_RETRY_S: i64 = 120
+priv const MEDIA_VISIBLE_TTL_S: i64 = 30
 
 @budget(max_heap_allocs: 0)
 priv fn widget_due(last_s: i64, now_s: i64, interval_s: i64) -> bool {
@@ -145,6 +146,15 @@ priv fn schedule_prefetch_due(sc: ScheduleState, now_s: i64) -> bool {
         && (!(sc.status is ScheduleStatus.Ready) || widget_due(sc.fetched_s, now_s, 300))
 }
 
+/// Every summon queues an async media read so a player switch while hidden (even within seconds)
+/// never leaves a stale Now Playing card; Copy Current Track also uses the summon snapshot.
+priv fn media_refresh_due(config: WidgetConfig, attempt_s: i64, fetched_s: i64, now_s: i64, summon: bool) -> bool {
+    if summon { return true }
+    config.is_enabled(WidgetKind.NowPlaying)
+        && widget_due(attempt_s, now_s, MEDIA_VISIBLE_TTL_S)
+        && widget_due(fetched_s, now_s, MEDIA_VISIBLE_TTL_S)
+}
+
 priv fn calendar_in_use(st: LauncherState) -> bool {
     st.live.widgets_cfg.is_enabled(WidgetKind.Schedule) || st.overrides.show_menu_bar_icon
         || st.overrides.meeting_notifications_on(st.platform) || st.mode is ViewMode.Schedule
@@ -165,21 +175,17 @@ priv fn app_refresh_widget_data(mut st: LauncherState, host: HostHandle, now_s: 
         let days = if st.live.schedule.horizon_days > 0 { st.live.schedule.horizon_days } else { SCHED_INITIAL_DAYS }
         host_schedule_request(host, days, ScheduleRequestOptions {})
     }
-    // Copy Current Track uses the summon snapshot even without the Now Playing slot.
-    let media_interval: i64 = if summon { 5 } else { 30 }
-    if (summon || st.live.widgets_cfg.is_enabled(WidgetKind.NowPlaying))
-        && widget_due(st.live.media_attempt_s, now_s, media_interval)
-        && widget_due(st.live.np.fetched_s, now_s, media_interval) {
+    if media_refresh_due(st.live.widgets_cfg, st.live.media_attempt_s, st.live.np.fetched_s, now_s, summon) {
         st.live.media_attempt_s = now_s
         media_request_refresh(host, st.home, st.run_mode())
     }
-    if st.visible {
+    if st.visible && !focused_compact(st) {
         app_plugin_refresh_widgets(mut st, host, now_s, std.sys.Clock.now())
     }
 }
 
 priv fn widget_tick_visible(st: LauncherState) -> bool {
-    st.is_live() && st.visible && (root_is_empty(st) || st.mode is ViewMode.Widgets)
+    st.is_live() && st.visible && root_widgets_visible(st)
 }
 
 priv fn app_tick_widgets(mut st: LauncherState, host: HostHandle, now_s: i64) needs { AppServices, std.sys.Clock } {

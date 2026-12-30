@@ -307,8 +307,8 @@ pub struct ChatState {
     pub await_fresh_turn: bool = false
     /// Transient retry note from `session.status` (`retry`) or `session.retry.scheduled`.
     pub retry_note: str = ""
-    /// Session-selected model (`provider/id[#variant]`), or `""` to use `configured_model` / server default.
-    pub model: str = ""
+    /// Session-selected model (`.Some("provider/id[#variant]")`, `.Some("")` for server default), or `.None` for `configured_model`.
+    pub model: Option<str> = .None
     /// Mirror of `OverrideStore.ai_model` for rendering the Chat model badge without full launcher state.
     pub configured_model: str = ""
     /// Latest OpenCode server status and live model catalog snapshot.
@@ -336,7 +336,7 @@ pub fn ChatState.is_adopted(st: ChatState) -> bool {
 
 /// Effective model ref chosen for this thread (session override, else saved default, else `""`).
 pub fn ChatState.active_model(st: ChatState) -> str {
-    if st.model.len() > 0 { st.model.clone() } else { st.configured_model.clone() }
+    if st.model is .Some(m) { m.clone() } else { st.configured_model.clone() }
 }
 
 /// Attach Chat to an existing OpenCode session (`sid`, `title`, `dir_name`) for Quick-Steer.
@@ -699,8 +699,9 @@ priv fn chat_apply_event_ex(mut st: ChatState, ev: OcEvent, now_ns: u64) -> (boo
             (true, false)
         }
         OcEvent.ModelSelected { sid, model } => {
-            if sid == ChatState.session_id(st) && st.model != model {
-                st.model = model.clone()
+            let next: Option<str> = .Some(model.clone())
+            if sid == ChatState.session_id(st) && st.model != next {
+                st.model = next
                 (true, false)
             } else {
                 (false, false)
@@ -766,7 +767,7 @@ priv fn chat_apply_event_ex(mut st: ChatState, ev: OcEvent, now_ns: u64) -> (boo
             st.last_activity_ns = now_ns
             (true, false)
         }
-        OcEvent.Graduated { .. } | OcEvent.GraduateFailed { .. } => (false, false)
+        OcEvent.Graduated { .. } | OcEvent.GraduateFailed { .. } | OcEvent.GenerateResult { .. } => (false, false)
     }
 }
 

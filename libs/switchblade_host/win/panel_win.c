@@ -42,6 +42,11 @@ void switchblade_win_suppress_focus_restore(void) {
     (void)InterlockedExchange(&g_suppress_focus_restore, 1);
 }
 
+// Clear an unused suppression when a launch attempt fails without hiding the panel.
+void switchblade_win_clear_focus_restore_suppression(void) {
+    (void)InterlockedExchange(&g_suppress_focus_restore, 0);
+}
+
 #ifndef DWMWA_WINDOW_CORNER_PREFERENCE
 #define DWMWA_WINDOW_CORNER_PREFERENCE 33
 #endif
@@ -215,7 +220,38 @@ static uint64_t apply_glass_backdrop(HWND hwnd, const SwitchbladeGlassKnobs *kno
 // libs/ui/win/shell_win.c resets panel DWM backdrop/corner attributes on WM_SETTINGCHANGE
 // (ImmersiveColorSet / SPI_SETHIGHCONTRAST). Re-apply g_last_knobs right after so an explicit
 // Mica/Acrylic/Tabbed selection survives even when the app's light/dark theme did not change.
+// Re-center a visible panel horizontally in its current monitor's work area when a size-only
+// SetWindowPos (such as blood_ui_set_ui_scale's SWP_NOMOVE resize) changes its width. Keeps the
+// top edge anchored (clamped to rcWork) and avoids a one-frame jump by editing WINDOWPOS in place.
+static void panel_recenter_on_width_change(HWND hwnd, WINDOWPOS *pos) {
+    if (!hwnd || !pos || !IsWindowVisible(hwnd)) return;
+    if ((pos->flags & SWP_NOSIZE) != 0 || (pos->flags & SWP_NOMOVE) == 0) return;
+    if (pos->cx <= 0) return;
+    RECT wr = { 0 };
+    if (!GetWindowRect(hwnd, &wr)) return;
+    if (pos->cx == (int)(wr.right - wr.left)) return;
+    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi;
+    memset(&mi, 0, sizeof(mi));
+    mi.cbSize = sizeof(mi);
+    if (!mon || !GetMonitorInfoW(mon, &mi)) return;
+    int mw = (int)(mi.rcWork.right - mi.rcWork.left);
+    if (mw <= 0) return;
+    int x = (int)mi.rcWork.left + (mw > pos->cx ? (int)llround((double)(mw - pos->cx) / 2.0) : 0);
+    if (x + pos->cx > (int)mi.rcWork.right) x = (int)mi.rcWork.right - pos->cx;
+    if (x < (int)mi.rcWork.left) x = (int)mi.rcWork.left;
+    int y = (int)wr.top;
+    if (pos->cy > 0 && y + pos->cy > (int)mi.rcWork.bottom) y = (int)mi.rcWork.bottom - pos->cy;
+    if (y < (int)mi.rcWork.top) y = (int)mi.rcWork.top;
+    pos->x = x;
+    pos->y = y;
+    pos->flags &= ~SWP_NOMOVE;
+}
+
 static LRESULT CALLBACK panel_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_WINDOWPOSCHANGING && lp != 0) {
+        panel_recenter_on_width_change(hwnd, (WINDOWPOS *)lp);
+    }
     WNDPROC prev = (hwnd == g_panel_hwnd) ? g_prev_wndproc : NULL;
     bool destroying = (msg == WM_NCDESTROY && hwnd == g_panel_hwnd);
     if (destroying && prev && (WNDPROC)GetWindowLongPtrW(hwnd, GWLP_WNDPROC) == panel_wndproc) {
@@ -461,6 +497,15 @@ uint64_t switchblade_mac_start_drag(uint64_t host) {
     if (!GetCursorPos(&pt)) return 0u;
     if (GetCapture() == hwnd) ReleaseCapture();
     (void)SendMessageW(hwnd, WM_NCLBUTTONDOWN, (WPARAM)HTCAPTION, MAKELPARAM(pt.x, pt.y));
+    return 1u;
+}
+
+// Re-center the panel at its default optical anchor on the active monitor (cursor, then window).
+uint64_t switchblade_mac_reset_panel_position(uint64_t host) {
+    if (host == 0u) return 0u;
+    HWND hwnd = ui_win_hwnd_for_host(host);
+    if (!hwnd || !IsWindow(hwnd)) return 0u;
+    center_panel_on_active_monitor(host, hwnd, NULL);
     return 1u;
 }
 

@@ -35,6 +35,7 @@ All paths below are under `~/.config/switchblade`.
 | `quicklinks.tsv` | `keyword\tname\turl\tsymbol\tapp` (symbol and app optional), `-keyword` removals, `#` comments | Your diff over the ten built-in quicklinks | On summon |
 | `snippets.tsv` | `SWITCHBLADE_SNIPPETS_V1` header then `keyword\tname\tsymbol\tcontent` | Text templates | On summon |
 | `emoji-combos.tsv` | `SWITCHBLADE_EMOJI_COMBOS_V1` header then `glyphs\tname` | Saved emoji combos | At boot |
+| `emoji-favorites.tsv` | `SWITCHBLADE_EMOJI_FAVORITES_V1` header then one escaped glyph per line | Favorite emojis | At boot |
 | `widgets.tsv` | `SWITCHBLADE_WIDGETS_V1` then `PRICE\t<symbol>` and `SLOT\t<slug>\t0\|1` | Root widget strip order, enabled flags and chosen ticker | At boot |
 | `glass.tsv` | Glass preset parameters | Chosen Liquid Glass preset | At boot |
 | `glass-custom-1.tsv` … `glass-custom-6.tsv` | Glass preset parameters | The six saved custom slots | At boot |
@@ -71,6 +72,7 @@ settings to follow you, but read the diff before you commit, and know which rows
 | `Q`, `QW` | Snippet auto-expand (macOS, Windows) | Yes |
 | `CT` | `⌘Tab` window switcher | Yes |
 | `HK` | Hyperkey: on, which key, Shift, what a quick tap sends | Yes between Macs (macOS only) |
+| `HV` | Toggle app visibility when pressing its global hotkey again | Yes between Macs (macOS only) |
 | `WG` | Window gaps | Yes |
 | `AM` | Default AI Command Model (`provider/model[#variant]`) | Yes, if every machine's OpenCode has that provider |
 | `XE` | Switched-off extension packs and commands | Yes |
@@ -83,10 +85,12 @@ settings to follow you, but read the diff before you commit, and know which rows
 | `CO` | Contacts view opened once (no contact data is stored) | Machine-specific |
 | `P` | Pinned items (`app:`, `cmd:`, `file:`, …) | Partly — paths differ per machine |
 | `A` | Aliases (1..16 lowercase bytes) | Partly — `app:` and `file:` keys hold paths |
-| `X` | Hidden apps and excluded paths | Partly |
+| `X` | Hidden apps and excluded file/folder paths (folders exclude descendants recursively) | Partly |
 | `H` | Global hotkeys: `mods`, **macOS virtual keycode**, label | macOS-specific, and `app:` paths inside are absolute |
 | `O` | Custom OpenCode server URL | Often private (a Tailscale host, for example) |
 | `I`, `J` | Clipboard-ignored app identifiers and text patterns | Machine-specific |
+| `FI` | Extra folders indexed for file search alongside home (`~/` or absolute, not disk roots) | Partly — `~/` paths are portable; absolute paths differ per machine |
+| `FG` | File-search ignore glob patterns (separate from Clipboard `J` rows) | Yes (unless anchored to an absolute path) |
 
 Notes:
 
@@ -212,7 +216,7 @@ with `ls -l` after applying.
 | --- | --- |
 | `quicklinks.tsv`, `snippets.tsv`, `extensions/`, `providers.d/` | Nothing — reloaded on the next summon |
 | `scripts/` | `switchblade ctl run cmd:reload_scripts` (or restart) |
-| `overrides.tsv`, `widgets.tsv`, `glass*.tsv`, `weather.tsv`, `emoji-combos.tsv` | `switchblade ctl quit` first, then pull, then relaunch |
+| `overrides.tsv`, `widgets.tsv`, `glass*.tsv`, `weather.tsv`, `emoji-combos.tsv`, `emoji-favorites.tsv` | `switchblade ctl quit` first, then pull, then relaunch |
 
 The boot-only files are held in memory from launch, so pulling them under a running app either does
 nothing or gets overwritten the next time the app saves. Quitting first avoids both.

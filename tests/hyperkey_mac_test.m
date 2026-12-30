@@ -14,7 +14,7 @@
 #include <unistd.h>
 
 static NSArray *current, *second;
-static bool keyboard = true, acceptWrites = true, listening = true, trusted = true, tap = true;
+static bool keyboard = true, acceptWrites = true, listening = true, trusted = true, tap = true, onConsole = true;
 static bool armed, shiftOn, blockRead, stallChild, stallGuard, killed;
 static int attempts, fallbacks, clients, guards;
 static uint32_t quickPress;
@@ -97,6 +97,7 @@ static uint64_t now = 10 * NSEC_PER_SEC;
 #include "hyperkey_mac.m"
 
 bool switchblade_desktop_is_headless(void) { return false; }
+bool switchblade_session_on_console(void) { return onConsole; }
 void switchblade_summon_keys_request_hyper(bool on) {
     switchblade_hyperkey_on_tap(on && tap);
 }
@@ -198,6 +199,8 @@ static void test_options_and_hardware(void) {
     assert(armed && shiftOn && quickPress == 1 && attempts == 1 && guards == 1);
     assert(finish(9, nil, nil) == SWITCHBLADE_HYPERKEY_ACTIVE);
     assert(armed && !shiftOn && quickPress == 2 && attempts == 1 && guards == 1);
+    assert(finish(SWITCHBLADE_HYPERKEY_ON | SWITCHBLADE_HYPERKEY_QUICK_SUMMON, nil, nil) == SWITCHBLADE_HYPERKEY_ACTIVE);
+    assert(armed && !shiftOn && quickPress == SK_QUICK_SUMMON && attempts == 1 && guards == 1);
     NSString *right = @"{\"UserKeyMapping\":[{\"HIDKeyboardModifierMappingSrc\":0x700000039,\"HIDKeyboardModifierMappingDst\":0x700000029},{\"HIDKeyboardModifierMappingSrc\":0x7000000E7,\"HIDKeyboardModifierMappingDst\":0x70000006D}]}";
     assert(finish(17, nil, nil) == SWITCHBLADE_HYPERKEY_READY);
     assert([baseline() isEqual:hk_decode(restore)]);
@@ -333,6 +336,26 @@ int main(void) {
         test_failures_and_crash();
         test_distinct_keyboard_maps();
         test_bounded_and_latest();
+        // Fast user switching pauses Hyperkey, restores the keyboard map, and avoids re-arming until active.
+        current = hk_decode(restore);
+        assert(finish(1, apply, restore) == SWITCHBLADE_HYPERKEY_ACTIVE && armed && marked());
+        onConsole = false;
+        switchblade_hyperkey_on_console(false);
+        drain();
+        assert(!armed && !switchblade_hyperkey_consuming() && [current isEqual:hk_decode(restore)] && !marked());
+        int writes_off = attempts;
+        now += 10 * NSEC_PER_SEC;
+        assert(pollStatus(1) == SWITCHBLADE_HYPERKEY_FAILED);
+        drain();
+        assert(attempts == writes_off && !armed);
+        assert(finish(1, apply, restore) == SWITCHBLADE_HYPERKEY_FAILED && !armed && attempts == writes_off);
+        onConsole = true;
+        switchblade_hyperkey_on_console(true);
+        (void)pollStatus(1);
+        drain();
+        assert(pollStatus(1) == SWITCHBLADE_HYPERKEY_READY);
+        assert(finish(1, apply, restore) == SWITCHBLADE_HYPERKEY_ACTIVE && armed);
+        assert(finish(0, nil, nil) == 0 && [current isEqual:hk_decode(restore)] && !marked());
         assert([NSFileManager.defaultManager removeItemAtPath:dir error:nil]);
         puts("hyperkey: simulated HID, tap, child timeout, hotplug and crash recovery passed");
     }

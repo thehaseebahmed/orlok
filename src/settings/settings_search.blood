@@ -234,3 +234,19 @@ priv fn rank_root_settings(
     }
     best.len()
 }
+
+/// Insert pinned Switchblade Settings rows supported on `ctx.platform` into empty Root's Pinned section.
+priv fn suggest_root_settings(mut out: Vec<DisplayRow>, usage: UsageStore, overrides: OverrideStore, ctx: RootQueryContext) {
+    let has_setting_pin = for k in overrides.pins { if k.starts_with("setting:") { break true } } else { false }
+    if !has_setting_pin { return () }
+    for i: u64 in 0..SETTING_ROW_COUNT {
+        let r = SettingRow.from_ix(i)
+        let m = r.meta()
+        if !m.support.supports(ctx.platform) || !m.section.support().supports(ctx.platform) { continue }
+        let uk = "setting:${m.slug}"
+        if !OverrideStore.is_pinned(overrides, uk) { continue }
+        if res_suggestion_receipt(out, usage, overrides, uk, ctx) is .Some(rc) {
+            res_insert_ranked(mut out, row_from_setting_rc(r, ctx.platform, rc.stratum == 6, rc), ctx.limit)
+        }
+    }
+}
