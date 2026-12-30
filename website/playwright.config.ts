@@ -6,13 +6,28 @@ const at = (width: number, height: number) => ({
   ...devices["Desktop Chrome"],
   viewport: { width, height },
 });
+// Headless Chromium needs SwiftShader Vulkan to offer WebGPU on Linux.
+const gpu =
+  process.platform === "linux"
+    ? {
+        launchOptions: {
+          args: [
+            "--enable-unsafe-webgpu",
+            "--enable-features=Vulkan",
+            "--use-angle=vulkan",
+            "--use-vulkan=swiftshader",
+            "--enable-gpu",
+          ],
+        },
+      }
+    : {};
 
 export default defineConfig({
   testDir: "tests",
   fullyParallel: true,
   forbidOnly: !!process.env["CI"],
   reporter: "list",
-  use: { baseURL: url },
+  use: { baseURL: url, ...gpu },
   webServer: { command: "npm run preview", url, reuseExistingServer: !process.env["CI"] },
   projects: [
     { name: "phone", use: { ...devices["Pixel 7"], viewport: { width: 390, height: 844 } } },

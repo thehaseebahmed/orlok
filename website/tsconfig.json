@@ -1,7 +1,7 @@
 {
   "extends": "astro/tsconfigs/strictest",
   "include": [".astro/types.d.ts", "**/*"],
-  "exclude": ["dist", "src/stageshow"],
+  "exclude": ["dist", "public/app", "src/stageshow"],
   "compilerOptions": {
     "allowImportingTsExtensions": true,
     "noEmit": true,

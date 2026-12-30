@@ -190,11 +190,11 @@ layer NoProcess: std.sys.Process {
 layer PageSystem = { std.sys.Fs.Empty, std.sys.Env.Empty, PageRandom, std.sys.Stdio.Null, PageClock, NoProcess }
 
 layer PageApp = {
-    switchblade.Http.None, PageClipboard, switchblade.Windows.Demo, switchblade.Apps.Demo, switchblade.Store.None,
+    switchblade.Http.None, PageClipboard, switchblade.Windows.Demo, switchblade.Tiling.Demo, switchblade.Apps.Demo, switchblade.Store.None,
     switchblade.Notify.None, PageText, switchblade.Shell.Demo, switchblade.Input.Demo, switchblade.Calendar.Demo,
     switchblade.Contacts.Demo, switchblade.Tabs.Demo, switchblade.Devices.Demo, PageMachine,
     switchblade.Lookup.Demo, switchblade.Extensions.Demo, switchblade.Updater.Demo, PagePanel, PageControl,
-    switchblade.PluginEntropyLive,
+    switchblade.PiRpc.None, switchblade.PluginEntropyLive,
 }
 
 struct Session {
@@ -208,8 +208,6 @@ struct Session {
 }
 
 const HOST: switchblade.HostHandle = switchblade.HostHandle { raw: 1 }
-/// Apps that only exist on the page, in the desktop scanner's own format.
-const PAGE_APPS: str = "/Applications/Dax.app\t/Applications/Dax.app\t/Applications\tpage.dax\tDax\t\thair beard magnet razor shave\t2\t1\t0\t1795300000\n"
 const KEY_RETURN: i32 = 13
 
 @export("start")
@@ -219,7 +217,6 @@ fn start() -> u64 {
         let (st, vs) = switchblade.app_boot(HOST, [], opts, true)
         // A plain Root, matching the page's still. Schedule has a tab of its own.
         for i: u64 in 0..st.live.widgets_cfg.slots.len() { st.live.widgets_cfg.slots[i].enabled = false }
-        for app in switchblade.CatalogIndex.parse_tsv(PAGE_APPS, "").apps { st.catalog.cat.apps.push(app.clone()) }
         std.hot.box_new<Session>(move Session { st, vs })
     } } }
 }

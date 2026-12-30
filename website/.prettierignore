@@ -1,4 +1,5 @@
 dist
+public/app
 # Copied from Stageshow as it is.
 src/stageshow
 .astro

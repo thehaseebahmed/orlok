@@ -9,19 +9,50 @@ const platform = navigator.platform.toLowerCase();
 const onMac = /mac|iphone|ipad/.test(platform);
 const onWindows = platform.startsWith("win");
 
-// The poster is the key: press it, and the stage below hides or comes back, as the launcher does.
+// The poster is the key: press it, and the stage shows the live launcher or hides again.
 const poster = document.querySelector<HTMLButtonElement>(".poster");
 const stage = document.querySelector<HTMLElement>("#stage");
 if (poster && stage) {
-  poster.addEventListener("click", () => {
+  let launcher: Promise<{ focus: () => void }> | undefined;
+  const close = () => {
+    poster.setAttribute("aria-pressed", "false");
+    stage.hidden = true;
+    play("open", { transpose: -5 });
+    poster.focus({ preventScroll: true });
+  };
+  poster.addEventListener("click", async () => {
     const shown = poster.getAttribute("aria-pressed") !== "true";
-    poster.setAttribute("aria-pressed", String(shown));
-    stage.toggleAttribute("data-hidden", !shown);
-    // Lower as it closes. The button says `data-sound="none"`, so it sounds once.
-    play("open", shown ? {} : { transpose: -5 });
-    const demo = stage.querySelector<HTMLElement>(".demo");
-    if (demo) demo.inert = !shown;
+    if (!shown) {
+      close();
+      return;
+    }
+    poster.setAttribute("aria-pressed", "true");
+    stage.hidden = false;
+    play("open");
+    if (!launcher) {
+      const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
+      launcher = import(/* @vite-ignore */ `${base}app/launcher.js`).then(({ openStage }) =>
+        openStage(stage),
+      );
+    }
+    const handle = await launcher;
+    if (poster.getAttribute("aria-pressed") === "true") handle.focus();
   });
+  // The launcher floats over the page. A click outside it or Escape closes it.
+  stage.addEventListener("pointerdown", (event) => {
+    if (event.target === stage) close();
+  });
+  addEventListener(
+    "keydown",
+    (event) => {
+      if (event.key === "Escape" && !stage.hidden) {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }
+    },
+    true,
+  );
 }
 
 // A choice of systems shows one of them, the visitor's own first.
@@ -73,8 +104,7 @@ addEventListener("keydown", (event) => press(event, true));
 addEventListener("keyup", (event) => (event.key === "Meta" ? release() : press(event, false)));
 addEventListener("blur", release);
 
-// Sounds, made as they play. Nothing is heard until the first press on the page, and nothing from the demo,
-// which runs by itself.
+// Sounds, made as they play. Nothing is heard until the first press on the page.
 start();
 
 // The header's switch. The choice is kept in the visitor's browser.

@@ -17,6 +17,7 @@ const builds = ["v0.1.0-dev.9", "v0.2.0", "v0.1.0-dev.12", "v0.1.0-dev.10"].map(
       browser_download_url: `${site.releases}/download/${tag_name}/Orlok-${tag_name.slice(1)}-${file}`,
     })),
 }));
+const onPhone = (name: string) => name.includes("phone");
 
 test.beforeEach(async ({ page }) => {
   await page.route(site.releasesApi, (route) => route.fulfill({ json: builds }));
@@ -61,39 +62,186 @@ test("accessibility checks pass", async ({ page }) => {
   expect(violations.map(({ id, nodes }) => [id, nodes.map((n) => n.html.slice(0, 90))])).toEqual([]);
 });
 
-test("there are no screenshots, and every demo keeps its shape and says what it shows", async ({ page }) => {
-  // The only pictures are the drawn demos' own small icons.
-  expect(await page.locator("img:not(.demo-frame img)").count()).toBe(0);
-  const demos = await page.locator(".demo-frame").all();
-  expect(demos).toHaveLength(5);
-  for (const demo of demos) {
-    await expect(demo).toHaveAccessibleName(/\w/);
-    const [wide, high] = await demo.evaluate((el) =>
-      ["--wide", "--high"].map((side) => Number((el as HTMLElement).style.getPropertyValue(side))),
-    );
-    const box = await demo.boundingBox();
-    expect(box!.width / box!.height).toBeCloseTo(wide! / high!, 1);
-  }
+test("accessibility checks pass with the launcher open", async ({ page }, testInfo) => {
+  test.skip(onPhone(testInfo.project.name), "desktop launcher");
+  await page.getByRole("button", { name: "Press it & Try" }).click();
+  await expect(page.locator("#stage .field")).toBeFocused();
+  await expect(page.locator("#launcher-feedback")).toContainText("Notes");
+  const { violations } = await new AxeBuilder({ page }).analyze();
+  expect(violations.map(({ id, nodes }) => [id, nodes.map((n) => n.html.slice(0, 90))])).toEqual([]);
 });
 
-test("the demo at the top is drawn", async ({ page }) => {
-  await expect(page.locator("#stage .od-launcher")).toBeVisible();
-  await expect(page.locator("#stage .od-name", { hasText: "Firefox" })).toBeVisible();
-  // Its icons keep their own size, whatever the page's picture styles say.
+test("the page has no Works today section", async ({ page }) => {
+  await expect(page.locator("#today")).toHaveCount(0);
+  await expect(page.locator("body")).not.toContainText("Works today");
+});
+
+test("there are no screenshots", async ({ page }) => {
+  // The only pictures are the drawn stage show's own small icons.
+  expect(await page.locator("img:not(.demo-frame img)").count()).toBe(0);
+});
+
+test("on a phone the drawn stage show plays without the key", async ({ page }, testInfo) => {
+  test.skip(!onPhone(testInfo.project.name), "phone only");
+  await expect(page.getByRole("button", { name: "Press it & Try" })).toBeHidden();
+  await expect(page.locator("#stage")).toBeHidden();
+  const demo = page.locator("#show .demo-frame");
+  await expect(demo).toBeVisible();
+  await expect(demo).toHaveAccessibleName(/Orlok opens an app/);
+  await expect(page.locator("#show .od-launcher")).toBeVisible();
+  await expect(page.locator("#show .od-name", { hasText: "Firefox" })).toBeVisible();
   const icon = await page
-    .locator("#stage .od-row[data-selected] img")
+    .locator("#show .od-row[data-selected] img")
     .evaluate((img) => (img as HTMLElement).offsetWidth);
   expect(icon).toBe(26);
+  expect(await page.locator("#stage .live").count()).toBe(0);
 });
 
-test("the key hides the stage and brings it back", async ({ page }) => {
-  const key = page.getByRole("button", { name: "show or hide the launcher" });
-  await expect(key).toHaveAttribute("aria-pressed", "true");
-  await key.press("Space");
+test("pressing the key opens the live launcher", async ({ page }, testInfo) => {
+  test.skip(onPhone(testInfo.project.name), "desktop launcher");
+  const key = page.getByRole("button", { name: "Press it & Try" });
+  await expect(key.locator("svg text")).toHaveText("Press it & Try");
+  await expect(page.locator("#show")).toBeHidden();
+  const stage = page.locator("#stage");
+  await expect(stage).toBeHidden();
   await expect(key).toHaveAttribute("aria-pressed", "false");
-  await expect(page.locator("#stage .demo")).toHaveCSS("opacity", "0");
   await key.click();
-  await expect(page.locator("#stage .demo")).toHaveCSS("opacity", "1");
+  await expect(key).toHaveAttribute("aria-pressed", "true");
+  await expect(stage).toBeVisible();
+  const field = page.locator("#stage .field");
+  await expect(field).toBeFocused();
+  await expect(page.locator("#stage canvas").first()).toBeVisible();
+  const feedback = page.locator("#launcher-feedback");
+  await expect(feedback).toHaveAttribute("role", "status");
+  await expect(feedback).toContainText("Notes");
+  await page.keyboard.press("Escape");
+  await expect(key).toHaveAttribute("aria-pressed", "false");
+  await expect(stage).toBeHidden();
+  await key.click();
+  await expect(stage).toBeVisible();
+  await expect(field).toBeFocused();
+});
+
+test("the stage has no backdrop and view buttons match the system tabs", async ({ page }, testInfo) => {
+  test.skip(onPhone(testInfo.project.name), "desktop launcher");
+  await page.getByRole("button", { name: "Press it & Try" }).click();
+  const scene = page.locator("#stage .stage-scene");
+  await expect(scene).toBeVisible();
+  await expect(scene).toHaveCSS("background-image", "none");
+  await expect(scene).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(scene).toHaveCSS("border-top-width", "0px");
+  await expect(scene).toHaveCSS("padding-top", "0px");
+  await expect(page.locator("#stage .live")).toHaveCSS("background-color", "rgb(15, 15, 15)");
+  const look = (locator: ReturnType<typeof page.locator>) =>
+    locator.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return {
+        padding: s.padding,
+        fontSize: s.fontSize,
+        border: s.borderBottomWidth,
+        transform: s.textTransform,
+      };
+    });
+  const view = look(page.locator("#stage [data-view]").first());
+  const system = look(page.locator("[data-systems] button").first());
+  expect(await view).toEqual(await system);
+  const gap = (locator: ReturnType<typeof page.locator>) =>
+    locator.evaluate((el) => getComputedStyle(el).gap);
+  expect(await gap(page.locator("#stage .stage-views"))).toBe(await gap(page.locator("[data-systems]")));
+});
+
+test("the launcher floats over the page and closes from outside", async ({ page }, testInfo) => {
+  test.skip(onPhone(testInfo.project.name), "desktop launcher");
+  const key = page.getByRole("button", { name: "Press it & Try" });
+  const keys = page.locator("#keys");
+  const top = await keys.evaluate((el) => el.getBoundingClientRect().top + scrollY);
+  await key.click();
+  const stage = page.locator("#stage");
+  await expect(stage).toHaveCSS("position", "fixed");
+  const viewport = page.viewportSize()!;
+  const box = (await stage.boundingBox())!;
+  expect(Math.round(box.width)).toBe(viewport.width);
+  expect(Math.round(box.height)).toBe(viewport.height);
+  const launcher = (await page.locator("#stage .stage-launcher").boundingBox())!;
+  expect(launcher.x).toBeGreaterThanOrEqual(0);
+  expect(launcher.y).toBeGreaterThanOrEqual(0);
+  expect(launcher.x + launcher.width).toBeLessThanOrEqual(viewport.width);
+  expect(launcher.y + launcher.height).toBeLessThanOrEqual(viewport.height);
+  const after = await keys.evaluate((el) => el.getBoundingClientRect().top + scrollY);
+  expect(after).toBe(top);
+  await page.mouse.click(5, 5);
+  await expect(stage).toBeHidden();
+  await expect(key).toHaveAttribute("aria-pressed", "false");
+});
+
+test("typing a sum answers in the launcher", async ({ page }, testInfo) => {
+  test.skip(onPhone(testInfo.project.name), "desktop launcher");
+  await page.getByRole("button", { name: "Press it & Try" }).click();
+  const field = page.locator("#stage .field");
+  await expect(field).toBeFocused();
+  await page.keyboard.type("20% off 150");
+  const feedback = page.locator("#launcher-feedback");
+  await expect(feedback).toContainText("120");
+  await expect(feedback).toContainText("1 of 1");
+});
+
+test("System Settings has no dead ink switch", async ({ page }, testInfo) => {
+  test.skip(onPhone(testInfo.project.name), "desktop launcher");
+  await page.getByRole("button", { name: "Press it & Try" }).click();
+  const field = page.locator("#stage .field");
+  await expect(field).toBeFocused();
+  await page.keyboard.type("System Settings");
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "System Settings" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).not.toContainText("Ink in the water");
+  await expect(dialog).toContainText("Reduce motion");
+});
+
+test("without WebGPU the stage says so", async ({ page }, testInfo) => {
+  test.skip(onPhone(testInfo.project.name), "desktop launcher");
+  await page.addInitScript(() => {
+    Object.defineProperty(Navigator.prototype, "gpu", { configurable: true, get: () => undefined });
+  });
+  await page.goto("./");
+  await page.getByRole("button", { name: "Press it & Try" }).click();
+  const fallback = page.locator("#stage .stage-fallback");
+  await expect(fallback).toBeVisible();
+  await expect(fallback).toContainText("WebGPU");
+  await expect(fallback).toHaveAttribute("role", "status");
+  await expect(fallback).toBeFocused();
+  await expect(page.locator("#stage .stage-hint")).toBeHidden();
+});
+
+test("the launcher switches views and opens an app window", async ({ page }, testInfo) => {
+  test.skip(onPhone(testInfo.project.name), "desktop launcher");
+  await page.getByRole("button", { name: "Press it & Try" }).click();
+  const field = page.locator("#stage .field");
+  await expect(field).toBeFocused();
+  const views = page.getByRole("group", { name: "Launcher view" });
+  const feedback = page.locator("#launcher-feedback");
+  await views.getByRole("button", { name: "Clipboard", exact: true }).click();
+  await expect(views.getByRole("button", { name: "Clipboard", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(feedback).toContainText("of 9");
+  await views.getByRole("button", { name: "Storage", exact: true }).click();
+  await expect(feedback).toContainText("Home");
+  await views.getByRole("button", { name: "Weather", exact: true }).click();
+  await expect(feedback).toContainText("San Francisco");
+  await views.getByRole("button", { name: "Schedule", exact: true }).click();
+  await expect(feedback).toContainText("Birthday");
+  await views.getByRole("button", { name: "Actions", exact: true }).click();
+  await expect(views.getByRole("button", { name: "Actions", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await views.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(field).toBeFocused();
+  await page.keyboard.type("notes");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog", { name: "Notes" })).toBeVisible();
 });
 
 test("the header turns sound off and on, and remembers it", async ({ page }) => {
@@ -188,7 +336,7 @@ test("every file the page names is there", async ({ page, request }) => {
   );
   for (const file of files.filter((file) => file.startsWith("http://localhost")))
     if (!(await request.get(file)).ok()) missing.push(file);
-  expect(files.length).toBeGreaterThan(5);
+  expect(files.length).toBeGreaterThan(3);
   expect(missing).toEqual([]);
 });
 
@@ -211,9 +359,6 @@ test("pictures", async ({ page }, { project }) => {
     await page.getByRole("button", { name, exact: true }).click();
     await page.locator("#get").screenshot({ path: `pictures/${project.name}-get-${id}.png` });
   }
-  await page.getByRole("button", { name: "show or hide the launcher" }).click();
-  await page.locator("#stage").scrollIntoViewIfNeeded();
-  await page.screenshot({ path: `pictures/${project.name}-hidden.png` });
   await page.getByRole("button", { name: "Mac", exact: true }).click();
   await page.keyboard.down("Alt");
   await page.keyboard.down("Space");
