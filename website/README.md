@@ -12,11 +12,11 @@ npm test         # drives dist/ in a browser, at five sizes
 
 `npm test` needs a browser once: `npx playwright install chromium`.
 
-## The demos
+## What plays where
 
-The page has no screenshots. Its pictures of the launcher are drawn, in `src/demo/`, and may show only what
-the app does. `src/stageshow/` holds the parts they use from
-[Stageshow](https://github.com/benjitaylor/skills) (MIT), copied as they are.
+The page has no screenshots. On a desktop, Press It & Try opens the real app compiled to WebAssembly in `public/app/`, running on demo data. Its assets are committed; after a change to `src/` that the page should show, run `tools/web/build.sh`, then `node tools/web/check.mjs`. Browsers without WebGPU see a plain message.
+
+On a phone the key is hidden and the drawn stage show in `src/demo/` plays instead, with the parts in `src/stageshow/` copied from [Stageshow](https://github.com/benjitaylor/skills) (MIT) as they are.
 
 ## Keep it true
 
@@ -45,5 +45,5 @@ that serves the site from a folder also needs `BASE_PATH=/that-folder`.
 ## Sounds
 
 [Tonette](https://tonette.maybepratik.com) makes them in `src/scripts/page.ts`. The system tabs sound by
-themselves; the big key and the keyboard picker name theirs in `index.astro`. The demo is silent, as it runs
-on its own. The header has the on/off switch. In development, Tonette's panel tunes the sounds.
+themselves; the big key and the keyboard picker name theirs in `index.astro`. The header has the on/off
+switch. In development, Tonette's panel tunes the sounds.
