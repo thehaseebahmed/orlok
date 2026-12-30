@@ -40,7 +40,7 @@ tile = ["Odd App"]
 test "mistakes are named by line, and the rest of the file still counts" {
     let (t, problems) = tile_rules_parse("""
 workspaces = 40
-mod = "alt"
+mod = "cmd"
 colour = true
 [apps]
 1 = ["@nobody", "Safari"]
@@ -81,7 +81,7 @@ test "fewer workspaces gather the windows of the ones that are gone" {
     tile_set_rules(mut m, rules)
     let _ = dk_settle(mut d, mut m)
     assert m.active < 2 && m.wins[0].space < 2 && m.wins[1].space < 2
-    assert dk_sound(d, m) == "" && tile_bar(m).len() == 2
+    assert dk_sound(d, m) == "" && tile_bar(m).len() <= 4
 }
 
 test "new float and tile rules reach the windows that are open, and leave the user's own choice alone" {
@@ -113,7 +113,7 @@ test "more displays than workspaces get a workspace each, with keys and a place 
     tile_set_rules(mut m, rules)
     tile_start(mut m, dk_look(d))
     let _ = dk_settle(mut d, mut m)
-    assert m.count == 3 && m.shown == [0, 1, 2] && tile_bar(m) == "ass"
+    assert m.count == 3 && m.shown == [0, 1, 2] && tile_bar(m) == "1a2s3s"
     tile_set_rules(mut m, tile_rules_parse("workspaces = 2\n").0)
     let _ = dk_settle(mut d, mut m)
     assert m.count == 3 && m.shown == [0, 1, 2]

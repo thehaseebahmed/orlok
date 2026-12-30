@@ -29,6 +29,11 @@ extern AXError _AXUIElementGetWindow(AXUIElementRef element, CGWindowID *out) __
 #define TILE_MOVE_MAX_MS    500  // a batch counts as done after this, with or without a slow app
 #define TILE_MOUSE_POLL_MS  30
 #define TILE_START_MAX_MS   1500 // the first report waits this long for every app
+#define TILE_MENU_CLICK_S   1.0  // an app that comes forward this soon after a click came because of it
+#define TILE_MENU_BAR_H     24.0 // at least this high, also where it hides by itself
+#define TILE_MENU_POLL_MS   100
+#define TILE_MENU_COMES_MS  2500 // a click on the menu bar opens a menu within this time, or it opens none
+#define TILE_MENU_GONE_MS   600
 
 static char      g_tile_buf[TILE_MAX_BYTES];
 static G2TsvSlot g_tile_slot = G2_TSV_SLOT_INIT(g_tile_buf, true);
@@ -88,6 +93,9 @@ static NSMutableDictionary<NSNumber *, SBTileApp *> *g_apps;
 static NSMutableArray *g_tokens;
 static uint64_t g_host, g_life, g_ack;
 static pid_t    g_front;
+static pid_t    g_bar_pid;  // the app whose menus the menu bar shows
+static uint64_t g_menu_at;  // when one of its menus was last seen open, 0 while it isn't about menus
+static bool     g_menu_seen;
 static int      g_reading;
 static bool     g_gathering, g_first, g_mouse_polling;
 static uint64_t g_look;
@@ -271,7 +279,7 @@ static void tile_publish(void) {
     // Nothing moves while the button is down, so its release has to be reported too.
     bool down = tile_mouse_down();
     if (down) tile_wait_for_mouse_up();
-    [out appendFormat:@"TILING_V1\t%llu\t%d\t%u\t%u\t%d\n", g_ack, down ? 1 : 0, g_dropped, focus, front ? 1 : 0];
+    [out appendFormat:@"TILING_V1\t%llu\t%d\t%u\t%u\t%d\t%d\n", g_ack, down ? 1 : 0, g_dropped, focus, front ? 1 : 0, g_menu_at ? 1 : 0];
     CGFloat top = NSMaxY(NSScreen.screens.firstObject.frame);
     for (NSScreen *s in NSScreen.screens) {
         NSRect f = s.frame, v = s.visibleFrame;
@@ -493,6 +501,44 @@ static void tile_look_soon(void) {
     tile_on_main_after(1000, ^{ tile_look(look, 0); });
 }
 
+// On an empty workspace Orlok is in front, and the menu bar still shows the last app's menus. A click
+// on one brings that app forward, although the user asked for no window of it.
+static bool tile_opens_menu(pid_t now) {
+    if (g_front != getpid() || now != g_bar_pid) return false;
+    if (CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState, kCGEventLeftMouseDown) > TILE_MENU_CLICK_S) return false;
+    NSPoint p = NSEvent.mouseLocation;
+    for (NSScreen *s in NSScreen.screens) {
+        if (NSMouseInRect(p, s.frame, NO)) return p.y >= MIN(NSMaxY(s.visibleFrame), NSMaxY(s.frame) - TILE_MENU_BAR_H);
+    }
+    return false;
+}
+
+static bool tile_menu_open(pid_t pid) {
+    NSArray *all = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID));
+    for (NSDictionary *w in all) {
+        if ([w[(__bridge id)kCGWindowOwnerPID] intValue] == pid && [w[(__bridge id)kCGWindowLayer] intValue] == NSPopUpMenuWindowLevel) return true;
+    }
+    return false;
+}
+
+// Until the menu has been closed for a moment: what was picked in it may still open a window.
+static void tile_follow_menu(uint64_t life, pid_t pid) {
+    if (!g_apps || life != g_life || !g_menu_at) return;
+    uint64_t now = tile_ms();
+    if (g_front == pid) {
+        // A held button isn't a menu yet: a slow app opens its menu well after the click.
+        bool open = tile_menu_open(pid);
+        if (open) g_menu_seen = true;
+        if (open || tile_mouse_down()) g_menu_at = now;
+    }
+    if (g_front != pid || now - g_menu_at > (g_menu_seen ? TILE_MENU_GONE_MS : TILE_MENU_COMES_MS)) {
+        g_menu_at = 0;
+        tile_gather();
+        return;
+    }
+    tile_on_main_after(TILE_MENU_POLL_MS, ^{ tile_follow_menu(life, pid); });
+}
+
 static void tile_on(NSNotificationCenter *nc, NSNotificationName name, void (^work)(NSRunningApplication *app)) {
     id token = [nc addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
         if (g_apps) work(note.userInfo[NSWorkspaceApplicationKey]);
@@ -509,7 +555,13 @@ static void tile_watch(void) {
     tile_on(ws, NSWorkspaceDidActivateApplicationNotification, ^(NSRunningApplication *app) {
         // The app that had the focus may have lost its window: read both before saying anything.
         tile_touch(g_apps[@(g_front)]);
-        g_front = app.processIdentifier;
+        pid_t pid = app.processIdentifier;
+        bool menu = tile_opens_menu(pid);
+        g_front = pid;
+        if (app.activationPolicy == NSApplicationActivationPolicyRegular) g_bar_pid = pid;
+        g_menu_at = menu ? tile_ms() : 0;
+        g_menu_seen = false;
+        if (menu) tile_follow_menu(g_life, pid);
         tile_touch(tile_add_app(app));
         tile_gather();
         tile_look_soon();
@@ -700,6 +752,8 @@ uint64_t switchblade_mac_tiling_start(uint64_t host, const uint8_t *ledger, uint
         g_tokens = [NSMutableArray array];
         g_writes = dispatch_group_create();
         g_front = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+        g_bar_pid = NSWorkspace.sharedWorkspace.menuBarOwningApplication.processIdentifier;
+        g_menu_at = 0;
         tile_watch();
         for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) (void)tile_add_app(app);
         tile_gather();

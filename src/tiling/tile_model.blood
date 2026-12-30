@@ -4,7 +4,7 @@
 namespace switchblade
 
 pub const TILE_SPACE_MAX: u64 = 9
-priv const TILE_SPACE_DEFAULT: u64 = 5
+priv const TILE_SPACE_DEFAULT: u64 = 9
 priv const TILE_GAP_DEFAULT: f32 = 8.0
 /// How many windows one workspace takes when tiling is switched on; the rest go to the next ones.
 priv const TILE_START_MAX: u64 = 4
@@ -48,6 +48,8 @@ pub struct TileReport {
     /// The last batch of moves that has been carried out.
     pub ack: u64 = 0
     pub mouse_down: bool = false
+    /// The app in front only came there because the user opened its menu in the menu bar.
+    pub menu: bool = false
     /// The window the user just dragged or resized with the mouse and let go of, 0 for none.
     pub dropped: u64 = 0
 }
@@ -110,6 +112,8 @@ pub struct TileModel {
     /// Focus to hand to the system with the next moves: a window, or 0 for no window at all.
     pub want_focus: Option<u64> = .None
     pub quiet_until_ms: u64 = 0
+    /// The window on a hidden workspace that has the focus because of its app's menu, 0 for none.
+    pub menu_focus: u64 = 0
     pub sent: u64 = 0
     /// The last report came after every move asked for so far.
     pub settled: bool = true
@@ -335,6 +339,7 @@ priv fn tile_start(mut m: TileModel, rep: TileReport) {
     m.settled = true
     m.mouse_down = rep.mouse_down
     m.want_focus = .None
+    m.menu_focus = 0
     tile_set_displays(mut m, rep.displays)
     if m.displays.len() == 0 { return () }
     for row in rep.rows {
@@ -498,8 +503,11 @@ priv fn tile_take_frame(mut m: TileModel, i: u64, row: TileRow) {
 }
 
 /// Follow the focus. A window on a hidden workspace that gets it from the user (⌘Tab, the Dock, a
-/// link) brings its workspace up; one that macOS picked after a window closed does not.
+/// link) brings its workspace up; one that macOS picked after a window closed does not. Nor does one
+/// whose app came forward for its menu: on an empty workspace the menu bar is still the last app's.
 priv fn tile_take_focus(mut m: TileModel, rep: TileReport, lost_focus: bool, now_ms: u64) {
+    // The menu is closed and the focus went elsewhere: the next time that window has it, it is meant.
+    if !rep.menu && rep.focus != m.menu_focus { m.menu_focus = 0 }
     if lost_focus {
         m.focus = 0
         // Leave the focus alone when it went to an app that isn't tiled, to a full-screen window, or
@@ -515,6 +523,16 @@ priv fn tile_take_focus(mut m: TileModel, rep: TileReport, lost_focus: bool, now
     if m.wins[i].out { return () }
     let s = m.wins[i].space
     if tile_display_of(m, s) is .None {
+        if rep.menu {
+            m.menu_focus = rep.focus
+            return ()
+        }
+        if m.menu_focus == rep.focus {
+            // The menu is closed again and nothing came of it.
+            m.menu_focus = 0
+            tile_refocus(mut m, now_ms)
+            return ()
+        }
         if now_ms < m.quiet_until_ms {
             // macOS picked a window on a hidden workspace after ours was asked for: ask again.
             if m.settled && m.want_focus is .None { m.want_focus = .Some(tile_best_focus(m, m.active)) }
@@ -524,6 +542,7 @@ priv fn tile_take_focus(mut m: TileModel, rep: TileReport, lost_focus: bool, now
     }
     m.active = s
     m.focus = rep.focus
+    m.menu_focus = 0
     m.raise_sticky = !m.wins[i].sticky
     if m.spaces[s].filled != 0 && m.spaces[s].filled != rep.focus && !m.wins[i].floats { m.spaces[s].filled = 0 }
     m.spaces[s].focus = rep.focus

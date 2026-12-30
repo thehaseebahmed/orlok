@@ -21,30 +21,37 @@ happens when you quit Orlok, and a small helper process does it if Orlok crashes
 
 ## Keys
 
-Every key works with ⌃⌥ (Control and Option) held.
+Every key works with ⌥ (Option) held.
 
 | Keys | What they do |
 | --- | --- |
-| ⌃⌥ arrows, or H J K L | Go to the window on that side, or to the display there |
-| ⌃⌥⇧ arrows, or H J K L | Swap with the window on that side, or move to the display there |
-| ⌃⌥ 1 to 5 | Go to a workspace |
-| ⌃⌥⇧ 1 to 5 | Take the window to a workspace |
-| ⌃⌥ − and = | Make the window smaller or larger |
-| ⌃⌥ F | Fill the display with the window, or put it back |
-| ⌃⌥ V | Let the window float over the others, or tile it again |
-| ⌃⌥ P | Pin the window: it stays in place on every workspace. Again to let go of it, and it is tiled as before |
+| ⌥ H J K L | Go to the window on the left, below, above or on the right, or to the display there |
+| ⌥⇧ H J K L | Swap with the window on that side, or move to the display there |
+| ⌥ 1 to 9 | Go to a workspace |
+| ⌥⇧ 1 to 9 | Take the window to a workspace |
+| ⌥ − and = | Make the window smaller or larger |
+| ⌥ F | Fill the display with the window, or put it back |
+| ⌥ V | Let the window float over the others, or tile it again |
+| ⌥ P | Pin the window: it stays in place on every workspace. Again to let go of it, and it is tiled as before |
+
+⌥ with an arrow still goes through text by word. The characters that ⌥ types with the keys above are
+gone while tiling is on, such as € or # on some keyboard layouts. If you need them, set another `mod`
+in the rules, such as `"ctrl+alt"`; then the arrows work like H J K L too.
+
+If you use Orlok's Hyperkey (Settings › Hotkeys), `mod = "ctrl+alt+cmd"` puts every tiling key behind
+Caps Lock.
 
 With the mouse, drag a window's edge to resize it and its neighbour, or drop a window on another to
 swap them.
 
-The menu bar shows the workspaces: the active one is filled in, those with windows are bright, empty
-ones are dim, and one that shows on another display has an outline. Click a number to go there.
+The menu bar shows the workspaces that have windows, and the one you are on, which is filled in. One
+that shows on another display has an outline. Click a number to go there.
 
 ## Which windows are tiled
 
 Dialogs, palettes and windows with a fixed size float. Picture-in-picture players and other windows
 that stay on top by themselves are left alone, so they are there on every workspace. Pin any other
-window, such as a player that a browser opened in a window of its own, with ⌃⌥ P. macOS doesn't let
+window, such as a player that a browser opened in a window of its own, with ⌥ P. macOS doesn't let
 an app keep another app's window on top, so Orlok brings pinned windows forward again each time you
 go to another window.
 
@@ -54,9 +61,9 @@ Run **Edit Tiling Rules** to open `~/.config/orlok/tiling.toml`. Save it and swi
 to apply it.
 
 ```toml
-workspaces = 5
+workspaces = 9
 gap = 8
-mod = "ctrl+alt"
+mod = "alt"
 
 [groups]
 browsers = ["Safari", "Google Chrome"]

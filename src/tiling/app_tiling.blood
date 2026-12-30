@@ -43,7 +43,9 @@ priv fn tiling_keys(count: u64, mods: u32) -> Vec<TilingKey> {
     let shifted = mods | TILING_MOD_SHIFT
     let sides: [(TileSide, u64, u64); 4] = [(TileSide.Left, 123, 4), (TileSide.Down, 125, 38), (TileSide.Up, 126, 40), (TileSide.Right, 124, 37)]
     for (side, arrow, letter) in sides {
-        for keycode: u64 in [arrow, letter] {
+        for keycode: u64 in [letter, arrow] {
+            // ⌥ with an arrow goes through text by word, so by itself it leaves the arrows alone.
+            if keycode == arrow && mods == TILE_MODS_OPTION { continue }
             out.push(TilingKey { keycode, mods, cmd: TileCommand.Focus { side } })
             out.push(TilingKey { keycode, mods: shifted, cmd: TileCommand.Move { side } })
         }
@@ -77,13 +79,14 @@ priv fn tiling_parse(text: str) -> Option<TileReport> {
     let head = false
     for line in std.text.split(text, "\n") {
         let f = std.text.split(line, "\t")
-        if f[0] == "TILING_V1" && f.len() >= 6 {
+        if f[0] == "TILING_V1" && f.len() >= 7 {
             head = true
             rep.ack = std.text.parse_u64(f[1]) ?? 0
             rep.mouse_down = f[2] == "1"
             rep.dropped = std.text.parse_u64(f[3]) ?? 0
             rep.focus = std.text.parse_u64(f[4]) ?? 0
             rep.front = f[5] == "1"
+            rep.menu = f[6] == "1"
         } else if f[0] == "DSP" && f.len() >= 10 {
             let frame = tiling_rect(f, 2) ?? continue
             let visible = tiling_rect(f, 6) ?? continue
@@ -201,7 +204,7 @@ priv fn app_toggle_tiling(mut st: LauncherState, host: HostHandle, now_ns: u64) 
     }
     app_tiling_sync(mut st, host)
     if host_ax_is_trusted() {
-        app_set_toast(mut st, "Tiling on: ⌃⌥1 to ⌃⌥${st.live.tiling.model.count} switch workspaces", now_ns)
+        app_set_toast(mut st, "Tiling on: ${format_hotkey_label(st.live.tiling.model.rules.mods, '1')} to ${st.live.tiling.model.count} switch workspaces", now_ns)
     } else {
         // It starts by itself once macOS says yes.
         host_open_accessibility_settings()
