@@ -16,9 +16,20 @@ static void test_exe_policy(void) {
     assert(snip_exe_class("windowsterminal.exe") == SNIP_EXE_UNSUPPORTED);
     assert(snip_multiline_editor("notepad.exe"));
     assert(!snip_multiline_editor("chrome.exe") && !snip_multiline_editor("slack.exe"));
-    assert(snip_exe_class("1password.exe") == SNIP_EXE_PASSWORD_MANAGER);
-    assert(snip_exe_class("KeePassXC.exe") == SNIP_EXE_PASSWORD_MANAGER);
-    assert(snip_exe_class("bitwarden.exe") == SNIP_EXE_PASSWORD_MANAGER);
+    const char *const pw_exes[] = {
+        "1password.exe", "1password7.exe", "1password8.exe", "1password-beta.exe",
+        "keepass.exe", "keepass2.exe", "KeePassXC.exe", "keepassxc-proxy.exe",
+        "bitwarden.exe", "lastpass.exe", "dashlane.exe", "enpass.exe",
+        "keeper.exe", "keepersecurity.exe", "roboform.exe", "stickypassword.exe",
+        "sticky_password.exe", "sticky-password.exe", "passwords.exe", "passwordsafe.exe",
+        "deadbolt.exe", "C:\\Program Files\\Deadbolt\\Deadbolt.EXE",
+        "protonpass.exe", "nordpass.exe", "buttercup.exe", "pass.exe",
+    };
+    for (size_t i = 0; i < sizeof(pw_exes) / sizeof(pw_exes[0]); i++) {
+        assert(snip_exe_class(pw_exes[i]) == SNIP_EXE_PASSWORD_MANAGER);
+    }
+    assert(snip_exe_class("compass.exe") == SNIP_EXE_UNSUPPORTED);
+    assert(snip_exe_class("passport.exe") == SNIP_EXE_UNSUPPORTED);
     assert(snip_exe_class("switchblade.exe") == SNIP_EXE_SELF);
     assert(snip_exe_class("C:\\Apps\\Switchblade-Dev.exe") == SNIP_EXE_SELF);
     assert(snip_exe_class("evil.exe") == SNIP_EXE_UNSUPPORTED);
@@ -47,6 +58,34 @@ static void test_tail_match(void) {
     assert(!snip_tail_matches(L"sayomw", 6, L"omw", 3, false));
     assert(!snip_tail_matches(L"xomw", 4, L"omw", 3, false));
     assert(!snip_tail_matches(L"omw!", 4, L"omw", 3, false));
+
+    // Non-ASCII letters, combining marks, and digits are word characters (#1003).
+    assert(snip_tail_matches(L" me", 3, L"me", 2, true));
+    assert(!snip_tail_matches(L"same", 4, L"me", 2, true));
+    assert(!snip_tail_matches(L"m\u00eame", 4, L"me", 2, true));
+    assert(!snip_tail_matches(L"me\u0302me", 5, L"me", 2, true));
+    assert(!snip_tail_matches(L"\u043fme", 3, L"me", 2, true));
+    assert(!snip_tail_matches(L"\u03b1me", 3, L"me", 2, true));
+    assert(!snip_tail_matches(L"\u0639me", 3, L"me", 2, true));
+    assert(!snip_tail_matches(L"\u4e2dme", 3, L"me", 2, true));
+    assert(!snip_tail_matches(L"\u3042me", 3, L"me", 2, true));
+    assert(!snip_tail_matches(L"\ud55cme", 3, L"me", 2, true));
+    assert(!snip_tail_matches(L"\uff21me", 3, L"me", 2, true));
+    assert(!snip_tail_matches(L"\ufd50me", 3, L"me", 2, true));
+
+    // Non-ASCII spaces, punctuation, math operators, and emoji remain boundaries.
+    assert(snip_tail_matches(L"\u00abme", 3, L"me", 2, true));
+    assert(snip_tail_matches(L"\u2019me", 3, L"me", 2, true));
+    assert(snip_tail_matches(L"\u2014me", 3, L"me", 2, true));
+    assert(snip_tail_matches(L"\u00a0me", 3, L"me", 2, true));
+    assert(snip_tail_matches(L"\u00d7me", 3, L"me", 2, true));
+    assert(snip_tail_matches(L"\u3000me", 3, L"me", 2, true));
+    assert(snip_tail_matches(L"\u3002me", 3, L"me", 2, true));
+    assert(snip_tail_matches(L"\uff0cme", 3, L"me", 2, true));
+    const wchar_t emoji_me[] = { 0xD83Du, 0xDE00u, L'm', L'e' };
+    assert(snip_tail_matches(emoji_me, 4, L"me", 2, true));
+    const wchar_t math_a_me[] = { 0xD835u, 0xDC1Au, L'm', L'e' };
+    assert(!snip_tail_matches(math_a_me, 4, L"me", 2, true));
 
     // The bounded tail only ever matches at the caret, never in the middle.
     assert(snip_tail_matches(L"prefix ;sig", 11, L";sig", 4, false));

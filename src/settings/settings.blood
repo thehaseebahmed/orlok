@@ -4,9 +4,9 @@
 namespace switchblade
 
 @derive(Eq, Copy)
-pub enum SettingRow { LoginItem, MenuBarIcon, DockIcon, MeetingNotifications, SnippetsAutoExpand, DefaultCurrency, EmojiSkinTone, WindowGaps, AlmostMaximizeSize, WindowCycling, ScreenShare, ImportLauncher, FilesInSearch, FileIncludeFolders, FileIgnorePatterns, ClipInSearch, LabsHideRowTypes, LabsInlineGhost, Applications, Aliases, FallbackCommands, Appearance, Glass, Accent, UiScale, LabsFocusedSearch, Widgets, AppIcon, SummonHotkey, CmdTabSwitcher, Hyperkey, HotkeyToggleVisibility, ClipboardHistory, ClipEnterAction, LinkPreviews, ClipRetention, ClipMaxItems, ClipMaxBytes, ClipIgnoredApps, ClipIgnoredPatterns, ClipIgnoreSecrets, ExtensionsFolder, AiEngine, AiCommandsModel, PiSetup, PiApiKeys, PiOAuth, PiLocalModels, PiMcpConsent, OpenCodeUrl, OpenCodePassword, OpenCodeCliHint, Accessibility, Camera, Calendar, Contacts, AutoUpdates, CheckUpdates, SendFeedback, LabsExpandMotion, GlassKnobs, LabsGifMode }
+pub enum SettingRow { LoginItem, MenuBarIcon, DockIcon, MeetingNotifications, SnippetsAutoExpand, DefaultCurrency, EmojiSkinTone, WindowGaps, AlmostMaximizeSize, WindowCycling, ScreenShare, ImportLauncher, FilesInSearch, FileIncludeFolders, FileIgnorePatterns, ClipInSearch, LabsHideRowTypes, LabsInlineGhost, Applications, Aliases, FallbackCommands, Appearance, Glass, Accent, UiScale, LabsFocusedSearch, Widgets, AppIcon, SummonHotkey, CmdTabSwitcher, Hyperkey, HotkeyToggleVisibility, ClipboardHistory, ClipEnterAction, LinkPreviews, ClipRetention, ClipMaxItems, ClipMaxBytes, ClipIgnoredApps, ClipIgnoredPatterns, ClipIgnoreSecrets, ExtensionsFolder, AiEngine, AiCommandsModel, PiSetup, PiApiKeys, PiOAuth, PiLocalModels, PiMcpConsent, OpenCodeUrl, OpenCodePassword, OpenCodeCliHint, Accessibility, Camera, Calendar, Contacts, AutoUpdates, CheckUpdates, SendFeedback, LabsExpandMotion, GlassKnobs }
 
-priv const SETTING_ROW_COUNT: u64 = 62
+priv const SETTING_ROW_COUNT: u64 = 61
 
 pub struct SettingMeta {
     pub row: SettingRow
@@ -24,7 +24,7 @@ pub fn SettingRow.meta(r: SettingRow) -> SettingMeta {
     match r {
         .Appearance => SettingMeta { row: SettingRow.Appearance, support: PlatformSupport.All, slug: "appearance", title: "Appearance", symbol: "sun.max", section: SettingsSection.Appearance, keywords: "appearance theme dark light mode system auto automatic night day", linux_keywords: "", cycles: true }
         .Accent => SettingMeta { row: SettingRow.Accent, support: PlatformSupport.All, slug: "accent", title: "Accent", symbol: "paintpalette.fill", section: SettingsSection.Appearance, keywords: "color colour theme tint sapphire monochrome copper teal appearance", linux_keywords: "", cycles: true }
-        .AppIcon => SettingMeta { row: SettingRow.AppIcon, support: PlatformSupport.MacAndWindows, slug: "app_icon", title: "App Icon", symbol: "app.badge", section: SettingsSection.Appearance, keywords: "edition badge squircle vamp velvet scoop thread icon studio finish appearance", linux_keywords: "", cycles: false }
+        .AppIcon => SettingMeta { row: SettingRow.AppIcon, support: PlatformSupport.MacAndWindows, slug: "app_icon", title: "App Icon", symbol: "app.badge", section: SettingsSection.Appearance, keywords: "edition badge squircle vamp velvet coffin scoop thread icon studio finish appearance", linux_keywords: "", cycles: false }
         .UiScale => SettingMeta { row: SettingRow.UiScale, support: PlatformSupport.All, slug: "ui_scale", title: "Interface Size", symbol: "textformat.size", section: SettingsSection.Appearance, keywords: "appearance interface size scale zoom font text bigger larger compact small medium large xl", linux_keywords: "", cycles: true }
         .LabsFocusedSearch => SettingMeta { row: SettingRow.LabsFocusedSearch, support: PlatformSupport.All, slug: "default_panel", title: "Default Panel", symbol: "rectangle.expand.vertical", section: SettingsSection.Appearance, keywords: "appearance default panel expand expanded open startup focused search compact capsule spotlight", linux_keywords: "appearance default panel expand expanded open startup focused search compact capsule bar", cycles: true }
         .Glass => SettingMeta { row: SettingRow.Glass, support: PlatformSupport.MacAndWindows, slug: "glass", title: "Glass", symbol: "circle.lefthalf.filled", section: SettingsSection.Appearance, keywords: "theme preset mist dusk obsidian carbon solid custom appearance", linux_keywords: "", cycles: true }
@@ -46,7 +46,7 @@ pub fn SettingRow.meta(r: SettingRow) -> SettingMeta {
         .Aliases => SettingMeta { row: SettingRow.Aliases, support: PlatformSupport.All, slug: "aliases", title: "Aliases", symbol: "tag", section: SettingsSection.Search, keywords: "aliases alias nickname abbreviation short name keyword search root", linux_keywords: "", cycles: false }
         .FallbackCommands => SettingMeta { row: SettingRow.FallbackCommands, support: PlatformSupport.All, slug: "fallback_commands", title: "Fallback Commands", symbol: "arrow.turn.down.right", section: SettingsSection.Search, keywords: "fallback fallbacks no results nothing matches search files define dictionary web google github ask ai quicklinks order", linux_keywords: "", cycles: false }
         .ImportLauncher => SettingMeta { row: SettingRow.ImportLauncher, support: PlatformSupport.MacOnly, slug: "import_launcher", title: "Import from Raycast or Alfred", symbol: "square.and.arrow.down", section: SettingsSection.General, keywords: "import migrate raycast alfred snippets quicklinks json alfredsnippets general", linux_keywords: "", cycles: false }
-        .SummonHotkey => SettingMeta { row: SettingRow.SummonHotkey, support: PlatformSupport.All, slug: "summon_hotkey", title: "Summon Hotkey", symbol: "command.square", section: SettingsSection.Hotkeys, keywords: "shortcut keybind spotlight cmd command option alt ctrl control space custom record toggle hotkeys", linux_keywords: "summon hotkey shortcut keybind ctrl alt super space custom record toggle compositor portal wayland x11 hotkeys", cycles: false }
+        .SummonHotkey => SettingMeta { row: SettingRow.SummonHotkey, support: PlatformSupport.All, slug: "summon_hotkey", title: "Summon Hotkey", symbol: "command.square", section: SettingsSection.Hotkeys, keywords: "shortcut keybind spotlight cmd command option alt ctrl control shift double tap modifier space custom record toggle hotkeys", linux_keywords: "summon hotkey shortcut keybind ctrl alt super space custom record toggle compositor portal wayland x11 hotkeys", cycles: false }
         .ClipboardHistory => SettingMeta { row: SettingRow.ClipboardHistory, support: PlatformSupport.All, slug: "clipboard_history", title: "Clipboard History", symbol: "doc.on.clipboard", section: SettingsSection.Clipboard, keywords: "clipboard record recording pause paste history", linux_keywords: "", cycles: false }
         .ClipRetention => SettingMeta { row: SettingRow.ClipRetention, support: PlatformSupport.All, slug: "clip_retention", title: "Retention", symbol: "clock.arrow.circlepath", section: SettingsSection.Clipboard, keywords: "clipboard keep clips for retention expiry expire prune age days history", linux_keywords: "", cycles: true }
         .ClipMaxItems => SettingMeta { row: SettingRow.ClipMaxItems, support: PlatformSupport.All, slug: "clip_max_items", title: "History Size", symbol: "tray.full", section: SettingsSection.Clipboard, keywords: "clipboard limit cap size items history", linux_keywords: "", cycles: true }
@@ -83,30 +83,33 @@ pub fn SettingRow.meta(r: SettingRow) -> SettingMeta {
         .LabsExpandMotion => SettingMeta { row: SettingRow.LabsExpandMotion, support: PlatformSupport.All, slug: "labs_expand_motion", title: "Expand Motion", symbol: "arrow.up.and.down.circle", section: SettingsSection.Labs, keywords: "labs experiment animate height spring instant jump morph", linux_keywords: "", cycles: true }
         .LabsHideRowTypes => SettingMeta { row: SettingRow.LabsHideRowTypes, support: PlatformSupport.All, slug: "labs_hide_row_types", title: "Hide Row Types", symbol: "eye.slash.circle", section: SettingsSection.Search, keywords: "noise labels application command minimal search", linux_keywords: "", cycles: false }
         .LabsInlineGhost => SettingMeta { row: SettingRow.LabsInlineGhost, support: PlatformSupport.All, slug: "labs_inline_ghost", title: "Inline Autocomplete", symbol: "arrow.right.to.line", section: SettingsSection.Search, keywords: "ghost cursor tab completion preview autocomplete search", linux_keywords: "", cycles: false }
-        .LabsGifMode => SettingMeta { row: SettingRow.LabsGifMode, support: PlatformSupport.All, slug: "labs_gif_mode", title: "GIF Mode", symbol: "play.rectangle.on.rectangle", section: SettingsSection.Labs, keywords: "labs experiment gif gifs animated meme reaction convert video", linux_keywords: "", cycles: false }
     }
 }
 
 /// Every row in list order: grouped by tab, and within a tab the everyday choices first.
+priv const SETTING_ROWS: [SettingRow; 61] = [
+    SettingRow.LoginItem, SettingRow.MenuBarIcon, SettingRow.DockIcon, SettingRow.MeetingNotifications,
+    SettingRow.SnippetsAutoExpand, SettingRow.DefaultCurrency, SettingRow.EmojiSkinTone, SettingRow.WindowGaps,
+    SettingRow.AlmostMaximizeSize, SettingRow.WindowCycling, SettingRow.ScreenShare, SettingRow.ImportLauncher,
+    SettingRow.FilesInSearch, SettingRow.FileIncludeFolders, SettingRow.FileIgnorePatterns, SettingRow.ClipInSearch,
+    SettingRow.LabsHideRowTypes, SettingRow.LabsInlineGhost, SettingRow.Applications, SettingRow.Aliases,
+    SettingRow.FallbackCommands, SettingRow.Appearance, SettingRow.Glass, SettingRow.Accent,
+    SettingRow.UiScale, SettingRow.LabsFocusedSearch, SettingRow.Widgets, SettingRow.AppIcon,
+    SettingRow.SummonHotkey, SettingRow.CmdTabSwitcher, SettingRow.Hyperkey, SettingRow.HotkeyToggleVisibility,
+    SettingRow.ClipboardHistory, SettingRow.ClipEnterAction, SettingRow.LinkPreviews, SettingRow.ClipRetention,
+    SettingRow.ClipMaxItems, SettingRow.ClipMaxBytes, SettingRow.ClipIgnoredApps, SettingRow.ClipIgnoredPatterns,
+    SettingRow.ClipIgnoreSecrets, SettingRow.ExtensionsFolder, SettingRow.AiEngine, SettingRow.AiCommandsModel,
+    SettingRow.PiSetup, SettingRow.PiApiKeys, SettingRow.PiOAuth, SettingRow.PiLocalModels,
+    SettingRow.PiMcpConsent, SettingRow.OpenCodeUrl,
+    SettingRow.OpenCodePassword, SettingRow.OpenCodeCliHint, SettingRow.Accessibility, SettingRow.Camera,
+    SettingRow.Calendar, SettingRow.Contacts, SettingRow.AutoUpdates, SettingRow.CheckUpdates,
+    SettingRow.SendFeedback, SettingRow.LabsExpandMotion, SettingRow.GlassKnobs,
+]
+
+/// Return the `i`-th row in `SETTING_ROWS`, clamping out-of-range indices to the last row.
+@budget(max_heap_allocs: 0)
 pub fn SettingRow.from_ix(i: u64) -> SettingRow {
-    match i {
-        0 => .LoginItem, 1 => .MenuBarIcon, 2 => .DockIcon, 3 => .MeetingNotifications
-        4 => .SnippetsAutoExpand, 5 => .DefaultCurrency, 6 => .EmojiSkinTone, 7 => .WindowGaps
-        8 => .AlmostMaximizeSize, 9 => .WindowCycling, 10 => .ScreenShare, 11 => .ImportLauncher
-        12 => .FilesInSearch, 13 => .FileIncludeFolders, 14 => .FileIgnorePatterns, 15 => .ClipInSearch
-        16 => .LabsHideRowTypes, 17 => .LabsInlineGhost, 18 => .Applications, 19 => .Aliases
-        20 => .FallbackCommands, 21 => .Appearance, 22 => .Glass, 23 => .Accent
-        24 => .UiScale, 25 => .LabsFocusedSearch, 26 => .Widgets, 27 => .AppIcon
-        28 => .SummonHotkey, 29 => .CmdTabSwitcher, 30 => .Hyperkey, 31 => .HotkeyToggleVisibility
-        32 => .ClipboardHistory, 33 => .ClipEnterAction, 34 => .LinkPreviews, 35 => .ClipRetention
-        36 => .ClipMaxItems, 37 => .ClipMaxBytes, 38 => .ClipIgnoredApps, 39 => .ClipIgnoredPatterns
-        40 => .ClipIgnoreSecrets, 41 => .ExtensionsFolder, 42 => .AiEngine, 43 => .AiCommandsModel
-        44 => .PiSetup, 45 => .PiApiKeys, 46 => .PiOAuth, 47 => .PiLocalModels
-        48 => .PiMcpConsent, 49 => .OpenCodeUrl, 50 => .OpenCodePassword, 51 => .OpenCodeCliHint
-        52 => .Accessibility, 53 => .Camera, 54 => .Calendar, 55 => .Contacts
-        56 => .AutoUpdates, 57 => .CheckUpdates, 58 => .SendFeedback, 59 => .LabsExpandMotion
-        60 => .GlassKnobs, _ => .LabsGifMode
-    }
+    SETTING_ROWS[std.num.min(i, SETTING_ROW_COUNT - 1)]
 }
 
 pub fn SettingMeta.title_on(m: SettingMeta, platform: Platform) -> str {
@@ -125,7 +128,7 @@ pub fn SettingMeta.keywords_on(m: SettingMeta, platform: Platform) -> str {
     if platform.is_windows() {
         match m.row {
             .GlassKnobs => return "backdrop mica acrylic tabbed transparency blur glass appearance"
-            .SummonHotkey => return "summon hotkey shortcut keybind ctrl alt space hotkeys"
+            .SummonHotkey => return "summon hotkey shortcut keybind ctrl alt shift double tap modifier space copilot f23 hotkeys"
             .MenuBarIcon => return "tray icon notification area hide show general"
             .CmdTabSwitcher => return "alt tab window switcher app replace hotkeys"
             .Hyperkey => return "hyper key caps lock capslock control alt shift win win key modifier remap chord escape hotkeys"
@@ -315,6 +318,7 @@ pub struct SettingsSnapshot {
     pub knobs_open: bool
     pub summon_hotkey: str = "⌘ Space"
     pub summon_registered: bool = true
+    pub summon_hyprland: bool = false
     pub login_item: bool = false
     pub dock_icon: bool
     pub menu_bar_icon: bool = false
@@ -369,7 +373,6 @@ pub struct SettingsSnapshot {
     pub labs_expand_spring: bool = false
     pub labs_hide_row_types: bool = true
     pub labs_inline_ghost: bool = true
-    pub labs_gif_mode: bool = false
     /// Settings › Extensions' pack and command rows, listed after `rows` (empty on every other tab).
     pub ext_rows: Vec<ExtToggleRow> = []
     /// Settings › Hotkeys' custom hotkey rows, listed after `rows` (empty on every other tab), and the
@@ -380,7 +383,7 @@ pub struct SettingsSnapshot {
 
 priv fn active_app_icon_thumb(all_paths: Vec<str>, slug: str, blood: bool) -> str {
     let ix = app_icon_ix(normalize_app_icon(slug)) ?? 0
-    let off = (if blood { APP_ICON_COUNT } else { 0 }) + ix
+    let off = (if blood && app_icon_has_thread(slug) { APP_ICON_COUNT } else { 0 }) + ix
     if off < all_paths.len() && all_paths[off].len() > 0 {
         all_paths[off].clone()
     } else if ix < all_paths.len() {
@@ -417,6 +420,7 @@ priv fn settings_snapshot(st: LauncherState) -> SettingsSnapshot {
         knobs_open: st.panel.knobs_open,
         summon_hotkey: summon_hotkey_settings_label(st),
         summon_registered: st.panel.active_hotkey_registered,
+        summon_hyprland: st.panel.summon_hyprland,
         login_item: st.panel.login_item_enabled,
         dock_icon: st.overrides.show_dock_icon,
         menu_bar_icon: st.overrides.show_menu_bar_icon,
@@ -424,7 +428,7 @@ priv fn settings_snapshot(st: LauncherState) -> SettingsSnapshot {
         cmd_tab_switcher: st.overrides.cmd_tab_switcher,
         hyperkey: hyperkey_settings_summary(st),
         hotkey_toggle_visibility: st.overrides.hotkey_toggle_visibility,
-        window_gaps: if st.platform.is_windows() { "${st.overrides.window_gaps_pt} px" } else { win_gaps_label(st.overrides.window_gaps_pt) },
+        window_gaps: win_gaps_label(st.overrides.window_gaps_pt, st.platform),
         almost_maximize_size: win_almost_max_label(st.overrides.almost_maximize_pct),
         window_cycling: st.overrides.window_cycling.label(),
         hidden_apps_n: settings_hidden_apps(st),
@@ -470,7 +474,6 @@ priv fn settings_snapshot(st: LauncherState) -> SettingsSnapshot {
         labs_expand_spring: st.overrides.labs_expand_spring,
         labs_hide_row_types: st.overrides.labs_hide_row_types,
         labs_inline_ghost: st.overrides.labs_inline_ghost,
-        labs_gif_mode: st.overrides.labs_gif_mode,
         ext_rows: settings_ext_rows(st),
         hotkey_rows: settings_all_hotkey_rows(st),
         summon_conflict: settings_summon_conflict(st),
@@ -490,21 +493,29 @@ priv fn settings_selected_row(st: LauncherState) -> Option<SettingRow> {
     if st.selected < rows.len() { Option<SettingRow>.Some(rows[st.selected]) } else { Option<SettingRow>.None }
 }
 
+priv fn app_save_overrides_toast(mut st: LauncherState, ok_msg: str, now_ns: u64) needs { Store } {
+    if st.is_live() && !try_save_override_store(st.home, st.overrides) {
+        app_set_toast(mut st, "Couldn't save settings", now_ns)
+    } else if ok_msg.len() > 0 {
+        app_set_toast(mut st, ok_msg, now_ns)
+    } else {
+        app_clear_toast(mut st)
+    }
+}
+
 priv fn app_toggle_menu_bar_icon(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
     st.overrides.show_menu_bar_icon = !st.overrides.show_menu_bar_icon
     st.overrides.show_menu_bar_icon_set = true
-    save_override_store(st.home, st.overrides)
     host_set_menu_bar_visible(host, st.overrides.show_menu_bar_icon)
     app_sync_menu_bar_meeting(mut st, host, now_epoch_s())
     if st.overrides.show_menu_bar_icon { app_prefetch_live_widgets(mut st, host) }
     let icon = if st.platform.is_windows() { "Tray icon" } else { "Menu bar icon" }
-    app_set_toast(mut st, if st.overrides.show_menu_bar_icon { "$icon shown" } else { "$icon hidden" }, now_ns)
+    app_save_overrides_toast(mut st, if st.overrides.show_menu_bar_icon { "$icon shown" } else { "$icon hidden" }, now_ns)
 }
 
 priv fn app_commit_override_toggle(mut st: LauncherState, host: HostHandle, val: bool, on_msg: str, off_msg: str, now_ns: u64) needs { AppServices } {
-    save_override_store(st.home, st.overrides)
     host_haptic(host, HapticKind.Alignment)
-    app_set_toast(mut st, if val { on_msg } else { off_msg }, now_ns)
+    app_save_overrides_toast(mut st, if val { on_msg } else { off_msg }, now_ns)
 }
 
 priv fn app_toggle_clip_history(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
@@ -547,24 +558,22 @@ priv fn app_toggle_link_previews(mut st: LauncherState, host: HostHandle, now_ns
 
 priv fn app_toggle_screen_share(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
     st.overrides.screen_share_private = !st.overrides.screen_share_private
-    save_override_store(st.home, st.overrides)
     host_set_screen_share_private(host, st.overrides.screen_share_private)
-    app_set_toast(mut st, if st.overrides.screen_share_private { "Hidden from screen share" } else { "Visible in screen share" }, now_ns)
+    app_save_overrides_toast(mut st, if st.overrides.screen_share_private { "Hidden from screen share" } else { "Visible in screen share" }, now_ns)
 }
 
 /// Step the Appearance row between System, Dark and Light, save it, and redraw the glass in the theme it now means.
 priv fn app_settings_step_appearance(mut st: LauncherState, host: HostHandle, forward: bool, now_ns: u64) needs { AppServices } {
     st.overrides.appearance = st.overrides.appearance.step(forward)
-    save_override_store(st.home, st.overrides)
     app_sync_appearance(mut st, host)
     host_haptic(host, HapticKind.Alignment)
-    app_set_toast(mut st, "Appearance: ${st.overrides.appearance.label()}", now_ns)
+    app_save_overrides_toast(mut st, "Appearance: ${st.overrides.appearance.label()}", now_ns)
     st.dirty = true
 }
 
 priv fn app_settings_step_glass(mut st: LauncherState, host: HostHandle, forward: bool) needs { AppServices } {
     st.panel.glass = GlassSlots.step(st.panel.glass_slots, st.panel.glass, forward)
-    save_glass_config(st.home, st.panel.glass)
+    let _ = save_glass_config(st.home, st.panel.glass_slots, st.panel.glass)
     host_sync_glass(host, st.panel.glass, st.panel.glass_slots)
     host_haptic(host, HapticKind.Alignment)
     app_clear_toast(mut st)
@@ -572,7 +581,7 @@ priv fn app_settings_step_glass(mut st: LauncherState, host: HostHandle, forward
 }
 
 /// Step a clipboard policy row, persist it, and apply the new limits to the live history.
-priv fn app_settings_step_clip(mut st: LauncherState, host: HostHandle, row: SettingRow, forward: bool) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+priv fn app_settings_step_clip(mut st: LauncherState, host: HostHandle, row: SettingRow, forward: bool, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
     if row == SettingRow.ClipRetention {
         st.overrides.clip_retention = st.overrides.clip_retention.step(forward)
     } else if row == SettingRow.ClipMaxItems {
@@ -582,19 +591,17 @@ priv fn app_settings_step_clip(mut st: LauncherState, host: HostHandle, row: Set
     } else if row == SettingRow.ClipEnterAction {
         st.overrides.clip_enter_action = st.overrides.clip_enter_action.step(forward)
     }
-    save_override_store(st.home, st.overrides)
     app_clip_apply_limits(mut st, host, now_epoch_s())
     host_haptic(host, HapticKind.Alignment)
-    app_clear_toast(mut st)
+    app_save_overrides_toast(mut st, "", now_ns)
     st.dirty = true
 }
 
 priv fn app_step_ui_scale(mut st: LauncherState, host: HostHandle, forward: bool, now_ns: u64) needs { AppServices } {
     st.overrides.ui_scale = ui_scale_step(st.overrides.ui_scale, if forward { 1 } else { -1 })
     if st.is_live() { let _ = host_set_ui_scale(host, ui_scale_milli(st.overrides.ui_scale)) }
-    save_override_store(st.home, st.overrides)
     host_haptic(host, HapticKind.Alignment)
-    app_set_toast(mut st, "Interface size: ${ui_scale_label(st.overrides.ui_scale)}", now_ns)
+    app_save_overrides_toast(mut st, "Interface size: ${ui_scale_label(st.overrides.ui_scale)}", now_ns)
     st.dirty = true
 }
 
@@ -630,19 +637,17 @@ priv fn app_commit_opencode_url(mut st: LauncherState, host: HostHandle, move ne
     if st.is_live() {
         let url = st.overrides.opencode_url.clone()
         let _ = app_oc_set_url(mut st, host, url, now_ns)
-        save_override_store(st.home, st.overrides)
     }
     host_haptic(host, HapticKind.Alignment)
-    app_set_toast(mut st, msg, now_ns)
+    app_save_overrides_toast(mut st, msg, now_ns)
     st.dirty = true
 }
 
-priv fn app_step_labs_expand_motion(mut st: LauncherState, host: HostHandle) needs { AppServices } {
+priv fn app_step_labs_expand_motion(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
     st.overrides.labs_expand_spring = !st.overrides.labs_expand_spring
     st.overrides.labs_expand_spring_set = true
-    save_override_store(st.home, st.overrides)
     host_haptic(host, HapticKind.Alignment)
-    app_clear_toast(mut st)
+    app_save_overrides_toast(mut st, "", now_ns)
     st.dirty = true
 }
 
@@ -656,12 +661,6 @@ priv fn app_toggle_labs_inline_ghost(mut st: LauncherState, host: HostHandle, no
     st.overrides.labs_inline_ghost = !st.overrides.labs_inline_ghost
     st.overrides.labs_inline_ghost_set = true
     app_commit_override_toggle(mut st, host, st.overrides.labs_inline_ghost, "Inline autocomplete on", "Inline autocomplete off", now_ns)
-}
-
-priv fn app_toggle_labs_gif_mode(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
-    st.overrides.labs_gif_mode = !st.overrides.labs_gif_mode
-    st.overrides.labs_gif_mode_set = true
-    app_commit_override_toggle(mut st, host, st.overrides.labs_gif_mode, "GIF Mode on: search GIF in Root", "GIF Mode off", now_ns)
 }
 
 priv fn app_settings_request_perm(mut st: LauncherState, host: HostHandle, kind: PermissionKind, now_ns: u64) needs { AppServices } {
@@ -694,9 +693,9 @@ priv fn app_settings_step(mut st: LauncherState, host: HostHandle, forward: bool
     } else if row == SettingRow.GlassKnobs && st.platform.is_windows() {
         app_settings_step_backdrop(mut st, host, forward, now_ns)
     } else if row == SettingRow.ClipRetention || row == SettingRow.ClipMaxItems || row == SettingRow.ClipMaxBytes || row == SettingRow.ClipEnterAction {
-        app_settings_step_clip(mut st, host, row, forward)
+        app_settings_step_clip(mut st, host, row, forward, now_ns)
     } else if row == SettingRow.LabsExpandMotion {
-        app_step_labs_expand_motion(mut st, host)
+        app_step_labs_expand_motion(mut st, host, now_ns)
     } else if row == SettingRow.EmojiSkinTone {
         app_step_emoji_skin_tone(mut st, host, forward, now_ns)
     } else if row == SettingRow.WindowGaps {
@@ -771,7 +770,6 @@ priv fn app_settings_activate(mut st: LauncherState, mut vs: LauncherViewState, 
         }
         SettingRow.LabsHideRowTypes => app_toggle_labs_hide_row_types(mut st, host, now_ns)
         SettingRow.LabsInlineGhost => app_toggle_labs_inline_ghost(mut st, host, now_ns)
-        SettingRow.LabsGifMode => app_toggle_labs_gif_mode(mut st, host, now_ns)
     }
 }
 

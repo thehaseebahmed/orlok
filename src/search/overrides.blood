@@ -25,14 +25,21 @@ pub enum SummonHotkey {
     CmdSpace,
     OptSpace,
     CtrlSpace,
+    Copilot,
+    DoubleTap { mods: u32 },
     Custom { mac_keycode: u32, mods: u32, key_ascii: u32 = 0 },
 }
 
 /// Windows and Linux have no Spotlight, so their normal default is Alt+Space; an explicit
-/// preference still wins. macOS keeps the `Auto` choice.
+/// preference still wins when supported on `platform`. macOS keeps `Auto`.
 @budget(max_heap_allocs: 0)
 priv fn startup_summon_pref(platform: Platform, pref: SummonHotkey) -> SummonHotkey {
-    if !platform.is_macos() && pref is SummonHotkey.Auto { SummonHotkey.OptSpace } else { pref }
+    let p = match pref {
+        SummonHotkey.Copilot => if platform.is_windows() { pref } else { SummonHotkey.Auto }
+        SummonHotkey.DoubleTap { mods } => if summon_double_tap_supported(platform, mods) { pref } else { SummonHotkey.Auto }
+        _ => pref
+    }
+    if !platform.is_macos() && p is SummonHotkey.Auto { SummonHotkey.OptSpace } else { p }
 }
 
 /// True when startup should register `⌘Space` rather than `⌥Space`: never when `OptSpace` was
@@ -40,7 +47,7 @@ priv fn startup_summon_pref(platform: Platform, pref: SummonHotkey) -> SummonHot
 @budget(max_heap_allocs: 0)
 priv fn resolve_summon_hotkey(pref: SummonHotkey, spotlight_active: bool) -> bool {
     match pref {
-        SummonHotkey.OptSpace | SummonHotkey.CtrlSpace | SummonHotkey.Custom { .. } => false
+        SummonHotkey.OptSpace | SummonHotkey.CtrlSpace | SummonHotkey.Copilot | SummonHotkey.DoubleTap { .. } | SummonHotkey.Custom { .. } => false
         SummonHotkey.Auto | SummonHotkey.CmdSpace => !spotlight_active
     }
 }
@@ -160,8 +167,9 @@ pub struct OverrideStore {
     pub clip_in_search_set: bool = false
     /// Include files and folders in Root search (`FS` row). Search Files always shows them.
     pub files_in_search: bool = true
-    /// The fiat code money converts to when a query names no target (`DC` row once changed from USD).
+    /// The fiat code money converts to when a query names no target (`DC` row once explicitly chosen).
     pub default_currency: str = DEFAULT_CURRENCY
+    pub default_currency_set: bool = false
     /// Default Fitzpatrick skin tone for emoji that support one (`ET` row once changed from Default).
     pub emoji_skin_tone: EmojiSkinTone = EmojiSkinTone.Default
     /// Whether selecting a link in Clipboard fetches remote preview metadata (`LP` row; defaults to true).
@@ -194,9 +202,6 @@ pub struct OverrideStore {
     pub labs_hide_row_types_set: bool = false
     pub labs_inline_ghost: bool = true
     pub labs_inline_ghost_set: bool = false
-    /// Labs › GIF Mode: offers the GIF command, its view and its hotkey. Off by default.
-    pub labs_gif_mode: bool = false
-    pub labs_gif_mode_set: bool = false
     /// The first-run walkthrough was finished or skipped (`W\t1`).
     pub onboarding_done: bool = false
     pub onboarding_done_set: bool = false
@@ -209,6 +214,8 @@ pub struct OverrideStore {
     /// Settings › Search › Fallback Commands, in order (`FB` rows once changed from the default).
     pub fallbacks: Vec<str> = []
     pub fallbacks_set: bool = false
+    /// True when an existing `overrides.tsv` could not be read (blocks saves until reloaded).
+    pub read_failed: bool = false
 }
 
 pub fn OverrideStore.new_unseeded() -> OverrideStore {
@@ -323,15 +330,9 @@ pub fn OverrideStore.place_pin(mut o: OverrideStore, key: str, prev: str) -> boo
 }
 
 @budget(max_heap_allocs: 0)
-/// Root leaves `key` out: the user hid it, or it belongs to a Labs feature that is switched off.
+/// Root leaves `key` out when the user hid it.
 pub fn OverrideStore.is_hidden(o: OverrideStore, key: str) -> bool {
-    (o.hidden.len() > 0 && o.hidden_keys.contains_str(key)) || OverrideStore.lab_off(o, key)
-}
-
-/// True for an item of a Labs feature that is switched off (`cmd:gif` without GIF Mode).
-@budget(max_heap_allocs: 0)
-pub fn OverrideStore.lab_off(o: OverrideStore, key: str) -> bool {
-    key == CMD_SLUG_GIF && !o.labs_gif_mode
+    o.hidden.len() > 0 && o.hidden_keys.contains_str(key)
 }
 
 pub fn OverrideStore.hide(mut o: OverrideStore, key: str) -> bool {
@@ -409,12 +410,46 @@ pub fn OverrideStore.unignore_clip_pattern(mut o: OverrideStore, raw: str) -> bo
     o.ignored_patterns.len() < before
 }
 
-pub fn OverrideStore.set_alias(mut o: OverrideStore, alias_raw: str, key: str) {
+/// Add one alias for `key` without dropping its other aliases. Each alias stays unique across items;
+/// if `key` already owns it, its position is kept, and if another item owns it, `key` takes it over.
+pub fn OverrideStore.add_alias(mut o: OverrideStore, alias_raw: str, key: str) {
     let a = std.text.lower(std.text.trim(alias_raw))
-    o.aliases.retain(|item: UserAlias| -> bool { item.key != key && (a.len() == 0 || item.alias != a) })
-    if a.len() >= 1 && a.len() <= ALIAS_MAX {
-        o.aliases.push(UserAlias { alias: a, key: key.clone() })
+    if key.len() == 0 || a.len() == 0 || a.len() > ALIAS_MAX { return () }
+    for item in o.aliases {
+        if item.alias == a && item.key == key { return () }
     }
+    o.aliases.retain(|item: UserAlias| -> bool { item.alias != a })
+    o.aliases.push(UserAlias { alias: a, key: key.clone() })
+}
+
+/// Replace all of `key`'s aliases with a single alias, or clear them when `alias_raw` is blank.
+pub fn OverrideStore.set_alias(mut o: OverrideStore, alias_raw: str, key: str) {
+    let _ = OverrideStore.clear_aliases(mut o, key)
+    OverrideStore.add_alias(mut o, alias_raw, key)
+}
+
+/// Replace all of `key`'s aliases with `aliases`, keeping order and deduplicating.
+pub fn OverrideStore.set_aliases(mut o: OverrideStore, aliases: Vec<str>, key: str) {
+    let _ = OverrideStore.clear_aliases(mut o, key)
+    for raw in aliases {
+        OverrideStore.add_alias(mut o, raw, key)
+    }
+}
+
+/// Remove one alias from `key`, leaving its other aliases intact; false when `key` did not own it.
+pub fn OverrideStore.remove_alias(mut o: OverrideStore, alias_raw: str, key: str) -> bool {
+    let a = std.text.lower(std.text.trim(alias_raw))
+    if a.len() == 0 { return false }
+    let before = o.aliases.len()
+    o.aliases.retain(|item: UserAlias| -> bool { !(item.key == key && item.alias == a) })
+    o.aliases.len() < before
+}
+
+/// Remove every alias for `key`; false when it had none.
+pub fn OverrideStore.clear_aliases(mut o: OverrideStore, key: str) -> bool {
+    let before = o.aliases.len()
+    o.aliases.retain(|item: UserAlias| -> bool { item.key != key })
+    o.aliases.len() < before
 }
 
 /// Returns 2 on exact alias match, 1 on alias prefix match, 0 otherwise.
@@ -445,10 +480,12 @@ pub fn OverrideStore.get_hotkey(o: OverrideStore, key: str) -> Option<UserHotkey
     }
 }
 
-/// The item bound to the chord (`mac_keycode`, `mods`), if any.
-pub fn OverrideStore.find_hotkey_key(o: OverrideStore, mac_keycode: u32, mods: u32) -> Option<str> {
+/// The item bound to a chord that matches (`mac_keycode`, `mods`) on `platform`, if any.
+pub fn OverrideStore.find_hotkey_key(o: OverrideStore, platform: Platform, mac_keycode: u32, mods: u32) -> Option<str> {
     for hk in o.hotkeys {
-        if hk.mac_keycode == mac_keycode && hk.mods == mods { break Option<str>.Some(hk.key.clone()) }
+        if hotkey_chords_match(platform, hk.mac_keycode, hk.mods, mac_keycode, mods) {
+            break Option<str>.Some(hk.key.clone())
+        }
     } else {
         Option<str>.None
     }
@@ -518,10 +555,10 @@ pub fn OverrideStore.migrate_legacy_keys(mut o: OverrideStore, pairs: Vec<(str, 
     o.hidden_keys = next_hid_keys
     ov_rebuild_hidden_file_paths(mut o)
 
-    let seen_alias_keys: Map<str, bool> = Map.new()
+    let seen_aliases: Map<str, bool> = Map.new()
     for item in o.aliases {
         if override_lookup_migration(item.key, pairs) is .None {
-            seen_alias_keys.insert(item.key.clone(), true)
+            seen_aliases.insert(item.alias.clone(), true)
         }
     }
     let next_aliases: Vec<UserAlias> = []
@@ -529,8 +566,8 @@ pub fn OverrideStore.migrate_legacy_keys(mut o: OverrideStore, pairs: Vec<(str, 
         match override_lookup_migration(item.key, pairs) {
             .Some(nk) => {
                 changed = true
-                if !seen_alias_keys.contains(nk) {
-                    seen_alias_keys.insert(nk.clone(), true)
+                if !seen_aliases.contains(item.alias) {
+                    seen_aliases.insert(item.alias.clone(), true)
                     next_aliases.push(UserAlias { alias: item.alias.clone(), key: nk })
                 }
             }

@@ -38,6 +38,7 @@ git rm --ignore-unmatch assets/AppIcon.icon/Assets/Dusk.png assets/AppIcon.icon/
 - `assets/Assets.car` is compiled from `assets/AppIcon.icon`. After changing that, run on a Mac with Xcode 26 or newer:
   `xcrun actool assets/AppIcon.icon --compile assets --app-icon AppIcon --platform macosx --minimum-deployment-target 15.0 --output-partial-info-plist /tmp/icon.plist`, then restore `assets/AppIcon.icns`, which `actool` also writes.
 - `site/` is Switchblade's own website and keeps its artwork: `deploy.yml` publishes it to Anomaly's addresses only. Orlok's site is `website/`.
+- Switchblade's alternate app icons (Comb, Spork, Bubble Wand, Tulip) are left out of Orlok's App Icon picker: `src/settings/app_icon.blood` lists only Vamp and Velvet, and `ctl config set app_icon` accepts only those. The PNGs stay in `assets/icons/` so merges stay small. When upstream adds another finish, leave it out the same way.
 - A sync can bring new pictures. List them with `git diff --name-status ORIG_HEAD -- '*.png' '*.svg' '*.ico' '*.icns' '*.webp' '*.car'` and look at each one.
 
 ## Compatibility Fallbacks
@@ -50,6 +51,14 @@ Every user-facing surface prefers Orlok while still accepting legacy Switchblade
 - **Extensions:** prefers `orlok.toml`, then `switchblade.toml`, then `manifest.toml`.
 - **Scripts:** accepts `@orlok.*` alongside `@switchblade.*`, `@raycast.*`, and `@knife.*`.
 - **Self-app protection & settings search:** matches both Orlok and Switchblade names, bundle IDs, and paths.
+
+## Tests changed for Windows
+
+Orlok's Windows check runs Switchblade's tests, and Switchblade doesn't run its own Windows check on `dev`. Some of its tests feed Linux or macOS path rules the Windows temp folder, which starts with a drive letter. Keep these changes when a sync touches the files:
+
+- `test_slash_dir` in `src/search/latest_download_tests.blood` gives a folder that starts with `/` on Windows. It's used by the XDG download, Firefox XDG, Raycast clipboard import and recent projects tests.
+- The SSH Include test (`src/ssh/ssh_hosts_tests.blood`) needs a file symlink, and the full-path file search test (`src/search/search_unicode_tests.blood`) needs the macOS or Linux indexer, so both return early on Windows and run on Linux and macOS.
+- If upstream fixes one of these itself, take upstream's version.
 
 ## Merging `upstream/dev`
 

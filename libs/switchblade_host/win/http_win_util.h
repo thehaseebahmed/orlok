@@ -288,8 +288,16 @@ static bool http_resolve_redirect(const char *base, const char *loc, char *out, 
     if (loc[0] == '/') {
         return (size_t)snprintf(out, cap, "%.*s%s", (int)olen, base, loc) < cap;
     }
+    if (loc[0] == '#') {
+        const char *frag = path ? strchr(path, '#') : NULL;
+        size_t flen = frag ? (size_t)(frag - base) : strlen(base);
+        return (size_t)snprintf(out, cap, "%.*s%s", (int)flen, base, loc) < cap;
+    }
     const char *q = path ? strpbrk(path, "?#") : NULL;
     size_t plen = q ? (size_t)(q - base) : strlen(base);
+    if (loc[0] == '?') {
+        return (size_t)snprintf(out, cap, "%.*s%s", (int)plen, base, loc) < cap;
+    }
     while (plen > olen && base[plen - 1u] != '/') plen--;
     return (size_t)snprintf(out, cap, "%.*s%s%s", (int)plen, base, (plen == olen ? "/" : ""), loc) < cap;
 }

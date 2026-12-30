@@ -26,6 +26,7 @@ priv fn active_ext_hotkeys(st: LauncherState) -> Vec<str> {
 priv fn app_replace_extensions(mut st: LauncherState, host: HostHandle, move fresh: ExtRegistry) needs { AppServices } {
     let before = active_ext_hotkeys(st)
     st.catalog.exts = fresh
+    app_plugin_hooks_prune(mut st, host)
     app_apply_ext_migrations(mut st)
     if !st.overlay.actions.recording() && before != active_ext_hotkeys(st) {
         let _ = app_sync_custom_hotkeys(st, host)
@@ -150,10 +151,12 @@ priv fn app_launch_ext_cmd(
         selection: sel.clone(),
         clipboard: clip,
     }
+    let was_staged = root_has_staged_ext(st)
     if !cmd.sensitive {
-        UsageStore.record_launch(mut st.catalog.usage, cmd.uri_key, st.query, now_epoch_s())
+        let learn_q = if was_staged { "" } else { st.query.clone() }
+        UsageStore.record_launch(mut st.catalog.usage, cmd.uri_key, learn_q, now_epoch_s())
     }
-    if root_has_staged_ext(st) {
+    if was_staged {
         app_clear_staged_root_args(mut st)
         app_set_query_plain(mut st, "")
         app_refresh_results(mut st, mut vs, host)
@@ -371,14 +374,26 @@ priv fn cli_run_ext_subcommand(sub_args: Vec<str>, home: str) -> u8 needs { AppS
             let _ = std.os.eprint("usage: $BRAND_CLI ext logs <slug>\n") ?? ()
             return 2
         }
-        let text = Store.read_private(plugin_log_path(home, slug))
-        if text.len() == 0 {
-            let _ = std.os.print("No logs for $slug\n") ?? ()
-        } else {
-            let _ = std.os.print(text) ?? ()
-            if !text.ends_with("\n") { let _ = std.os.print("\n") ?? () }
+        let log_path = plugin_log_path(home, slug)
+        match Store.read_private_checked(log_path) {
+            ConfigRead.Missing => {
+                let _ = std.os.print("No logs for $slug\n") ?? ()
+                0
+            }
+            ConfigRead.Text { text } => {
+                if text.len() == 0 {
+                    let _ = std.os.print("No logs for $slug\n") ?? ()
+                } else {
+                    let _ = std.os.print(text) ?? ()
+                    if !text.ends_with("\n") { let _ = std.os.print("\n") ?? () }
+                }
+                0
+            }
+            ConfigRead.Failed => {
+                let _ = std.os.eprint("error: could not read logs for '$slug' at '$log_path' (unreadable, non-regular file, invalid UTF-8, or > 16 MiB)\n") ?? ()
+                1
+            }
         }
-        0
     } else if verb == "icons" {
         if want_json {
             let _ = std.os.print("${ext_icon_names_json()}\n") ?? ()

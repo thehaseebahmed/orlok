@@ -23,6 +23,7 @@
 #include <unistd.h>
 #include "switchblade_internal.h"
 #include "switchblade_mac_util.h"
+#include "watch_paths.h"
 
 #define WATCH_APPS_TSV_CAP  262144u   // 256 KiB: the old 128 KiB buffer silently truncated big catalogs
 #define WATCH_FILES_TSV_CAP 131072u
@@ -32,12 +33,6 @@
 #define WATCH_FILES_DEBOUNCE_MS 250
 #define WATCH_TIMER_LEEWAY_MS   50
 
-typedef struct {
-    char   **items;
-    uint32_t len;
-    uint32_t cap;
-} WatchPaths;
-
 typedef struct WatchState {
     void             *ctx;
     Gui2AsyncNotifyCb notify;
@@ -46,6 +41,7 @@ typedef struct WatchState {
 
     char              home[PATH_MAX];
     WatchPaths        roots;
+    WatchPaths        raw_roots;
     char              cache[1024];
     bool              headless;
 
@@ -89,47 +85,6 @@ static pthread_mutex_t g_watch_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static inline uint64_t watch_fnv(const char *s, size_t n) {
     return g2_fnv1a64_nonzero(s, n);
-}
-
-static void watch_paths_free(WatchPaths *l) {
-    for (uint32_t i = 0; i < l->len; i++) free(l->items[i]);
-    free(l->items);
-    l->items = NULL;
-    l->len = 0;
-    l->cap = 0;
-}
-
-static void watch_paths_add(WatchPaths *l, const char *path, uint32_t len) {
-    if (len == 0 || len >= PATH_MAX) return;
-    if (l->len == l->cap) {
-        uint32_t cap = l->cap ? l->cap * 2u : 16u;
-        char **items = realloc(l->items, (size_t)cap * sizeof(char *));
-        if (!items) return;
-        l->items = items;
-        l->cap = cap;
-    }
-    char *copy = malloc((size_t)len + 1u);
-    if (!copy) return;
-    memcpy(copy, path, len);
-    copy[len] = '\0';
-    l->items[l->len++] = copy;
-}
-
-// Copies a path, preferring its canonical form: FSEvents reports resolved paths, so a root passed as
-// /tmp or /var (both symlinks) would otherwise fail the prefix check on every event.
-static bool watch_copy_path(char *dst, const uint8_t *src, uint64_t len) {
-    char tmp[PATH_MAX];
-    if (!dst || !g2_copy_nul_bytes(tmp, sizeof(tmp), src, len)) return false;
-    char resolved[PATH_MAX];
-    if (realpath(tmp, resolved)) {
-        size_t rlen = strlen(resolved);
-        if (rlen > 0 && rlen < PATH_MAX) {
-            memcpy(dst, resolved, rlen + 1u);
-            return true;
-        }
-    }
-    memcpy(dst, tmp, (size_t)len + 1u);
-    return true;
 }
 
 // -----------------------------------------------------------------------------
@@ -182,22 +137,13 @@ static bool files_path_allowed(const WatchState *w, const char *p, FSEventStream
         unsigned char c = (unsigned char)p[i];
         if (c == '\t' || c == '\r' || c == '\n') return false;
     }
-    const char *rel = NULL;
-    size_t best = 0;
-    for (uint32_t i = 0; i < w->roots.len; i++) {
-        const char *r = w->roots.items[i];
-        size_t rlen = strlen(r);
-        if (rlen <= best) continue;
-        if (rlen == 1u && r[0] == '/') { rel = p + 1; best = rlen; }
-        else if (strncmp(p, r, rlen) == 0 && (p[rlen] == '\0' || p[rlen] == '/')) {
-            rel = p + rlen;
-            while (*rel == '/') rel++;
-            best = rlen;
-        }
-    }
-    if (!rel || *rel == '\0') return false;   // outside roots or the root itself (RootChanged covers it)
+    size_t rlen = 0;
+    if (watch_match_root(&w->roots, p, &rlen) < 0) return false;
+    const char *rel = p + rlen;
+    while (*rel == '/') rel++;
+    if (*rel == '\0') return false;   // the root itself (handled by watch_files_cb)
 
-    bool is_dir = (flags & kFSEventStreamEventFlagItemIsDir) != 0;
+    bool is_dir = (flags & (kFSEventStreamEventFlagItemIsDir | kFSEventStreamEventFlagMustScanSubDirs)) != 0;
     uint32_t depth = 0;
     const char *c = rel;
     for (;;) {
@@ -207,7 +153,7 @@ static bool files_path_allowed(const WatchState *w, const char *p, FSEventStream
         if (ci_ends_with(c, n, ".app", 4u)) return false;
         if (++depth > WATCH_MAX_DEPTH) return false;
         if (!slash) {
-            if (is_dir && (excluded_dir_name(c, n) || bundle_suffix(c, n))) return false;
+            if (is_dir && excluded_dir_name(c, n)) return false;
             return true;
         }
         if (bundle_suffix(c, n)) return false;
@@ -468,8 +414,11 @@ static void watch_files_cb(
     for (size_t i = 0; i < num_events; i++) {
         const char *p = paths[i];
         if (!p) continue;
-        // A root change has no useful delta, and its path is the watched root itself.
-        if (flags[i] & kFSEventStreamEventFlagRootChanged) {
+        bool must_scan = (flags[i] & (kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagEventIdsWrapped)) != 0;
+        // A root change or a dropped-events/wrap notice on a watched root (or an ancestor like "/")
+        // has no per-file delta and must rescan before files_path_allowed skips the root itself.
+        if ((flags[i] & kFSEventStreamEventFlagRootChanged) ||
+            (must_scan && watch_path_covers_root(&w->roots, p))) {
             atomic_store(&w->files_full_rescan, true);
             changed = true;
             continue;
@@ -477,9 +426,7 @@ static void watch_files_cb(
         // Filter first: a kernel coalesce inside target/ or Library/Caches/ must never force a re-walk.
         if (!files_path_allowed(w, p, flags[i])) continue;
         changed = true;
-        if (flags[i] & (kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagEventIdsWrapped)) {
-            atomic_store(&w->files_full_rescan, true);
-        }
+        if (must_scan) atomic_store(&w->files_full_rescan, true);
         if (!file_set_add(w, p, strlen(p))) atomic_store(&w->files_full_rescan, true);
     }
     if (changed) arm_files_timer(w);
@@ -498,11 +445,18 @@ static void watch_files_flush(WatchState *w) {
             const char *p = w->file_set[i];
             if (!p) continue;
             struct stat st;
+            bool exists = (lstat(p, &st) == 0);
+            bool is_link = exists && S_ISLNK(st.st_mode);
             char tag;
-            if (lstat(p, &st) != 0 || S_ISLNK(st.st_mode)) tag = 'D';
-            else if (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode)) tag = 'U';
+            if (!exists || is_link) tag = 'D';
+            else if (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode)) tag = watch_path_matches_disk(p) ? 'U' : 'D';
             else continue;
-            size_t plen = strlen(p);
+            char remapped[PATH_MAX];
+            const char *emit = watch_remap_to_raw_root(&w->roots, &w->raw_roots, p, remapped, sizeof(remapped));
+            // Do not tombstone a live symlink ancestor (e.g. ~/Dropbox) of an included root, or
+            // remove_path would drop the indexed descendants under ~/Dropbox/Work.
+            if (is_link && watch_path_covers_root(&w->raw_roots, emit)) continue;
+            size_t plen = strlen(emit);
             if (used + 3u + plen + 1u > WATCH_FILES_TSV_CAP) {
                 // More unique paths than one delta can carry: escalate to a full re-walk instead of
                 // ever emitting a truncated row.
@@ -512,17 +466,18 @@ static void watch_files_flush(WatchState *w) {
             }
             out[used++] = tag;
             out[used++] = '\t';
-            memcpy(out + used, p, plen);
+            memcpy(out + used, emit, plen);
             used += plen;
             out[used++] = '\n';
         }
     }
     file_set_clear(w);
     if (used == 0) return;
+    bool full_out = (used == 3u && memcmp(out, "F\t\n", 3) == 0);
     pthread_mutex_lock(&w->pend_mu);
     bool already_full = (w->files_len == 3u && memcmp(w->files_tsv, "F\t\n", 3) == 0);
     if (!already_full) {
-        if (w->files_len + used > WATCH_FILES_TSV_CAP) {
+        if (full_out || w->files_len + used > WATCH_FILES_TSV_CAP) {
             memcpy(w->files_tsv, "F\t\n", 3);
             w->files_len = 3;
         } else {
@@ -629,16 +584,14 @@ uint64_t gui2_watch_start(
         for (uint64_t off = 0; off < root_len; ) {
             const uint8_t *nul = memchr(custom_root + off, 0, (size_t)(root_len - off));
             uint64_t slen = nul ? (uint64_t)(nul - (custom_root + off)) : (root_len - off);
-            char tmp[PATH_MAX];
-            if (slen > 0 && watch_copy_path(tmp, custom_root + off, slen))
-                watch_paths_add(&w->roots, tmp, (uint32_t)strlen(tmp));
+            if (slen > 0) watch_add_root(&w->roots, &w->raw_roots, custom_root + off, slen);
             off += slen + (nul ? 1u : 0u);
         }
     } else {
-        watch_paths_add(&w->roots, w->home, (uint32_t)strlen(w->home));
+        watch_add_root(&w->roots, &w->raw_roots, home, home_len);
     }
     if (cache_len > 0 && !watch_copy_path(w->cache, cache_path, cache_len)) {
-        watch_paths_free(&w->roots); free(w); return 0;
+        watch_paths_free(&w->roots); watch_paths_free(&w->raw_roots); free(w); return 0;
     }
     pthread_mutex_init(&w->pend_mu, NULL);
     atomic_init(&w->shutdown, false);
@@ -662,6 +615,7 @@ uint64_t gui2_watch_start(
         free(w->files_tsv);
         free(w->files_scratch);
         watch_paths_free(&w->roots);
+        watch_paths_free(&w->raw_roots);
         pthread_mutex_destroy(&w->pend_mu);
         free(w);
         return 0;
@@ -675,6 +629,7 @@ uint64_t gui2_watch_start(
         free(w->files_tsv);
         free(w->files_scratch);
         watch_paths_free(&w->roots);
+        watch_paths_free(&w->raw_roots);
         pthread_mutex_destroy(&w->pend_mu);
         free(w);
         return 1;
@@ -722,6 +677,7 @@ uint64_t switchblade_mac_watch_stop(uint64_t host) {
     pthread_mutex_unlock(&w->pend_mu);
     watch_paths_free(&changed);
     watch_paths_free(&w->roots);
+    watch_paths_free(&w->raw_roots);
     pthread_mutex_destroy(&w->pend_mu);
     free(w->apps_tsv);
     free(w->apps_scratch);

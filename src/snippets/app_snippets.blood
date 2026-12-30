@@ -29,6 +29,24 @@ priv fn app_snippet_preview_ctx(st: LauncherState, now_s: i64) -> SnippetExpandC
 }
 
 priv const SNIPPET_HUD_TOAST_MS: u64 = 2400
+/// Maximum expanded UTF-8 bytes accepted by native global auto-expansion.
+/// macOS pastes via the pasteboard (256 KiB clipboard + 16 KiB template); Windows types via SendInput (16 KiB).
+priv const SNIPPET_AUTOEXPAND_MAX_MAC: u64 = CLIP_MAX_BYTES + 16_384
+priv const SNIPPET_AUTOEXPAND_MAX_WIN: u64 = 16_384
+
+priv fn snippet_auto_expand_max_bytes(platform: Platform) -> u64 {
+    if platform.is_windows() { SNIPPET_AUTOEXPAND_MAX_WIN } else { SNIPPET_AUTOEXPAND_MAX_MAC }
+}
+
+priv fn snippet_auto_expand_toast(platform: Platform, applied: bool, text_len: u64, clip_truncated: bool) -> str {
+    if applied {
+        if clip_truncated { "Clipboard trimmed to 256 KB" } else { "" }
+    } else if text_len > snippet_auto_expand_max_bytes(platform) {
+        "Snippet too long to auto-expand"
+    } else {
+        ""
+    }
+}
 
 priv fn snippet_clip_toast(base: str, truncated: bool) -> str {
     if truncated { "$base (clipboard trimmed to 256 KB)" } else { base.clone() }
@@ -107,9 +125,11 @@ priv fn app_poll_snippet_candidate(mut st: LauncherState, host: HostHandle) need
         if n == 0 { return }
         let payload = host_bytes_to_str(buf, n, false)
         if app_expand_pending_snippet(mut st, host, payload) is .Some(exp) {
-            let _ = host_snippets_apply(host, exp.text, exp.cursor_back)
-            if snippet_uses_clipboard(payload) && st.catalog.snippet_clip_truncated {
-                Notify.hud_toast(host, "Clipboard trimmed to 256 KB", SNIPPET_HUD_TOAST_MS)
+            let applied = host_snippets_apply(host, exp.text, exp.cursor_back)
+            let trimmed = snippet_uses_clipboard(payload) && st.catalog.snippet_clip_truncated
+            let msg = snippet_auto_expand_toast(st.platform, applied, exp.text.len(), trimmed)
+            if msg.len() > 0 {
+                Notify.hud_toast(host, msg, SNIPPET_HUD_TOAST_MS)
             }
         }
     }
@@ -138,14 +158,30 @@ priv fn app_refilter_snippets(mut st: LauncherState, keep: Option<SnippetId>) {
     st.dirty = true
 }
 
+@budget(max_heap_allocs: 0)
+priv fn snippets_records_eq(a: SnippetStore, b: SnippetStore) -> bool {
+    if a.items.len() != b.items.len() { return false }
+    for i: u64 in 0..a.items.len() {
+        if a.items[i].keyword != b.items[i].keyword
+            || a.items[i].name != b.items[i].name
+            || a.items[i].symbol != b.items[i].symbol
+            || a.items[i].content != b.items[i].content
+        {
+            return false
+        }
+    }
+    true
+}
+
 /// Re-read the hand-edited quicklinks and snippets on summon, including external changes.
 priv fn app_reload_user_config(mut st: LauncherState, host: HostHandle) needs { Input, std.sys.Fs } {
-    st.catalog.quicklinks = merge_quicklinks_tsv(load_quicklinks_tsv_raw(st.home))
+    app_reload_quicklinks(mut st, host)
     match host_read_config(st.home, "snippets.tsv") {
         ConfigRead.Text { text } => {
-            let prev = SnippetStore.encode_tsv(st.catalog.snippets)
-            st.catalog.snippets = SnippetStore.decode_tsv(text)
-            if SnippetStore.encode_tsv(st.catalog.snippets) != prev {
+            let next = SnippetStore.decode_tsv(text)
+            let changed = !snippets_records_eq(st.catalog.snippets, next)
+            st.catalog.snippets = next
+            if changed {
                 app_sync_snippet_expander(st, host)
             }
         }
@@ -155,6 +191,7 @@ priv fn app_reload_user_config(mut st: LauncherState, host: HostHandle) needs { 
             app_sync_snippet_expander(st, host)
         }
     }
+    app_reload_custom_theme(mut st)
     if st.mode is ViewMode.Snippets { app_refilter_snippets(mut st, Option<SnippetId>.None) }
     if st.mode is ViewMode.Quicklinks && !st.overlay.ql_editor.editing { app_refilter_quicklinks(mut st, "") }
 }
@@ -362,13 +399,14 @@ priv fn app_bg_exec_finish(mut st: LauncherState, mut vs: LauncherViewState, hos
 }
 
 priv fn app_launch_script_req(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, sc: ScriptCmd, args: Vec<str>, stdin_text: str, mode: ScriptMode, paste_back: bool, copy_back: bool, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    if app_try_arm_script_confirm(mut st, sc, now_ns) { return () }
     let key = script_key(sc)
     let title = sc.title.clone()
     let path = sc.path.clone()
     let is_path_cmd = sc.is_path_cmd
     let cwd = script_expand_cwd(sc.cwd, st_user_home(st))
     let sel = app_script_selection(st)
-    let launch_query = st.query.clone()
+    let launch_query = if root_has_staged_script(st) { "" } else { st.query.clone() }
     let first_arg = if args.len() == 1 { args[0].clone() } else { "" }
     if root_has_staged_script(st) {
         app_clear_staged_root_args(mut st)
@@ -545,6 +583,7 @@ priv fn app_open_scripts_folder(mut st: LauncherState, host: HostHandle, now_ns:
 /// Rescan the scripts folder and say how many commands it holds.
 priv fn app_reload_scripts(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
     if st.is_live() { st.catalog.scripts = ScriptCatalog.load_from_dir(st.home) }
+    if st.overlay.confirm_script is .Some { let _ = app_clear_system_confirm(mut st) }
     if template_form_open(st) && !app_template_still_current(st) { app_template_form_close(mut st) }
     app_refresh_results(mut st, mut vs, host)
     let n = st.catalog.scripts.items.len()
@@ -567,7 +606,11 @@ priv fn app_run_item_hotkey(mut st: LauncherState, mut vs: LauncherViewState, ho
         let found = for sc in st.catalog.scripts.items { if script_key(sc) == key { break Option<ScriptId>.Some(sc.id) } } else { Option<ScriptId>.None }
         if found is .Some(id) {
             let sc = script_at(st.catalog.scripts, id)
-            if sc.takes_arg && !st.visible { app_summon(mut st, mut vs, host, now_ns) }
+            if sc.needs_confirmation && !sc.takes_arg && !app_is_script_confirm_armed(st, sc.path, now_ns) {
+                app_show_confirm_script(mut st, mut vs, host, sc.uri_key, sc.title, now_ns)
+            } else if sc.takes_arg && !st.visible {
+                app_summon(mut st, mut vs, host, now_ns)
+            }
             app_run_script_cmd(mut st, mut vs, host, id, now_ns)
         }
     }

@@ -17,7 +17,7 @@ pub struct CtlLogsArgs { pub limit: u32 = 50, pub clear: bool = false }
 @derive(std.Json) pub struct CtlKeywordArgs { pub keyword: str }
 @derive(std.Json) pub struct CtlSaveTabArgs { pub keyword: str = "", pub name: str = "" }
 @derive(std.Json) pub struct CtlSnippetAddArgs { pub name: str, pub content: str, pub keyword: str = "" }
-@derive(std.Json) pub struct CtlImportArgs { pub path: str, @std.Json(omit_empty: true) pub format: str = "auto", pub dry_run: bool = false }
+@derive(std.Json) pub struct CtlImportArgs { pub path: str, @std.Json(omit_empty: true) pub format: str = "auto", pub dry_run: bool = false, pub clipboard_only: bool = false, @std.Json(omit_empty: true) pub password: str = "" }
 @derive(std.Json) pub struct CtlConfigGetArgs { pub key: str }
 @derive(std.Json) pub struct CtlConfigResetArgs { @std.Json(omit_empty: true) pub key: str = "", pub all: bool = false }
 @derive(std.Json) pub struct CtlPinArgs { pub mode: str }
@@ -72,7 +72,7 @@ priv const MCP_TOOLS: [McpToolSpec; 24] = [
     McpToolSpec { name: "switchblade_quit", op: "quit", shape: McpArgShape.Empty, desc: "Cleanly stop a running Switchblade daemon." },
     McpToolSpec { name: "switchblade_show", op: "show", shape: McpArgShape.Empty, desc: "Show the Switchblade launcher panel." },
     McpToolSpec { name: "switchblade_hide", op: "hide", shape: McpArgShape.Empty, desc: "Hide the Switchblade launcher panel." },
-    McpToolSpec { name: "switchblade_switch_mode", op: "mode", shape: McpArgShape.Mode, desc: "Switch to a Switchblade view (root, quicklinks, snippets, clipboard, emoji, settings, chat, audio, bluetooth, weather, dictionary, timers, tabs, windows, storage, speedtest, schedule, contacts, monitor, translate, processes, camera, widgets, menu_items, calc-history, studio3d, onboarding, plugin, or gif when labs.gif_mode is enabled). Silent by default; pass reveal: true to show the panel." },
+    McpToolSpec { name: "switchblade_switch_mode", op: "mode", shape: McpArgShape.Mode, desc: "Switch to a Switchblade view (root, quicklinks, snippets, clipboard, emoji, settings, chat, audio, bluetooth, weather, dictionary, timers, tabs, windows, storage, speedtest, schedule, contacts, monitor, translate, processes, camera, widgets, menu_items, calc-history, studio3d, onboarding, plugin, or gif). Silent by default; pass reveal: true to show the panel." },
     McpToolSpec { name: "switchblade_search", op: "search", shape: McpArgShape.Search, desc: "Search Switchblade across apps, commands, files, quicklinks, and snippets without acting (limit defaults to 10, capped at 50). Offline mode searches commands, quicklinks, snippets, and inline answers." },
     McpToolSpec { name: "switchblade_run", op: "run", shape: McpArgShape.Run, desc: "Run a Switchblade command by exact cmd: or ext: key or title, or launch the top matching app or quicklink. Silent by default; pass reveal: true when the target opens a view or prompt." },
     McpToolSpec { name: "switchblade_toast", op: "toast", shape: McpArgShape.Toast, desc: "Show a brief status toast message in Switchblade. Silent when hidden unless reveal: true is passed." },
@@ -87,7 +87,7 @@ priv const MCP_TOOLS: [McpToolSpec; 24] = [
     McpToolSpec { name: "switchblade_import", op: "import", shape: McpArgShape.Import, desc: "Import snippets and quicklinks from a local export file (Raycast, Alfred, Espanso YAML, CSV/TSV, macOS Text Replacements plist/JSON, TextExpander plist, or JSON). Supports format override and dry_run preview." },
     McpToolSpec { name: "switchblade_config_list", op: "config.list", shape: McpArgShape.Empty, desc: "List all user-configurable Switchblade settings (including summon_hotkey and hotkey_toggle_visibility) with key, type, value, default, allowed enum values, platform, and description. Never exposes secrets." },
     McpToolSpec { name: "switchblade_config_get", op: "config.get", shape: McpArgShape.ConfigGet, desc: "Read one Switchblade setting by key (for example summon_hotkey, hotkey_toggle_visibility, appearance, ui_scale, default_currency, clipboard.enabled, hyperkey.quick_press). Never exposes secrets." },
-    McpToolSpec { name: "switchblade_config_set", op: "config.set", shape: McpArgShape.ConfigSet, desc: "Validate and update one Switchblade setting, applying live when running or saving atomically when offline. Returns {key, value, previous, changed}. Supports summon_hotkey on all platforms (auto, cmd+space, opt+space, alt+space, ctrl+space, super+space, or a custom chord; on Linux uses X11 or the Wayland GlobalShortcuts portal, otherwise bind switchblade --toggle in your compositor) and hotkey_toggle_visibility (macOS, boolean, off by default)." },
+    McpToolSpec { name: "switchblade_config_set", op: "config.set", shape: McpArgShape.ConfigSet, desc: "Validate and update one Switchblade setting, applying live when running or saving atomically when offline. Returns {key, value, previous, changed}. Supports summon_hotkey on all platforms (auto, cmd+space, opt+space, alt+space, ctrl+space, super+space, copilot on Windows for Win+Shift+F23, double-cmd/double-opt/double-ctrl/double-shift on macOS, double-ctrl/double-alt/double-shift on Windows, or a custom chord; on Linux uses X11 or the Wayland GlobalShortcuts portal, otherwise bind switchblade --toggle in your compositor) and hotkey_toggle_visibility (macOS, boolean, off by default)." },
     McpToolSpec { name: "switchblade_config_reset", op: "config.reset", shape: McpArgShape.ConfigReset, desc: "Reset one Switchblade setting by key, or pass all: true to reset all settings (including summon_hotkey to auto and hotkey_toggle_visibility to false) while preserving pins, aliases, custom per-item hotkeys, hidden items, launch_at_login, and the stored OpenCode password." },
 ]
 
@@ -105,7 +105,7 @@ priv fn mcp_shape_schema(shape: McpArgShape) -> str {
         McpArgShape.Keyword => "{\"type\":\"object\",\"properties\":{\"keyword\":{\"type\":\"string\"}},\"required\":[\"keyword\"],\"additionalProperties\":false}"
         McpArgShape.SaveTab => "{\"type\":\"object\",\"properties\":{\"keyword\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"}},\"additionalProperties\":false}"
         McpArgShape.SnippetAdd => "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"},\"keyword\":{\"type\":\"string\"}},\"required\":[\"name\",\"content\"],\"additionalProperties\":false}"
-        McpArgShape.Import => "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"format\":{\"type\":\"string\",\"enum\":[\"auto\",\"raycast\",\"alfred\",\"espanso\",\"csv\",\"macos-plist\",\"textexpander\",\"json\"]},\"dry_run\":{\"type\":\"boolean\"}},\"required\":[\"path\"],\"additionalProperties\":false}"
+        McpArgShape.Import => "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"format\":{\"type\":\"string\",\"enum\":[\"auto\",\"raycast\",\"alfred\",\"espanso\",\"csv\",\"macos-plist\",\"textexpander\",\"json\"]},\"dry_run\":{\"type\":\"boolean\"},\"clipboard_only\":{\"type\":\"boolean\"}},\"required\":[\"path\"],\"additionalProperties\":false}"
         McpArgShape.ConfigGet => "{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"}},\"required\":[\"key\"],\"additionalProperties\":false}"
         McpArgShape.ConfigSet => "{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"value\":{\"oneOf\":[{\"type\":\"string\"},{\"type\":\"boolean\"},{\"type\":\"integer\"},{\"type\":\"array\",\"items\":{\"type\":\"string\"}}]}},\"required\":[\"key\",\"value\"],\"additionalProperties\":false}"
         McpArgShape.ConfigReset => "{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"all\":{\"type\":\"boolean\"}},\"additionalProperties\":false}"
@@ -148,7 +148,7 @@ priv fn mcp_shape_allows_key(shape: McpArgShape, key: str) -> bool {
         McpArgShape.Keyword => key == "keyword"
         McpArgShape.SaveTab => key == "keyword" || key == "name"
         McpArgShape.SnippetAdd => key == "name" || key == "content" || key == "keyword"
-        McpArgShape.Import => key == "path" || key == "format" || key == "dry_run"
+        McpArgShape.Import => key == "path" || key == "format" || key == "dry_run" || key == "clipboard_only"
         McpArgShape.ConfigGet => key == "key"
         McpArgShape.ConfigSet => key == "key" || key == "value"
         McpArgShape.ConfigReset => key == "key" || key == "all"
@@ -262,14 +262,18 @@ priv fn mcp_decode_req<T: std.Json>(op: str, raw: str) -> Option<str> {
     .Some(ctl_req_json<T>(op, parsed))
 }
 
-priv fn mcp_encode_tool_idx(idx: u64, args: std.json.Value) -> Option<str> {
+priv fn mcp_encode_tool_idx(idx: u64, args: std.json.Value, flavor: std.path.PathFlavor, cwd: str, user_home: str) -> Option<str> {
     let op = MCP_TOOLS[idx].op
     let shape = MCP_TOOLS[idx].shape
     let raw = mcp_args_object_json(shape, args) ?? return .None
     match shape {
         McpArgShape.Empty => mcp_decode_req<CtlEmptyArgs>(op, raw)
         McpArgShape.Inspect => mcp_decode_req<CtlInspectArgs>(op, raw)
-        McpArgShape.Path => mcp_decode_req<CtlPathArgs>(op, raw)
+        McpArgShape.Path => {
+            let parsed = (try std.json.decode<CtlPathArgs>(raw)).ok() ?? return .None
+            parsed.path = ctl_resolve_cli_path_in(flavor, parsed.path, cwd, user_home)
+            .Some(ctl_req_json<CtlPathArgs>(op, parsed))
+        }
         McpArgShape.Logs => mcp_decode_req<CtlLogsArgs>(op, raw)
         McpArgShape.Mode => mcp_decode_req<CtlModeArgs>(op, raw)
         McpArgShape.Search => mcp_decode_req<CtlSearchArgs>(op, raw)
@@ -284,7 +288,11 @@ priv fn mcp_encode_tool_idx(idx: u64, args: std.json.Value) -> Option<str> {
         McpArgShape.Keyword => mcp_decode_req<CtlKeywordArgs>(op, raw)
         McpArgShape.SaveTab => mcp_decode_req<CtlSaveTabArgs>(op, raw)
         McpArgShape.SnippetAdd => mcp_decode_req<CtlSnippetAddArgs>(op, raw)
-        McpArgShape.Import => mcp_decode_req<CtlImportArgs>(op, raw)
+        McpArgShape.Import => {
+            let parsed = (try std.json.decode<CtlImportArgs>(raw)).ok() ?? return .None
+            parsed.path = ctl_resolve_cli_path_in(flavor, parsed.path, cwd, user_home)
+            .Some(ctl_req_json<CtlImportArgs>(op, parsed))
+        }
         McpArgShape.ConfigGet => {
             let parsed = (try std.json.decode<CtlConfigGetArgs>(raw)).ok() ?? return .None
             if std.text.trim(parsed.key).len() == 0 { return .None }
@@ -316,10 +324,16 @@ priv fn mcp_encode_tool_idx(idx: u64, args: std.json.Value) -> Option<str> {
     }
 }
 
+/// Map an MCP tool name + JSON arguments into our canonical control request JSON, resolving
+/// relative and `~` file paths against the caller's `cwd` and `user_home` (matching `ctl`).
+priv fn mcp_build_ctl_request_in(tool_name: str, args: std.json.Value, flavor: std.path.PathFlavor, cwd: str, user_home: str) -> Option<str> {
+    let idx = mcp_find_tool_idx(tool_name) ?? return .None
+    mcp_encode_tool_idx(idx, args, flavor, cwd, user_home)
+}
+
 /// Map an MCP tool name + JSON arguments into our canonical control request JSON.
 priv fn mcp_build_ctl_request(tool_name: str, args: std.json.Value) -> Option<str> {
-    let idx = mcp_find_tool_idx(tool_name) ?? return .None
-    mcp_encode_tool_idx(idx, args)
+    mcp_build_ctl_request_in(tool_name, args, std.path.host_flavor(), "", "")
 }
 
 /// Handle one JSON-RPC 2.0 MCP line; returns Option.None for notifications that take no reply.
@@ -340,10 +354,11 @@ priv fn mcp_handle_line(home: str, explicit_sock: str, line: str) -> Option<str>
     let params = json_get(msg, "params") ?? std.json.Value.Null
     let tname = json_str(params, "name")
     let targs = json_get(params, "arguments") ?? std.json.Value.Null
-    if mcp_find_tool_idx(tname) is .None {
-        return .Some(mcp_error_envelope(id_json, -32602, "Unknown tool: $tname"))
-    }
-    let ctl_req = mcp_build_ctl_request(tname, targs) ?? return .Some(mcp_error_envelope(id_json, -32602, "Invalid arguments for $tname"))
+    let idx = mcp_find_tool_idx(tname) ?? return .Some(mcp_error_envelope(id_json, -32602, "Unknown tool: $tname"))
+    let needs_path = MCP_TOOLS[idx].shape is McpArgShape.Path | McpArgShape.Import
+    let cwd = if needs_path { cli_caller_cwd() } else { "" }
+    let user_home = if needs_path { get_home_dir() } else { "" }
+    let ctl_req = mcp_encode_tool_idx(idx, targs, std.path.host_flavor(), cwd, user_home) ?? return .Some(mcp_error_envelope(id_json, -32602, "Invalid arguments for $tname"))
     let ctl_resp = ctl_send_to_or_offline(home, explicit_sock, ctl_req)
     let payload = "{\"content\":[{\"type\":\"text\",\"text\":${jstr(ctl_resp)}}],\"isError\":${jbool(mcp_response_is_error(ctl_resp))}}"
     .Some(mcp_result_envelope(id_json, payload))

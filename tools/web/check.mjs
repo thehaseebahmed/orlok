@@ -259,10 +259,8 @@ ok(extra.said('toast').at(-1) === 'Pasted into Notes', 'snippet toast stays Past
 
 const calm = await open(true)
 calm.app.control({ op: 'mode', mode: 'storage' })
-const calmStates = calm.said('state').map(s => s.split('\t')[2])
 const calmFrame = calm.run(3)
-ok(calmStates.every(scan => scan === '0') && calmFrame.text.includes('Library'),
-  'reduced motion skips the staged scan', JSON.stringify(calmStates))
+ok(calmFrame.text.includes('Scanned just now') && calm.said('state').every(s => s.split('\t')[2] === '0'), 'reduced motion skips the staged scan')
 // The windows, on a 1200 by 800 page with a clock that only moves when asked.
 let paint = null, time = 0, gentle = false
 globalThis.requestAnimationFrame = run => { paint = run; return 1 }

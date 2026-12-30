@@ -4,6 +4,12 @@ priv fn ti_is_word_byte(b: u8) -> bool {
     std.text.is_ascii_alnum(b) || b == '_' || b >= 128
 }
 
+priv fn ti_is_word_at(s: str, pos: u64) -> bool {
+    let b = s.byte(pos)
+    if b < 128 { return std.text.is_ascii_alnum(b) || b == '_' }
+    std.text.is_alphanumeric(std.text.decode_char(s, pos).c)
+}
+
 priv fn ti_clamp(s: str, pos: u64) -> u64 {
     let p = if pos > s.len() { s.len() } else { pos }
     while p > 0 && p < s.len() && (s.byte(p) & 192) == 128 { p = p - 1 }
@@ -13,30 +19,34 @@ priv fn ti_clamp(s: str, pos: u64) -> u64 {
 priv fn ti_prev_char(s: str, pos: u64) -> u64 {
     let p = ti_clamp(s, pos)
     if p == 0 { return 0 }
-    p = p - 1
-    while p > 0 && (s.byte(p) & 192) == 128 { p = p - 1 }
-    p
+    std.text.prev_grapheme(s, p)
 }
 
 priv fn ti_next_char(s: str, pos: u64) -> u64 {
     let p = ti_clamp(s, pos)
     if p >= s.len() { return s.len() }
-    p = p + 1
-    while p < s.len() && (s.byte(p) & 192) == 128 { p = p + 1 }
-    p
+    std.text.next_grapheme(s, p)
 }
 
 priv fn ti_prev_word(s: str, pos: u64) -> u64 {
     let p = ti_clamp(s, pos)
-    while p > 0 && !ti_is_word_byte(s.byte(ti_prev_char(s, p))) { p = ti_prev_char(s, p) }
-    while p > 0 && ti_is_word_byte(s.byte(ti_prev_char(s, p))) { p = ti_prev_char(s, p) }
+    while p > 0 {
+        let prev = ti_prev_char(s, p)
+        if ti_is_word_at(s, prev) { break }
+        p = prev
+    }
+    while p > 0 {
+        let prev = ti_prev_char(s, p)
+        if !ti_is_word_at(s, prev) { break }
+        p = prev
+    }
     p
 }
 
 priv fn ti_next_word(s: str, pos: u64) -> u64 {
     let p = ti_clamp(s, pos)
-    while p < s.len() && !ti_is_word_byte(s.byte(p)) { p = ti_next_char(s, p) }
-    while p < s.len() && ti_is_word_byte(s.byte(p)) { p = ti_next_char(s, p) }
+    while p < s.len() && !ti_is_word_at(s, p) { p = ti_next_char(s, p) }
+    while p < s.len() && ti_is_word_at(s, p) { p = ti_next_char(s, p) }
     p
 }
 
@@ -302,7 +312,7 @@ priv fn query_search_rect(st: LauncherState, vs: LauncherViewState) -> Option<ui
     if st.mode is ViewMode.Quicklinks && st.overlay.ql_editor.editing { return .None }
     if st.mode is ViewMode.Storage && st.storage.cleanup.reviewing { return .None }
     if st.mode is ViewMode.Plugin && !plugin_has_search(st.live.plugin) { return .None }
-    if st.mode is ViewMode.Translate | ViewMode.AppIcon | ViewMode.SystemMonitor | ViewMode.Speedtest | ViewMode.Uninstall | ViewMode.Camera | ViewMode.Onboarding {
+    if st.mode is ViewMode.Translate | ViewMode.Scratchpad | ViewMode.AppIcon | ViewMode.SystemMonitor | ViewMode.Speedtest | ViewMode.Uninstall | ViewMode.Camera | ViewMode.Onboarding {
         return .None
     }
     vs.mode_search
@@ -339,7 +349,7 @@ priv fn app_sync_query_metrics(mut st: LauncherState, host: HostHandle) needs { 
         st.input.query_anchor = ti_clamp(st.query, st.input.query_anchor)
         st.input.query_sel_all = ti_spans_all(n, st.input.query_cursor, st.input.query_anchor)
     }
-    if st.mode is ViewMode.Translate {
+    if st.mode is ViewMode.Translate | ViewMode.Scratchpad {
         st.input.query_w = 0.0
         return ()
     }
@@ -366,6 +376,7 @@ priv fn app_sync_query_metrics(mut st: LauncherState, host: HostHandle) needs { 
 }
 
 priv fn app_set_query_plain(mut st: LauncherState, text: str) {
+    app_clear_query_preedit(mut st)
     st.query = text.clone()
     st.input.query_cursor = st.query.len()
     st.input.query_anchor = st.query.len()
@@ -383,11 +394,16 @@ priv fn app_commit_query_move(mut st: LauncherState, host: HostHandle, target: u
         tr_place(mut st, target, extend: extend)
         return true
     }
+    if st.mode is ViewMode.Scratchpad {
+        sp_place(mut st, target, extend: extend)
+        return true
+    }
     let (nc, na) = ti_move(st.query, st.input.query_cursor, st.input.query_anchor, target, extend)
     st.input.query_cursor = nc
     st.input.query_anchor = na
     st.input.query_sel_all = ti_spans_all(st.query.len(), nc, na)
     app_sync_query_metrics(mut st, host)
+    if st.mode is ViewMode.Chat { app_chat_file_picker_sync(mut st) }
     st.dirty = true
     true
 }
@@ -405,7 +421,10 @@ priv fn app_commit_query_edit(
         if st.live.translator.undo.len() >= 64 { let _ = (try st.live.translator.undo.remove(0)).ok() }
         st.live.translator.undo.push(tr_snapshot(st))
         st.live.translator.redo.clear()
+    } else if st.mode is ViewMode.Scratchpad && ns != st.query {
+        sp_push_undo(mut st)
     }
+    app_clear_query_preedit(mut st)
     st.query = ns
     st.input.query_cursor = nc
     st.input.query_anchor = na
@@ -439,12 +458,12 @@ priv fn app_try_query_edit_key(
 
     if key == KEY_LEFT || key == KEY_RIGHT {
         if win && mods.alt && !mods.cmd { return false }
-        let settings_cycles = (st.mode is ViewMode.Settings) && !mods.cmd && !mods.alt && !mods.shift && (settings_selected_row(st) ?? SettingRow.DockIcon).cycles_for(st.platform)
+        let settings_cycles = (st.mode is ViewMode.Settings) && !mods.cmd && !mods.alt && !mods.shift && !mods.ctrl && (settings_selected_row(st) ?? SettingRow.DockIcon).cycles_for(st.platform)
         let take_arrow = if n == 0 || settings_cycles {
             false
-        } else if st.mode is ViewMode.Emoji || (st.mode is ViewMode.Gif && st.live.gif.request is .None) || (st.mode is ViewMode.Plugin && plugin_is_grid(st.live.plugin)) || (screenshots_is_grid(st) && st.rows.len() > 0) {
+        } else if st.mode is ViewMode.Emoji || (st.mode is ViewMode.Gif && st.live.gif.request is .None && st.live.gif.hits.len() > 0) || (st.mode is ViewMode.Plugin && plugin_is_grid(st.live.plugin)) || (screenshots_is_grid(st) && st.rows.len() > 0) {
             (mods.alt && !win) || mods.shift || mods.cmd
-        } else if !win && (st.mode is ViewMode.Settings || st.mode is ViewMode.Audio) && mods.cmd && !mods.shift {
+        } else if !win && st.mode is ViewMode.Audio && mods.cmd && !mods.shift {
             false
         } else {
             true
@@ -583,7 +602,7 @@ priv fn app_text_fields(st: LauncherState, vs: LauncherViewState) -> Vec<TextFie
         for i: u64 in 0..n { push_text_field(mut out, tpl_field_rect(i), "Field") }
         return out
     }
-    if script_output_open(st) { return out }
+    if script_output_open(st) || whats_new_open(st) { return out }
     if emoji_combo_editor_open(st) {
         push_text_field(mut out, emoji_combo_input_rect(st.overlay.combo_ed.current.len() > 0), "Combo name")
         return out
@@ -635,6 +654,7 @@ priv fn app_text_fields(st: LauncherState, vs: LauncherViewState) -> Vec<TextFie
             }
         }
         ViewMode.Translate => push_text_field(mut out, tr_text_rect(false), "Source")
+        ViewMode.Scratchpad => push_text_field(mut out, sp_text_rect(), "Scratchpad")
         ViewMode.Chat => {
             if !st.chat.picker.open { push_opt_text_field(mut out, vs.mode_search, "Search") }
         }

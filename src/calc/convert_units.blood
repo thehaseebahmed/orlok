@@ -109,7 +109,9 @@ priv fn conv_parse_feet_inches(raw: str, lower: str, rates: RateTable, default_c
     let n2 = conv_parse_number(lower, p2) ?? return .None
     let p3 = skip_spaces(lower, n2.end)
     let after = conv_feet_inches_end(lower, p3, by_mark, p3 > n2.end) ?? return .None
-    let total_in = n1.value * 12.0 + n2.value
+    let neg = n1.value < 0.0 || (lower.len() > 0 && lower.byte(0) == '-')
+    let n2_signed = lower.byte(p2) == '+' || lower.byte(p2) == '-'
+    let total_in = if neg && !n2_signed { n1.value * 12.0 - n2.value } else { n1.value * 12.0 + n2.value }
     let from_unit = conv_scale(ConvKind.Length, 0.0254, "in")
     let num = ConvNumber { value: total_in, end: after }
     let parts = conv_tail_query(raw, lower, num, from_unit, after, rates, default_currency, false) ?? return .None

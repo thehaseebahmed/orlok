@@ -211,3 +211,57 @@ priv fn clip_preview_lines(text: str, max_lines: u64, max_cols: u64) -> Vec<str>
     }
     out
 }
+
+/// Advance from `start` by at most `max_cols` scalars and at most `max_w` measured points,
+/// always consuming at least one scalar when `start < line.len()`.
+priv fn clip_fit_wrap_cut(line: str, start: u64, max_cols: u64, max_w: f32, size: f32, weight: u64) -> u64 needs { TextMeasure } {
+    let cand = clip_advance_chars(line, start, max_cols)
+    let seg = line[start..cand]
+    if view_text_w(seg, size, weight) <= max_w {
+        cand
+    } else {
+        let fit = view_fit_prefix_end(seg, seg.len(), max_w, size, weight)
+        if fit == 0 { ti_next_char(line, start) } else { start + fit }
+    }
+}
+
+/// Wrap one normalized, newline-free line into `out` (up to `max_lines`), fitting each row within
+/// both `max_cols` Unicode scalars and `max_w` measured points so wide CJK and emoji glyphs wrap
+/// instead of being clipped or ellipsized at draw time.
+priv fn clip_wrap_into_w(mut out: Vec<str>, line: str, max_lines: u64, max_cols: u64, max_w: f32, size: f32, weight: u64) needs { TextMeasure } {
+    if line.len() == 0 {
+        if out.len() < max_lines { out.push("") }
+        return ()
+    }
+    loop (start: u64 = 0) {
+        if start >= line.len() || out.len() >= max_lines { break () }
+        let cut = clip_fit_wrap_cut(line, start, max_cols, max_w, size, weight)
+        if cut >= line.len() {
+            out.push(line[start..line.len()].clone())
+            break ()
+        }
+        if clip_last_space(line, start, cut) is .Some(sp) {
+            out.push(std.text.trim_end(line[start..sp]))
+            continue(clip_skip_spaces(line, sp))
+        } else {
+            out.push(line[start..cut].clone())
+            continue(cut)
+        }
+    }
+}
+
+/// Like `clip_preview_lines`, additionally capping each wrapped row to `max_w` measured points
+/// at `(size, weight)` so wide glyphs wrap cleanly instead of overflowing the pane.
+priv fn clip_preview_lines_w(text: str, max_lines: u64, max_cols: u64, max_w: f32, size: f32, weight: u64) -> Vec<str> needs { TextMeasure } {
+    let out: Vec<str> = []
+    let cols: u64 = std.num.max(max_cols, 1)
+    if text.len() > 0 && max_lines > 0 {
+        let body: str = if std.text.ends_with(text, "\n") { text[0..(text.len() - 1)].clone() } else { text.clone() }
+        for piece in std.text.split(body, "\n") {
+            if out.len() >= max_lines { break () }
+            let line: str = clip_normalize_line(piece)
+            clip_wrap_into_w(mut out, line, max_lines, cols, max_w, size, weight)
+        }
+    }
+    out
+}

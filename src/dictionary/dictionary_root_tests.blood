@@ -1,0 +1,126 @@
+/// Regression tests for Root dictionary previews whose async reply arrives while Dictionary is open.
+namespace switchblade
+
+priv layer LookupSlowReplyTest: Lookup {
+    fn dict_lookup(query: str) -> str { let _ = query; "" }
+    fn dict_request(host: HostHandle, query: str) -> bool { let _ = host; query != "bad/word" }
+    fn dict_read(host: HostHandle) -> str {
+        let _ = host
+        "DICT_V1\tOK\tWiktionary · Datamuse\nHEAD\tephemeral\t\t\t\nPOS\tadjective\t\nDEF\t1\t0\t\tLasting for a short time.\t\t\n"
+    }
+    fn emoji_semantic_init(host: HostHandle, tsv: str) -> bool { let _ = host; let _ = tsv; false }
+    fn emoji_semantic_query(host: HostHandle, query: str) -> str { let _ = host; let _ = query; "" }
+    fn ocr_image(host: HostHandle, path: str) -> bool { let _ = host; let _ = path; false }
+    fn ocr_worker(path: str, join_newline: bool) -> u8 { let _ = path; let _ = join_newline; 1 }
+    fn ocr_drain(host: HostHandle) -> Vec<str> { let _ = host; [] }
+    fn screen_ocr(host: HostHandle) -> bool { let _ = host; false }
+    fn screen_ocr_read(host: HostHandle) -> str { let _ = host; "" }
+    fn screen_capture(host: HostHandle, mode: u64, home: str) -> bool { let _ = host; let _ = mode; let _ = home; false }
+    fn screen_capture_read(host: HostHandle) -> str { let _ = host; "" }
+    fn screenshots_search(host: HostHandle, seq: u64, query: str) -> bool { let _ = host; let _ = seq; let _ = query; false }
+    fn screenshots_read(host: HostHandle) -> str { let _ = host; "" }
+}
+
+test "Root finishes a define preview when the reply arrives in Dictionary" {
+    let host = HostHandle { raw: 1 }
+    provide { std.sys.Host, AppTest } {
+        provide { LookupSlowReplyTest } {
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.platform = Platform.Linux
+            st.visible = true
+            app_set_query_plain(mut st, "define ephemeral")
+            app_refresh_results(mut st, mut vs, host)
+            assert st.dict.root_loading
+            assert st.rows[0].title.contains("Looking up")
+
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 100)
+            assert st.mode is ViewMode.Dictionary
+            app_dict_on_ready(mut st, mut vs, host)
+            assert st.dict.entry.status is DictStatus.Ready
+            assert !st.dict.root_loading
+
+            app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 200)
+            app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 300)
+            assert st.mode is ViewMode.Root
+            assert st.rows[0].title == "Lasting for a short time."
+        }
+    }
+}
+
+test "Root finishes a define preview when the reply arrives after clearing Dictionary" {
+    let host = HostHandle { raw: 1 }
+    provide { std.sys.Host, AppTest } {
+        provide { LookupSlowReplyTest } {
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.platform = Platform.Linux
+            st.visible = true
+            app_set_query_plain(mut st, "define ephemeral")
+            app_refresh_results(mut st, mut vs, host)
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 100)
+            // First Escape clears the Dictionary query without issuing a new host request.
+            app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 200)
+            assert st.mode is ViewMode.Dictionary
+            assert st.dict.entry.status is DictStatus.Idle
+
+            app_dict_on_ready(mut st, mut vs, host)
+            assert st.dict.entry.status is DictStatus.Idle
+            assert !st.dict.root_loading
+
+            app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 300)
+            assert st.mode is ViewMode.Root
+            assert st.rows[0].title == "Lasting for a short time."
+        }
+    }
+}
+
+test "Dictionary lookup for another word clears Root loading so Root re-requests on return" {
+    let host = HostHandle { raw: 1 }
+    provide { std.sys.Host, AppTest } {
+        provide { LookupSlowReplyTest } {
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.platform = Platform.Linux
+            st.visible = true
+            app_set_query_plain(mut st, "define ephemeral")
+            app_refresh_results(mut st, mut vs, host)
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 100)
+
+            // Searching a different word supersedes Root's in-flight request.
+            app_dict_lookup(mut st, host, "fleeting", search: true)
+            assert !st.dict.root_loading
+            assert st.dict.root_entry.status is DictStatus.Idle
+            app_dict_on_ready(mut st, mut vs, host)
+            assert st.dict.root_entry.status is DictStatus.Idle
+
+            app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 200)
+            app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 300)
+            assert st.mode is ViewMode.Root
+            assert st.dict.root_loading
+            app_dict_on_ready(mut st, mut vs, host)
+            assert !st.dict.root_loading
+            assert st.rows[0].title == "Lasting for a short time."
+        }
+    }
+}
+
+test "Refused Dictionary lookup clears Root loading for a different word" {
+    let host = HostHandle { raw: 1 }
+    provide { std.sys.Host, AppTest } {
+        provide { LookupSlowReplyTest } {
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.platform = Platform.Linux
+            st.visible = true
+            app_set_query_plain(mut st, "define ephemeral")
+            app_refresh_results(mut st, mut vs, host)
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 100)
+
+            app_dict_lookup(mut st, host, "bad/word", search: true)
+            assert st.dict.entry.status is DictStatus.Miss
+            assert !st.dict.root_loading
+            assert st.dict.root_entry.status is DictStatus.Idle
+        }
+    }
+}

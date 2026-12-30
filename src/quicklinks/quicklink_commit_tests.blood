@@ -16,7 +16,7 @@ test "A failed Quicklink save leaves the draft open and never publishes a phanto
         assert st.overlay.ql_editor.keyword == "rvw"
         assert quicklinks_encode_tsv(st.catalog.quicklinks) == before
         app_refilter_quicklinks(mut st, "")
-        app_quicklinks_delete_selected(mut st, 2)
+        app_quicklinks_delete_selected(mut st, HostHandle { raw: 0 }, 2)
         assert quicklinks_encode_tsv(st.catalog.quicklinks) == before
     }
 }

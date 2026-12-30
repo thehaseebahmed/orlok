@@ -320,11 +320,19 @@ priv fn app_tr_google(mut st: LauncherState, host: HostHandle) needs { AppServic
         st.live.translator.status = TrStatus.Translating
     } else {
         st.live.translator.status = TrStatus.Failed
+        let too_long_msg = "OpenCode isn't reachable, and this text is too long for Google Translate fallback. Shorten it and try again."
+        let too_long = translate_net_url_too_long(req.text, src_code, dst_code)
         if !st.live.translator.automatic && st.is_live() {
-            st.live.translator.error = "OpenCode isn't reachable, so Google Translate opened in the browser"
-            open_url(tr_google_url(req.src, req.dst, req.text))
+            let page = tr_google_url(req.src, req.dst, req.text)
+            st.live.translator.error = if open_url_opened(page) {
+                "OpenCode isn't reachable, so Google Translate opened in the browser"
+            } else if too_long || page.len() >= OPEN_URL_MAX_BYTES {
+                too_long_msg
+            } else {
+                "OpenCode isn't reachable, and Google Translate couldn't open in the browser."
+            }
         } else {
-            st.live.translator.error = "Translation unavailable. Press Return to retry."
+            st.live.translator.error = if too_long { too_long_msg } else { "Translation unavailable. Press Return to retry." }
         }
     }
     st.dirty = true

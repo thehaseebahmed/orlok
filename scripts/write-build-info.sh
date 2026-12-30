@@ -3,35 +3,26 @@
 # Shared by scripts/build.sh, scripts/build-linux.sh, and scripts/build-windows.sh so all platforms write
 # identical bytes; with no argument and no matching environment variable set, it leaves the file alone.
 set -euo pipefail
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
-DEFAULT_VER="0.1.0"
-if [ -f "$ROOT/VERSION" ]; then
-  DEFAULT_VER="$(tr -d '[:space:]' < "$ROOT/VERSION")"
+if [ -z "${1:-${ORLOK_VERSION:-${SWITCHBLADE_VERSION:-}}}" ] \
+  && [ -z "${2:-${ORLOK_BUILD_CHANNEL:-${SWITCHBLADE_BUILD_CHANNEL:-}}}" ] \
+  && [ -z "${3:-${ORLOK_URL_SCHEME:-${SWITCHBLADE_URL_SCHEME:-}}}" ]; then
+  exit 0
 fi
-VERSION="${1:-${ORLOK_VERSION:-${SWITCHBLADE_VERSION:-}}}"
-CHANNEL="${2:-${ORLOK_BUILD_CHANNEL:-${SWITCHBLADE_BUILD_CHANNEL:-}}}"
-URL_SCHEME="${3:-${ORLOK_URL_SCHEME:-${SWITCHBLADE_URL_SCHEME:-}}}"
-[ -n "$VERSION" ] || [ -n "$CHANNEL" ] || [ -n "$URL_SCHEME" ] || exit 0
-VERSION="${VERSION:-$DEFAULT_VER}"
-CHANNEL="${CHANNEL:-local}"
-URL_SCHEME="${URL_SCHEME:-orlok}"
 
-cat > "$ROOT/src/build_info.blood" <<BUILDINFO
-/// Build-time release metadata for Switchblade. Local builds keep these defaults;
-/// \`scripts/build.sh\` overrides \`SWITCHBLADE_VERSION\`, \`SWITCHBLADE_BUILD_CHANNEL\`, and \`SWITCHBLADE_URL_SCHEME\`.
-namespace switchblade
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
 
-pub const SWITCHBLADE_VERSION: str = "$VERSION"
-pub const SWITCHBLADE_BUILD_CHANNEL: str = "$CHANNEL"
-pub const SWITCHBLADE_URL_SCHEME: str = "$URL_SCHEME"
-priv const SWITCHBLADE_RELEASE_SERVICE: str = "https://anoma.ly/release"
-priv const SWITCHBLADE_RELEASE_APP: str = "switchblade"
-priv const SWITCHBLADE_RELEASE_ARTIFACT: str = "desktop"
-priv const SWITCHBLADE_RELEASE_TARGET: str = "macos-arm64"
-priv const SWITCHBLADE_LINUX_TARGET: str = "linux-x64"
-priv const SWITCHBLADE_WINDOWS_TARGET: str = "windows-x64"
-priv const SWITCHBLADE_RELEASE_TEAM: str = "5NZ4Q7NXJ4"
-priv const SWITCHBLADE_LINUX_TEAM: str = "linux"
-priv const SWITCHBLADE_WINDOWS_TEAM: str = "windows"
-BUILDINFO
+# shellcheck source=scripts/toolchain.sh
+. "$ROOT/scripts/toolchain.sh"
+if [ ! -x "$BLOOD" ] && [ ! -f "$BLOOD" ]; then
+  echo "write-build-info.sh: missing compiler ($BLOOD). Run ./scripts/install-toolchain.sh." >&2
+  exit 1
+fi
+ensure_std_store
+
+SB_BLOOD="$BLOOD"
+if command -v cygpath >/dev/null 2>&1; then
+  SB_BLOOD="$(cygpath -w "$BLOOD")"
+fi
+exec env SB_BLOOD="$SB_BLOOD" "$BLOOD" run tools/write_build_info.blood -- "$@"

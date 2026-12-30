@@ -118,7 +118,6 @@ pub enum DeepLinkError {
     QueryTooLong,
     Blocked { target: str },
     UnsupportedPlatform { target: str, reason: str },
-    Unavailable { reason: str },
 }
 
 /// Human-readable message for CLI stderr, control-socket replies, and diagnostic logs.
@@ -139,7 +138,6 @@ pub fn deep_link_error_text(err: DeepLinkError) -> str {
         .QueryTooLong => "query parameter 'q' exceeds $DEEP_LINK_MAX_QUERY_BYTES bytes"
         .Blocked { target } => "'$target' cannot be opened from a URL (use `$BRAND_CLI ctl` instead)"
         .UnsupportedPlatform { target, reason } => "'$target': $reason"
-        .Unavailable { reason } => reason.clone()
     }
 }
 
@@ -155,13 +153,13 @@ pub fn deep_link_has_scheme(raw: str) -> bool {
 }
 
 /// All `ViewMode` variants in canonical discovery order (exhaustive check enforced by `deep_link_view_policy`).
-priv const DEEP_LINK_ALL_VIEWS: [ViewMode; 30] = [
+priv const DEEP_LINK_ALL_VIEWS: [ViewMode; 31] = [
     ViewMode.Root, ViewMode.Clipboard, ViewMode.Emoji, ViewMode.Gif, ViewMode.Camera,
     ViewMode.Processes, ViewMode.Weather, ViewMode.Schedule, ViewMode.Chat, ViewMode.Widgets,
     ViewMode.Audio, ViewMode.Bluetooth, ViewMode.Snippets, ViewMode.Quicklinks, ViewMode.Dictionary,
     ViewMode.Timers, ViewMode.Tabs, ViewMode.Windows, ViewMode.MenuItems, ViewMode.CalcHistory,
     ViewMode.Storage, ViewMode.Settings, ViewMode.AppIcon, ViewMode.Contacts, ViewMode.SystemMonitor,
-    ViewMode.Translate, ViewMode.Onboarding, ViewMode.Speedtest, ViewMode.Uninstall, ViewMode.Plugin,
+    ViewMode.Translate, ViewMode.Scratchpad, ViewMode.Onboarding, ViewMode.Speedtest, ViewMode.Uninstall, ViewMode.Plugin,
 ]
 
 /// Exhaustive, fail-closed policy for every `ViewMode`. Never add a wildcard arm.
@@ -176,7 +174,7 @@ pub fn deep_link_view_policy(mode: ViewMode) -> DeepLinkViewPolicy {
             DeepLinkViewPolicy.Open { accepts_query: true, accepts_tab: false }
         }
         ViewMode.Camera | ViewMode.Widgets | ViewMode.Timers | ViewMode.AppIcon
-        | ViewMode.SystemMonitor | ViewMode.Onboarding | ViewMode.Speedtest => {
+        | ViewMode.SystemMonitor | ViewMode.Scratchpad | ViewMode.Onboarding | ViewMode.Speedtest => {
             DeepLinkViewPolicy.Open { accepts_query: false, accepts_tab: false }
         }
         ViewMode.Settings => DeepLinkViewPolicy.Open { accepts_query: false, accepts_tab: true }
@@ -192,7 +190,7 @@ priv fn deep_link_view_support(mode: ViewMode) -> PlatformSupport {
         | ViewMode.Processes | ViewMode.Weather | ViewMode.Chat | ViewMode.Widgets
         | ViewMode.Audio | ViewMode.Snippets | ViewMode.Quicklinks | ViewMode.Dictionary
         | ViewMode.Timers | ViewMode.CalcHistory | ViewMode.Settings | ViewMode.SystemMonitor
-        | ViewMode.Translate | ViewMode.Onboarding | ViewMode.Speedtest | ViewMode.Plugin => PlatformSupport.All
+        | ViewMode.Translate | ViewMode.Scratchpad | ViewMode.Onboarding | ViewMode.Speedtest | ViewMode.Plugin => PlatformSupport.All
         ViewMode.Camera | ViewMode.Schedule | ViewMode.Bluetooth | ViewMode.Tabs
         | ViewMode.Windows | ViewMode.MenuItems | ViewMode.AppIcon | ViewMode.Contacts => PlatformSupport.MacAndWindows
         ViewMode.Storage | ViewMode.Uninstall => PlatformSupport.MacOnly
@@ -213,8 +211,8 @@ pub fn deep_link_action_policy(action: SystemAction) -> DeepLinkPolicy {
         | SystemAction.OpenDictionary | SystemAction.OpenTimers | SystemAction.OpenTabs
         | SystemAction.OpenWindows | SystemAction.OpenMenuItems | SystemAction.CreateEvent
         | SystemAction.OpenCalcHistory | SystemAction.OpenContacts | SystemAction.OpenSystemMonitor
-        | SystemAction.OpenTranslator | SystemAction.OpenStorage | SystemAction.OpenSettings
-        | SystemAction.EditAiModel | SystemAction.OpenAppIconStudio | SystemAction.OpenOnboarding => {
+        | SystemAction.OpenTranslator | SystemAction.OpenScratchpad | SystemAction.OpenStorage | SystemAction.OpenSettings
+        | SystemAction.EditAiModel | SystemAction.OpenAppIconStudio | SystemAction.OpenOnboarding | SystemAction.OpenWhatsNew => {
             DeepLinkPolicy.Open
         }
 
@@ -232,7 +230,8 @@ pub fn deep_link_action_policy(action: SystemAction) -> DeepLinkPolicy {
         | SystemAction.WindowMakeLarger | SystemAction.WindowMakeSmaller
         | SystemAction.WindowMoveUp | SystemAction.WindowMoveDown
         | SystemAction.WindowMoveLeft | SystemAction.WindowMoveRight
-        | SystemAction.WindowCenterHalf | SystemAction.WindowCenterThreeFourths | SystemAction.WindowTopCenterSixth
+        | SystemAction.WindowCenterHalf | SystemAction.WindowFirstThreeFourths
+        | SystemAction.WindowCenterThreeFourths | SystemAction.WindowLastThreeFourths | SystemAction.WindowTopCenterSixth
         | SystemAction.WindowMoveToLeftEdge | SystemAction.WindowMoveToRightEdge
         | SystemAction.WindowMoveToTopEdge | SystemAction.WindowMoveToBottomEdge
         | SystemAction.WindowToggleFullscreen
@@ -577,6 +576,7 @@ priv fn app_deep_link_rebuild_root_local(mut st: LauncherState, mut vs: Launcher
     dt_sync_memo(mut st.input.dt_memo, st.query)
     let now_s = now_epoch_s()
     let ctx = app_build_root_query_ctx(st, st.query, SearchScope.Root, MAX_RESULTS, now_s, st.input.dt_memo)
+    st.live.stocks.quote = ctx.stock_quote.clone()
     st.rows = build_root_rows_borrowed(
         st.catalog.cat, st.idx, st.catalog.cmds, st.catalog.emojis, st.catalog.quicklinks,
         st.catalog.snippets.items, st.catalog.scripts.items, st.live.procs, st.catalog.panes,
@@ -586,6 +586,8 @@ priv fn app_deep_link_rebuild_root_local(mut st: LauncherState, mut vs: Launcher
     inject_root_clipboard_hits(mut st.rows, st.clipboard, st.overrides.clip_in_search, st.query, now_s, MAX_RESULTS)
     inject_root_contact_hits(mut st.rows, st.live.contacts, st.overrides.contacts_opened, st.platform, st.query, MAX_RESULTS)
     inject_root_bookmark_hits(mut st.rows, st.live.bookmarks, st.catalog.usage, st.query, now_s, MAX_RESULTS)
+    inject_root_ssh_hits(mut st.rows, st.live.ssh_hosts, st.catalog.usage, st.query, now_s, MAX_RESULTS)
+    inject_root_project_hits(mut st.rows, st.live.projects, st.catalog.usage, st.query, now_s, MAX_RESULTS)
     st.live.plugin_root.inline_pending_query = ""
     st.live.plugin_root.inline_due_ns = 0
     app_sync_live_widgets(mut st, now_s)
@@ -670,9 +672,6 @@ pub fn app_dispatch_deep_link(
                     reason: st.platform.unavailable(),
                 })
             }
-            if mode is ViewMode.Gif && !st.overrides.labs_gif_mode {
-                return .Err(DeepLinkError.Unavailable { reason: GIF_LAB_OFF_TOAST.clone() })
-            }
             if settings_tab is .Some(sec) && !sec.support().supports(st.platform) {
                 return .Err(DeepLinkError.UnsupportedPlatform {
                     target: "settings?tab=${sec.slug()}",
@@ -700,9 +699,6 @@ pub fn app_dispatch_deep_link(
                     target: "command/$id",
                     reason: st.platform.unavailable(),
                 })
-            }
-            if action is SystemAction.OpenGif && !st.overrides.labs_gif_mode {
-                return .Err(DeepLinkError.Unavailable { reason: GIF_LAB_OFF_TOAST.clone() })
             }
             if !st.visible { app_summon(mut st, mut vs, host, now_ns) }
             if !(st.overlay.card is PanelCard.None) { app_close_card(mut st) }

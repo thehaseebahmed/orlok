@@ -31,18 +31,19 @@ pub service Store {
     fn unlink(path: str)
 }
 
-/// `Store` backed by `std.sys.Fs` for config files and `DesktopHost` for atomic 0600 writes and unlinks.
+priv fn store_write_private_live(path: str, text: str) -> bool needs { switchblade_host.DesktopHost } {
+    if path.len() == 0 { return false }
+    let pb = std.bytes.of_str(path)
+    let db = std.bytes.of_str(text)
+    switchblade_host.DesktopHost.write_private_file(pb.view_of(), db.view_of()) != 0
+}
+
+/// `Store` backed by `std.sys.Fs` for reads and `DesktopHost` for atomic 0600 writes and unlinks.
 pub layer Store.Live: Store needs { std.sys.Fs, switchblade_host.DesktopHost } {
     fn write_config(home: str, name: str, text: str) -> bool {
         if home.len() == 0 || (host_read_config(home, name) is ConfigRead.Failed) { return false }
-        try {
-            std.sys.Fs.make_dir_all(host_config_dir(home))?
-            let target = host_resolve_config_target(home, name) ?? return false
-            std.sys.Fs.write(target, std.bytes.of_str(text))?
-            true
-        } catch {
-            std.sys.IoError { .. } => false
-        }
+        let target = host_resolve_config_target(home, name) ?? return false
+        store_write_private_live(target, text)
     }
 
     fn read_private(path: str) -> str {
@@ -57,10 +58,7 @@ pub layer Store.Live: Store needs { std.sys.Fs, switchblade_host.DesktopHost } {
     }
 
     fn write_private(path: str, text: str) -> bool {
-        if path.len() == 0 { return false }
-        let pb = std.bytes.of_str(path)
-        let db = std.bytes.of_str(text)
-        switchblade_host.DesktopHost.write_private_file(pb.view_of(), db.view_of()) != 0
+        store_write_private_live(path, text)
     }
 
     fn unlink(path: str) {

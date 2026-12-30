@@ -1,0 +1,168 @@
+/// Regression tests for offline `ctl` advisory locking on `overrides.tsv` (#794).
+namespace switchblade
+
+@derive(Copy)
+priv struct LockProbeState {
+    locked_writes: u64 = 0
+    unlocked_writes: u64 = 0
+}
+
+pub shareable service LockProbeControl {
+    fn record(locked: bool)
+    fn counts() -> (u64, u64)
+}
+
+pub layer LockProbeStore(): LockProbeControl {
+    let state: std.sync.Shared<std.sync.Mutex<LockProbeState>> = std.sync.Shared.new_mutex<LockProbeState>(LockProbeState {})
+
+    fn record(locked: bool) {
+        std.sync.Shared.with_mutex<LockProbeState, ()>(state, { mut s: LockProbeState =>
+            if locked { s.locked_writes = s.locked_writes + 1 } else { s.unlocked_writes = s.unlocked_writes + 1 }
+        })
+    }
+
+    fn counts() -> (u64, u64) {
+        let out: (u64, u64) = (0, 0)
+        std.sync.Shared.with_mutex<LockProbeState, ()>(state, { mut s: LockProbeState =>
+            out = (s.locked_writes, s.unlocked_writes)
+        })
+        out
+    }
+}
+
+priv fn lock_probe_is_held(lock_path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let fd = std.sys.Fs.open(lock_path, std.sys.OpenHow.ReadWrite)?
+        defer std.sys.Fs.close_quiet(move fd)
+        try {
+            std.sys.Fs.lock(fd, std.os.FlockMode.ExclusiveNonBlocking)?
+            false
+        } catch {
+            std.sys.IoError { kind, .. } => kind is std.sys.IoKind.WouldBlock
+        }
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+pub layer Store.LockProbe: Store needs { std.sys.Fs, LockProbeControl } {
+    fn write_config(home: str, name: str, text: str) -> bool {
+        if home.len() == 0 || (host_read_config(home, name) is ConfigRead.Failed) { return false }
+        if name == "overrides.tsv" {
+            let lock_path = "${host_cache_dir(home, "locks")}/overrides.tsv.lock"
+            LockProbeControl.record(lock_probe_is_held(lock_path))
+        }
+        try {
+            std.sys.Fs.make_dir_all(host_config_dir(home))?
+            let target = host_resolve_config_target(home, name) ?? return false
+            std.sys.Fs.write(target, std.bytes.of_str(text))?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+    }
+
+    fn read_private(path: str) -> str {
+        match store_read_private_checked(path) {
+            ConfigRead.Text { text } => text
+            ConfigRead.Missing | ConfigRead.Failed => ""
+        }
+    }
+    fn read_private_checked(path: str) -> ConfigRead { store_read_private_checked(path) }
+    fn write_private(path: str, text: str) -> bool {
+        if path.len() == 0 { return false }
+        (try std.sys.Fs.write(path, std.bytes.of_str(text))).is_ok()
+    }
+    fn unlink(path: str) { let _ = path }
+}
+
+test "offline ai-model, opencode-url and quicklink rename hold overrides.tsv lock during writes" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        provide { LockProbeStore, Store.LockProbe } {
+            let tmp = std.os.temp_dir("/tmp", "sb_ov_lock")?
+            defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
+            let home = resolve_store_home("/Users/demo", tmp)
+            let lock_path = "${host_cache_dir(home, "locks")}/overrides.tsv.lock"
+
+            // Read-only queries do not create or take the lock.
+            assert ctl_response_is_ok(ctl_dispatch_offline(home, "{\"op\":\"ai_model\",\"action\":\"get\"}"))
+            assert ctl_response_is_ok(ctl_dispatch_offline(home, "{\"op\":\"opencode_url\",\"action\":\"get\"}"))
+            assert !(std.sys.Fs.exists(lock_path)?)
+
+            // Every mutating ai-model and opencode-url call holds the exclusive lock while writing.
+            assert ctl_response_is_ok(ctl_dispatch_offline(home, "{\"op\":\"ai_model\",\"action\":\"set\",\"model\":\"example/model1\"}"))
+            assert !lock_probe_is_held(lock_path)
+            assert ctl_response_is_ok(ctl_dispatch_offline(home, "{\"op\":\"opencode_url\",\"action\":\"set\",\"url\":\"http://127.0.0.1:5000\"}"))
+            assert !lock_probe_is_held(lock_path)
+            assert ctl_response_is_ok(ctl_dispatch_offline(home, "{\"op\":\"opencode_url\",\"url\":\"http://127.0.0.1:5001\"}"))
+            assert !lock_probe_is_held(lock_path)
+            assert ctl_response_is_ok(ctl_dispatch_offline(home, "{\"op\":\"ai_model\",\"action\":\"reset\"}"))
+            assert !lock_probe_is_held(lock_path)
+            assert ctl_response_is_ok(ctl_dispatch_offline(home, "{\"op\":\"opencode_url\",\"action\":\"reset\"}"))
+            assert !lock_probe_is_held(lock_path)
+
+            let (locked, unlocked) = LockProbeControl.counts()
+            assert locked == 5 && unlocked == 0
+
+            // Renaming or removing a quicklink with bindings also locks overrides.tsv while writing.
+            assert ctl_response_is_ok(ctl_dispatch_offline(home, "{\"op\":\"quicklinks.add\",\"keyword\":\"docs\",\"url\":\"https://example.com/docs\",\"name\":\"Docs\"}"))
+            let seed = OverrideStore.new()
+            OverrideStore.set_alias(mut seed, "dc", "ql:docs")
+            OverrideStore.set_hotkey(mut seed, "ql:docs", 2, MOD_ALT, "⌥D")
+            std.sys.Fs.write(host_config_path(home, "overrides.tsv"), std.bytes.of_str(OverrideStore.encode_tsv(seed)))?
+            assert ctl_response_is_ok(ctl_dispatch_offline(home, "{\"op\":\"quicklinks.add\",\"keyword\":\"manual\",\"orig_keyword\":\"docs\",\"url\":\"https://example.com/docs\",\"name\":\"Docs\"}"))
+            let (locked2, unlocked2) = LockProbeControl.counts()
+            assert locked2 == 6 && unlocked2 == 0
+            assert !lock_probe_is_held(lock_path)
+            assert ctl_response_is_ok(ctl_dispatch_offline(home, "{\"op\":\"quicklinks.remove\",\"keyword\":\"manual\"}"))
+            let (locked3, unlocked3) = LockProbeControl.counts()
+            assert locked3 == 7 && unlocked3 == 0
+            assert !lock_probe_is_held(lock_path)
+            assert !(std.sys.Fs.exists(host_config_path(home, "overrides.tsv.lock"))?)
+        }
+    }
+}
+
+test "offline ai-model and opencode-url fail closed when overrides lock or file is unusable" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            let tmp = std.os.temp_dir("/tmp", "sb_ov_lock_err")?
+            defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
+            let home = resolve_store_home("/Users/demo", tmp)
+            let seed = OverrideStore.new()
+            seed.ai_model = "example/keep"
+            seed.opencode_url = "http://127.0.0.1:4200"
+            let seed_tsv = OverrideStore.encode_tsv(seed)
+            assert host_write_config_text(home, "overrides.tsv", seed_tsv)
+
+            // Block lock acquisition with a directory at the lock path.
+            let lock_path = "${host_cache_dir(home, "locks")}/overrides.tsv.lock"
+            std.sys.Fs.make_dir_all(lock_path)?
+
+            let reqs = [
+                "{\"op\":\"ai_model\",\"action\":\"set\",\"model\":\"example/other\"}",
+                "{\"op\":\"ai_model\",\"action\":\"reset\"}",
+                "{\"op\":\"opencode_url\",\"action\":\"set\",\"url\":\"http://127.0.0.1:5000\"}",
+                "{\"op\":\"opencode_url\",\"action\":\"reset\"}",
+            ]
+            for req in reqs {
+                let rep = ctl_dispatch_offline(home, req)
+                assert !ctl_response_is_ok(rep) && rep.contains("failed to lock overrides")
+            }
+            assert host_read_config_text(home, "overrides.tsv") == seed_tsv
+            assert ctl_response_is_ok(ctl_dispatch_offline(home, "{\"op\":\"ai_model\",\"action\":\"get\"}"))
+            assert ctl_response_is_ok(ctl_dispatch_offline(home, "{\"op\":\"opencode_url\",\"action\":\"get\"}"))
+
+            // Remove the blocking directory and verify invalid UTF-8 overrides.tsv fails closed for opencode-url.
+            let _ = (try std.os.remove_all(lock_path)).is_ok()
+            let bad_utf8: Vec<u8> = [0xff, 0xfe, 0x0a]
+            std.sys.Fs.write(host_config_path(home, "overrides.tsv"), bad_utf8)?
+            let bad_rep = ctl_dispatch_offline(home, "{\"op\":\"opencode_url\",\"action\":\"set\",\"url\":\"http://127.0.0.1:5000\"}")
+            assert !ctl_response_is_ok(bad_rep) && bad_rep.contains("Could not read overrides")
+            assert (std.sys.Fs.read(host_config_path(home, "overrides.tsv")) ?? []) == bad_utf8
+            // Offline quicklink removal also leaves an unreadable overrides.tsv untouched.
+            assert ctl_response_is_ok(ctl_dispatch_offline(home, "{\"op\":\"quicklinks.remove\",\"keyword\":\"g\"}"))
+            assert (std.sys.Fs.read(host_config_path(home, "overrides.tsv")) ?? []) == bad_utf8
+        }
+    }
+}

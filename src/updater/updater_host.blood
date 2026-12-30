@@ -28,11 +28,15 @@ priv fn host_update_remove_dir(path: str) needs { Updater } {
 /// Stable 0..99 rollout bucket per install, persisted under `~/.local/share/switchblade/rollout-seed`.
 priv fn load_or_init_rollout_bucket(home: str, now_ns: u64) -> u64 needs { Store, std.sys.Fs } {
     if home.len() == 0 { return (now_ns / 1000) % 100 }
-    let raw = std.text.trim(std.sys.Fs.read_text(host_data_path(home, "rollout-seed")) ?? "")
+    let bucket = (now_ns ^ (now_ns >> 17) ^ 0x9e37_79b9) % 100
+    let raw = match host_read_data(home, "rollout-seed") {
+        ConfigRead.Text { text } => std.text.trim(text)
+        ConfigRead.Missing => ""
+        ConfigRead.Failed => return bucket
+    }
     let parsed: Option<u64> = try std.num.parse_u64(raw)
     if parsed is .Some(v) { return v % 100 }
-    let bucket = (now_ns ^ (now_ns >> 17) ^ 0x9e37_79b9) % 100
-    host_write_private_data(home, "rollout-seed", "$bucket\n")
+    let _ = host_write_private_data(home, "rollout-seed", "$bucket\n")
     bucket
 }
 
@@ -119,8 +123,9 @@ priv fn app_update_drain(mut st: LauncherState, mut vs: LauncherViewState, host:
         if res.toast.len() > 0 { app_set_toast(mut st, res.toast, now_ns) }
         host_update_exec(mut st, host, res.action, now_s, now_ns)
     }
+    let _ = vs
     app_sync_update_cmds(mut st)
-    if st.mode is ViewMode.Root { app_refresh_results(mut st, mut vs, host) }
+    if st.mode is ViewMode.Root { app_rebuild_root_keeping_selection(mut st, host) }
     st.dirty = true
 }
 
@@ -166,6 +171,5 @@ priv fn app_toggle_auto_updates(mut st: LauncherState, now_ns: u64) needs { Stor
     st.overrides.auto_updates = !st.overrides.auto_updates
     st.overrides.auto_updates_set = true
     st.rt.updater.automatic = st.overrides.auto_updates
-    save_override_store(st.home, st.overrides)
-    app_set_toast(mut st, if st.overrides.auto_updates { "Automatic updates on" } else { "Automatic updates off" }, now_ns)
+    app_save_overrides_toast(mut st, if st.overrides.auto_updates { "Automatic updates on" } else { "Automatic updates off" }, now_ns)
 }

@@ -35,6 +35,14 @@ priv fn build_chat_actions(chat: ChatState) -> Vec<RowAction> {
     }
     if chat.result_title.len() > 0 { out.push(act_make(RowActionKind.AiContinueInChat, "Continue in Chat", "bubble.left.and.text.bubble.right", "⇥")) }
     if chat.result_title.len() == 0 {
+        out.push(act_make_kw(RowActionKind.ChatAttachScreenRegion, ActionSpec { title: "Attach Screen Region", symbol: "camera.viewfinder", shortcut: "", keywords: "capture screenshot region area selection screen image attach" }))
+        out.push(act_make_kw(RowActionKind.ChatAttachActiveWindow, ActionSpec { title: "Attach Active Window", symbol: "macwindow", shortcut: "", keywords: "capture screenshot window active app screen image attach" }))
+    }
+    if chat.attachments.len() > 0 {
+        let rm_lbl = if chat.attachments.len() == 1 { "Remove Attachment" } else { "Remove Attachments" }
+        out.push(act_make_kw(RowActionKind.ChatClearAttachments, ActionSpec { title: rm_lbl, symbol: "xmark.circle", shortcut: "", keywords: "remove clear detach image file attachment" }))
+    }
+    if chat.result_title.len() == 0 {
         out.push(act_make(RowActionKind.ChatSwitchModel, "Switch Model", "cpu", "⌘M"))
         out.push(act_make(RowActionKind.ChatHistory, "Chat History", "clock.arrow.circlepath", "⌘H"))
     }
@@ -210,19 +218,23 @@ priv fn act_app_lifecycle_item(verb: AppLifecycleVerb, primary: bool) -> RowActi
     }
 }
 
-/// Actions for an application row; running apps list Hide and Restart, then Quit and Force Quit last in their section.
+/// Actions for an application row; running apps list Hide (where supported) and Restart, then Quit and Force Quit last in their section.
 priv fn build_app_actions(is_running: bool) -> Vec<RowAction> {
-    build_app_actions_for(is_running, false)
+    build_app_actions_for(is_running, false, true)
 }
 
-priv fn build_app_actions_for(is_running: bool, can_run_as_admin: bool) -> Vec<RowAction> {
+priv fn build_app_actions_for(is_running: bool, can_run_as_admin: bool, can_hide: bool) -> Vec<RowAction> {
     let out: Vec<RowAction> = [act_make(RowActionKind.Open, "Open", "arrow.up.forward.app", "↵")]
     if can_run_as_admin {
         out.push(act_make_kw(RowActionKind.RunAsAdmin, ActionSpec { title: "Run as Administrator", symbol: "lock.shield", shortcut: "⌘⇧↵", keywords: "admin administrator elevate elevated uac runas" }))
     }
     if is_running {
-        out.push(act_with_divider(act_app_lifecycle_item(AppLifecycleVerb.Hide, false)))
-        out.push(act_app_lifecycle_item(AppLifecycleVerb.Restart, false))
+        if can_hide {
+            out.push(act_with_divider(act_app_lifecycle_item(AppLifecycleVerb.Hide, false)))
+            out.push(act_app_lifecycle_item(AppLifecycleVerb.Restart, false))
+        } else {
+            out.push(act_with_divider(act_app_lifecycle_item(AppLifecycleVerb.Restart, false)))
+        }
         out.push(act_app_lifecycle_item(AppLifecycleVerb.Quit, false))
         out.push(act_app_lifecycle_item(AppLifecycleVerb.ForceQuit, false))
     }
@@ -234,7 +246,7 @@ priv fn build_app_actions_for(is_running: bool, can_run_as_admin: bool) -> Vec<R
 }
 
 /// Actions for an inline `Quit <App>` / `Restart <App>` / `Force Quit <App>` / `Hide <App>` row.
-priv fn build_app_lifecycle_row_actions(verb: AppLifecycleVerb) -> Vec<RowAction> {
+priv fn build_app_lifecycle_row_actions(verb: AppLifecycleVerb, can_hide: bool) -> Vec<RowAction> {
     if verb is AppLifecycleVerb.Uninstall {
         return [
             act_app_lifecycle_item(AppLifecycleVerb.Uninstall, true),
@@ -245,10 +257,16 @@ priv fn build_app_lifecycle_row_actions(verb: AppLifecycleVerb) -> Vec<RowAction
     }
     let out: Vec<RowAction> = if verb is AppLifecycleVerb.Quit | AppLifecycleVerb.ForceQuit {
         let peer = if verb is AppLifecycleVerb.Quit { AppLifecycleVerb.ForceQuit } else { AppLifecycleVerb.Quit }
-        [act_app_lifecycle_item(verb, true), act_app_lifecycle_item(peer, false), act_with_divider(act_app_lifecycle_item(AppLifecycleVerb.Hide, false)), act_app_lifecycle_item(AppLifecycleVerb.Restart, false)]
-    } else {
+        if can_hide {
+            [act_app_lifecycle_item(verb, true), act_app_lifecycle_item(peer, false), act_with_divider(act_app_lifecycle_item(AppLifecycleVerb.Hide, false)), act_app_lifecycle_item(AppLifecycleVerb.Restart, false)]
+        } else {
+            [act_app_lifecycle_item(verb, true), act_app_lifecycle_item(peer, false), act_with_divider(act_app_lifecycle_item(AppLifecycleVerb.Restart, false))]
+        }
+    } else if can_hide {
         let peer = if verb is AppLifecycleVerb.Hide { AppLifecycleVerb.Restart } else { AppLifecycleVerb.Hide }
         [act_app_lifecycle_item(verb, true), act_app_lifecycle_item(peer, false), act_app_lifecycle_item(AppLifecycleVerb.Quit, false), act_app_lifecycle_item(AppLifecycleVerb.ForceQuit, false)]
+    } else {
+        [act_app_lifecycle_item(verb, true), act_app_lifecycle_item(AppLifecycleVerb.Quit, false), act_app_lifecycle_item(AppLifecycleVerb.ForceQuit, false)]
     }
     out.push(act_with_divider(act_make(RowActionKind.Open, "Open", "arrow.up.forward.app", "")))
     out.push(act_preview_item())

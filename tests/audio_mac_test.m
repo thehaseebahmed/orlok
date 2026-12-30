@@ -28,6 +28,9 @@ static _Atomic uint32_t g_def_out_id = 71u;
 static _Atomic uint32_t g_def_in_id = 94u;
 static _Atomic int g_vol_pct = 65;
 static _Atomic bool g_muted = false;
+static _Atomic bool g_has_mute_ctrl = true;
+static _Atomic bool g_mute_settable = true;
+static _Atomic bool g_has_vol_ctrl = true;
 static _Atomic int g_set_calls = 0;
 
 static dispatch_semaphore_t g_probe_entered = NULL;
@@ -45,9 +48,10 @@ static void maybe_block(_Atomic bool *flag) {
 static Boolean fake_has_property(AudioObjectID obj, const AudioObjectPropertyAddress *addr) {
     assert(!NSThread.isMainThread);
     if (obj == 71u || obj == 88u) {
-        return addr->mSelector == kAudioDevicePropertyDeviceUID ||
-               addr->mSelector == kAudioHardwareServiceDeviceProperty_VirtualMainVolume ||
-               addr->mSelector == kAudioDevicePropertyMute;
+        if (addr->mSelector == kAudioDevicePropertyDeviceUID) return true;
+        if (addr->mSelector == kAudioHardwareServiceDeviceProperty_VirtualMainVolume) return atomic_load(&g_has_vol_ctrl);
+        if (addr->mSelector == kAudioDevicePropertyMute) return atomic_load(&g_has_mute_ctrl);
+        return false;
     }
     if (obj == 94u) {
         return addr->mSelector == kAudioDevicePropertyDeviceUID;
@@ -57,6 +61,10 @@ static Boolean fake_has_property(AudioObjectID obj, const AudioObjectPropertyAdd
 
 static OSStatus fake_is_settable(AudioObjectID obj, const AudioObjectPropertyAddress *addr, Boolean *out) {
     assert(!NSThread.isMainThread);
+    if (addr->mSelector == kAudioDevicePropertyMute && !atomic_load(&g_mute_settable)) {
+        *out = false;
+        return noErr;
+    }
     *out = fake_has_property(obj, addr);
     return noErr;
 }
@@ -320,6 +328,42 @@ int main(void) {
         assert(switchblade_mac_audio_set_volume(55) == 1);
         assert([read_snapshot() hasPrefix:@"VOL\t55\t0\t1\n"]);
         drain_audio_queue();
+
+        // 6. Outputs without a settable mute control report muted when driven to 0% so toggling
+        //    mute again restores the saved level; devices with a real mute control keep their flag.
+        assert(switchblade_mac_audio_set_volume(0) == 1);
+        assert([read_snapshot() hasPrefix:@"VOL\t0\t0\t1\n"]);
+
+        atomic_store(&g_has_mute_ctrl, false);
+        assert(switchblade_mac_audio_set_volume(65) == 1);
+        assert([read_snapshot() hasPrefix:@"VOL\t65\t0\t1\n"]);
+        assert(switchblade_mac_audio_set_mute(1) == 1);
+        assert([read_snapshot() hasPrefix:@"VOL\t0\t1\t1\n"]);
+        assert(switchblade_mac_audio_set_mute(0) == 1);
+        assert([read_snapshot() hasPrefix:@"VOL\t65\t0\t1\n"]);
+        assert(switchblade_mac_audio_set_mute(1) == 1);
+        assert([read_snapshot() hasPrefix:@"VOL\t0\t1\t1\n"]);
+        assert(switchblade_mac_audio_set_volume(30) == 1);
+        assert([read_snapshot() hasPrefix:@"VOL\t30\t0\t1\n"]);
+
+        // Read-only mute property (0) also falls back to volume-based mute and reports muted at 0%.
+        atomic_store(&g_has_mute_ctrl, true);
+        atomic_store(&g_mute_settable, false);
+        atomic_store(&g_muted, false);
+        assert(switchblade_mac_audio_set_volume(60) == 1);
+        assert([read_snapshot() hasPrefix:@"VOL\t60\t0\t1\n"]);
+        assert(switchblade_mac_audio_set_mute(1) == 1);
+        assert([read_snapshot() hasPrefix:@"VOL\t0\t1\t1\n"]);
+        assert(switchblade_mac_audio_set_mute(0) == 1);
+        assert([read_snapshot() hasPrefix:@"VOL\t60\t0\t1\n"]);
+
+        // Output with neither volume nor mute control is not falsely reported as muted.
+        atomic_store(&g_has_mute_ctrl, false);
+        atomic_store(&g_has_vol_ctrl, false);
+        atomic_fetch_add(&g_fake_now_ns, AUDIO_REFRESH_COOLDOWN_NS + NSEC_PER_MSEC);
+        (void)read_snapshot();
+        drain_audio_queue();
+        assert([read_snapshot() hasPrefix:@"VOL\t0\t0\t0\n"]);
 
         printf("audio_mac_test: OK\n");
     }

@@ -229,9 +229,9 @@ priv const ROOT_SUBTITLE_RESERVE: f32 = 120.0
 priv fn root_row_title_limit(row: DisplayRow, alias: str, hide_row_types: bool, meta_l: f32) -> f32 needs { TextMeasure } {
     let room = std.num.max(meta_l - ROOT_TEXT_X - ALIAS_GAP, 0.0)
     if !root_row_show_subtitle(row, hide_row_types) { return room }
-    let badge_w = if alias.len() > 0 { view_text_w(alias, TYPE_CHIP, 1) + 2.0 * PAD_INNER } else { 0.0 }
-    let will_tag = badge_w > 0.0 && room >= badge_w + ALIAS_GAP + 80.0
-    if will_tag && alias == alias_normalize(row.subtitle) { return room }
+    let (badges, badge_w) = alias_badge_layout(alias, room)
+    let will_tag = badge_w > 0.0
+    if will_tag && badges.contains(alias_normalize(row.subtitle)) { return room }
     let title_room = if will_tag { room - badge_w - ALIAS_GAP } else { room }
     // `view_emit_alias_title` pads an untagged title rect by 4 pt before the 6 pt subtitle gap;
     // a tagged row ends at `badge.right()` before an 8 pt subtitle gap. `room` already drops the
@@ -323,7 +323,8 @@ priv fn view_emit_root_row(
         view_emit_alias_title_fit(mut vs, row.title, alias, row.hl_mask64, line_y, meta_l, title_limit, is_sel, layer, list_clip, ROOT_TEXT_X, root_row_middle_truncates(row))
     }
     if tagged { vs.alias_rows.push(row_idx) }
-    if root_row_show_subtitle(row, hide_row_types) && !(tagged && alias == alias_normalize(row.subtitle)) {
+    let sub_dup = tagged && alias_badge_layout(alias, std.num.max(meta_l - ROOT_TEXT_X - ALIAS_GAP, 0.0)).0.contains(alias_normalize(row.subtitle))
+    if root_row_show_subtitle(row, hide_row_types) && !sub_dup {
         let dir_x = end + (if tagged { 8.0 } else { 6.0 })
         let dir_w = meta_l - 8.0 - dir_x
         if dir_w > ROOT_SUBTITLE_MIN_W {
@@ -544,18 +545,20 @@ priv fn render_launcher(
     vs.alias_rows.clear()
     vs.actions_open = st.overlay.actions.open
     let t_s = t_ns.to_f64() / 1000000000.0
-    let (cur_h, panel_moving) = view_drive_panel_height(mut vs, if template_form_open(st) || script_output_open(st) { PANEL_H } else { app_target_panel_height(st) }, options.expand_spring, options, t_s)
+    let (cur_h, panel_moving) = view_drive_panel_height(mut vs, if template_form_open(st) || script_output_open(st) || whats_new_open(st) { PANEL_H } else { app_target_panel_height(st) }, options.expand_spring, options, t_s)
     let full_clip = ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: cur_h }
-    vs.th = Palette { mode: if options.mode is ViewMode.Camera { Theme.Dark } else { glass_theme(st.panel.glass) }, accent: st.overrides.accent }
+    let eff_glass = if options.mode is ViewMode.Camera { st.panel.glass } else { st.panel.custom_theme.apply_glass(st.panel.glass) }
+    vs.th = if options.mode is ViewMode.Camera { Palette { mode: Theme.Dark, accent: st.overrides.accent } } else { app_effective_palette(st) }
     vs.fade = 1.0
     vs.query_caret_x = st.input.query_caret_x
     vs.query_sel_x0 = st.input.query_sel_x0
     vs.query_sel_x1 = st.input.query_sel_x1
+    vs.query_preedit = if st.input.preedit.marked.len() > 0 && app_query_ime_target(st) { st.input.preedit.clone() } else { QueryPreedit {} }
     let sb_dragging = app_scrollbar_drag_valid(st, vs)
     if !sb_dragging && vs.sb_drag is .Some { vs.sb_drag = .None }
     vs.sb_alpha = scrollbar_alpha(ScrollbarState { scroll_last_ns: st.input.scroll_last_ns, hover: vs.hover_scrollbar, dragging: sb_dragging, headless: options.headless }, t_ns)
     let backed = options.headless || (st.platform.is_windows() && (st.panel.glass.backdrop is GlassBackdrop.Auto | GlassBackdrop.None))
-    view_emit_glass_card(mut vs, st.panel.glass, backed, panel_corner_radius(st.platform, st.panel.glass.backdrop), full_clip)
+    view_emit_glass_card(mut vs, eff_glass, backed, panel_corner_radius(st.platform, st.panel.glass.backdrop), full_clip)
     let (mode_a, _, mode_moving) = view_drive_mode_fade(mut vs, vs.frame_snap, t_s)
     if focused_compact(st) {
         if vs.widget_motion.ready { vs.widget_motion = WidgetMotion {} }
@@ -571,6 +574,7 @@ priv fn render_launcher(
     if !(options.mode is ViewMode.Weather) && vs.weather_rolls.active { vs.weather_rolls = WeatherRolls {} }
     if !(options.mode is ViewMode.Timers) && (vs.timer_roll.id != 0 || (vs.timer_roll.wheel is .Some)) { vs.timer_roll = TimerRoll {} }
     if !(options.mode is ViewMode.Audio) { view_reset_audio_volume(mut vs) }
+    if !(options.mode is ViewMode.Plugin) && !(vs.plugin_pane.key is .Empty) { vs.plugin_pane = PluginPane {} }
     if !(options.mode is ViewMode.Storage) && vs.storage.time != 0.0 { vs.storage = StorageMotion {} }
     let sy = snap_half_pt(view_step_pin_drag(mut vs, st, t_ns))
     vs.fade = mode_a
@@ -579,6 +583,9 @@ priv fn render_launcher(
         false
     } else if script_output_open(st) {
         render_script_output_view(mut vs, st, full_clip)
+        false
+    } else if whats_new_open(st) {
+        render_whats_new_view(mut vs, st, full_clip)
         false
     } else {
         match options.mode {
@@ -621,7 +628,7 @@ priv fn render_launcher(
             st.live.cam.shutter_flash > 0.0
         }
         ViewMode.Weather => {
-            render_weather_view(mut vs, st.weather, st.scenery, st.suggest, t_s, st.query, st.input.query_w, options, st.overlay.actions, st.overlay.toast, full_clip)
+            render_weather_view(mut vs, st.weather, st.scenery, st.suggest, t_s, st.query, st.input.query_w, options, st.overlay.actions, st.overlay.toast, st.rt.locale, full_clip)
             false
         }
         ViewMode.Dictionary => {
@@ -662,6 +669,10 @@ priv fn render_launcher(
         }
         ViewMode.Translate => {
             render_translator_view(mut vs, st.live.translator, st.query, st.input.query_cursor, st.input.query_anchor, st.overlay.actions.open, st.overlay.toast, full_clip)
+            false
+        }
+        ViewMode.Scratchpad => {
+            render_scratchpad_view(mut vs, st.live.scratchpad, st.query, st.input.query_cursor, st.input.query_anchor, st.overlay.actions.open, st.overlay.toast, full_clip)
             false
         }
         ViewMode.Uninstall => {

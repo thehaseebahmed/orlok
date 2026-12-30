@@ -52,6 +52,7 @@ pub struct ExtPackSummary {
     pub wasm_path: str = ""
     pub wasm_grants: plugin.Grants = plugin.Grants {}
     pub widgets: Vec<ExtWidgetSpec> = []
+    pub hooks: ExtHooks = ExtHooks {}
 }
 
 pub struct ExtRegistry {
@@ -239,7 +240,8 @@ pub fn ExtRegistry.register_manifest(
         }
     }
     let pack_widgets: Vec<ExtWidgetSpec> = if m.schema == 2 && wasm_path.len() > 0 { m.widgets.clone() } else { [] }
-    if added == 0 && pack_widgets.len() == 0 { return false }
+    let pack_hooks = if m.schema == 2 && wasm_path.len() > 0 { m.hooks } else { ExtHooks {} }
+    if added == 0 && pack_widgets.len() == 0 && !pack_hooks.any() { return false }
     seen_packs.insert(m.slug.clone(), true)
     reg.packs.push(ExtPackSummary {
         slug: m.slug.clone(),
@@ -257,6 +259,7 @@ pub fn ExtRegistry.register_manifest(
         wasm_path,
         wasm_grants: m.wasm_grants.clone(),
         widgets: pack_widgets,
+        hooks: pack_hooks,
     })
     true
 }
@@ -566,7 +569,7 @@ priv fn ext_match_cmd(cmd: ExtCmd, q_low: str, terms: Vec<str>) -> (MatchReceipt
         hl = hl | best_hl
         cls = t_cls
     }
-    if ok { (MatchReceipt { class: cls, lexical_cb: tot, hl_mask64: hl }, false) } else { (MatchReceipt {}, false) }
+    if ok { (res_promote_exact_title(cmd.title, cmd.title_lower, cmd.ws_mask, terms, MatchReceipt { class: cls, lexical_cb: tot, hl_mask64: hl }), false) } else { (MatchReceipt {}, false) }
 }
 
 priv fn ext_row_labels(cmd: ExtCmd) -> (str, str) {

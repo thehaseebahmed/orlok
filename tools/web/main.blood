@@ -83,6 +83,8 @@ layer PageClipboard: switchblade.Clipboard needs { Browser } {
     fn read_rich(_host: switchblade.HostHandle, _fmt: switchblade.ClipRichFormat) -> str { "" }
     fn poll_text(_host: switchblade.HostHandle, mut _buf: [u8]) -> Option<str> { .None }
     fn poll_image_raw(_host: switchblade.HostHandle, _home: str) -> Option<str> { .None }
+    fn read_paste_image(_host: switchblade.HostHandle, _home: str) -> Option<str> { .None }
+    fn read_dropped_files(_host: switchblade.HostHandle) -> str { "" }
     fn source(_host: switchblade.HostHandle) -> (str, str) { ("", "") }
     fn start_paste(_host: switchblade.HostHandle, _text: str, _cursor_back: u64) -> u64 { 0 }
     fn start_paste_secret(_host: switchblade.HostHandle, _text: str) -> u64 { 0 }
@@ -103,6 +105,7 @@ layer PagePanel: switchblade.Panel needs { Browser } {
     fn reset_position(_host: switchblade.HostHandle) -> bool { false }
     // The page presents the completed display list in step, after adapting desktop feedback.
     fn present_icons(_host: switchblade.HostHandle, mut _fb: ui.FrameBuffers, mut _icons: Vec<ui.IconRun>, mut _text: std.bytes.Bytes, _flags: u64) {}
+    fn present_diag(_host: switchblade.HostHandle) -> str { "" }
     fn render_screenshot(_host: switchblade.HostHandle, mut _fb: ui.FrameBuffers, mut _icons: Vec<ui.IconRun>, mut _text: std.bytes.Bytes, _path: str) -> bool { false }
     fn sync_glass(_host: switchblade.HostHandle, _g: switchblade.GlassConfig, _slots: switchblade.GlassSlots) {}
     fn read_glass(_host: switchblade.HostHandle, fallback: switchblade.GlassConfig) -> switchblade.GlassConfig { fallback }
@@ -121,6 +124,8 @@ layer PagePanel: switchblade.Panel needs { Browser } {
     fn ime_text(_host: switchblade.HostHandle, _commit: bool, _marked_len: u32) -> str { "" }
     fn confetti_viewport(_host: switchblade.HostHandle) -> (f32, f32) { (switchblade.PANEL_W, switchblade.PANEL_H) }
     fn confetti_fire(_host: switchblade.HostHandle, _particles: [switchblade_host.ConfettiParticle], _uniforms: [switchblade_host.ConfettiUniforms]) -> bool { false }
+    fn upload_image(_host: switchblade.HostHandle, _id: u64, _rgba: [u8], _w: u64, _h: u64) -> u64 { 0 }
+    fn release_image(_host: switchblade.HostHandle, _id: u64) {}
     fn app_icon_path(_slug: str) -> str { "" }
 }
 

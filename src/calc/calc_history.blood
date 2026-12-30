@@ -20,7 +20,7 @@ pub fn CalcHistoryItem.is_calc(it: CalcHistoryItem) -> bool {
     it.category == "Calculator"
 }
 
-/// The line a full copy puts on the clipboard, joined the way the row reads: `24 * 60 = 1440` for
+/// The line a full copy puts on the clipboard, joined the way the row reads: `24 * 60 = 1,440` for
 /// arithmetic and `0.5 BTC → €45,567.13` for a conversion.
 pub fn CalcHistoryItem.full_text(it: CalcHistoryItem) -> str {
     let sep: str = if it.is_calc() { "=" } else { "→" }
@@ -30,6 +30,8 @@ pub fn CalcHistoryItem.full_text(it: CalcHistoryItem) -> str {
 pub struct CalcHistory {
     pub items: Vec<CalcHistoryItem> = []
     pub filtered: Vec<u64> = []
+    /// True when an existing `calc-history.tsv` could not be read (blocks saves until reloaded).
+    pub read_failed: bool = false
 }
 
 pub fn CalcHistory.new() -> CalcHistory {

@@ -95,13 +95,13 @@ priv fn tile_rules_parse(text: str) -> (TileRules, Vec<str>) {
         let line = c.line
         if c.src.byte(c.pos) == '[' {
             c.pos = c.pos + 1
-            let parts = toml_parse_header_key(mut c, line, mut diags) ?? []
+            let parts = toml_parse_key_path(mut c, line, "malformed section header", mut diags) ?? []
             section = if parts.len() == 1 { parts[0].clone() } else { "?" }
             if section != "groups" && section != "apps" { problems.push("line $line: only [groups] and [apps] are known") }
             toml_skip_to_eol(mut c)
             continue
         }
-        let key_parts = toml_parse_header_key(mut c, line, mut diags) ?? []
+        let key_parts = toml_parse_key_path(mut c, line, "expected key name", mut diags) ?? []
         if key_parts.len() != 1 || c.pos >= c.src.len() || c.src.byte(c.pos) != '=' {
             problems.push("line $line: expected name = value")
             toml_skip_to_eol(mut c)
@@ -124,7 +124,7 @@ priv fn tile_rules_parse(text: str) -> (TileRules, Vec<str>) {
             }
             continue
         }
-        let names = match val { TomlVal.StrList { items } => items, _ => [] }
+        let names = tile_rules_str_items(val)
         if names.len() == 0 { problems.push("line $line: expected a list of apps in quotes, like [\"Safari\"]") }
         else if section == "groups" { groups.insert(key, names) }
         else if section == "apps" {
@@ -168,4 +168,22 @@ priv fn tile_rule_floats(t: TileRules, w: TileRow) -> bool { tile_rule_float_of(
 priv fn tile_rule_sticks(t: TileRules, w: TileRow) -> bool {
     for r in t.rules { if (r.kind is TileRuleKind.Sticky) && tile_rule_fits(r, w) { return true } }
     false
+}
+
+/// The strings of a TOML array like `["Safari", "Mail"]`, or none when any item isn't a string.
+priv fn tile_rules_str_items(val: TomlVal) -> Vec<str> {
+    let out: Vec<str> = []
+    let ok = true
+    match val {
+        TomlVal.Array { items } => {
+            for item in items {
+                match item {
+                    TomlVal.Str { v } => out.push(v.clone())
+                    _ => ok = false
+                }
+            }
+        }
+        _ => ok = false
+    }
+    if ok { out } else { [] }
 }

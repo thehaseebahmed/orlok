@@ -29,6 +29,7 @@ pub enum ViewMode {
     Contacts,
     SystemMonitor,
     Translate,
+    Scratchpad,
     Onboarding,
     Speedtest,
     Uninstall,

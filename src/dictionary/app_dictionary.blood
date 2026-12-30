@@ -70,9 +70,14 @@ priv fn app_dict_lookup(mut st: LauncherState, host: HostHandle, raw_word: str, 
         st.dirty = true
         return ()
     }
+    let same_root = st.dict.root_loading && std.text.lower(w) == st.dict.root_query
     let sync_tsv = host_dict_lookup(w)
     if sync_tsv.len() > 0 {
         st.dict.entry = dict_parse_tsv(sync_tsv)
+        if same_root {
+            st.dict.root_entry = st.dict.entry.clone()
+            st.dict.root_loading = false
+        }
         if st.dict.entry.status is DictStatus.Ready {
             let hw = st.dict.entry.headword.clone()
             DictState.remember(mut st.dict, hw)
@@ -90,6 +95,19 @@ priv fn app_dict_lookup(mut st: LauncherState, host: HostHandle, raw_word: str, 
         // A word the host cannot sanitize (for example an over-long query) must not leave the
         // view spinning forever: show the same quiet miss as a real lookup with no entry.
         st.dict.entry = DictEntry { status: DictStatus.Miss, headword: w.clone(), source: "Dictionary" }
+        if st.dict.root_loading {
+            // The host invalidates any in-flight request even when it refuses a new one.
+            if same_root {
+                st.dict.root_entry = st.dict.entry.clone()
+            } else {
+                st.dict.root_entry.status = DictStatus.Idle
+            }
+            st.dict.root_loading = false
+        }
+    } else if st.dict.root_loading && !same_root {
+        // The host keeps only the newest request, so a different word supersedes Root's preview.
+        st.dict.root_entry.status = DictStatus.Idle
+        st.dict.root_loading = false
     }
     st.dirty = true
 }
@@ -135,9 +153,8 @@ priv fn app_dict_on_ready(mut st: LauncherState, mut vs: LauncherViewState, host
     let raw = host_dict_read(host)
     if raw.len() == 0 { return () }
     let parsed = dict_parse_tsv(raw)
-    if st.mode is ViewMode.Dictionary {
+    if st.mode is ViewMode.Dictionary && st.dict.entry.status is DictStatus.Loading {
         // A cache hit, miss, or refused query for a newer word must not be overwritten by an older request.
-        if !(st.dict.entry.status is DictStatus.Loading) { return () }
         st.dict.entry = parsed.clone()
         if st.dict.entry.status is DictStatus.Ready {
             let hw = st.dict.entry.headword.clone()
@@ -147,11 +164,16 @@ priv fn app_dict_on_ready(mut st: LauncherState, mut vs: LauncherViewState, host
         st.scroll_y = 0.0
         st.dirty = true
     }
-    if st.mode is ViewMode.Root && st.dict.root_loading {
+    let _ = vs
+    if st.dict.root_loading {
+        // app_dict_lookup clears root_loading whenever a different word supersedes it, so a reply
+        // arriving while root_loading stays set fulfills root_query even from another view.
         st.dict.root_entry = parsed
         st.dict.root_loading = false
-        app_refresh_results(mut st, mut vs, host)
-        st.dirty = true
+        if st.mode is ViewMode.Root {
+            app_rebuild_root_keeping_selection(mut st, host)
+            st.dirty = true
+        }
     }
 }
 

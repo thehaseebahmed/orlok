@@ -75,7 +75,7 @@ void desktop_reassert_key(SwitchbladeDesktop *d, bool restore_status_level) {
         if (atomic_load(&g_ax_perm_prompt_active)) return;
         NSWindow *win = desktop_window(d);
         if (!win) return;
-        if (restore_status_level) win.level = NSStatusWindowLevel;
+        if (restore_status_level && !launcher_import_panel_active()) win.level = NSStatusWindowLevel;
         if (!atomic_load(&d->visible)) return;
         atomic_store(&d->last_show_ns, desktop_now_ns(d));
         (void)blood_ui_set_visible(d->host, 1uLL);
@@ -100,7 +100,7 @@ void desktop_position_panel_on_active_screen(SwitchbladeDesktop *d) {
     NSPoint mouse = [NSEvent mouseLocation];
     NSScreen *target = [NSScreen mainScreen];
     for (NSScreen *scr in [NSScreen screens]) {
-        if (NSPointInRect(mouse, scr.frame)) {
+        if (panel_screen_contains_mouse(mouse, scr.frame)) {
             target = scr;
             break;
         }
@@ -155,6 +155,7 @@ uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_q4, 
 
     gui2_notify_install_delegate();
     switchblade_url_attach(host);
+    switchblade_drop_attach(host);
 
     @autoreleasepool {
         dispatch_async(ax_serial_queue(), ^{ ax_init_global_timeout(); });
@@ -266,9 +267,10 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
         if (vis) {
             (void)atomic_fetch_add_explicit(&g_hide_trim_gen, 1uLL, memory_order_release);
             atomic_store(&g_ax_perm_prompt_active, false);
+            if (!was_vis) desktop_perm_prompt_reset_on_show(&d->perm_guard, desktop_perm_prompt_mask());
             atomic_store(&d->last_show_ns, desktop_now_ns(d));
             if (win) {
-                win.level = NSStatusWindowLevel;
+                if (!launcher_import_panel_active()) win.level = NSStatusWindowLevel;
                 if (!was_vis || !win.isVisible) {
                     desktop_position_panel_on_active_screen(d);
                     desktop_begin_summon_lift(d, win);
@@ -382,6 +384,7 @@ uint64_t switchblade_mac_detach_panel(uint64_t host) {
         switchblade_clip_watch_shutdown(d);
         ax_access_unwatch(d);
         switchblade_url_detach(host);
+        switchblade_drop_detach(host);
         @autoreleasepool {
             (void)switchblade_mac_set_menu_bar_visible(host, 0uLL);
             NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
@@ -432,7 +435,8 @@ uint64_t switchblade_mac_detach_panel(uint64_t host) {
 uint64_t switchblade_mac_should_suppress_blur(uint64_t host) {
     SwitchbladeDesktop *d = desktop_for(host);
     if (!d || d->headless || !atomic_load(&d->visible)) return 0;
-    if (gui2_camera_perm_prompt_active()) return 1uLL;
+    uint64_t now = desktop_now_ns(d);
+    if (desktop_perm_prompt_suppresses(&d->perm_guard, desktop_perm_prompt_mask(), now)) return 1uLL;
     if (d->camera_ctrl && atomic_load(&d->camera_active)) {
         if (gui2_camera_status_code(d->camera_ctrl) == 2u) return 1uLL;
     }
@@ -440,13 +444,10 @@ uint64_t switchblade_mac_should_suppress_blur(uint64_t host) {
     @autoreleasepool {
         if ([NSColorPanel sharedColorPanelExists] && [[NSColorPanel sharedColorPanel] isVisible]) return 1uLL;
     }
-    if (gui2_sys_schedule_perm_prompt_active() || gui2_notify_perm_prompt_active() || gui2_contacts_perm_prompt_active()) return 1uLL;
-    if (gui2_bluetooth_perm_prompt_active() || gui2_tabs_perm_prompt_active()) return 1uLL;
     if (atomic_load(&g_ax_perm_prompt_active)) {
         if (!switchblade_mac_ax_is_trusted()) return 1uLL;
         atomic_store(&g_ax_perm_prompt_active, false);
     }
-    uint64_t now = desktop_now_ns(d);
     uint64_t last_show = atomic_load(&d->last_show_ns);
     if (now >= last_show && (now - last_show) < 180000000uLL) return 1uLL;
     return 0uLL;
@@ -455,7 +456,7 @@ uint64_t switchblade_mac_should_suppress_blur(uint64_t host) {
 uint64_t switchblade_mac_reassert_panel_key(uint64_t host) {
     SwitchbladeDesktop *d = desktop_for(host);
     if (!d || d->headless || !atomic_load(&d->visible)) return 0uLL;
-    if (atomic_load(&g_ax_perm_prompt_active)) return 0uLL;
+    if (atomic_load(&g_ax_perm_prompt_active) || launcher_import_panel_active()) return 0uLL;
     @autoreleasepool {
         NSWindow *win = desktop_window(d);
         if (!win) return 0uLL;
@@ -471,9 +472,8 @@ uint64_t switchblade_mac_reassert_panel_key(uint64_t host) {
     }
 }
 
-uint64_t switchblade_mac_import_review(uint64_t host, const uint8_t *text, uint64_t len, uint64_t ready, uint64_t skipped, uint64_t expanding) {
-    return launcher_import_review(host, text, len, ready, skipped, expanding);
-}
+uint64_t switchblade_mac_import_review(uint64_t host, const uint8_t *text, uint64_t len, uint64_t ready, uint64_t skipped, uint64_t expanding) { return launcher_import_review(host, text, len, ready, skipped, expanding); }
+int64_t switchblade_mac_import_password(uint64_t host, uint64_t retry, uint8_t *buf, uint64_t cap) { return launcher_import_password(host, retry, buf, cap); }
 int64_t switchblade_mac_pick_import(uint64_t host, uint8_t *buf, uint64_t cap) {
     if (host == 0) return 0;
     SwitchbladeDesktop *d = desktop_for(host);
