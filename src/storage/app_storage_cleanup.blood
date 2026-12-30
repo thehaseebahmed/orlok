@@ -36,7 +36,7 @@ priv fn app_storage_review(mut st: LauncherState, mut vs: LauncherViewState, hos
     app_set_toast(mut st, "", now_ns)
 }
 
-priv fn app_storage_resume(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle) needs { System } {
+priv fn app_storage_resume(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle) needs { System, std.sys.Clock } {
     if st.storage.cleanup.moving { return }
     st.storage.cleanup.reviewing = false
     vs.footer_hits.clear()
@@ -45,11 +45,11 @@ priv fn app_storage_resume(mut st: LauncherState, mut vs: LauncherViewState, hos
     st.selected = st.storage.cleanup.selection
     st.scroll_y = st.storage.cleanup.scroll
     LauncherViewState.clear_pointer(mut vs)
-    if st.storage.page.status == StorageStatus.Scanning { app_storage_request(mut st, host) }
+    if st.storage.page.status == StorageStatus.Scanning { app_storage_request(mut st, host, now_epoch_s()) }
     st.dirty = true
 }
 
-priv fn app_storage_remove_mark(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, i: u64) needs { System } {
+priv fn app_storage_remove_mark(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, i: u64) needs { System, std.sys.Clock } {
     if st.storage.cleanup.moving || i >= st.storage.cleanup.marks.len() { return }
     let _ = (try st.storage.cleanup.marks.remove(i)).ok()
     let n = st.storage.cleanup.marks.len()
@@ -62,7 +62,7 @@ priv fn app_storage_remove_mark(mut st: LauncherState, mut vs: LauncherViewState
     }
 }
 
-priv fn app_storage_confirm(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { System } {
+priv fn app_storage_confirm(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { System, std.sys.Clock } {
     let c = st.storage.cleanup
     if !c.reviewing || c.moving || c.marks.len() == 0 { return }
     if !st.is_live() {
@@ -86,7 +86,7 @@ priv fn app_storage_confirm(mut st: LauncherState, mut vs: LauncherViewState, ho
     app_set_toast(mut st, "", now_ns)
 }
 
-priv fn app_storage_receipt(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, raw: str, now_ns: u64) needs { System } {
+priv fn app_storage_receipt(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, raw: str, now_ns: u64) needs { System, std.sys.Clock } {
     let moved = st.storage.finish_trash(raw) ?? return ()
     let left = st.storage.cleanup.marks.len()
     st.selected = 0
@@ -107,7 +107,7 @@ priv fn app_storage_receipt(mut st: LauncherState, mut vs: LauncherViewState, ho
     }
 }
 
-priv fn app_storage_review_key(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, key: u32, mods: KeyMods, now_ns: u64) needs { System } {
+priv fn app_storage_review_key(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, key: u32, mods: KeyMods, now_ns: u64) needs { System, std.sys.Clock } {
     if mods.only_cmd() && key == 'q' { st.should_quit = true; return () }
     if st.storage.cleanup.moving { return }
     if key == KEY_ESCAPE || key == KEY_LEFT || (mods.only_cmd() && key == 'l') {

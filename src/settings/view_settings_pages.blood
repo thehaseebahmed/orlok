@@ -10,7 +10,7 @@ priv const SETTINGS_FIELD_Y: f32 = 72.0
 priv const SETTINGS_FIELD_H: f32 = 34.0
 priv const SETTINGS_FIELD_PAD_X: f32 = 10.0
 priv const SETTINGS_NOTE_Y: f32 = 114.0
-/// The ignore-list editors show up to 8 rows cleanly above the footer; longer lists track the latest 8.
+/// The ignore-list editors show 8 rows cleanly above the footer; longer lists scroll.
 priv const IGNORED_ROWS: u64 = 8
 priv const SETTINGS_IGNORED_ROW_TOP: f32 = 140.0
 priv const SETTINGS_IGNORED_ROW_PITCH: f32 = 32.0
@@ -20,10 +20,9 @@ priv const SETTINGS_IGNORED_EMPTY_Y: f32 = 196.0
 priv const SETTINGS_PW_CLEAR_W: f32 = 72.0
 
 /// The tab strip under the header: the active section lifted on lit glass, the rest bare labels that
-/// light under the pointer. While a filter is active the rows come from every section, so no tab is
-/// lit, and the strip stops short of the match count on the right spine so no tab draws under it.
-priv fn view_emit_settings_tabs(mut vs: LauncherViewState, s: SettingsSnapshot, full_clip: ui.Rect) needs { TextMeasure } {
-    let strip = settings_tab_strip_rect(s.filtering)
+/// light under the pointer. While a filter is active the rows come from every section, so no tab is lit.
+priv fn view_emit_settings_tabs(mut vs: LauncherViewState, s: SettingsSnapshot) needs { TextMeasure } {
+    let strip = settings_tab_strip_rect()
     layout_settings_tabs(mut vs.settings_tabs, s.tabs, s.tab, strip)
     for i: u64 in 0..vs.settings_tabs.len() {
         let tab = vs.settings_tabs[i]
@@ -36,17 +35,18 @@ priv fn view_emit_settings_tabs(mut vs: LauncherViewState, s: SettingsSnapshot, 
             hit: Option<ui.Rect>.Some(tab.hit),
         }, strip)
     }
-    if s.filtering {
-        let n = s.rows.len() + s.ext_rows.len() + s.hotkey_rows.len()
-        let lbl = if n == 1 { "1 match" } else { "$n matches" }
-        view_text(mut vs, settings_match_count_rect(), full_clip, lbl, size: TYPE_MICRO, align: 2, ink: Ink.Faint)
-    }
 }
 
-/// `(start_idx, shown_count)` for an ignore-list editor: it lists up to `IGNORED_ROWS` latest entries.
+@budget(max_heap_allocs: 0)
+priv fn ignored_list_viewport(total: u64) -> ListViewport {
+    slot_list_viewport(SETTINGS_IGNORED_ROW_TOP, SETTINGS_IGNORED_ROW_PITCH, IGNORED_ROWS, total)
+}
+
+/// `(start_idx, shown_count)` for an ignore-list editor as it opens, scrolled to its newest entries.
 @budget(max_heap_allocs: 0)
 priv fn ignored_list_window(total: u64) -> (u64, u64) {
-    if total <= IGNORED_ROWS { (0, total) } else { (total - IGNORED_ROWS, IGNORED_ROWS) }
+    let lv = ignored_list_viewport(total)
+    slot_list_window(lv, lv.max_scroll())
 }
 
 /// Exactly `n` bullets for a draft of `n` bytes, capped at 24 so a long secret never overflows the well.
@@ -125,16 +125,18 @@ priv fn view_emit_settings_edit(mut vs: LauncherViewState, r: ui.Rect, shown: st
         view_text(mut vs, line, text_clip, placeholder, size: TYPE_LABEL, ink: Ink.Faint)
         view_fill(mut vs, caret.offset(-2.0, 0.0), text_clip, 0.75, view_glass_themed(vs.th, GlassTone.Caret))
     } else {
+        let cur = ti_clamp(shown, cursor)
+        let anc = ti_clamp(shown, anchor)
         let full_w = view_text_w(shown, TYPE_LABEL, 0)
-        let x = if cursor == shown.len() { full_w } else { view_text_w(shown[0..cursor].clone(), TYPE_LABEL, 0) }
+        let x = if cur == 0 { 0.0 } else if cur == shown.len() { full_w } else { view_text_w(shown[0..cur], TYPE_LABEL, 0) }
         let sx = ti_scroll_x(full_w, x, line.w)
-        if anchor != cursor {
-            let ax = view_text_w(shown[0..anchor].clone(), TYPE_LABEL, 0)
+        if anc != cur {
+            let ax = if anc == 0 { 0.0 } else if anc == shown.len() { full_w } else { view_text_w(shown[0..anc], TYPE_LABEL, 0) }
             let left = std.num.min(x, ax)
             view_fill(mut vs, line.offset(left - sx - 1.0, 0.0).with_w(std.num.max(x, ax) - left + 2.0), text_clip, 3.0, view_glass_themed(vs.th, GlassTone.AccentFill))
         }
         view_text(mut vs, line.offset(-sx, 0.0).with_w(full_w + 16.0), text_clip, shown, size: TYPE_LABEL, ink: Ink.Title)
-        if anchor == cursor { view_fill(mut vs, caret.offset(x - sx, 0.0), text_clip, 0.75, view_glass_themed(vs.th, GlassTone.Caret)) }
+        if anc == cur { view_fill(mut vs, caret.offset(x - sx, 0.0), text_clip, 0.75, view_glass_themed(vs.th, GlassTone.Caret)) }
     }
 }
 
@@ -156,26 +158,26 @@ priv struct IgnoredPageCopy {
     empty_headline: str
     one_status: str
     many_noun: str
+    many_suffix: str = "skipped while recording"
     empty_hint: str
     placeholder: str
     tip: str
 }
 
 /// The shared ignore-list editor: the draft well on top, then the entries with a remove mark each.
-priv fn render_settings_ignored_page(mut vs: LauncherViewState, draft: str, note: str, items: Vec<str>, c: IgnoredPageCopy, toast: str, clip: ui.Rect) needs { TextMeasure } {
+priv fn render_settings_ignored_page(mut vs: LauncherViewState, draft: str, caret: u64, anchor: u64, note: str, items: Vec<str>, scroll: f32, can_undo: bool, c: IgnoredPageCopy, toast: str, clip: ui.Rect) needs { TextMeasure } {
     let total = items.len()
-    let (start, shown) = ignored_list_window(total)
+    let lv = ignored_list_viewport(total)
+    let (start, shown) = slot_list_window(lv, scroll)
     let status = if total == 0 {
         c.empty_status
     } else if total == 1 {
         c.one_status
-    } else if start > 0 {
-        "$total ${c.many_noun} skipped (latest $shown)"
     } else {
-        "$total ${c.many_noun} skipped while recording"
+        "$total ${c.many_noun} ${c.many_suffix}"
     }
     view_emit_settings_page_header(mut vs, c.title, status, clip)
-    view_emit_settings_field(mut vs, settings_page_input_rect(), draft, c.placeholder, clip)
+    view_emit_settings_edit(mut vs, settings_page_input_rect(), draft, c.placeholder, caret, anchor, clip)
     view_emit_settings_note(mut vs, note, c.tip, clip)
     if shown == 0 {
         view_emit_empty_state(mut vs, EmptyState { symbol: c.symbol.clone(), headline: c.empty_headline.clone(), message: c.empty_hint.clone(), top_y: SETTINGS_IGNORED_EMPTY_Y }, clip)
@@ -189,7 +191,9 @@ priv fn render_settings_ignored_page(mut vs: LauncherViewState, draft: str, note
         if hov { view_fill(mut vs, rm.inset(3.0), clip, RADIUS_ICON, view_glass_themed(vs.th, GlassTone.ControlLit)) }
         view_emit_icon(mut vs, rm.inset(9.0), clip, "xmark", ICON_SF_SYMBOL, 1, 9.0, IconTint.Role { ink: if hov { Ink.Title } else { Ink.Faint }, state: State.Rest })
     }
+    view_emit_slot_scrollbar(mut vs, lv, scroll, clip)
     let hints: Vec<FooterHint> = []
+    if can_undo { hints.push(FooterHint { label: "Undo", keys: ["⌘", "Z"] }) }
     if draft.len() == 0 && total > 0 { hints.push(FooterHint { label: "Remove Last", keys: ["⌫"] }) }
     hints.push(FooterHint { label: "Done", keys: ["⎋"] })
     hints.push(FooterHint { label: "Add", keys: ["↵"], primary: true })
@@ -211,7 +215,7 @@ priv fn render_settings_oc_url_page(mut vs: LauncherViewState, ed: OcUrlEditor, 
     let line = ui.Rect { x: SETTINGS_PAGE_X, y: 164.0, w: SETTINGS_PAGE_W, h: 20.0 }
     view_text(mut vs, line, clip, "Remote servers", size: TYPE_LABEL, weight: 1, ink: Ink.Title)
     view_text(mut vs, line.offset(0.0, 26.0), clip, "Enter an http:// or https:// base URL. Put credentials in Server Password.", size: TYPE_LABEL)
-    view_text(mut vs, line.offset(0.0, 64.0), clip, "CLI: switchblade ctl opencode-url <url>", size: TYPE_UI, ink: Ink.Faint)
+    view_text(mut vs, line.offset(0.0, 64.0), clip, "CLI: $BRAND_CLI ctl opencode-url <url>", size: TYPE_UI, ink: Ink.Faint)
     let hints: Vec<FooterHint> = []
     if configured { hints.push(FooterHint { label: "Reset", keys: ["⌘", "R"] }) }
     hints.push(FooterHint { label: "Cancel", keys: ["⎋"] })
@@ -232,7 +236,8 @@ priv fn render_settings_ai_model_page(mut vs: LauncherViewState, ed: AiModelEdit
     let tip = if ed.has_catalog { "Used for Ask AI and AI commands. ↑↓ to choose, ↵ to save." } else { "The variant is optional. For example: provider/model#variant" }
     view_emit_settings_note(mut vs, ed.note, tip, clip)
     if ed.has_catalog {
-        let (start, shown) = oc_picker_window(ed.items.len(), ed.sel, OC_MODEL_PICKER_ROWS)
+        let lv = settings_model_viewport(ed.items.len())
+        let (start, shown) = slot_list_window(lv, ed.scroll)
         if shown == 0 {
             let line = ui.Rect { x: SETTINGS_PAGE_X, y: SETTINGS_MODEL_ROW_TOP + 12.0, w: SETTINGS_PAGE_W, h: 20.0 }
             view_text(mut vs, line, clip, "No matching models. Press ↵ to save a custom provider/model.", size: TYPE_LABEL, ink: Ink.Faint)
@@ -242,14 +247,15 @@ priv fn render_settings_ai_model_page(mut vs: LauncherViewState, ed: AiModelEdit
                 let c = ed.items[idx]
                 view_emit_model_choice_row(mut vs, settings_model_row_rect(vi), c, idx == ed.sel, c.ref_str == ed.saved, clip, 0)
             }
+            view_emit_slot_scrollbar(mut vs, lv, ed.scroll, clip)
         }
     } else {
         let line = ui.Rect { x: SETTINGS_PAGE_X, y: 164.0, w: SETTINGS_PAGE_W, h: 20.0 }
-        view_text(mut vs, line, clip, "How Switchblade chooses a model", size: TYPE_LABEL, weight: 1, ink: Ink.Title)
+        view_text(mut vs, line, clip, "How $BRAND_NAME chooses a model", size: TYPE_LABEL, weight: 1, ink: Ink.Title)
         view_text(mut vs, line.offset(0.0, 26.0), clip, "A command’s own model takes priority. Otherwise it uses this default.", size: TYPE_LABEL)
         view_text(mut vs, line.offset(0.0, 58.0), clip, "Without a default", size: TYPE_UI, weight: 1, ink: Ink.Quiet)
         view_text(mut vs, line.offset(0.0, 82.0), clip, "Ask AI and AI commands use the OpenCode server’s default model.", size: TYPE_LABEL)
-        view_text(mut vs, line.offset(0.0, 148.0), clip, "CLI: switchblade ai-model --help", size: TYPE_UI, ink: Ink.Faint)
+        view_text(mut vs, line.offset(0.0, 148.0), clip, "CLI: $BRAND_CLI ai-model --help", size: TYPE_UI, ink: Ink.Faint)
     }
     let hints: Vec<FooterHint> = []
     if configured { hints.push(FooterHint { label: "Reset", keys: ["⌘", "R"] }) }
@@ -266,7 +272,12 @@ priv fn render_settings_password_page(mut vs: LauncherViewState, draft: str, has
     if has_existing {
         view_emit_header_pill(mut vs, settings_pw_clear_rect(), HeaderPill { label: "Clear", shortcut: "⌘⌫" }, clip)
     }
-    view_emit_settings_note(mut vs, note, "Sent as HTTP Basic auth (user: opencode). Stored locally (0600).", clip)
+    let storage_note = if std.os.windows() {
+        "Sent as HTTP Basic auth (user: opencode). Stored locally, readable only by your account."
+    } else {
+        "Sent as HTTP Basic auth (user: opencode). Stored locally (0600)."
+    }
+    view_emit_settings_note(mut vs, note, storage_note, clip)
     let hints: Vec<FooterHint> = []
     if has_existing { hints.push(FooterHint { label: "Clear", keys: ["⌘", "⌫"] }) }
     hints.push(FooterHint { label: "Cancel", keys: ["⎋"] })
@@ -278,8 +289,8 @@ priv fn render_settings_password_page(mut vs: LauncherViewState, draft: str, has
 priv fn render_settings_page_view(mut vs: LauncherViewState, page: SettingsPage, toast: str, full_clip: ui.Rect, glass: GlassConfig) needs { TextMeasure } {
     match page {
         SettingsPage.None => ()
-        SettingsPage.IgnoredApps { draft, note, items } => render_settings_ignored_page(
-            mut vs, draft, note, items,
+        SettingsPage.IgnoredApps { draft, note, items, scroll, undo, caret, anchor } => render_settings_ignored_page(
+            mut vs, draft, caret, anchor, note, items, scroll, undo.len() > 0,
             IgnoredPageCopy {
                 title: "Ignored Apps",
                 symbol: "hand.raised.slash",
@@ -288,13 +299,13 @@ priv fn render_settings_page_view(mut vs: LauncherViewState, page: SettingsPage,
                 one_status: "1 app skipped while recording",
                 many_noun: "apps",
                 empty_hint: "Clips copied from the apps you add here are never recorded",
-                placeholder: if vs.linux_keys && std.os.windows() { "App name or .exe" } else { "Bundle ID or app name" },
-                tip: "Ignore clips copied from an app",
+                placeholder: if vs.linux_keys && std.os.windows() { "App name or .exe" } else if std.os.linux() { "App ID or window class" } else { "Bundle ID or app name" },
+                tip: if std.os.linux() { "Matches active app on X11, Hyprland, and Sway" } else { "Ignore clips copied from an app" },
             },
             toast, full_clip,
         )
-        SettingsPage.IgnoredPatterns { draft, note, items } => render_settings_ignored_page(
-            mut vs, draft, note, items,
+        SettingsPage.IgnoredPatterns { draft, note, items, scroll, undo, caret, anchor } => render_settings_ignored_page(
+            mut vs, draft, caret, anchor, note, items, scroll, undo.len() > 0,
             IgnoredPageCopy {
                 title: "Ignored Patterns",
                 symbol: "text.badge.xmark",
@@ -308,11 +319,50 @@ priv fn render_settings_page_view(mut vs: LauncherViewState, page: SettingsPage,
             },
             toast, full_clip,
         )
+        SettingsPage.FileIncludeFolders { draft, note, items, scroll, undo, caret, anchor } => render_settings_ignored_page(
+            mut vs, draft, caret, anchor, note, items, scroll, undo.len() > 0,
+            IgnoredPageCopy {
+                title: "Included Folders",
+                symbol: "folder.badge.plus",
+                empty_status: "Indexing your home folder by default",
+                empty_headline: "No extra folders",
+                one_status: "1 extra folder indexed",
+                many_noun: "extra folders",
+                many_suffix: "indexed",
+                empty_hint: "Add folders outside home or skipped by default, like ~/Pictures",
+                placeholder: "~/Pictures, ~/.config/orlok, /path/to/folder",
+                tip: "Indexed alongside home. Exclusions and ignore patterns still apply.",
+            },
+            toast, full_clip,
+        )
+        SettingsPage.FileIgnorePatterns { draft, note, items, scroll, undo, caret, anchor } => render_settings_ignored_page(
+            mut vs, draft, caret, anchor, note, items, scroll, undo.len() > 0,
+            IgnoredPageCopy {
+                title: "File Ignore Patterns",
+                symbol: "text.badge.xmark",
+                empty_status: "No patterns are ignored yet",
+                empty_headline: "No file ignore patterns",
+                one_status: "1 pattern excluded from file search",
+                many_noun: "patterns",
+                many_suffix: "excluded from file search",
+                empty_hint: "Files and folders matching these globs stay out of search",
+                placeholder: "*.ts, package.json, build/, **/target/**",
+                tip: "One glob per entry (*, ?, **). Separate from Clipboard.",
+            },
+            toast, full_clip,
+        )
         SettingsPage.OpenCodeUrl { editor } => render_settings_oc_url_page(mut vs, editor, toast, full_clip)
         SettingsPage.AiModel { editor } => render_settings_ai_model_page(mut vs, editor, toast, full_clip)
         SettingsPage.OpenCodePassword { draft, has_existing, note } => render_settings_password_page(mut vs, draft, has_existing, note, toast, full_clip)
+        SettingsPage.PiSetup { editor } => render_settings_pi_setup_page(mut vs, editor, toast, full_clip)
+        SettingsPage.PiApiKeys { editor } => render_settings_pi_api_keys_page(mut vs, editor, toast, full_clip)
+        SettingsPage.PiOAuth { editor } => render_settings_pi_oauth_page(mut vs, editor, toast, full_clip)
+        SettingsPage.PiLocalModels { editor } => render_settings_pi_local_page(mut vs, editor, toast, full_clip)
+        SettingsPage.PiMcpConsent { editor } => render_settings_pi_mcp_page(mut vs, editor, toast, full_clip)
         SettingsPage.Hyperkey { config: cfg, sel, note, platform, status } => render_settings_hyperkey_page(mut vs, glass, cfg, sel, note, toast, full_clip, platform, status)
         SettingsPage.Aliases { items, sel, scroll } => render_settings_aliases_page(mut vs, glass, items, sel, scroll, toast, full_clip)
         SettingsPage.Fallbacks { items, sel, scroll } => render_settings_fallbacks_page(mut vs, glass, items, sel, scroll, toast, full_clip)
+        SettingsPage.Applications { query, items, sel, scroll, hidden_n, caret, anchor } => render_settings_apps_page(mut vs, glass, query, caret, anchor, items, sel, scroll, hidden_n, toast, full_clip)
+        SettingsPage.Currency { query, sel, scroll, saved, extra, caret, anchor } => render_settings_currency_page(mut vs, glass, query, caret, anchor, sel, scroll, saved, extra, toast, full_clip)
     }
 }

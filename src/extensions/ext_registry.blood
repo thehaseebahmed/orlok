@@ -450,10 +450,13 @@ pub fn ExtRegistry.load_for(home: str, cat: CatalogIndex, platform: Platform) ->
     if home.len() > 0 {
         let ext_root = host_extensions_dir(home)
         for sub in ext_sorted_dir_entries(ext_root, true) {
-            let p_sb = "$ext_root/$sub/switchblade.toml"
-            if !ext_try_load_manifest_file(mut reg, mut seen, cat, p_sb, ExtSourceKind.UserExt, "", "", skip_mac) {
-                let p_kn = "$ext_root/$sub/manifest.toml"
-                let _ = ext_try_load_manifest_file(mut reg, mut seen, cat, p_kn, ExtSourceKind.UserExt, "", "", skip_mac)
+            let p_orlok = "$ext_root/$sub/orlok.toml"
+            if !ext_try_load_manifest_file(mut reg, mut seen, cat, p_orlok, ExtSourceKind.UserExt, "", "", skip_mac) {
+                let p_sb = "$ext_root/$sub/switchblade.toml"
+                if !ext_try_load_manifest_file(mut reg, mut seen, cat, p_sb, ExtSourceKind.UserExt, "", "", skip_mac) {
+                    let p_kn = "$ext_root/$sub/manifest.toml"
+                    let _ = ext_try_load_manifest_file(mut reg, mut seen, cat, p_kn, ExtSourceKind.UserExt, "", "", skip_mac)
+                }
             }
         }
         let user_pd = host_providers_d_dir(home)
@@ -463,18 +466,30 @@ pub fn ExtRegistry.load_for(home: str, cat: CatalogIndex, platform: Platform) ->
     }
 
     if !custom_store && !platform.is_windows() {
-        let sys_pd = if platform.is_linux() { "/usr/share/switchblade/providers.d" } else { "/Library/Application Support/Switchblade/providers.d" }
-        for f in ext_sorted_dir_entries(sys_pd, false) {
-            let _ = ext_try_load_manifest_file(mut reg, mut seen, cat, "$sys_pd/$f", ExtSourceKind.ProvidersD, "", "", skip_mac)
+        let sys_pds = if platform.is_linux() {
+            ["/usr/share/orlok/providers.d", "/usr/share/switchblade/providers.d"]
+        } else {
+            ["/Library/Application Support/Orlok/providers.d", "/Library/Application Support/Switchblade/providers.d"]
+        }
+        for sys_pd in sys_pds {
+            for f in ext_sorted_dir_entries(sys_pd, false) {
+                let _ = ext_try_load_manifest_file(mut reg, mut seen, cat, "$sys_pd/$f", ExtSourceKind.ProvidersD, "", "", skip_mac)
+            }
         }
     }
 
     for a in cat.apps {
         if platform.is_windows() || a.path.len() == 0 { continue }
-        let bundle_toml = "${a.path}/Contents/Resources/switchblade.toml"
-        if !ext_try_load_manifest_file(mut reg, mut seen, cat, bundle_toml, ExtSourceKind.AppBundle, a.bundle_id, a.path, skip_mac) && platform.is_linux() {
-            let xdg_toml = "${a.path}.switchblade.toml"
-            let _ = ext_try_load_manifest_file(mut reg, mut seen, cat, xdg_toml, ExtSourceKind.AppBundle, a.bundle_id, a.path, skip_mac)
+        let bundle_orlok = "${a.path}/Contents/Resources/orlok.toml"
+        let bundle_sb = "${a.path}/Contents/Resources/switchblade.toml"
+        let loaded = ext_try_load_manifest_file(mut reg, mut seen, cat, bundle_orlok, ExtSourceKind.AppBundle, a.bundle_id, a.path, skip_mac)
+            || ext_try_load_manifest_file(mut reg, mut seen, cat, bundle_sb, ExtSourceKind.AppBundle, a.bundle_id, a.path, skip_mac)
+        if !loaded && platform.is_linux() {
+            let xdg_orlok = "${a.path}.orlok.toml"
+            if !ext_try_load_manifest_file(mut reg, mut seen, cat, xdg_orlok, ExtSourceKind.AppBundle, a.bundle_id, a.path, skip_mac) {
+                let xdg_toml = "${a.path}.switchblade.toml"
+                let _ = ext_try_load_manifest_file(mut reg, mut seen, cat, xdg_toml, ExtSourceKind.AppBundle, a.bundle_id, a.path, skip_mac)
+            }
         }
     }
 

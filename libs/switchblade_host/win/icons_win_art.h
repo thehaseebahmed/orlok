@@ -270,8 +270,8 @@ static inline void sbwart_push_cubic(double *pts, uint32_t *n, uint32_t cap,
     }
 }
 
-// The exact 24x24 Switchblade mark from assets/switchblade-mark.svg (handle bottom-left,
-// blade top-right), shared with macOS and Linux via libs/ui/switchblade_mark.h.
+// The exact Orlok mark from assets/switchblade-mark.svg (hand from the top left, key at the
+// bottom right), shared with macOS and Linux via libs/ui/switchblade_mark.h.
 static inline void sbwart_draw_brand_mark(uint32_t pw, uint32_t ph, uint8_t *dst) {
     switchblade_mark(dst, pw, ph);
 }
@@ -312,7 +312,7 @@ static inline SbwArtApp sbwart_classify(const char *path, uint32_t len) {
     char name[160];
     sbwart_lower_copy(name, sizeof(name), path, len);
     if (!name[0]) return SBW_ART_GENERIC;
-    if (sbwart_has(name, "switchblade")) return SBW_ART_SWITCHBLADE;
+    if (sbwart_has(name, "orlok") || sbwart_has(name, "switchblade")) return SBW_ART_SWITCHBLADE;
     if (sbwart_has(name, "opencode") || sbwart_has(name, "rune")) return SBW_ART_OPENCODE;
     if (sbwart_has(name, "safari")) return SBW_ART_SAFARI;
     if (sbwart_has(name, "ghostty")) return SBW_ART_GHOSTTY;

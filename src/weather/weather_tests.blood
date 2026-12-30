@@ -68,6 +68,32 @@ test "toggling units converts a held forecast locally and round-trips" {
     assert empty.units is WeatherUnits.Imperial && empty.temp_x10 == 0
 }
 
+test "toggling units twice restores 69.5F without rounding drift to 69F" {
+    let w = WeatherState.new()
+    let raw = "NOW\tHarbor\t695\t695\t0\t1\t50\t105\t0\t1\t1795608000\nHR\t2026-11-26T12:00\t695\t0\t0\t1\t695\t50\t105\nDAY\t2026-11-26\t695\t505\t0\t0\n"
+    WeatherState.parse_tsv(mut w, raw)
+    assert WeatherState.root_preview(w) == "70°F Sunny · H:70°F L:51°F · Harbor"
+    assert WeatherState.summary_text(w).contains("Harbor: 70°F Sunny")
+
+    WeatherState.convert_units(mut w)
+    assert w.temp_x10 == 208 && WeatherState.root_preview(w) == "21°C Sunny · H:21°C L:10°C · Harbor"
+
+    WeatherState.convert_units(mut w)
+    assert w.temp_x10 == 695 && w.feels_x10 == 695 && w.wind_x10 == 105
+    assert w.hourly[0].temp_x10 == 695 && w.hourly[0].feels_x10 == Option<i64>.Some(695)
+    assert w.hourly[0].wind_x10 == Option<i64>.Some(105)
+    assert w.daily[0].hi_x10 == 695 && w.daily[0].lo_x10 == 505
+    assert WeatherState.root_preview(w) == "70°F Sunny · H:70°F L:51°F · Harbor"
+    assert WeatherState.summary_text(w).contains("Harbor: 70°F Sunny")
+
+    // A fresh forecast arriving while converted drops the previous source snapshot.
+    WeatherState.convert_units(mut w)
+    WeatherState.apply_tsv(mut w, "NOW\tHarbor\t715\t715\t0\t1\t50\t0\t0\t1\t1795608600\n")
+    assert w.units is WeatherUnits.Metric
+    WeatherState.convert_units(mut w)
+    assert w.temp_x10 == 715 && WeatherState.root_preview(w) == "72°F Sunny · Harbor"
+}
+
 test "default units follow the region: Fahrenheit in the US, Celsius in Spain and without a region" {
     assert weather_locale_units("-\tUS") is WeatherUnits.Imperial
     assert weather_locale_units("-\tPR") is WeatherUnits.Imperial

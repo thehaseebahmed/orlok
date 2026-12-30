@@ -12,10 +12,40 @@ priv fn root_copy_haptic(mut st: LauncherState, host: HostHandle, text: str, msg
     host_haptic(host, HapticKind.Alignment)
 }
 
+priv fn app_secret_copy_failed_toast(mut st: LauncherState, now_ns: u64) {
+    if std.os.linux() {
+        app_set_toast(mut st, "Couldn't copy password safely (needs wl-clipboard 2.3+ on Wayland)", now_ns)
+    } else {
+        app_set_toast(mut st, "Couldn't copy password safely", now_ns)
+    }
+}
+
 priv fn root_copy_secret_haptic(mut st: LauncherState, host: HostHandle, text: str, msg: str, now_ns: u64) needs { AppServices } {
-    let _ = host_clipboard_set_secret(host, text)
-    host_haptic(host, HapticKind.Alignment)
-    app_set_toast(mut st, msg, now_ns)
+    if host_clipboard_set_secret(host, text) {
+        host_haptic(host, HapticKind.Alignment)
+        app_set_toast(mut st, msg, now_ns)
+    } else {
+        app_secret_copy_failed_toast(mut st, now_ns)
+    }
+}
+
+/// Resolve the text copied by `Copy Name`: the path basename (treating `\` as a separator only on
+/// Windows) for file, folder, and direct-path rows, and the row's display title for everything else.
+priv fn root_copy_name_value(st: LauncherState, row_idx: u64) -> str {
+    let row = st.rows[row_idx]
+    let is_direct_path = (row.kind is DisplayRowKind.Command) && row.uri_key == DIRECT_PATH_URI_KEY
+    let is_fs_entry = if row.kind is DisplayRowKind.Entry {
+        let ei = row.entry_id.raw.to_u64()
+        ei >= st.idx.entries.len() || !(st.idx.entries[ei].kind is EntryKind.App)
+    } else {
+        false
+    }
+    if is_fs_entry || is_direct_path {
+        let raw_path = if is_fs_entry { root_entry_path(st.idx, row) } else { row.copy_text.clone() }
+        let base = path_basename(raw_path, st.platform)
+        if base.len() > 0 { return base }
+    }
+    row.title.clone()
 }
 
 priv fn app_record_and_hide(mut st: LauncherState, host: HostHandle, uri: str, reset_root: bool) needs { AppServices, std.sys.Clock } {
@@ -113,6 +143,19 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
             }
         }
         RowActionKind.UseInOpenDialog | RowActionKind.CopyForOpenDialog => app_exec_open_dialog_action(mut st, host, row_idx, action, now_ns)
+        RowActionKind.RunAsAdmin => if row_can_run_as_admin(st.rows[row_idx], st.platform) {
+            let ruri = st.rows[row_idx].uri_key.clone()
+            let rcopy = st.rows[row_idx].copy_text.clone()
+            let rtitle = st.rows[row_idx].title.clone()
+            if !live_io {
+                app_set_toast(mut st, "Run as Administrator (demo)", now_ns)
+            } else if !host_open_app_runas_ok(rcopy) {
+                host_log(mut st.logs, "switchblade: failed to run app as administrator $rtitle ($rcopy)")
+                app_set_toast(mut st, "Couldn't run $rtitle as administrator", now_ns)
+            } else {
+                app_record_and_hide(mut st, host, ruri, true)
+            }
+        }
         RowActionKind.OpenWith => if rkind is DisplayRowKind.Entry {
             let path = root_entry_path(st.idx, st.rows[row_idx])
             let rtitle = st.rows[row_idx].title.clone()
@@ -162,24 +205,34 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
         }
         RowActionKind.OpenInTerminal => if rkind is DisplayRowKind.Entry && st.rows[row_idx].entry_id.raw.to_u64() < st.idx.entries.len() {
             let path = SearchIndex.entry(st.idx, st.rows[row_idx].entry_id).path.clone()
-            app_hide(mut st, host)
-            open_in_terminal(path)
+            if open_in_terminal(path) {
+                app_hide(mut st, host)
+            } else {
+                host_log(mut st.logs, "switchblade: failed to open terminal in $path")
+                app_set_toast(mut st, "Couldn't open terminal", now_ns)
+            }
         }
         RowActionKind.OpenUrl => {
             let qid = st.rows[row_idx].quicklink_id
             let qtakes = st.rows[row_idx].quicklink_takes_arg
             let rurl = st.rows[row_idx].url.clone()
             if rkind is DisplayRowKind.Stock && rurl.len() > 0 {
+                open_url(rurl)
                 st.panel.reset_to_root_on_show = true
                 app_hide(mut st, host)
-                open_url(rurl)
+            } else if rkind is DisplayRowKind.Bookmark {
+                if rurl.len() > 0 && bookmark_url_allowed(rurl) {
+                    let ruri = st.rows[row_idx].uri_key.clone()
+                    app_record_and_hide(mut st, host, ruri, false)
+                    if live_io { open_url(rurl) }
+                }
             } else if rkind is DisplayRowKind.Pane {
                 let ruri = st.rows[row_idx].uri_key.clone()
                 if st.rows[row_idx].setting_row is .Some(srow) {
                     app_open_setting_from_root(mut st, mut vs, host, srow, ruri)
                 } else if rurl.len() > 0 {
-                    app_record_and_hide(mut st, host, ruri, false)
                     open_url(rurl)
+                    app_record_and_hide(mut st, host, ruri, false)
                 }
             } else if qtakes && !root_has_staged_ql(st) {
                 let ql = quicklink_at(st.catalog.quicklinks, qid)
@@ -219,18 +272,30 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                 app_set_toast(mut st, "Copied $rtitle", now_ns)
             }
         }
+        RowActionKind.PasteFile => if rkind is DisplayRowKind.Entry {
+            let rtitle = st.rows[row_idx].title.clone()
+            let path = root_entry_path(st.idx, st.rows[row_idx])
+            if !app_paste_back_file(mut st, host, path, rtitle, now_ns) {
+                host_log(mut st.logs, "switchblade: failed to paste file $rtitle ($path)")
+                app_set_toast(mut st, "Couldn't paste $rtitle", now_ns)
+            }
+        }
         RowActionKind.CopyPath => {
             let raw = st.rows[row_idx].copy_text.clone()
             let v = if st.platform.is_windows() { win_normalize_copy_path(raw) } else { raw }
             root_copy_haptic(mut st, host, v, "Copied path", now_ns)
         }
         RowActionKind.CopyName => {
-            let v = st.rows[row_idx].title.clone()
-            if st.rows[row_idx].sensitive {
+            let v = root_copy_name_value(st, row_idx)
+            let sensitive = st.rows[row_idx].sensitive
+            if sensitive {
                 root_copy_secret_haptic(mut st, host, v, "Copied password", now_ns)
             } else {
                 root_copy_haptic(mut st, host, v, "Copied $v", now_ns)
             }
+        }
+        RowActionKind.MoveToTrash => if rkind is DisplayRowKind.Entry {
+            app_trash_screenshot(mut st, host, row_idx, now_ns)
         }
         RowActionKind.CopyRgb => { let v = st.rows[row_idx].color_rgb.clone(); root_copy_haptic(mut st, host, v, "Copied $v", now_ns) }
         RowActionKind.CopyHsl => { let v = st.rows[row_idx].color_hsl.clone(); root_copy_haptic(mut st, host, v, "Copied $v", now_ns) }
@@ -250,8 +315,8 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
             app_record_calc_history_row(mut st, st.rows[row_idx].clone(), now_epoch_s())
             let rcopy = st.rows[row_idx].copy_text.clone()
             if rkind is DisplayRowKind.Emoji {
-                let remoji = st.rows[row_idx].emoji_glyph.clone()
-                UsageStore.record_launch(mut st.catalog.usage, emoji_usage_key(remoji), st.query, now_epoch_s())
+                let ukey = if st.rows[row_idx].uri_key.len() > 0 { st.rows[row_idx].uri_key.clone() } else { emoji_usage_key(st.rows[row_idx].emoji_glyph) }
+                UsageStore.record_launch(mut st.catalog.usage, ukey, st.query, now_epoch_s())
                 save_usage_store(st.home, st.catalog.usage)
                 host_haptic(host, HapticKind.Alignment)
                 app_paste_back_text(mut st, host, rcopy, rcopy, true, now_ns)
@@ -276,14 +341,21 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
         RowActionKind.PasteClip => if st.rows[row_idx].copy_text.len() > 0 {
             app_record_calc_history_row(mut st, st.rows[row_idx].clone(), now_epoch_s())
             let rcopy = st.rows[row_idx].copy_text.clone()
-            let lbl = if st.rows[row_idx].sensitive { "password" } else if rkind is DisplayRowKind.Transform { st.rows[row_idx].title.clone() } else if (rkind is DisplayRowKind.Calc || rkind is DisplayRowKind.Convert) && !st.rows[row_idx].sensitive { "answer" } else { "clip" }
-            host_haptic(host, HapticKind.Alignment)
-            app_paste_back_text(mut st, host, rcopy, lbl, false, now_ns)
+            if st.rows[row_idx].sensitive {
+                app_paste_back_secret(mut st, host, rcopy, "password", now_ns)
+            } else {
+                let lbl = if rkind is DisplayRowKind.Transform { st.rows[row_idx].title.clone() } else if rkind is DisplayRowKind.Calc || rkind is DisplayRowKind.Convert { "answer" } else { "clip" }
+                host_haptic(host, HapticKind.Alignment)
+                app_paste_back_text(mut st, host, rcopy, lbl, false, now_ns)
+            }
         }
         RowActionKind.RunCommand => if rkind is DisplayRowKind.Command && st.rows[row_idx].ask_prompt.len() > 0 {
             let prompt = st.rows[row_idx].ask_prompt.clone()
             app_enter_mode(mut st, mut vs, host, ViewMode.Chat)
             app_chat_submit(mut st, host, prompt, now_ns)
+        } else if rkind is DisplayRowKind.Command && st.rows[row_idx].files_query.len() > 0 {
+            let fq = st.rows[row_idx].files_query.clone()
+            app_enter_search_files(mut st, mut vs, host, fq)
         } else if rkind is DisplayRowKind.Command && st.rows[row_idx].uri_key == DIRECT_PATH_URI_KEY {
             let path = st.rows[row_idx].copy_text.clone()
             if !open_path_ok(path, false) {
@@ -311,6 +383,7 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                 app_run_system_action(mut st, mut vs, host, cmd.action, now_ns)
             }
         }
+        RowActionKind.MoveFavoriteUp | RowActionKind.MoveFavoriteDown => app_step_pin(mut st, mut vs, host, row_idx, action is RowActionKind.MoveFavoriteUp, now_ns)
         RowActionKind.ResetItemRanking | RowActionKind.ResetQueryRanking | RowActionKind.ToggleFavorite | RowActionKind.HideItem => {
             let ruri = st.rows[row_idx].uri_key.clone()
             let rtitle = st.rows[row_idx].title.clone()
@@ -367,7 +440,7 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                 app_clear_alias(mut st, mut vs, host, ruri, rtitle, now_ns)
                 return ()
             }
-            if !row_takes_hotkey(row) && !(row.ask_prompt.len() > 0 && OverrideStore.get_hotkey(st.overrides, ruri) is Option.Some) { return () }
+            if !row_takes_hotkey(row) && !(row_is_cmd_fallback(row) && OverrideStore.get_hotkey(st.overrides, ruri) is Option.Some) { return () }
             if action is RowActionKind.ConfigureHotkey {
                 app_open_hotkey_recorder(mut st, host, ruri, rtitle)
             } else {
@@ -391,8 +464,11 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
                         let rtitle = st.rows[row_idx].title.clone()
                         if action is RowActionKind.OcOpenInOpenCode {
                             let ruri = st.rows[row_idx].uri_key.clone()
+                            if live_io {
+                                let _ = app_oc_graduate(mut st, host, sid, rtitle, "")
+                                if !app_oc_flush_launches(mut st, host, now_ns) { return () }
+                            }
                             app_record_and_hide(mut st, host, ruri, true)
-                            if live_io { let _ = app_oc_graduate(mut st, host, sid, rtitle, "") }
                         } else if action is RowActionKind.OcInterruptSession {
                             if live_io { app_oc_interrupt(mut st, host, sid) }
                             let _ = oc_sessions_set_status(mut st.live.oc_sessions, sid, OC_STATUS_IDLE)
@@ -500,7 +576,7 @@ priv fn app_build_root_query_ctx(
     limit: u64,
     now_s: i64,
     dt_memo: DevToolMemo,
-) -> RootQueryContext needs { Lookup } {
+) -> RootQueryContext needs { Lookup, std.sys.Clock } {
     let tz_offset_s = st.rt.tz_offset_s
     let platform = st.platform
     if scope is SearchScope.Files {
@@ -558,6 +634,7 @@ priv fn app_build_root_query_ctx(
     RootQueryContext {
         now_s,
         tz_offset_s,
+        dt_target_tz_offset_s: dt_query_target_offset_s(query, now_s, tz_offset_s),
         platform,
         limit,
         dict_entry,
@@ -566,7 +643,7 @@ priv fn app_build_root_query_ctx(
         dt_memo: memo,
         crypto_in_flight: st.live.rates.crypto_in_flight,
         context_sel: app_script_selection(st),
-        direct_path: if platform.is_windows() { win_resolve_direct_path_for_ctx(q_trim, st_user_home(st), st.redacts_private(), st.rt.win_env) } else { Option<DirectPathHit>.None },
+        direct_path: if platform.is_windows() && st.overrides.files_in_search { win_resolve_direct_path_for_ctx(q_trim, st_user_home(st), st.redacts_private(), st.rt.win_env) } else { Option<DirectPathHit>.None },
     }
 }
 
@@ -590,7 +667,7 @@ priv fn app_exec_ctl_root_row(
     let prev_audio = app_audio_selection(st)
     let prev_uri = root_selected_uri(st)
     let prev_scroll_y = st.scroll_y
-    if row.kind is DisplayRowKind.Command && row.ask_prompt.len() == 0 && row.uri_key != DIRECT_PATH_URI_KEY {
+    if row.kind is DisplayRowKind.Command && !row_is_cmd_fallback(row) && row.uri_key != DIRECT_PATH_URI_KEY {
         let cmd_act = cmd_at(st.catalog.cmds, row.cmd_id).action
         if cmd_requires_confirm(cmd_act) && !app_is_confirm_armed(st, cmd_act, now_ns) {
             app_show_confirm_command(mut st, mut vs, host, cmd_act, row.uri_key.clone(), row.title.clone(), now_ns)
@@ -599,6 +676,9 @@ priv fn app_exec_ctl_root_row(
             return ()
         }
     }
+    // `ctl run` resolves `row` from an unstaged Root search, so hide any previously staged
+    // argument chip while running it (otherwise a staged quicklink swallows the new keyword).
+    let prev_active_arg = std.mem.replace(mut st.input.active_arg, Option<StagedRootArg>.None)
     let exec_q = if aff_query.len() > 0 { aff_query } else { " " }
     st.query = exec_q.clone()
     st.input.query_cursor = exec_q.len()
@@ -611,6 +691,7 @@ priv fn app_exec_ctl_root_row(
     if st.input.active_arg is .Some {
         st.mode = ViewMode.Root
     } else if st.mode == prev_mode && st.scope == prev_scope && st.query == exec_q {
+        if !template_form_open(st) { st.input.active_arg = prev_active_arg }
         st.query = prev_query
         st.input.query_cursor = prev_cursor
         st.input.query_anchor = prev_anchor

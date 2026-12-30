@@ -1,4 +1,4 @@
-// libs: kernel32.lib user32.lib advapi32.lib shell32.lib ws2_32.lib gdi32.lib
+// libs: kernel32.lib user32.lib advapi32.lib shell32.lib ws2_32.lib gdi32.lib winhttp.lib
 //
 // Windows implementation of the Switchblade DesktopHost "scripts / extensions / control socket /
 // system commands / color picker" slice. Mirrors libs/gui2/linux/os_linux_scripts.c:
@@ -21,6 +21,7 @@
 
 #include <winsock2.h>
 #include <windows.h>
+#include "brand.h"
 #include <ws2tcpip.h>
 #include <afunix.h>
 #include <aclapi.h>
@@ -33,6 +34,7 @@
 #include <cfgmgr32.h>
 #include <objbase.h>
 #include <oleauto.h>
+#include <winhttp.h>
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -53,7 +55,10 @@ extern void *ui_win_hwnd_for_host(uint64_t host) __attribute__((weak));
 
 #define WB_SCRIPT_OUT_MAX      (32u * 1024u)
 #define WB_SCRIPT_TIMEOUT_MS   15000u
+#define WB_EXT_NET_TIMEOUT_MS  120000u
 #define WB_SCRIPT_DETACHED_BIT 512u
+#define WB_SCRIPT_ARGV_NUL_BIT 2048u
+#define WB_SCRIPT_MAX_ARGS     3
 #define WB_SCRIPT_RING_CAP     16
 #define WB_SCRIPT_PATH_MAX     1024u
 #define WB_EXT_PATH_MAX        4096u
@@ -736,6 +741,8 @@ static bool wb_env_should_strip(const wchar_t *entry) {
            wb_wkey_suffix(entry, kn, L"_APIKEY") ||
            wb_wkey_suffix(entry, kn, L"_KEY") ||
            wb_wkey_prefix(entry, kn, L"OPENCODE_") ||
+           wb_wkey_eq(entry, kn, L"ORLOK_ARG") ||
+           wb_wkey_eq(entry, kn, L"ORLOK_SELECTION") ||
            wb_wkey_eq(entry, kn, L"SWITCHBLADE_ARG") ||
            wb_wkey_eq(entry, kn, L"SWITCHBLADE_SELECTION");
 }
@@ -750,7 +757,7 @@ static wchar_t *wb_env_pair(const wchar_t *name, const wchar_t *value) {
     return out;
 }
 
-// Sorted, scrubbed CREATE_UNICODE_ENVIRONMENT block with SWITCHBLADE_ARG / SWITCHBLADE_SELECTION replaced.
+// Sorted, scrubbed CREATE_UNICODE_ENVIRONMENT block with ORLOK_* and SWITCHBLADE_* replaced.
 static wchar_t *wb_build_env_from(const wchar_t *base, const wchar_t *arg, const wchar_t *sel) {
     if (!base) return NULL;
     size_t cap = 64u, count = 0u;
@@ -769,25 +776,33 @@ static wchar_t *wb_build_env_from(const wchar_t *base, const wchar_t *arg, const
         }
         items[count++] = p;
     }
+    wchar_t *extra_oarg = (arg && arg[0]) ? wb_env_pair(L"ORLOK_ARG", arg) : NULL;
+    wchar_t *extra_osel = (sel && sel[0]) ? wb_env_pair(L"ORLOK_SELECTION", sel) : NULL;
     wchar_t *extra_arg = (arg && arg[0]) ? wb_env_pair(L"SWITCHBLADE_ARG", arg) : NULL;
     wchar_t *extra_sel = (sel && sel[0]) ? wb_env_pair(L"SWITCHBLADE_SELECTION", sel) : NULL;
-    if ((arg && arg[0] && !extra_arg) || (sel && sel[0] && !extra_sel)) {
+    if ((arg && arg[0] && (!extra_oarg || !extra_arg)) || (sel && sel[0] && (!extra_osel || !extra_sel))) {
+        free(extra_oarg);
+        free(extra_osel);
         free(extra_arg);
         free(extra_sel);
         free(items);
         return NULL;
     }
-    if ((extra_arg || extra_sel) && count + 2u > cap) {
-        const wchar_t **grown = (const wchar_t **)realloc(items, (count + 2u) * sizeof(const wchar_t *));
+    if ((extra_arg || extra_sel) && count + 4u > cap) {
+        const wchar_t **grown = (const wchar_t **)realloc(items, (count + 4u) * sizeof(const wchar_t *));
         if (!grown) {
+            free(extra_oarg);
+            free(extra_osel);
             free(extra_arg);
             free(extra_sel);
             free(items);
             return NULL;
         }
         items = grown;
-        cap = count + 2u;
+        cap = count + 4u;
     }
+    if (extra_oarg) items[count++] = extra_oarg;
+    if (extra_osel) items[count++] = extra_osel;
     if (extra_arg) items[count++] = extra_arg;
     if (extra_sel) items[count++] = extra_sel;
     if (count > 1u) qsort(items, count, sizeof(const wchar_t *), wb_cmp_envptr);
@@ -804,6 +819,8 @@ static wchar_t *wb_build_env_from(const wchar_t *base, const wchar_t *arg, const
         *o++ = 0;
         if (count == 0u) *o = 0;
     }
+    free(extra_oarg);
+    free(extra_osel);
     free(extra_arg);
     free(extra_sel);
     free(items);
@@ -1330,34 +1347,67 @@ uint64_t switchblade_mac_run_script(
         free(wpath);
         return 0u;
     }
-    wchar_t *warg = (arg && arg_len > 0u) ? wb_wide_n(arg, wb_utf8_floor(arg, (size_t)arg_len, WB_ENV_MAX)) : NULL;
+    bool argv_nul = (m & WB_SCRIPT_ARGV_NUL_BIT) != 0u;
+    wchar_t *wargs[WB_SCRIPT_MAX_ARGS] = { NULL, NULL, NULL };
+    int wargc = 0;
+    wchar_t *warg = NULL;
+    if (argv_nul) {
+        if (arg_len > WB_ENV_MAX || (arg_len > 0u && !arg)) {
+            free(wpath);
+            return 0u;
+        }
+        uint64_t start = 0u;
+        for (uint64_t i = 0u; i <= arg_len && wargc < WB_SCRIPT_MAX_ARGS; i++) {
+            if (i == arg_len || arg[i] == 0u) {
+                if (i == arg_len && start == arg_len) break;
+                uint64_t seg = i - start;
+                wchar_t *item = seg > 0u ? wb_wide_n(arg + start, seg) : wb_wcsdup(L"");
+                if (!item) {
+                    for (int k = 0; k < wargc; k++) free(wargs[k]);
+                    free(wpath);
+                    return 0u;
+                }
+                wargs[wargc++] = item;
+                start = i + 1u;
+            }
+        }
+    } else if (arg && arg_len > 0u) {
+        warg = wb_wide_n(arg, wb_utf8_floor(arg, (size_t)arg_len, WB_ENV_MAX));
+    }
+    const wchar_t *env_arg = argv_nul ? ((wargc > 0 && wargs[0][0]) ? wargs[0] : NULL) : warg;
     wchar_t *wcwd = (cwd && cwd_len > 0u) ? wb_wide_n(cwd, cwd_len) : NULL;
     wchar_t *wsel = (sel && sel_len > 0u) ? wb_wide_n(sel, wb_utf8_floor(sel, (size_t)sel_len, WB_ENV_MAX)) : NULL;
     bool detached = (m & WB_SCRIPT_DETACHED_BIT) != 0u;
     wchar_t *app = NULL, *cmdline = NULL;
-    if (!wb_build_script_cmd(wpath, warg, &app, &cmdline)) {
+    bool built = argv_nul
+        ? wb_build_argv_command(wpath, wargs, wargc, &app, &cmdline)
+        : wb_build_script_cmd(wpath, warg, &app, &cmdline);
+    if (!built) {
+        for (int k = 0; k < wargc; k++) free(wargs[k]);
         free(wpath); free(warg); free(wcwd); free(wsel);
         return 0u;
     }
     wchar_t *job_cwd = wb_choose_cwd(wcwd, wpath, detached);
-    wchar_t *env = wb_build_env(warg, wsel);
+    wchar_t *env = wb_build_env(env_arg, wsel);
+    for (int k = 0; k < wargc; k++) free(wargs[k]);
+    free(warg);
     if (!env) {
         free(app); free(cmdline); free(job_cwd);
-        free(wpath); free(warg); free(wcwd); free(wsel);
+        free(wpath); free(wcwd); free(wsel);
         return 0u;
     }
 
     if (detached) {
         bool ok = wb_spawn_detached(app, cmdline, job_cwd, env);
         free(app); free(cmdline); free(job_cwd); free(env);
-        free(wpath); free(warg); free(wcwd); free(wsel);
+        free(wpath); free(wcwd); free(wsel);
         return ok ? 1u : 0u;
     }
 
     WbScriptJob *j = (WbScriptJob *)calloc(1u, sizeof(WbScriptJob));
     if (!j) {
         free(app); free(cmdline); free(job_cwd); free(env);
-        free(wpath); free(warg); free(wcwd); free(wsel);
+        free(wpath); free(wcwd); free(wsel);
         return 0u;
     }
     j->host = host;
@@ -1375,7 +1425,6 @@ uint64_t switchblade_mac_run_script(
     j->env = env;
     j->stdin_buf = wb_dup_stdin(stdin_text, stdin_len, &j->stdin_len);
     free(wpath);
-    free(warg);
     free(wcwd);
     free(wsel);
     return wb_start_job_thread(j) ? 1u : 0u;
@@ -1595,16 +1644,325 @@ static void wb_push_not_found(const char *tag, uint64_t mode, const wchar_t *nam
     free(u);
 }
 
+// ---------------------------------------------------------------------------
+// Built-in native WinHTTP speed test (fallback when Ookla `speedtest` is absent)
+// ---------------------------------------------------------------------------
+#define WB_SPEED_HOST          L"speed.cloudflare.com"
+#define WB_SPEED_ENDPOINT      "speed.cloudflare.com"
+#define WB_SPEED_CHUNK_BYTES   65536u
+#define WB_SPEED_UP_BYTES      5000000u
+#define WB_SPEED_MIN_BYTES     262144u
+#define WB_SPEED_PING_COUNT    5
+#define WB_SPEED_PHASE_S       15.0
+#define WB_SPEED_TOTAL_S       45.0
+
+static volatile LONG g_speedtest_gen = 0;
+
+static bool wb_speed_cancelled(LONG gen) {
+    return InterlockedCompareExchange(&g_speedtest_gen, 0, 0) != gen;
+}
+
+static double wb_speed_now_s(double inv_freq) {
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);
+    return (double)c.QuadPart * inv_freq;
+}
+
+static void wb_speed_push_live(uint64_t host, uint64_t mode, const char *tag, const char *json) {
+    char live_tag[528];
+    int n = snprintf(live_tag, sizeof(live_tag), "%s:live", tag);
+    if (n <= 0 || (size_t)n >= sizeof(live_tag)) return;
+    char *rec = wb_record(0, mode, live_tag, json);
+    if (!rec) return;
+    wb_ring_push(&g_script_ring, rec);
+    wb_post_menu(host, SWITCHBLADE_MENU_SCRIPT_DONE, 0);
+}
+
+static HINTERNET wb_speed_open_req(HINTERNET hconn, const wchar_t *verb, const wchar_t *path) {
+    HINTERNET hreq = WinHttpOpenRequest(hconn, verb, path, NULL, WINHTTP_NO_REFERER,
+                                        WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+    if (!hreq) return NULL;
+    DWORD disable = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES;
+    DWORD autologon = WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH;
+    if (!WinHttpSetOption(hreq, WINHTTP_OPTION_DISABLE_FEATURE, &disable, sizeof(disable)) ||
+        !WinHttpSetOption(hreq, WINHTTP_OPTION_AUTOLOGON_POLICY, &autologon, sizeof(autologon))) {
+        WinHttpCloseHandle(hreq);
+        return NULL;
+    }
+    return hreq;
+}
+
+static bool wb_speed_status_ok(HINTERNET hreq) {
+    DWORD status = 0u;
+    DWORD sz = sizeof(status);
+    if (!WinHttpQueryHeaders(hreq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                             WINHTTP_HEADER_NAME_BY_INDEX, &status, &sz, WINHTTP_NO_HEADER_INDEX)) {
+        return false;
+    }
+    return status >= 200u && status < 300u;
+}
+
+static bool wb_speed_ping_once(HINTERNET hconn, double inv_freq, double *out_ms, bool *out_timeout) {
+    HINTERNET hreq = wb_speed_open_req(hconn, L"GET", L"/__down?bytes=0");
+    if (!hreq) return false;
+    double t0 = wb_speed_now_s(inv_freq);
+    BOOL ok = WinHttpSendRequest(hreq, WINHTTP_NO_ADDITIONAL_HEADERS, 0u,
+                                 WINHTTP_NO_REQUEST_DATA, 0u, 0u, 0u) &&
+              WinHttpReceiveResponse(hreq, NULL);
+    double t1 = wb_speed_now_s(inv_freq);
+    if (!ok) {
+        if (GetLastError() == ERROR_WINHTTP_TIMEOUT) *out_timeout = true;
+        WinHttpCloseHandle(hreq);
+        return false;
+    }
+    bool good = wb_speed_status_ok(hreq);
+    uint8_t drain[256];
+    DWORD got = 0u;
+    while (good && WinHttpReadData(hreq, drain, sizeof(drain), &got) && got > 0u) {}
+    WinHttpCloseHandle(hreq);
+    if (!good) return false;
+    double ms = (t1 - t0) * 1000.0;
+    if (!(ms > 0.0)) return false;
+    *out_ms = ms;
+    return true;
+}
+
+static bool wb_speed_download(HINTERNET hconn, const wchar_t *path, uint8_t *buf, LONG gen,
+                              double inv_freq, double deadline_s, double *out_mbps,
+                              double *out_elapsed_s, bool *out_timeout) {
+    HINTERNET hreq = wb_speed_open_req(hconn, L"GET", path);
+    if (!hreq) return false;
+    double t_send = wb_speed_now_s(inv_freq);
+    BOOL ok = WinHttpSendRequest(hreq, WINHTTP_NO_ADDITIONAL_HEADERS, 0u,
+                                 WINHTTP_NO_REQUEST_DATA, 0u, 0u, 0u) &&
+              WinHttpReceiveResponse(hreq, NULL);
+    if (!ok) {
+        if (GetLastError() == ERROR_WINHTTP_TIMEOUT) *out_timeout = true;
+        WinHttpCloseHandle(hreq);
+        return false;
+    }
+    if (!wb_speed_status_ok(hreq)) {
+        WinHttpCloseHandle(hreq);
+        return false;
+    }
+    double t_start = wb_speed_now_s(inv_freq);
+    double phase_end = t_start + WB_SPEED_PHASE_S;
+    if (deadline_s < phase_end) phase_end = deadline_s;
+    uint64_t total = 0u;
+    while (!wb_speed_cancelled(gen)) {
+        DWORD got = 0u;
+        if (!WinHttpReadData(hreq, buf, WB_SPEED_CHUNK_BYTES, &got)) {
+            if (GetLastError() == ERROR_WINHTTP_TIMEOUT) *out_timeout = true;
+            break;
+        }
+        if (got == 0u) break;
+        total += (uint64_t)got;
+        if (wb_speed_now_s(inv_freq) >= phase_end) break;
+    }
+    double t_end = wb_speed_now_s(inv_freq);
+    WinHttpCloseHandle(hreq);
+    if (wb_speed_cancelled(gen) || total < WB_SPEED_MIN_BYTES) return false;
+    double elapsed = t_end - t_start;
+    if (elapsed < 0.005) elapsed = t_end - t_send;
+    if (!(elapsed > 0.0)) return false;
+    *out_mbps = ((double)total * 8.0) / (elapsed * 1000000.0);
+    *out_elapsed_s = elapsed;
+    return *out_mbps > 0.0;
+}
+
+static bool wb_speed_upload(HINTERNET hconn, const uint8_t *chunk, LONG gen, double inv_freq,
+                            double deadline_s, double *out_mbps, bool *out_timeout) {
+    HINTERNET hreq = wb_speed_open_req(hconn, L"POST", L"/__up");
+    if (!hreq) return false;
+    static const wchar_t hdr[] = L"Content-Type: application/octet-stream\r\n";
+    double t_start = wb_speed_now_s(inv_freq);
+    double phase_end = t_start + WB_SPEED_PHASE_S;
+    if (deadline_s < phase_end) phase_end = deadline_s;
+    if (!WinHttpSendRequest(hreq, hdr, (DWORD)-1L, WINHTTP_NO_REQUEST_DATA, 0u,
+                            WB_SPEED_UP_BYTES, 0u)) {
+        if (GetLastError() == ERROR_WINHTTP_TIMEOUT) *out_timeout = true;
+        WinHttpCloseHandle(hreq);
+        return false;
+    }
+    DWORD sent_total = 0u;
+    while (sent_total < WB_SPEED_UP_BYTES) {
+        if (wb_speed_cancelled(gen) || wb_speed_now_s(inv_freq) >= phase_end) {
+            WinHttpCloseHandle(hreq);
+            return false;
+        }
+        DWORD rem = WB_SPEED_UP_BYTES - sent_total;
+        DWORD want = rem > WB_SPEED_CHUNK_BYTES ? WB_SPEED_CHUNK_BYTES : rem;
+        DWORD wrote = 0u;
+        if (!WinHttpWriteData(hreq, chunk, want, &wrote) || wrote == 0u) {
+            if (GetLastError() == ERROR_WINHTTP_TIMEOUT) *out_timeout = true;
+            WinHttpCloseHandle(hreq);
+            return false;
+        }
+        sent_total += wrote;
+    }
+    BOOL recvd = WinHttpReceiveResponse(hreq, NULL);
+    double t_end = wb_speed_now_s(inv_freq);
+    if (!recvd) {
+        if (GetLastError() == ERROR_WINHTTP_TIMEOUT) *out_timeout = true;
+        WinHttpCloseHandle(hreq);
+        return false;
+    }
+    bool good = wb_speed_status_ok(hreq);
+    WinHttpCloseHandle(hreq);
+    double elapsed = t_end - t_start;
+    if (!good || wb_speed_cancelled(gen) || !(elapsed > 0.005)) return false;
+    *out_mbps = ((double)sent_total * 8.0) / (elapsed * 1000000.0);
+    return *out_mbps > 0.0;
+}
+
+static char *wb_speed_format_json(const char *event_type, double latency_ms, double down_mbps, double up_mbps) {
+    char buf[384];
+    size_t o = (size_t)snprintf(buf, sizeof(buf),
+                                "{\"event_type\":\"%s\",\"test_endpoint\":\"%s\"",
+                                event_type, WB_SPEED_ENDPOINT);
+    if (latency_ms > 0.0 && o < sizeof(buf)) {
+        o += (size_t)snprintf(buf + o, sizeof(buf) - o, ",\"idle_latency_ms\":%.2f", latency_ms);
+    }
+    if (down_mbps > 0.0 && o < sizeof(buf)) {
+        o += (size_t)snprintf(buf + o, sizeof(buf) - o, ",\"downlink_capacity_mbps\":%.2f", down_mbps);
+    }
+    if (up_mbps > 0.0 && o < sizeof(buf)) {
+        o += (size_t)snprintf(buf + o, sizeof(buf) - o, ",\"uplink_capacity_mbps\":%.2f", up_mbps);
+    }
+    if (o + 2u < sizeof(buf)) {
+        buf[o++] = '}';
+        buf[o] = '\0';
+    }
+    char *out = (char *)malloc(o + 1u);
+    if (out) memcpy(out, buf, o + 1u);
+    return out;
+}
+
+static void wb_run_builtin_speedtest(uint64_t host, uint64_t mode, const char *tag,
+                                     char **out_text, int *out_code) {
+    LONG gen = InterlockedIncrement(&g_speedtest_gen);
+    LARGE_INTEGER freq;
+    QueryPerformanceFrequency(&freq);
+    double inv_freq = freq.QuadPart > 0 ? 1.0 / (double)freq.QuadPart : 1e-7;
+    double deadline_s = wb_speed_now_s(inv_freq) + WB_SPEED_TOTAL_S;
+
+    HINTERNET hsess = WinHttpOpen(L"Switchblade/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                                  WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0u);
+    if (!hsess) {
+        hsess = WinHttpOpen(L"Switchblade/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                            WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0u);
+    }
+    if (!hsess) {
+        *out_code = 127;
+        *out_text = wb_utf8_alloc(L"Could not open WinHTTP session");
+        return;
+    }
+    (void)WinHttpSetTimeouts(hsess, 5000, 5000, 15000, 15000);
+    HINTERNET hconn = WinHttpConnect(hsess, WB_SPEED_HOST, INTERNET_DEFAULT_HTTPS_PORT, 0u);
+    uint8_t *buf = (uint8_t *)malloc(WB_SPEED_CHUNK_BYTES);
+    if (!hconn || !buf) {
+        free(buf);
+        if (hconn) WinHttpCloseHandle(hconn);
+        WinHttpCloseHandle(hsess);
+        *out_code = 1;
+        *out_text = wb_utf8_alloc(L"The Internet connection appears to be offline.");
+        return;
+    }
+
+    bool saw_timeout = false;
+    double warmup_ms = 0.0;
+    (void)wb_speed_ping_once(hconn, inv_freq, &warmup_ms, &saw_timeout);
+
+    double samples[WB_SPEED_PING_COUNT];
+    int n_samples = 0;
+    for (int i = 0; i < WB_SPEED_PING_COUNT && !wb_speed_cancelled(gen); i++) {
+        if (wb_speed_now_s(inv_freq) >= deadline_s) break;
+        double ms = 0.0;
+        if (wb_speed_ping_once(hconn, inv_freq, &ms, &saw_timeout)) {
+            samples[n_samples++] = ms;
+        }
+    }
+    double latency_ms = 0.0;
+    if (n_samples > 0) {
+        for (int i = 1; i < n_samples; i++) {
+            double key = samples[i];
+            int k = i - 1;
+            while (k >= 0 && samples[k] > key) { samples[k + 1] = samples[k]; k--; }
+            samples[k + 1] = key;
+        }
+        latency_ms = samples[n_samples / 2];
+        char *prog = wb_speed_format_json("progress", latency_ms, 0.0, 0.0);
+        if (prog) { wb_speed_push_live(host, mode, tag, prog); free(prog); }
+    }
+
+    double down_mbps = 0.0;
+    if (latency_ms > 0.0 && !wb_speed_cancelled(gen) && wb_speed_now_s(inv_freq) < deadline_s) {
+        double d1 = 0.0, e1 = 0.0;
+        if (wb_speed_download(hconn, L"/__down?bytes=10000000", buf, gen, inv_freq, deadline_s,
+                              &d1, &e1, &saw_timeout)) {
+            down_mbps = d1;
+            if (e1 < 1.5 && !wb_speed_cancelled(gen) && wb_speed_now_s(inv_freq) < deadline_s) {
+                double d2 = 0.0, e2 = 0.0;
+                if (wb_speed_download(hconn, L"/__down?bytes=25000000", buf, gen, inv_freq, deadline_s,
+                                      &d2, &e2, &saw_timeout) && d2 > down_mbps) {
+                    down_mbps = d2;
+                }
+            }
+            char *prog = wb_speed_format_json("progress", latency_ms, down_mbps, 0.0);
+            if (prog) { wb_speed_push_live(host, mode, tag, prog); free(prog); }
+        }
+    }
+
+    double up_mbps = 0.0;
+    if (latency_ms > 0.0 && !wb_speed_cancelled(gen) && wb_speed_now_s(inv_freq) < deadline_s) {
+        // Fill the reusable 64 KB upload block with incompressible pseudo-random bytes.
+        uint32_t x = 0x9E3779B9u;
+        for (size_t i = 0u; i < WB_SPEED_CHUNK_BYTES; i += 4u) {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            memcpy(buf + i, &x, 4u);
+        }
+        (void)wb_speed_upload(hconn, buf, gen, inv_freq, deadline_s, &up_mbps, &saw_timeout);
+    }
+
+    free(buf);
+    WinHttpCloseHandle(hconn);
+    WinHttpCloseHandle(hsess);
+
+    if (latency_ms > 0.0 || down_mbps > 0.0 || up_mbps > 0.0) {
+        *out_code = 0;
+        *out_text = wb_speed_format_json("final", latency_ms, down_mbps, up_mbps);
+    } else if (saw_timeout) {
+        *out_code = 124;
+        *out_text = wb_utf8_alloc(L"Timed out");
+    } else {
+        *out_code = 1;
+        *out_text = wb_utf8_alloc(L"The Internet connection appears to be offline.");
+    }
+}
+
 static DWORD WINAPI wb_ext_thread(LPVOID ptr) {
     WbExtJob *j = (WbExtJob *)ptr;
+    bool is_speedtest = strncmp(j->tag, "speedtest:", 10u) == 0;
     wchar_t *exe = wb_resolve_exec(j->argv[0], j->app_path);
+    char *text = NULL;
+    int code = 127;
     if (!exe) {
+        if (is_speedtest && _wcsicmp(j->argv[0], L"speedtest") == 0) {
+            wb_run_builtin_speedtest(j->host, j->mode, j->tag, &text, &code);
+            if (!text) text = wb_utf8_alloc(L"Out of memory");
+            char *rec = wb_record(code, j->mode, j->tag, text ? text : "");
+            wb_ring_push(&g_script_ring, rec);
+            wb_post_menu(j->host, SWITCHBLADE_MENU_SCRIPT_DONE, 0);
+            free(text);
+            wb_ext_job_free(j);
+            return 0u;
+        }
         wb_push_not_found(j->tag, j->mode, j->argv[0], j->host);
         wb_ext_job_free(j);
         return 0u;
     }
-    char *text = NULL;
-    int code = 127;
     wchar_t *app = NULL, *cmd = NULL;
     if (!wb_build_argv_command(exe, j->argv + 1, j->argc - 1, &app, &cmd)) {
         text = wb_utf8_alloc(L"Could not build command line");
@@ -1612,7 +1970,10 @@ static DWORD WINAPI wb_ext_thread(LPVOID ptr) {
     } else {
         wchar_t *cwd = wb_choose_cwd(j->cwd, exe, false);
         wchar_t *env = wb_build_env(NULL, j->sel);
-        if (!wb_run_capture(app, cmd, cwd, env, j->stdin_buf, j->stdin_len, &text, &code)) code = 127;
+        uint32_t timeout_ms = is_speedtest ? WB_EXT_NET_TIMEOUT_MS : WB_SCRIPT_TIMEOUT_MS;
+        if (!wb_run_capture_timeout(app, cmd, cwd, env, j->stdin_buf, j->stdin_len, timeout_ms, &text, &code)) {
+            code = 127;
+        }
         free(cwd);
         free(env);
     }
@@ -1987,7 +2348,7 @@ static bool wb_color_pick(int32_t *out_rgb) {
             .lpfnWndProc = wb_color_proc,
             .hInstance = inst,
             .hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32515)),
-            .lpszClassName = L"Switchblade.ColorPicker",
+            .lpszClassName = BRAND_NAME_W L".ColorPicker",
         };
         if (RegisterClassW(&cls) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
             POINT pt = { vx + vw / 2, vy + vh / 2 };
@@ -2005,7 +2366,7 @@ static bool wb_color_pick(int32_t *out_rgb) {
 
             HWND w = CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-                cls.lpszClassName, L"Switchblade - Pick color (Esc to cancel)",
+                cls.lpszClassName, BRAND_NAME_W L" - Pick color (Esc to cancel)",
                 WS_POPUP, vx, vy, vw, vh, NULL, NULL, inst, &p);
             if (w) {
                 if (SetTimer(w, 1u, 120000u, NULL)) {
@@ -2582,7 +2943,7 @@ static uint64_t wb_empty_recycle_bin(void) {
 
 #define WB_RUN_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
 #define WB_STARTUP_APPROVED_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run"
-#define WB_RUN_VAL L"Switchblade"
+#define WB_RUN_VAL BRAND_NAME_W
 
 // Windows Settings and Task Manager mark a StartupApproved\Run entry disabled by setting bit 0.
 static bool wb_startup_approved_disabled(const uint8_t *data, size_t len) {

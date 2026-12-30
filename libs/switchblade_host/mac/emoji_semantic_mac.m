@@ -61,7 +61,7 @@ static NSCharacterSet *sem_split_set(void) {
 }
 
 static NSString *sem_cache_dir(void) {
-    return [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/Switchblade"];
+    return [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/" BRAND_NAME];
 }
 
 // One cache file per catalog text, embedding dimension/revision and OS build, so an OS update that

@@ -148,8 +148,8 @@ test "each status has its own headline and hint" {
     assert camera_status_hint(CameraStatus.Live, Platform.MacOS) == "Press ↩ to take a photo"
     assert camera_status_headline(CameraStatus.Starting) == "Starting camera…"
     assert camera_status_hint(CameraStatus.Starting, Platform.MacOS) == "Waiting for video feed"
-    assert camera_status_hint(CameraStatus.PermissionNeeded, Platform.MacOS) == "Allow Switchblade in the macOS camera prompt"
-    assert camera_status_hint(CameraStatus.Denied, Platform.MacOS) == "Enable Switchblade under Privacy & Security → Camera"
+    assert camera_status_hint(CameraStatus.PermissionNeeded, Platform.MacOS) == "Allow $BRAND_NAME in the macOS camera prompt"
+    assert camera_status_hint(CameraStatus.Denied, Platform.MacOS) == "Enable $BRAND_NAME under Privacy & Security → Camera"
     assert camera_status_hint(CameraStatus.NoCamera, Platform.MacOS) == "Connect a camera and press ⌘K to switch"
     assert camera_status_hint(CameraStatus.Idle, Platform.Windows) == "Press Enter to start the camera"
     assert camera_status_hint(CameraStatus.Live, Platform.Windows) == "Press Enter to take a photo"
@@ -160,8 +160,8 @@ test "each status has its own headline and hint" {
 }
 
 test "photos save under the home pictures folder" {
-    assert camera_save_dir("/Users/alex", Platform.MacOS) == "/Users/alex/Pictures/Switchblade"
-    assert camera_save_dir("C:\\Users\\alex", Platform.Windows) == "C:\\Users\\alex\\Pictures\\Switchblade"
+    assert camera_save_dir("/Users/alex", Platform.MacOS) == "/Users/alex/Pictures/$BRAND_NAME"
+    assert camera_save_dir("C:\\Users\\alex", Platform.Windows) == "C:\\Users\\alex\\Pictures\\$BRAND_NAME"
 }
 
 test "an empty home has no save directory" {
@@ -358,4 +358,33 @@ test "apply_scan_tsv skips reparsing identical raw TSV, refreshes scan_seen_ms, 
     assert !CameraState.has_scan(c) && c.scan_raw == "" && c.scan_seen_ms == 0
     assert CameraState.apply_scan_tsv(mut c, raw, 4000) == CameraScanUpdate { changed: true, payload_changed: true }
     assert c.scan_raw == raw && c.scan_seen_ms == 4000
+}
+
+test "live camera feed ImageInst clips to the panel corner radius (22 pt default, 8 pt DWM)" {
+    let full = ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H }
+    let cam = CameraState { status: CameraStatus.Live, ..CameraState.new() }
+
+    let vs = LauncherViewState.new()
+    render_camera_view(mut vs, cam, ActionsMenuState {}, "", full, Platform.Windows)
+    provide { switchblade_host.DesktopHost } {
+        materialize_host_media(0, mut vs.buffers, mut vs.icons, mut vs.text)
+    }
+    assert vs.buffers.images.len() == 1
+    let im = vs.buffers.images[0]
+    assert (im.flags & ui.IMAGE_CLIP_INDEX) != 0u32
+    let r = std.simd.f32x4.to_array(vs.buffers.clips[(im.flags >> 16u32).to_u64()].radii)
+    assert r[0] == PANEL_RADIUS && r[1] == PANEL_RADIUS && r[2] == PANEL_RADIUS && r[3] == PANEL_RADIUS
+
+    let dwm_vs = LauncherViewState.new()
+    let g = GlassConfig { preset: GlassPreset.Obsidian, backdrop: GlassBackdrop.Mica }
+    view_emit_glass_card(mut dwm_vs, g, false, panel_corner_radius(Platform.Windows, g.backdrop), full)
+    render_camera_view(mut dwm_vs, cam, ActionsMenuState {}, "", full, Platform.Windows)
+    provide { switchblade_host.DesktopHost } {
+        materialize_host_media(0, mut dwm_vs.buffers, mut dwm_vs.icons, mut dwm_vs.text)
+    }
+    assert dwm_vs.buffers.images.len() == 1
+    let dim = dwm_vs.buffers.images[0]
+    assert (dim.flags & ui.IMAGE_CLIP_INDEX) != 0u32
+    let dr = std.simd.f32x4.to_array(dwm_vs.buffers.clips[(dim.flags >> 16u32).to_u64()].radii)
+    assert dr[0] == PANEL_RADIUS_DWM && dr[3] == PANEL_RADIUS_DWM
 }

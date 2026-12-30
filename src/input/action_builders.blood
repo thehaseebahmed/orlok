@@ -20,7 +20,14 @@ priv fn build_hotkey_actions(existing: Option<UserHotkey>) -> Vec<RowAction> {
 
 priv fn build_chat_actions(chat: ChatState) -> Vec<RowAction> {
     let out: Vec<RowAction> = []
-    if ChatState.needs_permission(chat) { act_push_oc_perm_actions(mut out) }
+    if ChatState.needs_permission(chat) {
+        act_push_oc_perm_actions(mut out)
+        if std.text.starts_with(chat.pending_perm_id, "per_mcp_") {
+            let srv = chat.pending_perm_id[8..chat.pending_perm_id.len()]
+            out.push(act_make(RowActionKind.PiAlwaysAllowMcp, "Always Allow $srv", "checkmark.shield", ""))
+            out.push(act_make(RowActionKind.PiAlwaysDenyMcp, "Always Deny $srv", "xmark.shield", ""))
+        }
+    }
     let g_ans = out.len()
     if ChatState.last_assistant_text(chat).len() > 0 {
         out.push(act_make(RowActionKind.ChatPasteAnswer, "Paste Answer", "doc.on.clipboard", "⌘↵"))
@@ -29,8 +36,9 @@ priv fn build_chat_actions(chat: ChatState) -> Vec<RowAction> {
     if chat.result_title.len() > 0 { out.push(act_make(RowActionKind.AiContinueInChat, "Continue in Chat", "bubble.left.and.text.bubble.right", "⇥")) }
     if chat.result_title.len() == 0 {
         out.push(act_make(RowActionKind.ChatSwitchModel, "Switch Model", "cpu", "⌘M"))
+        out.push(act_make(RowActionKind.ChatHistory, "Chat History", "clock.arrow.circlepath", "⌘H"))
     }
-    if ChatState.is_adopted(chat) || chat.turns.len() > 0 || chat.session_created {
+    if !(chat.engine is AiEngine.Pi) && (ChatState.is_adopted(chat) || chat.turns.len() > 0 || chat.session_created) {
         out.push(act_make(RowActionKind.ChatOpenInOpenCode, "Open in OpenCode", "arrow.up.forward.app", "⌘J"))
     }
     if ChatState.is_adopted(chat) {
@@ -86,6 +94,13 @@ priv fn build_snippet_row_actions() -> Vec<RowAction> {
         act_make(RowActionKind.CopySnippet, "Copy Expanded", "doc.on.doc", "⌘C"),
         act_make(RowActionKind.EditSnippet, "Edit Snippet", "square.and.pencil", "⌘E"),
     ]
+}
+
+/// True when an action's shortcut hint should be drawn. On Windows `⌃` maps to the OS-reserved
+/// `Win` key and `input_actions.blood` disables `Win+*` chords, so omit those hints.
+@budget(max_heap_allocs: 0)
+priv fn act_shortcut_visible(shortcut: str, windows: bool) -> bool {
+    shortcut.len() > 0 && !(windows && shortcut.contains("⌃"))
 }
 
 priv fn act_reveal_label() -> str {
@@ -197,7 +212,14 @@ priv fn act_app_lifecycle_item(verb: AppLifecycleVerb, primary: bool) -> RowActi
 
 /// Actions for an application row; running apps list Hide and Restart, then Quit and Force Quit last in their section.
 priv fn build_app_actions(is_running: bool) -> Vec<RowAction> {
+    build_app_actions_for(is_running, false)
+}
+
+priv fn build_app_actions_for(is_running: bool, can_run_as_admin: bool) -> Vec<RowAction> {
     let out: Vec<RowAction> = [act_make(RowActionKind.Open, "Open", "arrow.up.forward.app", "↵")]
+    if can_run_as_admin {
+        out.push(act_make_kw(RowActionKind.RunAsAdmin, ActionSpec { title: "Run as Administrator", symbol: "lock.shield", shortcut: "⌘⇧↵", keywords: "admin administrator elevate elevated uac runas" }))
+    }
     if is_running {
         out.push(act_with_divider(act_app_lifecycle_item(AppLifecycleVerb.Hide, false)))
         out.push(act_app_lifecycle_item(AppLifecycleVerb.Restart, false))
@@ -240,7 +262,7 @@ priv fn build_app_lifecycle_row_actions(verb: AppLifecycleVerb) -> Vec<RowAction
 priv fn build_entry_actions(kind: EntryKind) -> Vec<RowAction> {
     if kind is EntryKind.App { return build_app_actions(false) }
     let is_dir = kind is EntryKind.Dir
-    let out: Vec<RowAction> = Vec.with_capacity(7)
+    let out: Vec<RowAction> = Vec.with_capacity(8)
     if is_dir {
         out.push(act_make(RowActionKind.Open, "Open Folder", "folder", "↵"))
     } else {
@@ -251,8 +273,9 @@ priv fn build_entry_actions(kind: EntryKind) -> Vec<RowAction> {
     out.push(act_make(RowActionKind.RevealInFinder, act_reveal_label(), if is_dir { "magnifyingglass" } else { "folder" }, "⌘↵"))
     if is_dir { out.push(act_make(RowActionKind.OpenInTerminal, "Open in Terminal", "terminal", "⌘T")) }
     out.push(act_with_divider(act_make(RowActionKind.CopyFile, "Copy File", "doc.on.doc", "⌘C")))
+    out.push(act_make(RowActionKind.PasteFile, "Paste File", "doc.on.clipboard", ""))
     out.push(act_make(RowActionKind.CopyPath, "Copy Path", "doc.on.doc", "⌘⇧C"))
-    out.push(act_make(RowActionKind.CopyName, "Copy Name", "textformat", ""))
+    out.push(act_make_kw(RowActionKind.CopyName, ActionSpec { title: "Copy Name", symbol: "textformat", shortcut: "", keywords: "filename basename file name" }))
     out
 }
 

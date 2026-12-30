@@ -8,10 +8,10 @@ Package {
     // Embedded Windows PE icon (group 1) and VERSIONINFO; Blood requires `icon` inside `src/`.
     windows: Windows {
         icon: "switchblade.ico"
-        product: "Switchblade"
-        description: "Switchblade"
-        company: "Anomaly"
-        copyright: "Copyright (c) 2026 Anomaly"
+        product: "Orlok"
+        description: "Orlok"
+        company: "Orlok"
+        copyright: "Copyright (c) 2026 Orlok"
     }
     // No C symbols of its own: the empty `ffi` is what lets `main` and the tests (the roots) wire the
     // `ui.WindowHost` and `switchblade_host.DesktopHost` extern services its deps declare.

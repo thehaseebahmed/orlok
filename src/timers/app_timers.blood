@@ -38,7 +38,9 @@ priv fn timers_build_actions(timers: TimersState) -> Vec<TimerAction> {
         } else if it.run == TimerRun.Paused {
             out.push(TimerAction { kind: TimerActionKind.Resume, title: "Resume $name", symbol: "play.fill", shortcut: "Space", id: it.id, label: name.clone() })
         }
-        out.push(TimerAction { kind: TimerActionKind.AddMinute, title: "Add 1 Minute to $name", symbol: "plus.circle", shortcut: "", id: it.id, label: name.clone() })
+        if it.run != TimerRun.Done {
+            out.push(TimerAction { kind: TimerActionKind.AddMinute, title: "Add 1 Minute to $name", symbol: "plus.circle", shortcut: "", id: it.id, label: name.clone() })
+        }
         out.push(TimerAction { kind: TimerActionKind.Reset, title: "Reset $name", symbol: "arrow.counterclockwise", shortcut: "", id: it.id, label: name.clone() })
         out.push(TimerAction { kind: TimerActionKind.Remove, title: "Remove $name", symbol: "xmark.circle", shortcut: "", id: it.id, label: name.clone() })
     }

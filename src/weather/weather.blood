@@ -70,6 +70,31 @@ pub struct WeatherState {
     pub saved_lon: f64 = 0.0
     /// Resolved display label for `(saved_lat, saved_lon)` when it differs from `query_city`.
     pub saved_label: str = ""
+    /// Unrounded forecast readings captured when converting away from the forecast's source units,
+    /// so toggling °F/°C and back restores the exact observation without rounding drift.
+    pub source_reading: Option<WeatherSourceReading> = .None
+}
+
+@derive(Copy)
+pub struct WeatherHourReading {
+    pub temp_x10: i64
+    pub feels_x10: Option<i64>
+    pub wind_x10: Option<i64>
+}
+
+@derive(Copy)
+pub struct WeatherDayReading {
+    pub hi_x10: i64
+    pub lo_x10: i64
+}
+
+pub struct WeatherSourceReading {
+    pub units: WeatherUnits
+    pub temp_x10: i64
+    pub feels_x10: i64
+    pub wind_x10: i64
+    pub hourly: Vec<WeatherHourReading>
+    pub daily: Vec<WeatherDayReading>
 }
 
 pub fn WeatherState.new() -> WeatherState {
@@ -174,21 +199,61 @@ pub fn WeatherState.convert_units(mut w: WeatherState) {
     WeatherState.set_units(mut w, to)
 }
 
-/// Show the forecast in `to`, converting a held forecast in place when it is in the other units.
+priv fn weather_capture_source(w: WeatherState) -> WeatherSourceReading {
+    let hourly: Vec<WeatherHourReading> = Vec.with_capacity(w.hourly.len())
+    for h in w.hourly {
+        hourly.push(WeatherHourReading { temp_x10: h.temp_x10, feels_x10: h.feels_x10, wind_x10: h.wind_x10 })
+    }
+    let daily: Vec<WeatherDayReading> = Vec.with_capacity(w.daily.len())
+    for d in w.daily {
+        daily.push(WeatherDayReading { hi_x10: d.hi_x10, lo_x10: d.lo_x10 })
+    }
+    WeatherSourceReading { units: w.units, temp_x10: w.temp_x10, feels_x10: w.feels_x10, wind_x10: w.wind_x10, hourly, daily }
+}
+
+/// Show the forecast in `to`, restoring the saved source reading when returning to the forecast's
+/// original units so repeated °F/°C toggles never drift by a tenth of a degree.
 pub fn WeatherState.set_units(mut w: WeatherState, to: WeatherUnits) {
     if w.units == to { return () }
     if w.has_forecast {
-        w.temp_x10 = weather_convert_temp_x10(w.temp_x10, to)
-        w.feels_x10 = weather_convert_temp_x10(w.feels_x10, to)
-        w.wind_x10 = weather_convert_wind_x10(w.wind_x10, to)
-        for h in mut w.hourly {
-            h.temp_x10 = weather_convert_temp_x10(h.temp_x10, to)
-            if h.feels_x10 is .Some(n) { h.feels_x10 = .Some(weather_convert_temp_x10(n, to)) }
-            if h.wind_x10 is .Some(n) { h.wind_x10 = .Some(weather_convert_wind_x10(n, to)) }
+        let restored = if w.source_reading is .Some(src)
+            && src.units == to
+            && src.hourly.len() == w.hourly.len()
+            && src.daily.len() == w.daily.len() {
+            w.temp_x10 = src.temp_x10
+            w.feels_x10 = src.feels_x10
+            w.wind_x10 = src.wind_x10
+            for i: u64 in 0..src.hourly.len() {
+                w.hourly[i].temp_x10 = src.hourly[i].temp_x10
+                w.hourly[i].feels_x10 = src.hourly[i].feels_x10
+                w.hourly[i].wind_x10 = src.hourly[i].wind_x10
+            }
+            for i: u64 in 0..src.daily.len() {
+                w.daily[i].hi_x10 = src.daily[i].hi_x10
+                w.daily[i].lo_x10 = src.daily[i].lo_x10
+            }
+            true
+        } else {
+            false
         }
-        for d in mut w.daily {
-            d.hi_x10 = weather_convert_temp_x10(d.hi_x10, to)
-            d.lo_x10 = weather_convert_temp_x10(d.lo_x10, to)
+        if restored {
+            w.source_reading = .None
+        } else {
+            if w.source_reading is .None {
+                w.source_reading = .Some(weather_capture_source(w))
+            }
+            w.temp_x10 = weather_convert_temp_x10(w.temp_x10, to)
+            w.feels_x10 = weather_convert_temp_x10(w.feels_x10, to)
+            w.wind_x10 = weather_convert_wind_x10(w.wind_x10, to)
+            for h in mut w.hourly {
+                h.temp_x10 = weather_convert_temp_x10(h.temp_x10, to)
+                if h.feels_x10 is .Some(n) { h.feels_x10 = .Some(weather_convert_temp_x10(n, to)) }
+                if h.wind_x10 is .Some(n) { h.wind_x10 = .Some(weather_convert_wind_x10(n, to)) }
+            }
+            for d in mut w.daily {
+                d.hi_x10 = weather_convert_temp_x10(d.hi_x10, to)
+                d.lo_x10 = weather_convert_temp_x10(d.lo_x10, to)
+            }
         }
     }
     w.units = to
@@ -462,6 +527,7 @@ pub fn WeatherState.parse_tsv(mut w: WeatherState, raw: str) {
         }
         w.hourly = hrs
         w.daily = days
+        w.source_reading = .None
         w.has_forecast = true
         w.forecast_city = w.query_city.clone()
     } else {

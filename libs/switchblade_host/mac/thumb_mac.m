@@ -453,7 +453,7 @@ static void commit_ready_thumb(SwitchbladeThumbCache *tc, uint64_t key, uint64_t
 }
 
 static bool thumb_is_demo_process(void) {
-    const char *env = getenv("SWITCHBLADE_DEMO");
+    const char *env = brand_getenv("ORLOK_DEMO", "SWITCHBLADE_DEMO");
     if (env && env[0] != '\0' && strcmp(env, "0") != 0) return true;
     for (NSString *arg in [NSProcessInfo processInfo].arguments) {
         if ([arg isEqualToString:@"--demo"]) return true;
@@ -601,10 +601,10 @@ uint64_t switchblade_thumbs_resolve(
                     commit_ready_thumb(tc, key, 0, 0, 0, NULL);
                     return;
                 }
-                const char *sb_home = getenv("SWITCHBLADE_HOME");
+                const char *sb_home = brand_getenv("ORLOK_HOME", "SWITCHBLADE_HOME");
                 NSString *dir = (sb_home && sb_home[0])
                     ? [[NSString stringWithUTF8String:sb_home] stringByAppendingPathComponent:@"cache/favicons-v2"]
-                    : [NSHomeDirectory() stringByAppendingPathComponent:@".cache/switchblade/favicons-v2"];
+                    : [NSHomeDirectory() stringByAppendingPathComponent:@".cache/" BRAND_DIR "/favicons-v2"];
                 NSString *file = [dir stringByAppendingPathComponent:[host stringByAppendingString:@".img"]];
                 NSData *cached = [NSData dataWithContentsOfFile:file];
                 if (cached.length >= 32) {

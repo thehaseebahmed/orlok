@@ -12,6 +12,7 @@ priv fn hyperkey_host_bits(c: HyperkeyConfig) -> u64 {
         HyperkeyQuick.Nothing => 0
         HyperkeyQuick.Escape => switchblade_host.HYPERKEY_QUICK_ESCAPE
         HyperkeyQuick.CapsLock => switchblade_host.HYPERKEY_QUICK_CAPS
+        HyperkeyQuick.Summon => switchblade_host.HYPERKEY_QUICK_SUMMON
     }
     (if c.enabled { switchblade_host.HYPERKEY_ON } else { 0 })
         | (if c.shift { switchblade_host.HYPERKEY_SHIFT } else { 0 })

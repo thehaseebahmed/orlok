@@ -32,7 +32,10 @@ priv fn parent_dir(path: str) -> str {
 }
 
 priv fn find_root() -> str needs { std.sys.Env, std.sys.Fs } fails { ToolError } {
-    let env_root = std.os.env("SWITCHBLADE_ROOT") ?? ""
+    let env_root = std.os.env("ORLOK_ROOT") ?? ""
+    if env_root.len() == 0 {
+        env_root = std.os.env("SWITCHBLADE_ROOT") ?? ""
+    }
     let start = if env_root.len() > 0 { env_root } else { "." }
     let cur = try {
         std.sys.Fs.resolve(start)?
@@ -55,19 +58,26 @@ priv fn find_root() -> str needs { std.sys.Env, std.sys.Fs } fails { ToolError }
 
 priv fn build_env(sb_home: str) -> Vec<str> needs { std.sys.Env } {
     let vars = std.sys.Env.vars()
-    let out: Vec<str> = Vec.with_capacity(vars.len() + 1)
-    let replaced = false
+    let out: Vec<str> = Vec.with_capacity(vars.len() + 2)
+    let replaced_orlok = false
+    let replaced_sb = false
     for i in 0..vars.len() {
         let k = vars[i].0.clone()
         let v = vars[i].1.clone()
-        if k == "SWITCHBLADE_HOME" {
+        if k == "ORLOK_HOME" {
+            out.push("ORLOK_HOME=$sb_home")
+            replaced_orlok = true
+        } else if k == "SWITCHBLADE_HOME" {
             out.push("SWITCHBLADE_HOME=$sb_home")
-            replaced = true
+            replaced_sb = true
         } else {
             out.push("$k=$v")
         }
     }
-    if !replaced {
+    if !replaced_orlok {
+        out.push("ORLOK_HOME=$sb_home")
+    }
+    if !replaced_sb {
         out.push("SWITCHBLADE_HOME=$sb_home")
     }
     out
@@ -94,8 +104,12 @@ priv fn read_blood_tag(root: str) -> str needs { std.sys.Fs } {
 }
 
 priv fn resolve_blood(root: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let orlok_hot_blood = std.os.env("ORLOK_HOT_BLOOD") ?? ""
+    if orlok_hot_blood.len() > 0 { return orlok_hot_blood }
     let hot_blood = std.os.env("SWITCHBLADE_HOT_BLOOD") ?? ""
     if hot_blood.len() > 0 { return hot_blood }
+    let orlok_blood = std.os.env("ORLOK_BLOOD") ?? ""
+    if orlok_blood.len() > 0 { return orlok_blood }
     let sb_blood = std.os.env("SWITCHBLADE_BLOOD") ?? ""
     if sb_blood.len() > 0 { return sb_blood }
     let tag = read_blood_tag(root)
@@ -530,15 +544,18 @@ priv fn run_loop(
 priv fn run_with_signals(sw: std.sys.SignalWatcher) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals } {
     let setup: Result<(str, str), str> = try {
         let root = find_root()?
-        let env_home = std.os.env("SWITCHBLADE_HOME") ?? ""
+        let env_home = std.os.env("ORLOK_HOME") ?? ""
+        if env_home.len() == 0 {
+            env_home = std.os.env("SWITCHBLADE_HOME") ?? ""
+        }
         let sb_home = if env_home.len() > 0 {
             env_home
         } else {
             let user_home = std.os.env("HOME") ?? ""
             if user_home.len() == 0 {
-                fail ToolError { msg: "hot_dev: neither SWITCHBLADE_HOME nor HOME is set" }
+                fail ToolError { msg: "hot_dev: neither ORLOK_HOME nor HOME is set" }
             }
-            "$user_home/.switchblade-dev"
+            "$user_home/.orlok-dev"
         }
         try {
             std.sys.Fs.make_dir_all("$sb_home/config")?
@@ -561,7 +578,7 @@ priv fn run_with_signals(sw: std.sys.SignalWatcher) -> u8 needs { std.sys.Env, s
         }
     }
     let hot = "$root/.build/hot"
-    let bin = "$root/.build/Switchblade Dev.app/Contents/MacOS/switchblade-dev"
+    let bin = "$root/.build/Orlok Dev.app/Contents/MacOS/orlok-dev"
     let watch_log = "$hot/watcher.log"
     let extra_args = std.os.args()
     let env = build_env(sb_home)

@@ -3,10 +3,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+. "$ROOT/scripts/brand.sh"
 RELEASE_MODE=0
 DEV_MODE=0
 FAST_MODE=0
-UNSIGNED="${SWITCHBLADE_UNSIGNED:-0}"
+UNSIGNED="${ORLOK_UNSIGNED:-${SWITCHBLADE_UNSIGNED:-0}}"
 ONLY_FILES=()
 
 while [ $# -gt 0 ]; do
@@ -44,14 +45,15 @@ ensure_std_store || { echo "build.sh: stdlib setup failed." >&2; exit 1; }
 DB="$ROOT/.blood/store"
 
 # GitHub Actions exports CI=true and runs `build.sh --release --unsigned`, so a CI build gates
-# the release on the full suite; a local dev build stays fast unless SWITCHBLADE_RUN_TESTS=1.
-if [ -z "${SWITCHBLADE_RUN_TESTS:-}" ]; then
+# the release on the full suite; a local dev build stays fast unless ORLOK_RUN_TESTS=1.
+RUN_TESTS="${ORLOK_RUN_TESTS:-${SWITCHBLADE_RUN_TESTS:-}}"
+if [ -z "$RUN_TESTS" ]; then
   case "${CI:-}:${GITHUB_ACTIONS:-}" in
-    *true*) SWITCHBLADE_RUN_TESTS=1 ;;
-    *) SWITCHBLADE_RUN_TESTS=0 ;;
+    *true*) RUN_TESTS=1 ;;
+    *) RUN_TESTS=0 ;;
   esac
 fi
-export SWITCHBLADE_RUN_TESTS
+export SWITCHBLADE_RUN_TESTS="$RUN_TESTS"
 
 if [ "$FAST_MODE" != "1" ]; then
   COLOR_LINT_BIN="${COLOR_LINT:-$(command -v color-lint 2>/dev/null || true)}"
@@ -66,19 +68,22 @@ if [ "$FAST_MODE" != "1" ]; then
 fi
 
 SIGN_ID=""
-DEFAULT_BUNDLE_ID="com.anomaly.switchblade.dev"
+DEFAULT_BUNDLE_ID="$BRAND_DEV_BUNDLE_ID"
 if [ "$RELEASE_MODE" = "1" ]; then
-  DEFAULT_BUNDLE_ID="anomaly.switchblade"
+  DEFAULT_BUNDLE_ID="$BRAND_BUNDLE_ID"
 fi
 if [ "$UNSIGNED" != "1" ]; then
-  if [ -n "${SWITCHBLADE_CODESIGN_ID:-}" ]; then
-    SIGN_ID="$SWITCHBLADE_CODESIGN_ID"
+  CODESIGN_ENV="${ORLOK_CODESIGN_ID:-${SWITCHBLADE_CODESIGN_ID:-}}"
+  if [ -n "$CODESIGN_ENV" ]; then
+    SIGN_ID="$CODESIGN_ENV"
   else
     ANOMALY_DEV="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development:.*\(5NZ4Q7NXJ4\)/ {print $2; exit}')"
     if [ -n "$ANOMALY_DEV" ]; then
       SIGN_ID="$ANOMALY_DEV"
-    elif security find-identity -v -p codesigning 2>/dev/null | grep -Fq '"Switchblade Local Dev"'; then
-      SIGN_ID="Switchblade Local Dev"
+    elif security find-identity -v -p codesigning 2>/dev/null | grep -Fq "\"$BRAND_SIGN_LOCAL\""; then
+      SIGN_ID="$BRAND_SIGN_LOCAL"
+    elif security find-identity -v -p codesigning 2>/dev/null | grep -Fq "\"$BRAND_LEGACY_SIGN_LOCAL\""; then
+      SIGN_ID="$BRAND_LEGACY_SIGN_LOCAL"
     fi
   fi
 fi
@@ -88,31 +93,31 @@ if [ -f "$ROOT/VERSION" ]; then
   DEFAULT_VER="$(tr -d '[:space:]' < "$ROOT/VERSION")"
 fi
 if [ "$DEV_MODE" = "1" ]; then
-  APP_BUNDLE_DIR="Switchblade Dev.app"
-  BUNDLE_DISPLAY_NAME="Switchblade Dev"
-  DEFAULT_EXEC_NAME="switchblade-dev"
+  APP_BUNDLE_DIR="$BRAND_APP_DEV"
+  BUNDLE_DISPLAY_NAME="$BRAND_NAME Dev"
+  DEFAULT_EXEC_NAME="$BRAND_CLI_DEV"
   # Unconditional dev bundle identifier so dev & prod TCC/Defaults/LaunchServices never collide.
-  BUNDLE_ID="com.anomaly.switchblade.dev"
-  URL_SCHEME="switchblade-dev"
+  BUNDLE_ID="$BRAND_DEV_BUNDLE_ID"
+  URL_SCHEME="$BRAND_DEV_SCHEME"
 else
-  APP_BUNDLE_DIR="Switchblade.app"
-  BUNDLE_DISPLAY_NAME="Switchblade"
-  DEFAULT_EXEC_NAME="switchblade"
-  BUNDLE_ID="${SWITCHBLADE_BUNDLE_ID:-$DEFAULT_BUNDLE_ID}"
-  URL_SCHEME="switchblade"
+  APP_BUNDLE_DIR="$BRAND_APP"
+  BUNDLE_DISPLAY_NAME="$BRAND_NAME"
+  DEFAULT_EXEC_NAME="$BRAND_CLI"
+  BUNDLE_ID="${ORLOK_BUNDLE_ID:-${SWITCHBLADE_BUNDLE_ID:-$DEFAULT_BUNDLE_ID}}"
+  URL_SCHEME="$BRAND_SCHEME"
 fi
-EXEC_NAME="${SWITCHBLADE_EXECUTABLE:-$DEFAULT_EXEC_NAME}"
-BUNDLE_VER="${SWITCHBLADE_VERSION:-$DEFAULT_VER}"
-BUNDLE_CHANNEL="${SWITCHBLADE_BUILD_CHANNEL:-local}"
-BUNDLE_BUILD="${SWITCHBLADE_BUILD_NUMBER:-1}"
+EXEC_NAME="${ORLOK_EXECUTABLE:-${SWITCHBLADE_EXECUTABLE:-$DEFAULT_EXEC_NAME}}"
+BUNDLE_VER="${ORLOK_VERSION:-${SWITCHBLADE_VERSION:-$DEFAULT_VER}}"
+BUNDLE_CHANNEL="${ORLOK_BUILD_CHANNEL:-${SWITCHBLADE_BUILD_CHANNEL:-local}}"
+BUNDLE_BUILD="${ORLOK_BUILD_NUMBER:-${SWITCHBLADE_BUILD_NUMBER:-1}}"
 
 # Keep src/build_info.blood and Info.plist stamped from the same single source of truth.
-"$ROOT/scripts/write-build-info.sh" "$BUNDLE_VER" "$BUNDLE_CHANNEL"
+"$ROOT/scripts/write-build-info.sh" "$BUNDLE_VER" "$BUNDLE_CHANNEL" "$URL_SCHEME"
 
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
 # The pinned Blood toolchain synchronizes changed sources during build and test.
 
-if [ "$FAST_MODE" != "1" ] && [ "$SWITCHBLADE_RUN_TESTS" = "1" ]; then
+if [ "$FAST_MODE" != "1" ] && [ "$RUN_TESTS" = "1" ]; then
   "$ROOT/scripts/test.sh"
 fi
 
@@ -151,7 +156,7 @@ if [ -d "$DB/objs" ]; then
 fi
 
 # Keep Blood's sidecar .publish.lock outside the signed .app bundle (codesign rejects unsigned files in Contents/MacOS).
-STAGE_BIN="$ROOT/.build/switchblade.stage"
+STAGE_BIN="$ROOT/.build/$BRAND_CLI.stage"
 "$BLOOD" --db "$DB" build switchblade.main -o "$STAGE_BIN"
 if [ -d "$DB/objs" ]; then touch "$C_STAMP"; fi
 mv -f "$STAGE_BIN" "$BIN"
@@ -186,13 +191,13 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     </dict>
   </array>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSCalendarsFullAccessUsageDescription</key><string>Switchblade displays and creates calendar events and opens meeting links locally.</string>
-  <key>NSCalendarsUsageDescription</key><string>Switchblade displays and creates calendar events and opens meeting links locally.</string>
-  <key>NSCameraUsageDescription</key><string>Switchblade previews your camera locally in Camera Mirror mode.</string>
-  <key>NSAppleEventsUsageDescription</key><string>Switchblade runs optional macOS system commands you trigger.</string>
-  <key>NSBluetoothAlwaysUsageDescription</key><string>Switchblade lists your paired Bluetooth devices and connects or disconnects them locally.</string>
-  <key>NSBluetoothPeripheralUsageDescription</key><string>Switchblade lists your paired Bluetooth devices and connects or disconnects them locally.</string>
-  <key>NSContactsUsageDescription</key><string>Switchblade searches your contacts and shows upcoming birthdays locally in memory.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key><string>$BRAND_NAME displays and creates calendar events and opens meeting links locally.</string>
+  <key>NSCalendarsUsageDescription</key><string>$BRAND_NAME displays and creates calendar events and opens meeting links locally.</string>
+  <key>NSCameraUsageDescription</key><string>$BRAND_NAME previews your camera locally in Camera Mirror mode.</string>
+  <key>NSAppleEventsUsageDescription</key><string>$BRAND_NAME uses Automation to list or switch your open browser tabs, save the current page, and run system or media commands you trigger.</string>
+  <key>NSBluetoothAlwaysUsageDescription</key><string>$BRAND_NAME lists your paired Bluetooth devices and connects or disconnects them locally.</string>
+  <key>NSBluetoothPeripheralUsageDescription</key><string>$BRAND_NAME lists your paired Bluetooth devices and connects or disconnects them locally.</string>
+  <key>NSContactsUsageDescription</key><string>$BRAND_NAME searches your contacts and shows upcoming birthdays locally in memory.</string>
 </dict>
 </plist>
 PLIST
@@ -201,16 +206,16 @@ if [ "$FAST_MODE" != "1" ]; then
 fi
 
 if [ "$DEV_MODE" = "1" ]; then
-  if [ -e "$ROOT/.build/switchblade-dev" ] && [ ! -L "$ROOT/.build/switchblade-dev" ]; then rm -f "$ROOT/.build/switchblade-dev"; fi
-  ln -sfn "$APP_BUNDLE_DIR/Contents/MacOS/$EXEC_NAME" "$ROOT/.build/switchblade-dev"
+  if [ -e "$ROOT/.build/$BRAND_CLI_DEV" ] && [ ! -L "$ROOT/.build/$BRAND_CLI_DEV" ]; then rm -f "$ROOT/.build/$BRAND_CLI_DEV"; fi
+  ln -sfn "$APP_BUNDLE_DIR/Contents/MacOS/$EXEC_NAME" "$ROOT/.build/$BRAND_CLI_DEV"
 else
-  # CLI runs (--demo, --motion-trace, --headless-render) keep using .build/switchblade, now inside the bundle.
-  if [ -e "$ROOT/.build/switchblade" ] && [ ! -L "$ROOT/.build/switchblade" ]; then rm -f "$ROOT/.build/switchblade"; fi
-  ln -sfn "$APP_BUNDLE_DIR/Contents/MacOS/$EXEC_NAME" "$ROOT/.build/switchblade"
+  # CLI runs (--demo, --motion-trace, --headless-render) use .build/orlok, now inside the bundle.
+  if [ -e "$ROOT/.build/$BRAND_CLI" ] && [ ! -L "$ROOT/.build/$BRAND_CLI" ]; then rm -f "$ROOT/.build/$BRAND_CLI"; fi
+  ln -sfn "$APP_BUNDLE_DIR/Contents/MacOS/$EXEC_NAME" "$ROOT/.build/$BRAND_CLI"
 fi
 
 if [ "$UNSIGNED" = "1" ]; then
-  echo "build.sh: skipping codesign (--unsigned / SWITCHBLADE_UNSIGNED=1)"
+  echo "build.sh: skipping codesign (--unsigned / ORLOK_UNSIGNED=1)"
 elif [ -n "$SIGN_ID" ] && security find-identity -v -p codesigning 2>/dev/null | grep -Fq "$SIGN_ID"; then
   TS_FLAG="--timestamp"
   if [ "$DEV_MODE" = "1" ] || [ "$BUNDLE_CHANNEL" = "dev" ] || [ "$BUNDLE_CHANNEL" = "local" ]; then TS_FLAG="--timestamp=none"; fi
@@ -221,7 +226,7 @@ else
 fi
 if [ "$FAST_MODE" != "1" ]; then
   BUILT_VER="$("$BIN" --version)"
-  if [ "$BUILT_VER" != "switchblade $BUNDLE_VER ($BUNDLE_CHANNEL)" ]; then
+  if [ "$BUILT_VER" != "$BRAND_CLI $BUNDLE_VER ($BUNDLE_CHANNEL)" ]; then
     echo "build.sh: version mismatch: binary reports '$BUILT_VER', plist has '$BUNDLE_VER' ($BUNDLE_CHANNEL)" >&2
     exit 1
   fi

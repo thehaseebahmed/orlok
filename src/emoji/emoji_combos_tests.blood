@@ -171,7 +171,8 @@ test "⌘K on a combo renames or removes it; Save Emoji Combo… takes the clipb
             assert kinds.len() == 8 && kinds[3] is RowActionKind.RenameEmojiCombo && kinds[4] is RowActionKind.RemoveEmojiCombo && kinds[5] is RowActionKind.AddToEmojiCombo && kinds[6] is RowActionKind.MakeEmojiCombo && kinds[7] is RowActionKind.SaveEmojiCombo
             assert acts[3].divider_before && acts[6].title == "Make a Combo…"
             ec_search(mut st, host, "fire")
-            assert build_emoji_mode_actions(st).len() == 6
+            let fire_acts = build_emoji_mode_actions(st)
+            assert fire_acts.len() == 7 && fire_acts[3].kind is RowActionKind.ToggleFavorite
 
             // Rename starts on the saved name; the editor shows Remove.
             ec_search(mut st, host, "always has been")
@@ -207,4 +208,28 @@ test "⌘K on a combo renames or removes it; Save Emoji Combo… takes the clipb
             assert !emoji_combo_editor_open(st) && st.overlay.toast == "Paste or copy a few emoji first"
         }
     }
+}
+
+test "combos starting with the hash keycap survive TSV reload and later saves while comments stay ignored" {
+    let st = EmojiComboStore {}
+    EmojiComboStore.put(mut st, "#️⃣🚀", "Hash First")
+    EmojiComboStore.put(mut st, "#\u{20E3}🚀", "Hash Unqualified")
+    EmojiComboStore.put(mut st, "🚀#️⃣", "Rocket First")
+    let encoded = EmojiComboStore.encode_tsv(st)
+    assert encoded.contains("#️⃣🚀\tHash First\n")
+
+    let back = EmojiComboStore.decode_tsv(encoded)
+    assert back.items.len() == 3
+    assert back.items[0].glyphs == "#️⃣🚀" && back.items[0].name == "Hash First"
+    assert back.items[1].glyphs == "#\u{20E3}🚀" && back.items[1].name == "Hash Unqualified"
+    assert back.items[2].glyphs == "🚀#️⃣" && back.items[2].name == "Rocket First"
+
+    EmojiComboStore.put(mut back, "🔥🔥", "Fire")
+    let resaved = EmojiComboStore.decode_tsv(EmojiComboStore.encode_tsv(back))
+    assert resaved.items.len() == 4
+    assert resaved.items[0].glyphs == "#️⃣🚀" && resaved.items[0].name == "Hash First"
+
+    let with_comments = EmojiComboStore.decode_tsv("SWITCHBLADE_EMOJI_COMBOS_V1\n# mine\n#\n# #️⃣🚀\tCommented\n#️⃣🚀\tKept\n")
+    assert with_comments.items.len() == 1
+    assert with_comments.items[0].glyphs == "#️⃣🚀" && with_comments.items[0].name == "Kept"
 }

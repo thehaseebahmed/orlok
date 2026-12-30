@@ -67,11 +67,18 @@ priv fn app_sync_update_cmds(mut st: LauncherState) {
         st.catalog.cmds[ix] = cmd_make(SystemAction.CheckUpdates, CmdText { title: "Check for Updates", subtitle: st.rt.updater.status.summary(), keywords: "update updates upgrade version release new version", symbol: "arrow.down.circle.fill" })
     }
     if st.rt.updater.status.installable() is .Some(ver) {
-        st.catalog.cmds.push(cmd_make(SystemAction.InstallUpdate, CmdText { title: "Install Switchblade $ver", subtitle: "Restart Switchblade to install update", keywords: "update upgrade install update restart version", symbol: "arrow.down.circle.fill" }))
+        st.catalog.cmds.push(cmd_make(SystemAction.InstallUpdate, CmdText { title: "Install $BRAND_NAME $ver", subtitle: "Restart $BRAND_NAME to install update", keywords: "update upgrade install update restart version", symbol: "arrow.down.circle.fill" }))
     }
 }
 
 priv fn app_update_tick(mut st: LauncherState, host: HostHandle, now_s: i64, now_ns: u64) needs { Updater } {
+    if st.rt.updater.signing_pending {
+        let env = host_update_env()
+        if env.signing_pending { return () }
+        st.rt.updater = update_init_state(env, st.home, st.rt.updater.automatic, st.rt.updater.channel, st.rt.updater.rollout_bucket, now_s, UpdateRunMode.Live)
+        app_sync_update_cmds(mut st)
+        st.dirty = true
+    }
     if !st.rt.updater.enabled { return () }
     let wd = update_check_busy_timeout(mut st.rt.updater, now_s)
     if wd.toast.len() > 0 {
@@ -148,7 +155,7 @@ priv fn app_install_update(mut st: LauncherState, host: HostHandle, now_ns: u64)
             st.rt.updater.asked = true
             let act = update_begin_install(mut st.rt.updater, now_s)
             app_sync_update_cmds(mut st)
-            app_set_toast(mut st, "Updating to Switchblade $ver…", now_ns)
+            app_set_toast(mut st, "Updating to $BRAND_NAME $ver…", now_ns)
             host_update_exec(mut st, host, act, now_s, now_ns)
         }
         .None => app_check_updates(mut st, host, now_ns)

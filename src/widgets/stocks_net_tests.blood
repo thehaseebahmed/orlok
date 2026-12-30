@@ -66,6 +66,23 @@ test "stock_parse_chart_json decodes full quote and round-trips through stock_pa
     assert parsed.points.len() == 3 && parsed.points[0] == 25840 && parsed.points[2] == 26247
 }
 
+test "stock_parse_chart_json keeps DAY RANGE unchanged across multi-day historical closes" {
+    let raw_m1 = stock_test_sample_json().replace("258.4,null,0,-5.0,260.1,262.47", "240,265,262.47")
+    let rec_m1 = stock_parse_chart_json(raw_m1, "AMZN", stock_range_code(StockRange.M1)) ?? ""
+    let q_m1 = stock_parse_tsv(rec_m1, 1000) ?? StockQuote {}
+    assert q_m1.day_lo_cents == 25790 && q_m1.day_hi_cents == 26410
+    assert q_m1.w52_lo_cents == 16632 && q_m1.w52_hi_cents == 26700
+    assert q_m1.points == [24000, 26500, 26247]
+
+    let sv = LauncherViewState.new()
+    provide { TextMeasure.Proportional } {
+        view_emit_stock_card(mut sv, GlassConfig {}, stock_build_root_row(q_m1, "AMZN"), q_m1, StockRange.M1, vt_full())
+    }
+    let rendered = bytes_into_str(sv.text)
+    assert rendered.contains("$257.90 – $264.10")
+    assert !rendered.contains("$240.00 – $265.00")
+}
+
 test "stock_parse_chart_json handles fallback fields, rounding, bounds, and errors" {
     // Non-object roots and invalid JSON return None to trigger query2 fallback.
     assert stock_parse_chart_json("{bad json", "AAPL", 0) is .None
@@ -90,17 +107,18 @@ test "stock_parse_chart_json handles fallback fields, rounding, bounds, and erro
     let fb_rec = stock_parse_chart_json(fb_json, "FOO", 0) ?? ""
     assert fb_rec == "OK\tFOO\tLong Corp\tUSD\t\t1013\t987\t950\t1080\t950\t1080\t1500000\t0\t950,1080\n"
 
-    // Multi-day range anchors prev_c to raw_pts[0] when both previous-close fields are absent.
+    // Multi-day range anchors prev_c to raw_pts[0] when both previous-close fields are absent,
+    // without replacing the missing day range with historical closing prices.
     let multi = "{\"chart\":{\"result\":[{\"meta\":{\"regularMarketPrice\":20.0},\"indicators\":{\"quote\":[{\"close\":[15.0,18.0,20.0]}]}}]}}"
     assert stock_parse_chart_json(multi, "BAR", 2)
-        == Option<str>.Some("OK\tBAR\tBAR\tUSD\t\t2000\t1500\t1500\t2000\t1500\t2000\t0\t2\t1500,1800,2000\n")
+        == Option<str>.Some("OK\tBAR\tBAR\tUSD\t\t2000\t1500\t2000\t2000\t2000\t2000\t0\t2\t1500,1800,2000\n")
     // Range 0 keeps prev_c == price_c when previous-close fields are absent.
     assert stock_parse_chart_json(multi, "BAR", 0)
         == Option<str>.Some("OK\tBAR\tBAR\tUSD\t\t2000\t2000\t1500\t2000\t1500\t2000\t0\t0\t1500,1800,2000\n")
     // Zero chartPreviousClose counts as present and is not replaced by raw_pts[0].
     let zero_prev = "{\"chart\":{\"result\":[{\"meta\":{\"regularMarketPrice\":20.0,\"chartPreviousClose\":0},\"indicators\":{\"quote\":[{\"close\":[15.0]}]}}]}}"
     assert stock_parse_chart_json(zero_prev, "BAR", 2)
-        == Option<str>.Some("OK\tBAR\tBAR\tUSD\t\t2000\t0\t1500\t1500\t1500\t1500\t0\t2\t1500\n")
+        == Option<str>.Some("OK\tBAR\tBAR\tUSD\t\t2000\t0\t2000\t2000\t2000\t2000\t0\t2\t1500\n")
     // Negative half-cent rounding rounds away from zero.
     let neg_json = "{\"chart\":{\"result\":[{\"meta\":{\"regularMarketPrice\":-0.125,\"chartPreviousClose\":0.0}}]}}"
     assert stock_parse_chart_json(neg_json, "NEG", 0)

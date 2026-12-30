@@ -15,9 +15,10 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+. "$ROOT/scripts/brand.sh"
 . "$ROOT/scripts/toolchain.sh"
 
-BIN="$ROOT/.build/switchblade"
+BIN="$ROOT/.build/$BRAND_CLI"
 VS_BIN=""
 UPDATE=0
 BASELINE_FILE="$ROOT/bench/baseline.json"
@@ -73,9 +74,9 @@ if [ ! -x "$BLOOD" ]; then
 fi
 ensure_std_store
 
-MAX_PCT="${SWITCHBLADE_BENCH_MAX_PCT:-20}"
-MAX_SIZE_KB="${SWITCHBLADE_BENCH_MAX_SIZE_KB:-300}"
-RUNS="${SWITCHBLADE_BENCH_RUNS:-3}"
+MAX_PCT="${ORLOK_BENCH_MAX_PCT:-${SWITCHBLADE_BENCH_MAX_PCT:-20}}"
+MAX_SIZE_KB="${ORLOK_BENCH_MAX_SIZE_KB:-${SWITCHBLADE_BENCH_MAX_SIZE_KB:-300}}"
+RUNS="${ORLOK_BENCH_RUNS:-${SWITCHBLADE_BENCH_RUNS:-3}}"
 GIT_SHA="$(git rev-parse --short=9 HEAD 2>/dev/null || echo unknown)"
 
 case "$(uname -s)/$(uname -m)" in

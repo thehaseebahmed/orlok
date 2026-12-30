@@ -51,6 +51,7 @@ priv fn app_adopt_oc_session(
         if st.chat.turns.len() > 0 || st.chat.session_created {
             let old_sid = ChatState.session_id(st.chat)
             app_oc_delete(mut st, host, old_sid)
+            if st.overrides.ai_engine is AiEngine.Pi { let _ = pi_net_new_session(mut st.live.http.pi) }
         }
     }
     ChatState.adopt(mut st.chat, sid, title, dir_name)
@@ -87,6 +88,7 @@ pub enum RootTabTarget {
     ExtExit,
     ExtEnterArg { id: u64 },
     PluginComplete,
+    PathComplete,
     CreateEventEdit,
     CreateEventExit,
     CreateEventEnter,
@@ -94,10 +96,14 @@ pub enum RootTabTarget {
     DevInspect,
     AskStage,
     AskSubmit,
+    None,
 }
 
 @derive(Copy)
 pub struct RootTabOptions {
+    pub in_files_scope: bool = false
+    pub is_path_query: bool = false
+    pub sel_has_path_completion: bool = false
     pub has_active_ql: bool = false
     pub has_active_script: bool = false
     pub has_active_ext: bool = false
@@ -132,7 +138,9 @@ priv fn chat_root_tab_target(query: str, options: RootTabOptions) -> RootTabTarg
         .Some(tab) => Option<DictTab>.Some(tab)
         .None => if options.sel_is_dict_cmd { Option<DictTab>.Some(DictTab.Definitions) } else { Option<DictTab>.None }
     }
-    if options.has_active_create_event {
+    if options.in_files_scope {
+        if options.sel_has_path_completion { RootTabTarget.PathComplete } else { RootTabTarget.None }
+    } else if options.has_active_create_event {
         if query.len() > 0 { RootTabTarget.CreateEventEdit } else { RootTabTarget.CreateEventExit }
     } else if chat_has_ask_prefix(query) {
         if chat_strip_ask_prefix(query).len() > 0 { RootTabTarget.AskSubmit } else { RootTabTarget.AskStage }
@@ -158,6 +166,10 @@ priv fn chat_root_tab_target(query: str, options: RootTabOptions) -> RootTabTarg
         RootTabTarget.ExtEnterArg { id: options.sel_ext_id }
     } else if options.sel_plugin_has_completion {
         RootTabTarget.PluginComplete
+    } else if options.sel_has_path_completion {
+        RootTabTarget.PathComplete
+    } else if options.is_path_query {
+        RootTabTarget.None
     } else if trimmed_len > 0 {
         RootTabTarget.AskSubmit
     } else {
@@ -165,11 +177,29 @@ priv fn chat_root_tab_target(query: str, options: RootTabOptions) -> RootTabTarg
     }
 }
 
+/// Path completion for the currently selected indexed file row, if any.
+priv fn app_root_path_completion(st: LauncherState) -> Option<str> {
+    if st.screenshots.active || !(st.live.strip_sel is .None) { return .None }
+    if st.selected >= root_visible_count(st) { return .None }
+    let row = st.rows[st.selected]
+    if !(row.kind is DisplayRowKind.Entry) { return .None }
+    let slot = row.entry_id.raw.to_u64()
+    if slot >= st.idx.entries.len() { return .None }
+    file_path_completion(st.query, st.idx.entries[slot], st_user_home(st))
+}
+
 /// Single shared Tab-target decision for both Root footer hint and app_handle_tab.
 priv fn app_root_tab_target(st: LauncherState) -> RootTabTarget {
-    let kw_id: Option<u64> = match match_quicklink_keyword(st.catalog.quicklinks, st.query) {
-        .Some(ql) => Option<u64>.Some(ql.id.raw.to_u64())
-        .None => Option<u64>.None
+    let in_files_scope: bool = st.scope is SearchScope.Files
+    let is_path_query: bool = !in_files_scope && is_explicit_path_query(st.query)
+    let sel_has_path_completion: bool = (in_files_scope || is_path_query) && (app_root_path_completion(st) is .Some)
+    let kw_id: Option<u64> = if in_files_scope {
+        Option<u64>.None
+    } else {
+        match match_quicklink_keyword(st.catalog.quicklinks, st.query) {
+            .Some(ql) => Option<u64>.Some(ql.id.raw.to_u64())
+            .None => Option<u64>.None
+        }
     }
     let has_sel: bool = st.live.strip_sel is .None && st.selected < root_visible_count(st)
     let sel_takes: bool = has_sel && st.rows[st.selected].quicklink_takes_arg
@@ -186,6 +216,9 @@ priv fn app_root_tab_target(st: LauncherState) -> RootTabTarget {
     chat_root_tab_target(
         st.query,
         RootTabOptions {
+            in_files_scope,
+            is_path_query,
+            sel_has_path_completion,
             has_active_ql: root_has_staged_ql(st),
             has_active_script: root_has_staged_script(st),
             has_active_ext: root_has_staged_ext(st),
@@ -242,12 +275,12 @@ priv fn app_chat_dispatch_ask(mut st: LauncherState, host: HostHandle, sid: str,
         let model = if ChatState.is_adopted(st.chat) { "" } else { ChatState.active_model(st.chat) }
         if !app_oc_ask(mut st, host, OcPrompt { sid: sid.clone(), dir, prompt: prompt.clone(), model }) {
             st.chat.phase = ChatPhase.Failed
-            st.chat.error_msg = oc_conn_error_msg(st.live.http.oc.status.conn, "OpenCode server isn't reachable")
+            st.chat.error_msg = app_ai_conn_error(st)
         }
     }
 }
 
-priv fn app_chat_submit(mut st: LauncherState, host: HostHandle, prompt: str, now_ns: u64) needs { Http } {
+priv fn app_chat_submit(mut st: LauncherState, host: HostHandle, prompt: str, now_ns: u64) needs { Http, Store } {
     let trimmed: str = std.text.trim(prompt)
     if trimmed.len() > 0 {
         if app_ai_result_open(st) { app_ai_continue_in_chat(mut st, host, now_ns) }
@@ -259,6 +292,7 @@ priv fn app_chat_submit(mut st: LauncherState, host: HostHandle, prompt: str, no
         app_clear_toast(mut st)
         st.chat.copied_fence_idx = Option<u32>.None
         let adopted = ChatState.is_adopted(st.chat)
+        let first_quick_turn = !adopted && st.chat.run_sid.len() == 0 && st.chat.turns.len() == 0 && !st.chat.session_created
         if adopted {
             ChatState.finalize_for_steer(mut st.chat, now_ns)
         } else {
@@ -269,6 +303,9 @@ priv fn app_chat_submit(mut st: LauncherState, host: HostHandle, prompt: str, no
         let sid: str = ChatState.session_id(st.chat)
         if adopted {
             let _ = oc_sessions_set_status(mut st.live.oc_sessions, sid, OcStatus.Busy)
+        } else if st.is_live() && first_quick_turn {
+            // Reserve the next slot on disk before creating this one so a restart never reuses it.
+            save_chat_gen(st.home, st.chat.gen + 1)
         }
         app_chat_dispatch_ask(mut st, host, sid, sent)
         st.dirty = true
@@ -310,6 +347,7 @@ priv fn app_chat_paste_back(mut st: LauncherState, host: HostHandle, now_ns: u64
         app_set_toast(mut st, "No answer to paste", now_ns)
     } else {
         app_paste_back_text(mut st, host, txt, "answer", false, now_ns)
+        if !st.visible { st.panel.reset_to_root_on_show = true }
     }
 }
 
@@ -352,6 +390,7 @@ priv fn app_chat_finish_graduate(mut st: LauncherState, host: HostHandle, sid: s
         st.input.query_caret_x = 0.0
         st.input.query_sel_x0 = 0.0
         st.input.query_sel_x1 = 0.0
+        st.panel.reset_to_root_on_show = true
         app_hide(mut st, host)
     }
 }
@@ -361,9 +400,14 @@ priv fn app_chat_graduate(mut st: LauncherState, host: HostHandle) needs { AppSe
     if app_ai_result_open(st) { app_ai_continue_in_chat(mut st, host, 0) }
     let sid: str = ChatState.session_id(st.chat)
     if ChatState.is_adopted(st.chat) {
-        if st.is_live() && !app_oc_graduate(mut st, host, sid, "", "") {
-            app_set_toast(mut st, "Couldn't open session in OpenCode", now_ns)
-            return ()
+        if st.is_live() {
+            if !app_oc_graduate(mut st, host, sid, "", "") {
+                app_set_toast(mut st, "Couldn't open session in OpenCode", now_ns)
+                return ()
+            }
+            if !app_oc_flush_launches(mut st, host, now_ns) {
+                return ()
+            }
         }
         st.chat = app_chat_reset_state(st, st.chat.gen)
         app_set_query_plain(mut st, "")
@@ -371,6 +415,7 @@ priv fn app_chat_graduate(mut st: LauncherState, host: HostHandle) needs { AppSe
         st.input.query_caret_x = 0.0
         st.input.query_sel_x0 = 0.0
         st.input.query_sel_x1 = 0.0
+        st.panel.reset_to_root_on_show = true
         app_hide(mut st, host)
         return ()
     }
@@ -402,9 +447,30 @@ priv fn app_chat_graduate(mut st: LauncherState, host: HostHandle) needs { AppSe
     app_chat_finish_graduate(mut st, host, sid, title, dir_base)
 }
 
-/// Primary Return action on an empty Chat when OpenCode needs setup or isn't running.
+/// Primary Return action on an empty Chat when Pi or OpenCode needs setup or isn't running.
 priv fn app_chat_setup_action(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) -> bool needs { AppServices, std.sys.Clock } {
     if st.chat.turns.len() > 0 || ChatState.is_adopted(st.chat) { return false }
+    if st.chat.engine is AiEngine.Pi {
+        match st.chat.server.conn {
+            OcConnState.OfflineMissing => {
+                st.live.http.pi.pending_install = true
+                app_set_toast(mut st, "Installing Pi…", now_ns)
+                st.dirty = true
+                return true
+            }
+            OcConnState.OfflineInstalled => {
+                st.live.http.pi.pending_start = true
+                app_set_toast(mut st, "Starting Pi…", now_ns)
+                st.dirty = true
+                return true
+            }
+            OcConnState.NoModels | OcConnState.AuthRequired => {
+                app_return_to_settings(mut st, mut vs, host, SettingRow.PiApiKeys)
+                return true
+            }
+            OcConnState.Unknown | OcConnState.Connected => return false
+        }
+    }
     match st.chat.server.conn {
         OcConnState.OfflineInstalled => {
             st.live.http.oc_pending_start = true
@@ -470,11 +536,13 @@ priv fn app_chat_new_thread(mut st: LauncherState, host: HostHandle, now_ns: u64
     app_ai_dismiss_result(mut st, host, AiRunEnd.Dismissed)
     let adopted = ChatState.is_adopted(st.chat)
     let gen: u64 = st.chat.gen
+    if adopted && (st.overrides.ai_engine is AiEngine.Pi) { let _ = pi_net_new_session(mut st.live.http.pi) }
     if !adopted {
         app_chat_stop(mut st, host, now_ns)
         if st.chat.turns.len() > 0 || st.chat.session_created {
             let old_sid = ChatState.session_id(st.chat)
             app_oc_delete(mut st, host, old_sid)
+            if st.overrides.ai_engine is AiEngine.Pi { let _ = pi_net_new_session(mut st.live.http.pi) }
             if st.chat.run_sid.len() == 0 {
                 gen = gen + 1
                 save_chat_gen(st.home, gen)
@@ -492,18 +560,29 @@ priv fn app_chat_new_thread(mut st: LauncherState, host: HostHandle, now_ns: u64
     app_set_toast(mut st, "New thread", now_ns)
 }
 
+/// True when Chat is a blank composer with no thread, live turn, draft, AI result, or adopted session.
+priv fn app_chat_is_empty(st: LauncherState) -> bool {
+    st.chat.turns.len() == 0
+        && !ChatState.is_live(st.chat)
+        && st.query.len() == 0
+        && !app_ai_result_open(st)
+        && !ChatState.is_adopted(st.chat)
+}
+
 priv fn app_chat_check_idle_reset(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Http, Store } {
     let visibly_open: bool = st.visible && (st.mode is ViewMode.Chat)
-    if st.chat.session_created && !ChatState.is_live(st.chat) && !visibly_open && st.chat.last_activity_ns > 0
+    if (st.chat.session_created || app_ai_result_open(st)) && !ChatState.is_live(st.chat) && !visibly_open && st.chat.last_activity_ns > 0
         && now_ns > st.chat.last_activity_ns + CHAT_IDLE_RESET_NS {
         if app_ai_result_open(st) {
             app_ai_dismiss_result(mut st, host, AiRunEnd.Dismissed)
+            if st.mode is ViewMode.Chat { st.panel.reset_to_root_on_show = true }
             return ()
         }
         let gen: u64 = st.chat.gen
         if !ChatState.is_adopted(st.chat) {
             let old_sid = ChatState.session_id(st.chat)
             app_oc_delete(mut st, host, old_sid)
+            if st.overrides.ai_engine is AiEngine.Pi { let _ = pi_net_new_session(mut st.live.http.pi) }
             if st.chat.run_sid.len() == 0 {
                 gen = gen + 1
                 save_chat_gen(st.home, gen)
@@ -512,16 +591,33 @@ priv fn app_chat_check_idle_reset(mut st: LauncherState, host: HostHandle, now_n
         let ctx = st.chat.ctx.clone()
         st.chat = app_chat_reset_state(st, gen)
         st.chat.ctx = ctx
-        if st.mode is ViewMode.Chat { st.dirty = true }
+        if st.mode is ViewMode.Chat {
+            st.panel.reset_to_root_on_show = true
+            st.dirty = true
+        }
     }
 }
 
-priv fn app_exec_chat_action(mut st: LauncherState, host: HostHandle, act_kind: RowActionKind, now_ns: u64) needs { AppServices, std.sys.Clock } {
+priv fn app_exec_chat_action(mut st: LauncherState, host: HostHandle, act_kind: RowActionKind, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
     match act_kind {
         RowActionKind.ChatPasteAnswer => app_chat_paste_back(mut st, host, now_ns)
         RowActionKind.ChatCopyAnswer => app_chat_copy_or_attach(mut st, host, now_ns)
         RowActionKind.ChatOpenInOpenCode | RowActionKind.OcOpenInOpenCode => app_chat_graduate(mut st, host)
         RowActionKind.ChatSwitchModel => app_chat_picker_open(mut st)
+        RowActionKind.ChatHistory => app_chat_history_open(mut st)
+        RowActionKind.PiAlwaysAllowMcp | RowActionKind.PiAlwaysDenyMcp => {
+            let sid = ChatState.session_id(st.chat)
+            let allow = act_kind is RowActionKind.PiAlwaysAllowMcp
+            let srv = if std.text.starts_with(st.chat.pending_perm_id, "per_mcp_") {
+                st.chat.pending_perm_id[8..st.chat.pending_perm_id.len()].clone()
+            } else {
+                ""
+            }
+            if srv.len() > 0 {
+                let _ = app_pi_set_mcp_policy(mut st, srv.clone(), if allow { McpConsentPolicy.Allow } else { McpConsentPolicy.Deny })
+            }
+            app_reply_oc_permission(mut st, host, sid, srv, allow, now_ns)
+        }
         RowActionKind.ChatNewThread => app_chat_new_thread(mut st, host, now_ns)
         RowActionKind.AiContinueInChat => app_ai_continue_in_chat(mut st, host, now_ns)
         RowActionKind.OcApprovePermission | RowActionKind.OcDenyPermission => {

@@ -143,7 +143,7 @@ static bool dict_cache_dir(char *out, size_t cap) {
     size_t wl = wcslen(wdir);
     while (wl > 1u && (wdir[wl - 1u] == L'\\' || wdir[wl - 1u] == L'/')) wdir[--wl] = 0;
     wchar_t full[1200];
-    int w = swprintf(full, (size_t)(sizeof(full) / sizeof(full[0])), L"%ls\\Switchblade\\dict", wdir);
+    int w = swprintf(full, (size_t)(sizeof(full) / sizeof(full[0])), L"%ls\\Orlok\\dict", wdir);
     if (w < 0 || (size_t)w >= sizeof(full) / sizeof(full[0])) return false;
     int u = WideCharToMultiByte(CP_UTF8, 0, full, -1, out, (int)cap, NULL, NULL);
     return u > 0 && (size_t)u <= cap;
@@ -668,11 +668,11 @@ static char *dict_http_get(const char *url, size_t max_bytes, size_t *out_len) {
 
     char *body = NULL;
     HINTERNET session = NULL, conn = NULL, req = NULL;
-    session = WinHttpOpen(L"Switchblade/0.2 (+https://github.com/anomalyco/switchblade)",
+    session = WinHttpOpen(L"Orlok/0.2 (+https://github.com/thehaseebahmed/orlok)",
                           WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
                           WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) {
-        session = WinHttpOpen(L"Switchblade/0.2 (+https://github.com/anomalyco/switchblade)",
+        session = WinHttpOpen(L"Orlok/0.2 (+https://github.com/thehaseebahmed/orlok)",
                               WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
                               WINHTTP_NO_PROXY_BYPASS, 0);
     }

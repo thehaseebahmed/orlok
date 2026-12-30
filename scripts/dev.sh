@@ -10,10 +10,11 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+. "$ROOT/scripts/brand.sh"
 . "$ROOT/scripts/toolchain.sh"
 cd "$ROOT"
 
-UNSIGNED="${SWITCHBLADE_UNSIGNED:-0}"
+UNSIGNED="${ORLOK_UNSIGNED:-${SWITCHBLADE_UNSIGNED:-0}}"
 NO_DYLIB=0
 EXTRA_ARGS=()
 while [ $# -gt 0 ]; do
@@ -21,13 +22,13 @@ while [ $# -gt 0 ]; do
     --unsigned) UNSIGNED=1; shift ;;
     --no-dylib) NO_DYLIB=1; shift ;;
     -h|--help)
-      cat <<'EOF'
-usage: scripts/dev.sh [--unsigned] [--no-dylib] [extra switchblade-dev args...]
+      cat <<EOF
+usage: scripts/dev.sh [--unsigned] [--no-dylib] [extra $BRAND_CLI_DEV args...]
 
 Environment:
-  SWITCHBLADE_HOME      Isolated dev state root (default: ~/.switchblade-dev)
-  SWITCHBLADE_UNSIGNED  Set to 1 to skip codesigning
-  SWITCHBLADE_HOT_BLOOD Optional compiler with the resident watch command
+  ORLOK_HOME            Isolated dev state root (default: ~/.orlok-dev; falls back to SWITCHBLADE_HOME)
+  ORLOK_UNSIGNED        Set to 1 to skip codesigning
+  ORLOK_HOT_BLOOD       Optional compiler with the resident watch command
 
 Uses the process-restart loop unless the selected compiler supports resident reload.
 EOF
@@ -37,16 +38,19 @@ EOF
   esac
 done
 
-export SWITCHBLADE_HOME="${SWITCHBLADE_HOME:-$HOME/.switchblade-dev}"
+DEV_HOME="${ORLOK_HOME:-${SWITCHBLADE_HOME:-$HOME/.orlok-dev}}"
+export ORLOK_HOME="$DEV_HOME"
+export SWITCHBLADE_HOME="$DEV_HOME"
 mkdir -p "$SWITCHBLADE_HOME/config" "$SWITCHBLADE_HOME/share" "$SWITCHBLADE_HOME/cache"
 chmod 0700 "$SWITCHBLADE_HOME" "$SWITCHBLADE_HOME/share" 2>/dev/null || true
 
-# Seed isolated 0600 copies of prod visual/quicklink prefs (and migrate legacy prod symlinks) before either launch path.
+# Seed isolated 0600 copies of prod visual/quicklink prefs (preferring ~/.config/orlok, falling back to ~/.config/switchblade).
 for seed_file in glass.tsv overrides.tsv quicklinks.tsv; do
-  prod_cfg="$HOME/.config/switchblade/$seed_file"
+  prod_cfg="$HOME/.config/orlok/$seed_file"
+  [ -f "$prod_cfg" ] || prod_cfg="$HOME/.config/switchblade/$seed_file"
   dev_cfg="$SWITCHBLADE_HOME/config/$seed_file"
   is_legacy_link=0
-  if [ -L "$dev_cfg" ] && [ "$(readlink "$dev_cfg")" = "$prod_cfg" ]; then
+  if [ -L "$dev_cfg" ] && { [ "$(readlink "$dev_cfg")" = "$HOME/.config/orlok/$seed_file" ] || [ "$(readlink "$dev_cfg")" = "$HOME/.config/switchblade/$seed_file" ]; }; then
     is_legacy_link=1
   fi
   if [ -f "$prod_cfg" ] && { [ "$is_legacy_link" = 1 ] || { [ ! -e "$dev_cfg" ] && [ ! -L "$dev_cfg" ]; }; }; then
@@ -60,16 +64,17 @@ for seed_file in glass.tsv overrides.tsv quicklinks.tsv; do
 done
 
 # Optional dev/ hot package uses an isolated hot-store so the release workspace stays self-contained.
-if [ "$NO_DYLIB" != 1 ] && [ -x "${SWITCHBLADE_HOT_BLOOD:-$BLOOD}" ] && "${SWITCHBLADE_HOT_BLOOD:-$BLOOD}" --help-all | grep -E '(^|[[:space:]])watch[[:space:]]' >/dev/null; then
-  export SWITCHBLADE_HOT_BLOOD="${SWITCHBLADE_HOT_BLOOD:-$BLOOD}" SWITCHBLADE_UNSIGNED="$UNSIGNED"
+HOT_BLOOD="${ORLOK_HOT_BLOOD:-${SWITCHBLADE_HOT_BLOOD:-$BLOOD}}"
+if [ "$NO_DYLIB" != 1 ] && [ -x "$HOT_BLOOD" ] && "$HOT_BLOOD" --help-all | grep -E '(^|[[:space:]])watch[[:space:]]' >/dev/null; then
+  export ORLOK_HOT_BLOOD="$HOT_BLOOD" SWITCHBLADE_HOT_BLOOD="$HOT_BLOOD" ORLOK_UNSIGNED="$UNSIGNED" SWITCHBLADE_UNSIGNED="$UNSIGNED"
   ensure_std_store
   exec "$BLOOD" run "$ROOT/tools/hot_dev.blood" -- ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
 fi
 ensure_std_store
 
 DB="$ROOT/.blood/store"
-APP="$ROOT/.build/Switchblade Dev.app"
-BIN="$APP/Contents/MacOS/switchblade-dev"
+APP="$ROOT/.build/$BRAND_APP_DEV"
+BIN="$APP/Contents/MacOS/$BRAND_CLI_DEV"
 SOCK="$SWITCHBLADE_HOME/control.sock"
 SESSION_TSV="$SWITCHBLADE_HOME/dev-session.tsv"
 
@@ -78,20 +83,23 @@ if [ "$UNSIGNED" = "1" ]; then
   BUILD_FLAGS+=(--unsigned)
 fi
 
-echo "[dev] SWITCHBLADE_HOME=$SWITCHBLADE_HOME"
+echo "[dev] ORLOK_HOME=$SWITCHBLADE_HOME"
 "$ROOT/scripts/build.sh" "${BUILD_FLAGS[@]}"
 
 # Resolve fast signing identity once for inner-loop .blood rebuilds.
 SIGN_ID=""
 if [ "$UNSIGNED" != "1" ]; then
-  if [ -n "${SWITCHBLADE_CODESIGN_ID:-}" ]; then
-    SIGN_ID="$SWITCHBLADE_CODESIGN_ID"
+  CODESIGN_ENV="${ORLOK_CODESIGN_ID:-${SWITCHBLADE_CODESIGN_ID:-}}"
+  if [ -n "$CODESIGN_ENV" ]; then
+    SIGN_ID="$CODESIGN_ENV"
   else
     ANOMALY_DEV="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development:.*\(5NZ4Q7NXJ4\)/ {print $2; exit}')"
     if [ -n "$ANOMALY_DEV" ]; then
       SIGN_ID="$ANOMALY_DEV"
-    elif security find-identity -v -p codesigning 2>/dev/null | grep -Fq '"Switchblade Local Dev"'; then
-      SIGN_ID="Switchblade Local Dev"
+    elif security find-identity -v -p codesigning 2>/dev/null | grep -Fq "\"$BRAND_SIGN_LOCAL\""; then
+      SIGN_ID="$BRAND_SIGN_LOCAL"
+    elif security find-identity -v -p codesigning 2>/dev/null | grep -Fq "\"$BRAND_LEGACY_SIGN_LOCAL\""; then
+      SIGN_ID="$BRAND_LEGACY_SIGN_LOCAL"
     fi
   fi
 fi
@@ -131,7 +139,7 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 launch_dev_app
-echo "[dev] launched Switchblade Dev (pid=$APP_PID, hotkey=Opt+Space, pin=on, Toggle=⌘⇧P)"
+echo "[dev] launched $BRAND_NAME Dev (pid=$APP_PID, hotkey=Opt+Space, pin=on, Toggle=⌘⇧P)"
 
 watch_changes() {
   "$BLOOD" run "$ROOT/tools/dev_watch.blood" -- "$ROOT"
@@ -173,7 +181,7 @@ while IFS= read -r batch_line; do
         rm -f "$BIN.stage.publish.lock"
         mv -f "$BIN.stage" "$BIN"
         if [ "$UNSIGNED" != "1" ] && [ -n "$SIGN_ID" ]; then
-          codesign --force --deep --timestamp=none --entitlements "$ROOT/assets/Switchblade.entitlements" --sign "$SIGN_ID" --identifier "com.anomaly.switchblade.dev" "$APP" >/dev/null 2>&1 || true
+          codesign --force --deep --timestamp=none --entitlements "$ROOT/assets/Switchblade.entitlements" --sign "$SIGN_ID" --identifier "$BRAND_DEV_BUNDLE_ID" "$APP" >/dev/null 2>&1 || true
         fi
         t2="$(now_ms)"
         stop_dev_app

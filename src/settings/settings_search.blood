@@ -31,7 +31,8 @@ priv fn setting_is_qualifier(t: str) -> bool {
         || t == "prefs"
         || t == "preference"
         || t == "preferences"
-        || t == "switchblade"
+        || t == BRAND_CLI
+        || t == BRAND_LEGACY_CLI
 }
 
 @budget(max_heap_allocs: 0)
@@ -50,7 +51,7 @@ priv fn setting_parse_query(terms: Vec<str>) -> SettingQueryInfo {
         let t = terms[i]
         if setting_is_qualifier(t) {
             qual_n = qual_n + 1
-            if t == "switchblade" { has_sb = true }
+            if t == BRAND_CLI || t == BRAND_LEGACY_CLI { has_sb = true }
         } else {
             if spec_n == 0 { first_spec_ix = i }
             spec_n = spec_n + 1
@@ -61,7 +62,7 @@ priv fn setting_parse_query(terms: Vec<str>) -> SettingQueryInfo {
     if qual_n > 0 && spec_n > 0 {
         for t in terms {
             if setting_is_qualifier(t) {
-                let pct: i64 = if t == "switchblade" { 75 } else if has_sb { 60 } else { 49 }
+                let pct: i64 = if t == BRAND_CLI || t == BRAND_LEGACY_CLI { 75 } else if has_sb { 60 } else { 49 }
                 qual_lex = qual_lex + (setting_exact_cb(t.len()) * pct) / 100
             }
         }
@@ -166,7 +167,7 @@ priv fn row_from_setting_rc(r: SettingRow, platform: Platform, pinned: bool, rc:
     DisplayRow {
         kind: DisplayRowKind.Pane,
         title: r.title_for(platform).clone(),
-        subtitle: "Switchblade Settings › ${r.section().title()}",
+        subtitle: "$BRAND_NAME Settings › ${r.section().title()}",
         kind_label: "App Setting",
         copy_text: "",
         uri_key: "setting:${r.slug()}",
@@ -186,7 +187,7 @@ priv fn build_switchblade_setting_actions() -> Vec<RowAction> {
 }
 
 /// Rank a bounded set of Switchblade Settings rows into `ranked`, skipping blank/short/broad queries
-/// and unsupported platform rows so normal apps, commands, and OS panes stay ahead.
+/// and rows the platform or selected AI engine doesn't use, so normal apps, commands, and OS panes stay ahead.
 priv fn rank_root_settings(
     mut ranked: Vec<DisplayRow>,
     usage: UsageStore,
@@ -215,7 +216,7 @@ priv fn rank_root_settings(
     for i: u64 in 0..SETTING_ROW_COUNT {
         let r = SettingRow.from_ix(i)
         let m = r.meta()
-        if !m.support.supports(ctx.platform) || !m.section.support().supports(ctx.platform) { continue }
+        if !m.support.supports(ctx.platform) || !m.section.support().supports(ctx.platform) || !r.applies_to(overrides.ai_engine) { continue }
         let mr = setting_score_row(m, ctx.platform, terms, info)
         if mr.lexical_cb < min_lex && !has_aliases { continue }
         let uk = "setting:${m.slug}"
@@ -232,4 +233,20 @@ priv fn rank_root_settings(
         res_insert_ranked(mut ranked, row_from_setting_rc(h.row, ctx.platform, h.pinned, h.rc), ctx.limit)
     }
     best.len()
+}
+
+/// Insert pinned Switchblade Settings rows supported on `ctx.platform` into empty Root's Pinned section.
+priv fn suggest_root_settings(mut out: Vec<DisplayRow>, usage: UsageStore, overrides: OverrideStore, ctx: RootQueryContext) {
+    let has_setting_pin = for k in overrides.pins { if k.starts_with("setting:") { break true } } else { false }
+    if !has_setting_pin { return () }
+    for i: u64 in 0..SETTING_ROW_COUNT {
+        let r = SettingRow.from_ix(i)
+        let m = r.meta()
+        if !m.support.supports(ctx.platform) || !m.section.support().supports(ctx.platform) { continue }
+        let uk = "setting:${m.slug}"
+        if !OverrideStore.is_pinned(overrides, uk) { continue }
+        if res_suggestion_receipt(out, usage, overrides, uk, ctx) is .Some(rc) {
+            res_insert_ranked(mut out, row_from_setting_rc(r, ctx.platform, rc.stratum == 6, rc), ctx.limit)
+        }
+    }
 }

@@ -1,5 +1,5 @@
-/// Settings › General › Fallback Commands' controller: the full-panel list of every quicklink plus Ask
-/// AI, where ↵ or a click turns one on or off and ⌥↑ / ⌥↓ (or a chosen row's arrows) reorder the
+/// Settings › Search › Fallback Commands' controller: the full-panel list of built-in fallbacks and
+/// quicklinks, where ↵ or a click turns one on or off and ⌥↑ / ⌥↓ (or a chosen row's arrows) reorder the
 /// chosen ones. Changes save to overrides.tsv as they happen; demo and headless runs keep them in memory.
 namespace switchblade
 

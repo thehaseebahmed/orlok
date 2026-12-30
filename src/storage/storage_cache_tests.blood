@@ -1,0 +1,230 @@
+namespace switchblade
+
+priv fn storage_cache_fixture(path: str, title: str, bytes: u64) -> StoragePage {
+    let s = StorageState { request: 1, page: StoragePage { path: path.clone(), title: title.clone() } }
+    assert s.accept("1\tdone\t$bytes\t2\t0\t68000000000\t1\nrow\t$bytes\t1\tItem\t11\t22\n", "")
+    s.page
+}
+
+test "Storage cache enforces TTL, clock skew, LRU bound and demo/live isolation" {
+    let s = StorageState {}
+    let t0: i64 = 1_700_000_000
+    let home = storage_cache_fixture("/Demo", "Home", 100)
+    // Unfinished or unstamped pages are never cached.
+    s.cache_put(StoragePage { path: "/Demo", status: .Scanning }, false, t0)
+    s.cache_put(home, false, 0)
+    assert s.cache.len() == 0
+
+    s.cache_put(home, false, t0)
+    assert s.cache_get("/Demo", false, t0) is .Some(hit0) && hit0.scanned_at_s == t0
+    assert s.cache_get("/Demo", false, t0 + STORAGE_CACHE_TTL_S - 1) is .Some
+    // Backward clock skew fails closed and evicts.
+    assert s.cache_get("/Demo", false, t0 - 1) is .None && s.cache.len() == 0
+
+    s.cache_put(home, false, t0)
+    assert s.cache_get("/Demo", false, t0 + STORAGE_CACHE_TTL_S) is .None && s.cache.len() == 0
+
+    // LRU cap: touching entry 0 keeps it when entry 16 evicts the oldest.
+    for i: u64 in 0..STORAGE_CACHE_LIMIT {
+        s.cache_put(storage_cache_fixture("/Demo/d$i", "d$i", 10 + i), false, t0)
+    }
+    assert s.cache.len() == STORAGE_CACHE_LIMIT
+    assert s.cache_get("/Demo/d0", false, t0 + 1) is .Some
+    s.cache_put(storage_cache_fixture("/Demo/overflow", "overflow", 99), false, t0 + 2)
+    assert s.cache.len() == STORAGE_CACHE_LIMIT
+    assert s.cache_get("/Demo/d0", false, t0 + 2) is .Some
+    assert s.cache_get("/Demo/d1", false, t0 + 2) is .None
+
+    // Switching between demo and live clears cached scans and remembered trail.
+    s.last_path = "/Demo/d0"
+    s.last_title = "d0"
+    s.parents.push(StorageBack { page: home, query: "", selected: 0, scroll: 0.0 })
+    assert s.cache_get("/Demo/d0", true, t0 + 3) is .None
+    assert s.cache.len() == 0 && s.parents.len() == 0 && s.last_path == "" && s.last_title == ""
+}
+
+test "Storage re-entry reuses cached scans within TTL, preserves trail, and rescans on expiry or manual refresh" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Storage, false)
+            st.headless = false
+            assert st.is_live()
+            let t0: i64 = 1_700_000_000
+
+            // Simulate completed live scans for Home and a drilled subfolder.
+            st.storage.page = StoragePage { path: "/Users/fixture", title: "Home" }
+            st.storage.request = 10
+            app_storage_update_at(mut st, mut vs, "10\tdone\t500\t5\t0\t68000000000\t1\nrow\t500\t1\tLibrary\t11\t20\n", t0)
+            assert st.storage.page.status == StorageStatus.Ready && st.storage.page.scanned_at_s == t0
+            st.storage.parents.push(StorageBack { page: st.storage.page.clone(), query: "", selected: 0, scroll: 0.0 })
+
+            st.storage.page = StoragePage { path: "/Users/fixture/Library", title: "Library" }
+            st.storage.request = 11
+            app_storage_update_at(mut st, mut vs, "11\tdone\t300\t3\t0\t68000000000\t1\nrow\t300\t1\tCaches\t11\t21\n", t0 + 10)
+            assert st.storage.cache.len() == 2
+
+            // Leaving clears active page and marks, keeping cache and folder trail.
+            let _ = st.storage.cleanup.toggle("/Users/fixture/Library/Caches", st.storage.page.rows[0].item)
+            app_storage_leave(mut st, host)
+            assert st.storage.page.rows.len() == 0 && st.storage.cleanup.marks.len() == 0
+            assert st.storage.last_path == "/Users/fixture/Library" && st.storage.parents.len() == 1
+
+            // Re-entering within TTL restores from cache without calling storage_scan (which returns 0 in AppTest).
+            app_storage_enter_at(mut st, host, t0 + 240)
+            assert st.storage.page.status == StorageStatus.Ready
+            assert st.storage.page.path == "/Users/fixture/Library" && st.storage.page.total == 300
+            assert st.storage.page.scanned_at_s == t0 + 10 && st.storage.parents.len() == 1
+
+            // Explicit target (Analyze Storage) starts a fresh trail without dropping the cache.
+            app_storage_leave(mut st, host)
+            st.storage.page = StoragePage { path: "/Users/fixture", title: "Home" }
+            app_storage_enter_at(mut st, host, t0 + 300)
+            assert st.storage.page.status == StorageStatus.Ready && st.storage.page.total == 500
+            assert st.storage.parents.len() == 0 && st.storage.cache.len() == 2
+
+            // Re-entering after TTL expires bypasses cache and triggers a scan.
+            app_storage_leave(mut st, host)
+            app_storage_enter_at(mut st, host, t0 + STORAGE_CACHE_TTL_S)
+            assert st.storage.page.status == StorageStatus.Failed && st.storage.page.rows.len() == 0
+
+            // Manual rescan (Cmd+R) evicts the cached entry even when fresh.
+            let now_s = now_epoch_s()
+            st.storage.page = StoragePage { path: "/Users/fixture", title: "Home" }
+            st.storage.request = 12
+            app_storage_update_at(mut st, mut vs, "12\tdone\t600\t6\t0\t68000000000\t1\nrow\t600\t1\tLibrary\n", now_s)
+            assert st.storage.cache_get("/Users/fixture", true, now_s) is .Some
+            app_handle_key(mut st, mut vs, host, 'r', MOD_CMD, 500)
+            assert st.storage.page.status == StorageStatus.Failed
+            assert st.storage.cache_get("/Users/fixture", true, now_s) is .None
+        }
+    }
+}
+
+test "Storage hides mid-scan without discarding already cached scans" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let st = test_launcher(ViewMode.Storage, true)
+            let t0: i64 = 1_700_000_000
+            st.storage.cache_put(storage_cache_fixture("/Demo", "Home", 274), false, t0)
+            st.storage.page = StoragePage { path: "/Demo/Movies", title: "Movies", status: .Scanning }
+            st.storage.request = 9
+            app_hide(mut st, host)
+            assert !st.visible && st.mode is ViewMode.Root && st.storage.request == 0
+            assert st.storage.cache_get("/Demo", false, t0 + 5) is .Some
+        }
+    }
+}
+
+test "Storage trash invalidates affected cached entries and keeps unrelated siblings" {
+    let t0: i64 = 1_700_000_000
+    let s = StorageState { page: StoragePage { path: "/Users/fixture/Downloads", title: "Downloads" } }
+    s.cache_put(storage_cache_fixture(STORAGE_DISK, "Data volume", 900), true, t0)
+    s.cache_put(storage_cache_fixture("$STORAGE_DISK/Users/fixture", "fixture", 500), true, t0)
+    s.cache_put(storage_cache_fixture("/Users/fixture", "Home", 500), true, t0)
+    s.cache_put(storage_cache_fixture("/Users/fixture/Downloads", "Downloads", 200), true, t0)
+    s.cache_put(storage_cache_fixture("/Users/fixture/Downloads/Old", "Old", 100), true, t0)
+    s.cache_put(storage_cache_fixture("/Users/fixture/Downloads/Old/Sub", "Sub", 50), true, t0)
+    s.cache_put(storage_cache_fixture("/Users/fixture/Downloads/Old2", "Old2", 40), true, t0)
+    s.cache_put(storage_cache_fixture("/Users/fixture/Movies", "Movies", 300), true, t0)
+
+    let item = StoragePart { name: "Old", bytes: 100, folder: true, device: 11, inode: 99 }
+    assert s.cleanup.toggle("/Users/fixture/Downloads/Old", item) == ""
+    s.request = 3
+    s.cleanup.moving = true
+    // A failed move keeps every cached entry intact.
+    assert s.finish_trash("3\ttrash\t0\n") == Option<u64>.Some(0)
+    assert s.cache.len() == 8
+
+    s.request = 4
+    s.cleanup.moving = true
+    assert s.finish_trash("4\ttrash\t1\n") == Option<u64>.Some(1)
+    assert s.cache_get(STORAGE_DISK, true, t0) is .None
+    assert s.cache_get("$STORAGE_DISK/Users/fixture", true, t0) is .None
+    assert s.cache_get("/Users/fixture", true, t0) is .None
+    assert s.cache_get("/Users/fixture/Downloads", true, t0) is .None
+    assert s.cache_get("/Users/fixture/Downloads/Old", true, t0) is .None
+    assert s.cache_get("/Users/fixture/Downloads/Old/Sub", true, t0) is .None
+    assert s.cache_get("/Users/fixture/Downloads/Old2", true, t0) is .Some
+    assert s.cache_get("/Users/fixture/Movies", true, t0) is .Some
+}
+
+test "Storage formats freshness labels and renders them cleanly in the footer" {
+    let t0: i64 = 1_700_000_000
+    assert storage_age_label(0, t0) == ""
+    assert storage_age_label(t0, t0 - 1) == ""
+    assert storage_age_label(t0, t0) == "Scanned just now"
+    assert storage_age_label(t0, t0 + 59) == "Scanned just now"
+    assert storage_age_label(t0, t0 + 60) == "Scanned 1m ago"
+    assert storage_age_label(t0, t0 + 240) == "Scanned 4m ago"
+    assert storage_age_label(t0, t0 + 3600) == "Scanned 1h ago"
+
+    let st = test_launcher(ViewMode.Storage, true)
+    st.storage = StorageState { request: 1, page: StoragePage { path: "/Demo", title: "Home" } }
+    assert st.storage.accept(storage_demo("/Demo", 1), "")
+    st.storage.page.scanned_at_s = t0
+    let vs = LauncherViewState.new()
+    let opts = FrameOptions { mode: .Storage, reduced_motion: true }
+    provide { TextMeasure.Fixed } {
+        render_launcher(mut vs, st, opts, t0 + 20, 1000000000)
+        assert vt_find_run(vs, "Scanned just now") is .Some
+        assert build_ui_snapshot(st, vs).audit_warnings.len() == 0
+
+        render_launcher(mut vs, st, opts, t0 + 245, 1100000000)
+        assert vt_find_run(vs, "Scanned 4m ago") is .Some
+        assert build_ui_snapshot(st, vs).audit_warnings.len() == 0
+    }
+}
+
+test "Storage Home and Disk root switcher toggles via pill click and Tab and reuses cached roots" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, true)
+            app_run_system_action(mut st, mut vs, host, SystemAction.OpenStorage, 100)
+            assert st.storage.page.path == "/Demo" && !storage_is_disk_path(st.storage.page.path)
+
+            // Drill into Library, then click Disk on the segmented header pill.
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 101)
+            assert st.storage.page.path == "/Demo/Library" && st.storage.parents.len() == 1
+            let rr = storage_root_rect()
+            app_handle_mouse_down(mut st, mut vs, host, rr.x + rr.w * 0.75, rr.y + rr.h * 0.5, 0, 102)
+            assert st.storage.page.path == STORAGE_DISK && storage_is_disk_path(st.storage.page.path)
+            assert st.storage.parents.len() == 0
+
+            // Clicking the already-active Disk root is a no-op; Tab toggles back to Home.
+            app_handle_mouse_down(mut st, mut vs, host, rr.x + rr.w * 0.75, rr.y + rr.h * 0.5, 0, 103)
+            assert st.storage.page.path == STORAGE_DISK && st.storage.parents.len() == 0
+            app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 104)
+            assert st.storage.page.path == "/Demo" && st.storage.parents.len() == 0
+
+            // Clicking Home while inside a subfolder returns cleanly to Home root.
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 105)
+            assert st.storage.page.path == "/Demo/Library" && st.storage.parents.len() == 1
+            app_handle_mouse_down(mut st, mut vs, host, rr.x + rr.w * 0.25, rr.y + rr.h * 0.5, 0, 106)
+            assert st.storage.page.path == "/Demo" && st.storage.parents.len() == 0
+
+            // Live switching between two cached roots never triggers a rescan.
+            let live = test_launcher(ViewMode.Storage, false)
+            live.headless = false
+            live.rt.user_home = "/Users/fixture"
+            let t0: i64 = 1_700_000_000
+            let home_path = storage_home(live)
+            live.storage.cache_put(storage_cache_fixture(home_path, "Home", 123), true, t0)
+            live.storage.cache_put(storage_cache_fixture(STORAGE_DISK, "Data volume", 456), true, t0)
+            app_storage_enter_at(mut live, host, t0 + 1)
+            assert live.storage.page.status == StorageStatus.Ready && live.storage.page.total == 123
+            app_storage_switch_root(mut live, mut vs, host, true, t0 + 2)
+            assert live.storage.page.status == StorageStatus.Ready && live.storage.page.total == 456
+            app_storage_switch_root(mut live, mut vs, host, false, t0 + 3)
+            assert live.storage.page.status == StorageStatus.Ready && live.storage.page.total == 123
+
+            // Verify review pill and root pill hit targets stay disjoint.
+            let rev = storage_review_rect()
+            assert rev.right() + 6.0 < rr.x
+        }
+    }
+}

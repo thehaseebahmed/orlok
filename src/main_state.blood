@@ -6,7 +6,7 @@ pub struct HostRuntimeState {
     pub stale_actions_in_batch: bool = false
     pub pending_paste: PendingPaste = PendingPaste {}
     pub user_home: str = ""
-    pub custom_root: str = ""
+    pub custom_roots: Vec<str> = []
     pub win_env: WinEnv = WinEnv {}
     pub tz_offset_s: i64 = 0
     pub headless_daemon: bool = false
@@ -37,7 +37,9 @@ pub struct PanelSessionState {
     pub cmd_held_since_ns: u64 = 0
     /// Whether the last presented frame showed the ⌘1..⌘9 badges, so the delay repaints exactly once.
     pub cmd_badges_shown: bool = false
-    pub active_hotkey_is_cmd: bool = true
+    pub active_summon_hotkey: SummonHotkey = SummonHotkey.CmdSpace
+    /// False when registering the summon hotkey (and any fallback) failed, so no chord is active.
+    pub active_hotkey_registered: bool = true
     pub spotlight_owns_cmd_space: bool = false
     /// Accessibility trust and packed Camera/Calendar TCC bits as Settings last read them.
     pub ax_trusted: bool = false
@@ -57,6 +59,10 @@ pub struct PanelSessionState {
     pub pending_show: bool = false
     pub pending_summon_refresh: bool = false
     pub reset_to_root_on_show: bool = false
+    /// True when the current non-Root view (or Files/Screenshots scope) was opened directly by a
+    /// custom global hotkey from a hidden panel, so Esc closes instead of returning to Root and the
+    /// next summon opens Root.
+    pub opened_via_hotkey: bool = false
     pub blur_deferred: bool = false
     /// Settings' active tab, open sub-view, and the row a drill-in returns to.
     pub settings: SettingsNavState = SettingsNavState {}
@@ -83,8 +89,10 @@ pub struct OverlayState {
     pub combo_draft: EmojiDraftState = EmojiDraftState {}
     /// Shared editor over Snippets and Clipboard.
     pub snip_ed: SnippetEditorState = SnippetEditorState {}
-    /// Named `{argument ...}` form over Root, Snippets, or Quicklinks.
+    /// Named `{argument ...}` form over Root, Snippets, Quicklinks, or Script Commands.
     pub tpl_form: TemplateFormState = TemplateFormState {}
+    /// Scrollable monospaced output overlay for finished `fullOutput` Script Commands.
+    pub script_out: ScriptOutputState = ScriptOutputState {}
     pub paste_deck: PasteDeckState = PasteDeckState {}
     pub dev_inspect: DevInspectState = DevInspectState {}
     pub feedback: ToastFeedback = ToastFeedback {}
@@ -93,6 +101,8 @@ pub struct OverlayState {
     pub reset_all_armed_ns: u64 = 0
     /// A destructive system command waiting for its second press, and when that arm expires.
     pub confirm_action: Option<SystemAction> = Option<SystemAction>.None
+    /// A listening-port process kill waiting for its second press, sharing `confirm_until_ns`.
+    pub confirm_kill: Option<PendingPortKill> = Option<PendingPortKill>.None
     pub confirm_until_ns: u64 = 0
 }
 
@@ -129,12 +139,17 @@ pub struct CatalogRuntimeState {
     pub emoji_sem_inited: bool = false
     /// Saved emoji combos; `emojis` carries them as `EmojiCategory.Combos` tiles after the built-ins.
     pub emoji_combos: EmojiComboStore = EmojiComboStore {}
+    /// Pinned individual emojis shown in the leading `Favorites` section on an empty Emoji query.
+    pub emoji_favorites: EmojiFavoriteStore = EmojiFavoriteStore {}
+    /// Number of leading entries in `emoji_hits` belonging to the `Favorites` section (0 while filtering).
+    pub emoji_fav_count: u64 = 0
     pub quicklinks: Vec<Quicklink> = []
     pub quicklink_indices: Vec<u64> = []
     /// Text templates, their filtered rows in the Snippets view, and the clipboard text its preview expands.
     pub snippets: SnippetStore = SnippetStore.new()
     pub snippet_indices: Vec<u64> = []
     pub snippet_clip: str = ""
+    pub snippet_clip_truncated: bool = false
     /// Script Commands scanned from `~/.config/switchblade/scripts`.
     pub scripts: ScriptCatalog = ScriptCatalog.new()
     /// Tier 0 declarative & app-discovered Extensions.
@@ -159,6 +174,7 @@ pub struct LiveWidgetsState {
     pub price: PriceState = PriceState {}
     pub timers: TimersState = TimersState.new()
     pub tabs: TabsState = TabsState {}
+    pub bookmarks: BookmarksState = BookmarksState {}
     pub windows: WindowsState = WindowsState {}
     pub menu_items: MenuItemsState = MenuItemsState {}
     /// Window-management cycle & per-window restore memory (persists across summons).

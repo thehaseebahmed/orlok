@@ -19,14 +19,15 @@ bin=$(realpath "$1")
 mkdir -p "$2"
 out=$(realpath "$2")
 repo_root=$(realpath "$(dirname "$0")/..")
+. "$repo_root/scripts/brand.sh"
 
 default_ver="0.1.0"
 if [ -f "$repo_root/VERSION" ]; then
   default_ver=$(tr -d '[:space:]' < "$repo_root/VERSION")
 fi
-version="${SWITCHBLADE_VERSION:-$default_ver}"
-channel="${SWITCHBLADE_BUILD_CHANNEL:-local}"
-expected="switchblade $version ($channel)"
+version="${ORLOK_VERSION:-${SWITCHBLADE_VERSION:-$default_ver}}"
+channel="${ORLOK_BUILD_CHANNEL:-${SWITCHBLADE_BUILD_CHANNEL:-local}}"
+expected="$BRAND_CLI $version ($channel)"
 
 for cmd in curl sha256sum objdump mksquashfs rpmbuild rpm dpkg-deb; do
   command -v "$cmd" >/dev/null 2>&1 || {
@@ -69,46 +70,47 @@ case "$machine" in
     ;;
 esac
 
-icon_src="$repo_root/assets/AppIcon-1024.png"
-[ -f "$icon_src" ] || {
-  echo "package-linux.sh: missing icon $icon_src" >&2
+icons_src="$repo_root/assets/hicolor"
+[ -f "$icons_src/1024x1024/apps/orlok.png" ] || {
+  echo "package-linux.sh: missing icons in $icons_src" >&2
   exit 1
 }
 
-stem="$out/switchblade-$version-linux-$arch"
+stem="$out/$BRAND_CLI-$version-linux-$arch"
 work=$(mktemp -d "$out/.package.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 
 root="$work/root"
-icon="share/icons/hicolor/1024x1024/apps/switchblade.png"
-icon_512="share/icons/hicolor/512x512/apps/switchblade.png"
-icon_512_2x="share/icons/hicolor/512x512@2/apps/switchblade.png"
-icon_512_src="$repo_root/assets/icons/vamp.png"
-desktop="share/applications/switchblade.desktop"
-copyright="share/doc/switchblade/copyright"
+icon="share/icons/hicolor/1024x1024/apps/$BRAND_CLI.png"
+icon_512_2x="share/icons/hicolor/512x512@2/apps/$BRAND_CLI.png"
+desktop="share/applications/$BRAND_CLI.desktop"
+copyright="share/doc/$BRAND_CLI/copyright"
 
-install -Dm755 "$bin" "$root/usr/bin/switchblade"
+install -Dm755 "$bin" "$root/usr/bin/$BRAND_CLI"
 # hicolor-icon-theme's index.theme lists 512x512 and 512x512@2 (not 1024x1024);
 # keep 1024x1024 as well for compatibility with existing package checks.
-install -Dm644 "$icon_src" "$root/usr/$icon"
-install -Dm644 "$icon_src" "$root/usr/$icon_512_2x"
-[ -f "$icon_512_src" ] && install -Dm644 "$icon_512_src" "$root/usr/$icon_512"
+# Each size has a drawing that reads at that size.
+for src in "$icons_src"/*/apps/orlok.*; do
+  size=$(basename "$(dirname "$(dirname "$src")")")
+  install -Dm644 "$src" "$root/usr/share/icons/hicolor/$size/apps/$BRAND_CLI.${src##*.}"
+done
+install -Dm644 "$icons_src/1024x1024/apps/orlok.png" "$root/usr/$icon_512_2x"
 install -Dm644 "$repo_root/LICENSE" "$root/usr/$copyright"
 printf '\nWebAssembly runtime\n\n' >> "$root/usr/$copyright"
 cat "$repo_root/libs/bwasm/LICENSE" >> "$root/usr/$copyright"
 mkdir -p "$root/usr/share/applications"
-cat > "$root/usr/$desktop" <<'EOF'
+cat > "$root/usr/$desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=Switchblade
+Name=$BRAND_NAME
 Comment=Fast native launcher
-Exec=switchblade %u
-Icon=switchblade
+Exec=$BRAND_CLI %u
+Icon=$BRAND_CLI
 Terminal=false
 Categories=Utility;
-MimeType=x-scheme-handler/switchblade;
+MimeType=x-scheme-handler/$BRAND_SCHEME;
 StartupNotify=false
-StartupWMClass=switchblade
+StartupWMClass=$BRAND_CLI
 EOF
 chmod 0644 "$root/usr/$desktop"
 
@@ -119,10 +121,10 @@ curl --fail --location --silent --show-error --retry 3 \
 echo "$runtime_sha  $work/runtime" | sha256sum --check --status
 mkdir -p "$work/AppDir"
 cp -al "$root/usr" "$work/AppDir/"
-ln -s usr/bin/switchblade "$work/AppDir/AppRun"
-ln -s "usr/$icon" "$work/AppDir/switchblade.png"
+ln -s "usr/bin/$BRAND_CLI" "$work/AppDir/AppRun"
+ln -s "usr/$icon" "$work/AppDir/$BRAND_CLI.png"
 ln -s "usr/$icon" "$work/AppDir/.DirIcon"
-ln -s "usr/$desktop" "$work/AppDir/switchblade.desktop"
+ln -s "usr/$desktop" "$work/AppDir/$BRAND_CLI.desktop"
 mksquashfs "$work/AppDir" "$work/app.squashfs" -root-owned -noappend -comp gzip -no-progress >/dev/null
 cat "$work/runtime" "$work/app.squashfs" > "$stem.AppImage"
 chmod 0755 "$stem.AppImage"
@@ -139,20 +141,20 @@ pkg_version=${pkg_version//-/.}
 
 # 2. RPM package (Fedora / openSUSE).
 mkdir -p "$work/rpm"
-cat > "$work/switchblade.spec" <<EOF
-Name: switchblade
+cat > "$work/$BRAND_CLI.spec" <<EOF
+Name: $BRAND_CLI
 Version: $pkg_version
 Release: 1
-Summary: Fast native launcher by Anomaly
+Summary: Fast native launcher
 License: MIT
-URL: https://github.com/anomalyco/switchblade
+URL: $BRAND_REPO_URL
 AutoReqProv: no
 Requires: glibc >= $glibc_min, libgcc_s.so.1()(64bit)
 Requires: libcairo.so.2()(64bit), libpng16.so.16()(64bit), libharfbuzz.so.0()(64bit), libfontconfig.so.1()(64bit), libfreetype.so.6()(64bit), libwayland-client.so.0()(64bit), libxkbcommon.so.0()(64bit), libxcb.so.1()(64bit), libvulkan.so.1()(64bit), curl
-Recommends: wl-clipboard, xclip, xdg-utils
+Recommends: wl-clipboard, xclip, xdg-utils, libnotify
 
 %description
-Switchblade is a fast native launcher for Linux (Wayland/X11 + Vulkan).
+$BRAND_NAME is a fast native launcher for Linux (Wayland/X11 + Vulkan).
 
 %install
 mkdir -p "%{buildroot}"
@@ -160,10 +162,8 @@ cp -a "$root/usr" "%{buildroot}/"
 
 %files
 %license /usr/$copyright
-/usr/bin/switchblade
-/usr/$icon
-/usr/$icon_512_2x
-$( [ -f "$icon_512_src" ] && printf '/usr/%s' "$icon_512" )
+/usr/bin/$BRAND_CLI
+/usr/share/icons/hicolor/*/apps/$BRAND_CLI.*
 /usr/$desktop
 
 %post
@@ -182,10 +182,10 @@ if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database -q /usr/share/applications || true
 fi
 EOF
-rpmbuild -bb --define "_topdir $work/rpm" --define 'debug_package %{nil}' --define '__strip /bin/true' "$work/switchblade.spec"
+rpmbuild -bb --define "_topdir $work/rpm" --define 'debug_package %{nil}' --define '__strip /bin/true' "$work/$BRAND_CLI.spec"
 cp "$work/rpm/RPMS/$machine/"*.rpm "$stem.rpm"
 rpm_files=$(rpm -qp --list "$stem.rpm")
-grep -Fxq /usr/bin/switchblade <<< "$rpm_files"
+grep -Fxq "/usr/bin/$BRAND_CLI" <<< "$rpm_files"
 grep -Fxq "/usr/$desktop" <<< "$rpm_files"
 grep -Fxq "/usr/$icon" <<< "$rpm_files"
 [ "$(rpm -qp --queryformat '%{LICENSE}' "$stem.rpm")" = MIT ]
@@ -195,17 +195,17 @@ grep -Fxq "/usr/$copyright" <<< "$rpm_licenses"
 # 3. DEB package (Debian / Ubuntu).
 mkdir -p "$root/DEBIAN"
 cat > "$root/DEBIAN/control" <<EOF
-Package: switchblade
+Package: $BRAND_CLI
 Version: $pkg_version
 Architecture: $deb_arch
 Section: utils
 Priority: optional
-Maintainer: Anomaly <support@anoma.ly>
-Homepage: https://github.com/anomalyco/switchblade
+Maintainer: $BRAND_MAINTAINER
+Homepage: $BRAND_REPO_URL
 Depends: libc6 (>= $glibc_min), libgcc-s1, libcairo2, libpng16-16t64 | libpng16-16, libharfbuzz0b, libfontconfig1, libfreetype6, libwayland-client0, libxkbcommon0, libxcb1, libvulkan1, curl
-Recommends: mesa-vulkan-drivers, wl-clipboard, xclip, xdg-utils
-Description: Fast native launcher by Anomaly
- Switchblade is a fast native launcher for Linux (Wayland/X11 + Vulkan).
+Recommends: mesa-vulkan-drivers, wl-clipboard, xclip, xdg-utils, libnotify-bin
+Description: Fast native launcher
+ $BRAND_NAME is a fast native launcher for Linux (Wayland/X11 + Vulkan).
 EOF
 cat > "$root/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
@@ -234,13 +234,13 @@ EOF
 chmod 0755 "$root/DEBIAN/postinst" "$root/DEBIAN/postrm"
 dpkg-deb --root-owner-group --build "$root" "$stem.deb"
 dpkg-deb --extract "$stem.deb" "$work/installed"
-deb_ver=$("$work/installed/usr/bin/switchblade" --version)
+deb_ver=$("$work/installed/usr/bin/$BRAND_CLI" --version)
 if [ "$deb_ver" != "$expected" ]; then
   echo "package-linux.sh: deb binary version mismatch: got '$deb_ver', expected '$expected'" >&2
   exit 1
 fi
-grep -Fxq "Exec=switchblade %u" "$work/installed/usr/$desktop"
-grep -Fxq "MimeType=x-scheme-handler/switchblade;" "$work/installed/usr/$desktop"
+grep -Fxq "Exec=$BRAND_CLI %u" "$work/installed/usr/$desktop"
+grep -Fxq "MimeType=x-scheme-handler/$BRAND_SCHEME;" "$work/installed/usr/$desktop"
 cmp "$root/usr/$copyright" "$work/installed/usr/$copyright"
 
 ls -lh "$stem.AppImage" "$stem.deb" "$stem.rpm"

@@ -101,7 +101,8 @@ priv fn app_launch_ext_argv(mut st: LauncherState, mut vs: LauncherViewState, ho
         app_set_toast(mut st, "Ran ${cmd.title}", now_ns)
     } else {
         let plan = app_bg_prepare_launch(mut st, host, cmd.mode, cmd.mode is ScriptMode.Paste)
-        let started = host_ext_run_argv(host, cmd.uri_key, argv, plan.mode_code, ExtRunContext { stdin_text: "", cwd: cwd.clone(), selection: sel.clone(), app_path: cmd.app_path.clone() })
+        let mode_code = plan.mode_code | (if cmd.mode is ScriptMode.FullOutput { SCRIPT_COPY_BACK_BIT } else { 0 })
+        let started = host_ext_run_argv(host, cmd.uri_key, argv, mode_code, ExtRunContext { stdin_text: "", cwd: cwd.clone(), selection: sel.clone(), app_path: cmd.app_path.clone() })
         app_bg_exec_finish(mut st, mut vs, host, cmd.title, plan, started, now_ns)
     }
 }
@@ -130,10 +131,19 @@ priv fn app_launch_ext_cmd(
         if OverrideStore.ext_allows(st.overrides, SPEEDTEST_URI) { app_run_speedtest(mut st, mut vs, host, now_ns) }
         return ()
     }
-    // Prompt and WASM commands resolve only their declared inputs.
-    let skip_ctx = cmd.exec is ExtExec.Prompt { .. } || cmd.exec is ExtExec.Wasm { .. }
-    let sel = if skip_ctx { "" } else { app_script_selection(st) }
-    let clip = if skip_ctx { "" } else { app_read_clipboard_context(st, host) }
+    // Prompt and WASM commands resolve only their declared inputs. Argv/AppleScript keep selection
+    // for SWITCHBLADE_SELECTION; clipboard is only read when an unshadowed {clipboard} is present.
+    let needs_sel = match cmd.exec {
+        ExtExec.Argv { .. } | ExtExec.AppleScript { .. } => true
+        ExtExec.Url { .. } => ext_exec_uses_token(cmd.exec, cmd.arg_name, ExtToken.Selection)
+        ExtExec.Prompt { .. } | ExtExec.Wasm { .. } => false
+    }
+    let sel = if needs_sel { app_script_selection(st) } else { "" }
+    let clip = if ext_exec_uses_token(cmd.exec, cmd.arg_name, ExtToken.Clipboard) {
+        app_read_clipboard_context(st, host)
+    } else {
+        ""
+    }
     let subst = ExtSubstContext {
         arg: arg.clone(),
         arg_name: cmd.arg_name.clone(),
@@ -158,10 +168,11 @@ priv fn app_launch_ext_cmd(
                 app_set_toast(mut st, "Blocked unsafe URL in ${cmd.title}", now_ns)
             } else if !st.is_live() {
                 app_set_toast(mut st, "Opened ${cmd.title}", now_ns)
-            } else {
+            } else if host_open_ext_url(url) {
                 st.panel.reset_to_root_on_show = true
                 app_hide(mut st, host)
-                let _ = host_open_ext_url(url)
+            } else {
+                app_set_toast(mut st, "Couldn't open ${cmd.title}", now_ns)
             }
         }
         ExtExec.Argv { argv } => {
@@ -248,9 +259,10 @@ priv fn ext_cli_resolve_manifest_path(input_path: str) -> str needs { std.sys.Fs
     let st_opt: Option<std.sys.Stat> = (try std.sys.Fs.stat(trimmed)).ok()
     if st_opt is .Some(st) {
         if st.kind is std.sys.FileKind.Dir {
+            let orlok = "$trimmed/orlok.toml"
+            if (try std.sys.Fs.stat(orlok)).ok() is .Some { return orlok }
             let sb = "$trimmed/switchblade.toml"
-            let sb_opt: Option<std.sys.Stat> = (try std.sys.Fs.stat(sb)).ok()
-            if sb_opt is .Some { return sb }
+            if (try std.sys.Fs.stat(sb)).ok() is .Some { return sb }
             return "$trimmed/manifest.toml"
         }
     }
@@ -321,7 +333,7 @@ priv fn ext_validate_format(parsed: ExtParseResult, path: str, want_json: bool) 
 priv fn cli_run_ext_subcommand(sub_args: Vec<str>, home: str) -> u8 needs { AppServices, std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let verb = if sub_args.len() >= 2 { sub_args[1].clone() } else { "list" }
     if verb == "--help" || verb == "-h" || verb == "help" {
-        let _ = std.os.print(EXT_CLI_USAGE) ?? ()
+        let _ = std.os.print(brand_cli_text(EXT_CLI_USAGE)) ?? ()
         return 0
     }
     if verb == "new" { return ext_cli_new(sub_args) }
@@ -335,7 +347,7 @@ priv fn cli_run_ext_subcommand(sub_args: Vec<str>, home: str) -> u8 needs { AppS
             ""
         }
         if target.len() == 0 {
-            let _ = std.os.eprint("usage: switchblade ext validate <path> [--json]\n") ?? ()
+            let _ = std.os.eprint("usage: $BRAND_CLI ext validate <path> [--json]\n") ?? ()
             return 2
         }
         let path = ext_cli_resolve_manifest_path(target)
@@ -356,7 +368,7 @@ priv fn cli_run_ext_subcommand(sub_args: Vec<str>, home: str) -> u8 needs { AppS
     } else if verb == "logs" {
         let slug = if sub_args.len() >= 3 { std.text.trim(sub_args[2]) } else { "" }
         if !ext_slug_valid(slug) {
-            let _ = std.os.eprint("usage: switchblade ext logs <slug>\n") ?? ()
+            let _ = std.os.eprint("usage: $BRAND_CLI ext logs <slug>\n") ?? ()
             return 2
         }
         let text = Store.read_private(plugin_log_path(home, slug))
@@ -413,7 +425,7 @@ priv fn cli_run_ext_subcommand(sub_args: Vec<str>, home: str) -> u8 needs { AppS
         }
         0
     } else {
-        let _ = std.os.eprint(EXT_CLI_USAGE) ?? ()
+        let _ = std.os.eprint(brand_cli_text(EXT_CLI_USAGE)) ?? ()
         2
     }
 }

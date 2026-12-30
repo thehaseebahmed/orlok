@@ -278,10 +278,13 @@ pub fn ListViewport.first_full_row(v: ListViewport, y: f32) -> u64 {
 }
 
 /// Rows that fit fully inside the crisp part of the viewport (a keyboard page).
+/// A list that does not overflow draws no bottom fade, so every row in `v.h` is crisp.
 @budget(max_heap_allocs: 0)
 pub fn ListViewport.page_rows(v: ListViewport) -> u64 {
-    let n = ((v.h - SCROLL_CRISP_PAD) / v.row_h).floor()
-    if n < 1.0 { 1 } else { n.to_u64() }
+    let crisp_h = if v.overflows() { v.h - SCROLL_CRISP_PAD } else { v.h + v.tail_gap }
+    let n = (crisp_h / v.row_h).floor()
+    let rows: u64 = if n < 1.0 { 1 } else { n.to_u64() }
+    if !v.overflows() && v.count > rows { v.count } else { rows }
 }
 
 /// The row under screen y `py` at scroll `y`, if it is inside the viewport and the list. A section
@@ -369,15 +372,16 @@ pub fn ListViewport.first_painted_row(v: ListViewport, y: f32, clip: ui.Rect) ->
 pub struct ScrollbarState {
     pub scroll_last_ns: u64 = 0
     pub hover: bool = false
+    pub dragging: bool = false
     pub headless: bool = false
 }
 
-/// Opacity of the auto-hide overlay scrollbar: hidden at rest, full while hovered or for
+/// Opacity of the auto-hide overlay scrollbar: hidden at rest, full while hovered, dragged, or for
 /// `SCROLLBAR_HOLD_MS` after a scroll, then a linear fade to 0 by `SCROLLBAR_GONE_MS`. Headless frames
 /// have no wall clock to fade against, so they snap: full inside the window, hidden after it.
 @budget(max_heap_allocs: 0)
 priv fn scrollbar_alpha(sb: ScrollbarState, now_ns: u64) -> f32 {
-    if sb.hover {
+    if sb.hover || sb.dragging {
         1.0
     } else if sb.scroll_last_ns == 0 {
         0.0
@@ -411,15 +415,25 @@ priv fn view_emit_overlay_scrollbar(
     alpha: f32,
     clip: ui.Rect,
 ) {
-    if alpha > 0.01 && max_scroll > 0.0 && track_h > 20.0 {
-        let raw_h = track_h * vis_frac
-        let thumb_h: f32 = if raw_h < 22.0 { 22.0 } else if raw_h > track_h { track_h } else { raw_h }
-        let f = y / max_scroll
-        let cf: f32 = if f < 0.0 { 0.0 } else if f > 1.0 { 1.0 } else { f }
-        let ty = track_top + cf * (track_h - thumb_h)
+    if max_scroll <= 0.0 || track_h <= SCROLLBAR_MIN_TRACK_H { return () }
+    let thumb = scrollbar_thumb_geom(track_top, track_h, y, max_scroll, vis_frac)
+    let shown_alpha = alpha * vs.fade
+    let hit = scrollbar_hit_rect(track_x, track_top, track_h, clip)
+    if hit.w > 0.0 && hit.h > 0.0 {
+        vs.scrollbar_hits.push(ScrollbarHit {
+            rect: hit,
+            track_x,
+            track_top,
+            track_h,
+            thumb_y: thumb.y,
+            thumb_h: thumb.h,
+            alpha: shown_alpha,
+        })
+    }
+    if alpha > 0.01 {
         encode_quad(
-            mut vs.buffers, ui.Rect { x: track_x, y: ty, w: SCROLLBAR_W, h: thumb_h }, clip, 0, 1,
-            SCROLLBAR_W * 0.5, 0.0, view_glass_themed(vs.th, GlassTone.Scrollbar), ui.Color.clear(), 0.0, 0.0, 0.0, alpha * vs.fade,
+            mut vs.buffers, ui.Rect { x: track_x, y: thumb.y, w: SCROLLBAR_W, h: thumb.h }, clip, 0, 1,
+            SCROLLBAR_W * 0.5, 0.0, view_glass_themed(vs.th, GlassTone.Scrollbar), ui.Color.clear(), 0.0, 0.0, 0.0, shown_alpha,
         )
     }
 }

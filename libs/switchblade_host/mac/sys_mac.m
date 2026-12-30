@@ -620,9 +620,14 @@ static uint64_t scan_app_roots(
         NSMutableString *newCacheTsv = [NSMutableString stringWithFormat:@"# switchblade-catalog v2\n"];
         BOOL cacheDirty = (cacheMap.count == 0) || (ignore_cache != 0);
 
-        // Finder lives beside CoreServices/Applications. Visit it before any symlink to it
-        // so its launch path stays stable, without exposing unrelated system helpers.
+        // Finder lives beside CoreServices/Applications, and its Go destinations (AirDrop,
+        // iCloud Drive, Recents, etc.) live directly inside Finder.app/Contents/Applications.
+        // Visit both before any symlink to them so launch paths stay stable, without recursing
+        // into other apps or exposing unrelated system helpers.
         collect_app_bundles(coreServices, @[@"Finder.app"], 1, seenCanon, cacheMap, runPaths, runBids,
+                            outTsv, newCacheTsv, &cacheDirty, ignore_cache != 0, changed, changed_ctx);
+        NSString *finderApps = [coreServices stringByAppendingPathComponent:@"Finder.app/Contents/Applications"];
+        collect_app_bundles(finderApps, app_dir_names(finderApps), 1, seenCanon, cacheMap, runPaths, runBids,
                             outTsv, newCacheTsv, &cacheDirty, ignore_cache != 0, changed, changed_ctx);
 
         for (NSArray *pair in roots) {

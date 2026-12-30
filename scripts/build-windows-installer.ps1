@@ -1,6 +1,6 @@
-# Builds Switchblade-<version>-windows-x64-setup.exe, the per-user Windows 11
+# Builds Orlok-<version>-windows-x64-setup.exe, the per-user Windows 11
 # x64 Inno Setup installer, from a staged build directory containing
-# switchblade.exe, switchblade.com, and LICENSE (plus optional icons\*.png and
+# orlok.exe, orlok.com, and LICENSE (plus optional icons\*.png and
 # vcruntime140.dll).
 #
 #   scripts/build-windows-installer.ps1 -SourceDir .build\win -OutDir dist -Version 0.1.0
@@ -38,8 +38,8 @@ if ($ExtractSignedEngine -and $SignedEngineDir) {
 }
 $engineSigning = $ExtractSignedEngine -or [bool]$SignedEngineDir
 
-if ($Version -notmatch '^\d+\.\d+\.\d+(-dev\.\d+)?$') {
-    throw "Expected a version matching X.Y.Z or X.Y.Z-dev.N, not '$Version'."
+if ($Version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z][0-9A-Za-z.]*)?$') {
+    throw "Expected a version matching X.Y.Z or X.Y.Z-beta.1, not '$Version'."
 }
 $numericVersion = ($Version -replace '-.*$', '') + '.0'
 
@@ -47,7 +47,7 @@ if (-not (Test-Path -LiteralPath $SourceDir -PathType Container)) {
     throw "Source directory does not exist: $SourceDir"
 }
 $SourceDir = (Resolve-Path -LiteralPath $SourceDir).Path
-foreach ($required in @('switchblade.exe', 'switchblade.com', 'LICENSE')) {
+foreach ($required in @('orlok.exe', 'orlok.com', 'LICENSE')) {
     $candidate = Join-Path $SourceDir $required
     if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) {
         throw "Required file missing from SourceDir: $candidate"
@@ -69,7 +69,7 @@ if ($SignedEngineDir) {
 }
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$issFile = Join-Path $repoRoot 'packaging\windows\switchblade.iss'
+$issFile = Join-Path $repoRoot 'packaging\windows\orlok.iss'
 if (-not (Test-Path -LiteralPath $issFile -PathType Leaf)) {
     throw "Installer script not found: $issFile"
 }
@@ -141,14 +141,14 @@ function Invoke-Iscc([string[]]$Arguments, [string[]]$InputLines) {
 function Get-IsccVersion {
     # ISCC.exe's PE version resource is 0.0.0, so probe the compiler banner
     # ("Compiler engine version: Inno Setup 6.7.1") from stdin with /O-.
-    $dir = Join-Path ([IO.Path]::GetTempPath()) ('switchblade-inno-version-' + [guid]::NewGuid().ToString('N'))
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ('orlok-inno-version-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     try {
         $lines = @(
             '[Setup]',
-            'AppName=Switchblade Inno Setup version probe',
+            'AppName=Orlok Inno Setup version probe',
             'AppVersion=0.0.1',
-            'DefaultDirName={autopf}\SwitchbladeInnoSetupVersionProbe',
+            'DefaultDirName={autopf}\OrlokInnoSetupVersionProbe',
             "OutputDir=$dir",
             'OutputBaseFilename=probe',
             'Uninstallable=no'
@@ -191,7 +191,7 @@ $defines = @(
 )
 
 if ($ExtractSignedEngine) {
-    $temp = Join-Path ([IO.Path]::GetTempPath()) ('switchblade-setup-engine-' + [guid]::NewGuid().ToString('N'))
+    $temp = Join-Path ([IO.Path]::GetTempPath()) ('orlok-setup-engine-' + [guid]::NewGuid().ToString('N'))
     $compileOut = Join-Path $temp 'out'
     $engineDir = Join-Path $temp 'engine'
     New-Item -ItemType Directory -Force -Path $compileOut, $engineDir | Out-Null
@@ -240,7 +240,7 @@ if ($result.ExitCode -ne 0) {
     throw "ISCC failed with exit code $($result.ExitCode).`n$($result.Text)"
 }
 
-$installer = Join-Path $OutDir "Switchblade-$Version-windows-x64-setup.exe"
+$installer = Join-Path $OutDir "Orlok-$Version-windows-x64-setup.exe"
 if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) {
     throw "ISCC did not produce $installer."
 }

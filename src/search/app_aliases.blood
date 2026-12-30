@@ -17,7 +17,12 @@ priv fn alias_key_tail(key: str) -> str {
 
 /// How item `key` reads and looks: its title, then its bundle path (apps, extensions) or SF Symbol.
 priv fn alias_item_label(st: LauncherState, key: str) -> (str, str, str) {
-    if key.starts_with("app:") { return (hotkey_item_title(st.catalog.cmds, key), key[4..key.len()].clone(), "") }
+    if key.starts_with("app:") {
+        for a in st.catalog.cat.apps {
+            if a.uri_key == key { return (a.title.clone(), a.path.clone(), "") }
+        }
+        return (hotkey_item_title(st.catalog.cmds, key), key[4..key.len()].clone(), "")
+    }
     if key.starts_with("snip:") {
         for s in st.catalog.snippets.items { if snippet_key(s) == key { return (s.name.clone(), "", s.symbol.clone()) } }
     } else if key.starts_with("script:") {
@@ -70,7 +75,7 @@ priv fn push_list_bindings(mut out: Vec<RowAction>, st: LauncherState, b: ItemBi
     let aliases = st.mode is ViewMode.Settings && st.panel.settings.page is SettingsPage.Aliases { .. }
     let hotkeys = st.mode is ViewMode.Settings && !aliases
     let start = out.len()
-    let has_hotkey = b.hotkey is Option.Some && !st.platform.is_linux() && !(st.mode is ViewMode.Quicklinks)
+    let has_hotkey = b.hotkey is Option.Some && !(st.mode is ViewMode.Quicklinks)
     if !hotkeys && b.alias.len() > 0 {
         out.push(RowAction { shortcut: if aliases { "↵" } else { "" }, ..act_set_alias(true) })
     }
@@ -167,6 +172,8 @@ priv fn app_after_aliases_changed(mut st: LauncherState, mut vs: LauncherViewSta
     } else if st.panel.settings.page is SettingsPage.Aliases { sel, .. } {
         app_aliases_page_select(mut st, sel, key)
         vs.hover_row = .None
+    } else if st.panel.settings.page is SettingsPage.Applications { query, sel, .. } {
+        app_apps_page_show(mut st, query.clone(), sel, key)
     } else if st.mode is ViewMode.Settings {
         settings_restore_hotkey_selection(mut st, key)
         vs.hover_row = .None

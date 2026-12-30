@@ -125,7 +125,7 @@ priv fn app_encode_frame(mut st: LauncherState, mut vs: LauncherViewState, t_ns:
 
 /// Announce the focused app once, not on every animation frame or background launch.
 priv fn app_running_announcement(mut st: LauncherState) -> str {
-    if st.mode is ViewMode.Root && st.selected < st.rows.len() && st.live.strip_sel is .None
+    if st.mode is ViewMode.Root && st.selected < root_visible_count(st) && st.live.strip_sel is .None
         && !st.overlay.actions.open && !st.overlay.dev_inspect.open && st.overlay.card is PanelCard.None {
         let row = st.rows[st.selected]
         if row.is_running_app() {
@@ -142,9 +142,15 @@ priv fn app_running_announcement(mut st: LauncherState) -> str {
     ""
 }
 
-/// Keep the Windows IMM32 context active and anchored at the search caret in text-accepting modes.
-priv fn app_win_ime_cursor(st: LauncherState, host: HostHandle) needs { Panel } {
-    let no_text = !st.overlay.actions.open && (st.mode is ViewMode.Camera | ViewMode.AppIcon | ViewMode.SystemMonitor | ViewMode.Speedtest | ViewMode.Uninstall)
+/// Keep the native IME context (macOS NSTextInputClient, Windows IMM32, Linux Wayland text-input-v3)
+/// active and anchored at the search caret in text-accepting modes.
+priv fn app_ime_cursor(st: LauncherState, host: HostHandle) needs { Panel } {
+    let no_text = !st.overlay.actions.open && (
+        (st.mode is ViewMode.Camera | ViewMode.AppIcon | ViewMode.SystemMonitor | ViewMode.Speedtest | ViewMode.Uninstall)
+        || (st.mode is ViewMode.Onboarding && !(st.onb_step() is OnbStep.TryIt))
+        || (st.mode is ViewMode.Clipboard && st.overlay.paste_deck.open)
+        || (st.mode is ViewMode.Settings && (st.panel.settings.page is SettingsPage.Hyperkey { .. } | SettingsPage.Aliases { .. } | SettingsPage.Fallbacks { .. }))
+    )
     if !st.visible || st.overlay.actions.recording() || !(st.overlay.card is PanelCard.None) || no_text {
         host_tr_ime_cursor(host, ui.ImeCursor.inactive())
         return ()
@@ -167,7 +173,7 @@ priv fn app_present(host: HostHandle, mut st: LauncherState, mut vs: LauncherVie
     }
     if !st.headless {
         if st.mode is ViewMode.Translate { app_tr_ime_cursor(mut st, host) }
-        else if st.platform.is_windows() { app_win_ime_cursor(st, host) }
+        else { app_ime_cursor(st, host) }
     }
     host_weather_sync(host, mut st, t_ns)
     app_encode_frame(mut st, mut vs, t_ns)
@@ -176,8 +182,14 @@ priv fn app_present(host: HostHandle, mut st: LauncherState, mut vs: LauncherVie
         host_set_panel_height(host, want_h, true)
         vs.host_panel_h = want_h
     }
+    if !st.headless && st.platform.is_macos() {
+        app_sync_text_fields(st, mut vs, host)
+    }
     let r_us = (std.sys.Clock.now() - r0) / 1000
     let pflags = pack_present_flags(vs.any_active && st.visible, r_us)
+    // A hidden launch warms the same tiles the first summon will draw, without
+    // asking WindowServer for a drawable before there is a window to show.
+    if !st.visible && !st.headless && st.platform.is_macos() { pflags = pflags | ui.PRESENT_PREWARM }
     host_present_icons(host, mut vs.buffers, mut vs.icons, mut vs.text, pflags)
     st.dirty = false
     if st.panel.pending_show && st.visible {
@@ -193,13 +205,13 @@ priv fn app_present(host: HostHandle, mut st: LauncherState, mut vs: LauncherVie
 
 /// The row under the pointer in the active mode's list; modes that draw no rows return `.None`.
 priv fn app_hit_mode_row(st: LauncherState, px: f32, py: f32) -> Option<u64> {
-    if snip_editor_open(st) || template_form_open(st) || root_has_staged_create_event(st) { return .None }
+    if snip_editor_open(st) || template_form_open(st) || script_output_open(st) || root_has_staged_create_event(st) { return .None }
     match st.mode {
         ViewMode.Emoji => if st.overlay.combo_ed.open { .None } else { hit_test_emoji_tile(px, py, st.scroll_y, st.catalog.emoji_hits.len(), emoji_draft_active(st)) }
         ViewMode.Clipboard => if st.overlay.paste_deck.open { .None } else { hit_test_clip_row(px, py, st.scroll_y, st.input.clip_indices.len()) }
         ViewMode.Schedule => hit_test_list_row(sched_viewport(st.live.schedule), px, py, st.scroll_y)
-        ViewMode.Root => if st.overlay.dev_inspect.open { app_hit_dev_inspect_row(st, px, py) } else { hit_test_list_row(root_viewport(st), px, py, st.scroll_y) }
-        ViewMode.Widgets => hit_test_widget_row(px, py, widget_row_count(st))
+        ViewMode.Root => if st.overlay.dev_inspect.open { app_hit_dev_inspect_row(st, px, py) } else if screenshots_is_grid(st) { hit_test_screenshot_tile(px, py, st.scroll_y, st.rows.len()) } else { hit_test_list_row(root_viewport(st), px, py, st.scroll_y) }
+        ViewMode.Widgets => hit_test_widget_row(px, py, st.scroll_y, widget_row_count(st))
         ViewMode.Processes => hit_test_row(px, py, st.scroll_y, st.live.proc_indices.len())
         ViewMode.Audio => hit_test_list_row(audio_viewport(st.live.audio, st.query), px, py, st.scroll_y)
         ViewMode.Snippets => hit_test_snip_row(px, py, st.scroll_y, st.catalog.snippet_indices.len())
@@ -207,11 +219,9 @@ priv fn app_hit_mode_row(st: LauncherState, px: f32, py: f32) -> Option<u64> {
             hit_test_list_row(ql_picker_viewport(st.overlay.ql_editor.picker), px, py, st.scroll_y)
         } else if st.overlay.ql_editor.editing { .None }
         else { hit_test_ql_row(px, py, st.scroll_y, st.catalog.quicklink_indices.len()) }
-        ViewMode.Settings => if st.panel.settings.page is SettingsPage.Aliases { items, scroll, .. } {
-            alias_page_hit(aliases_page_viewport(items.len()), px, py, scroll)
-        } else if st.panel.settings.page is SettingsPage.Hyperkey {
+        ViewMode.Settings => if st.panel.settings.page is SettingsPage.Hyperkey {
             hit_test_hyperkey_row(px, py)
-        } else if settings_has_page(st) { .None } else { hit_test_list_row(settings_state_viewport(st), px, py, st.scroll_y) }
+        } else if settings_has_page(st) { settings_page_hit_row(st.panel.settings.page, px, py) } else { hit_test_list_row(settings_state_viewport(st), px, py, st.scroll_y) }
         ViewMode.AppIcon => hit_test_studio3d_finish_card(px, py)
         ViewMode.Timers => hit_test_timer_row(px, py, st.scroll_y, st.live.timers.items.len())
         ViewMode.Gif => hit_test_gif_tile(px, py, st.scroll_y, st.live.gif.hits.len())
@@ -230,9 +240,9 @@ priv fn app_hit_mode_row(st: LauncherState, px: f32, py: f32) -> Option<u64> {
     }
 }
 
-/// The Root widget under the pointer, or `.None` when the strip is empty.
+/// The Root widget under the pointer, or `.None` when the strip is empty or hidden in compact mode.
 priv fn app_hit_root_widget(st: LauncherState, px: f32, py: f32) -> Option<u64> {
-    if !st.overlay.dev_inspect.open && st.live.root_widgets.len() > 0 {
+    if !focused_compact(st) && !st.overlay.dev_inspect.open && st.live.root_widgets.len() > 0 {
         hit_test_root_widget(px, py, st.live.root_widgets.len(), root_widgets_wide_first(st.live.root_widgets), st.scroll_y)
     } else {
         .None
@@ -254,19 +264,27 @@ priv fn app_begin_event_batch(mut st: LauncherState) {
 }
 
 priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, ev: ui.HostEvent, latest_t: u64) needs { AppServices, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
-    let was_visible = st.visible
     let was_translate = st.mode is ViewMode.Translate
+    let was_onboarding = st.mode is ViewMode.Onboarding
     let was_actions = st.overlay.actions.open
     let was_card_none = st.overlay.card is PanelCard.None
     let kind = host_event_kind(ev)
     if st.rt.stale_actions_in_batch && (kind is HostEventKind.Key | HostEventKind.Text |
         HostEventKind.Down | HostEventKind.Scroll | HostEventKind.Move) { return () }
-    if kind is HostEventKind.Down | HostEventKind.Blur | HostEventKind.Key | HostEventKind.Text {
+    if !st.rt.stale_actions_in_batch && (kind is HostEventKind.Down | HostEventKind.Blur | HostEventKind.Key | HostEventKind.Text | HostEventKind.Commit) {
         vs.audio_scrub = .None
+        let sb_cancelled = app_scrollbar_drag_cancel(mut st, mut vs, latest_t)
+        let td_cancelled = app_text_drag_end(mut vs)
+        if (sb_cancelled || td_cancelled) && (kind is HostEventKind.Key) && ev.a == KEY_ESCAPE.to_i32() {
+            return ()
+        }
     }
     match kind {
         HostEventKind.Tick => {
-            if st.visible {
+            if ev.a == TICK_AX_CHANGED && app_sync_ax_trust(mut st, host, latest_t) && st.panel.ax_trusted {
+                app_menu_items_on_focus(mut st, host, now_epoch_s())
+            }
+            if st.visible && ev.a != TICK_CLIPBOARD {
                 if st.mode is ViewMode.Camera {
                     if st.uses_camera_host() {
                         let (status, name) = host_camera_status(host)
@@ -312,19 +330,30 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
                     app_run_custom_hotkey(mut st, mut vs, host, slot, latest_t)
                 }
                 app_clear_root_back(mut st)
+            } else if st.visible && st.mode is ViewMode.Onboarding && !host_panel_has_key_focus(host) {
+                st.onboarding.raise_pending = false
+                app_show_panel(mut st, host)
+                st.dirty = true
             } else if st.visible {
                 app_hide(mut st, host)
             } else {
                 app_summon(mut st, mut vs, host, latest_t)
             }
         }
-        HostEventKind.Blur => app_apply_blur(mut st, host, host_should_suppress_blur(host))
+        HostEventKind.Blur => {
+            app_pin_drag_cancel(mut st, mut vs, latest_t)
+            app_apply_blur(mut st, host, host_should_suppress_blur(host))
+        }
         HostEventKind.Move => {
             if st.visible {
                 let px = ev.a.to_f32() / 16.0
                 let py = ev.b.to_f32() / 16.0
                 let inside = px >= 0.0 && px <= PANEL_W && py >= 0.0 && py <= PANEL_H
-                if st.mode is ViewMode.Weather && !(st.scenery.drag is WeatherDrag.None) {
+                if app_scrollbar_drag_move(mut st, mut vs, py, latest_t) {
+                    if st.mode is ViewMode.Schedule { app_maybe_extend_schedule(mut st, host) }
+                } else if app_text_drag_move(mut st, mut vs, host, px) {
+                    ()
+                } else if st.mode is ViewMode.Weather && !(st.scenery.drag is WeatherDrag.None) {
                     weather_scene_move(mut st, px, py, false)
                 } else if st.mode is ViewMode.Audio && vs.audio_scrub is .Some {
                     app_audio_scrub(mut st, mut vs, host, px, py, false, latest_t)
@@ -338,6 +367,8 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
                     vs.ptr_y = py
                     vs.ptr_in = inside
                     tr_place_pointer(mut st, px, py, true)
+                } else if app_pin_drag_move(mut st, mut vs, host, py, latest_t) {
+                    vs.ptr_in = false
                 } else if !inside {
                     let had_hover = vs.ptr_in || vs.hover_sig != 0 || vs.hover_scrollbar || (vs.hover_row is .Some) || (vs.hover_widget is .Some)
                     LauncherViewState.clear_pointer(mut vs)
@@ -347,7 +378,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
                     vs.ptr_y = py
                     vs.ptr_in = true
                     let modal_open = st.overlay.actions.open || !(st.overlay.card is PanelCard.None)
-                    let hb = !modal_open && app_hit_scrollbar(st, px, py)
+                    let hb = !modal_open && (app_hit_scrollbar(st, px, py) || scrollbar_hits_hover(vs, px, py))
                     if hb != vs.hover_scrollbar {
                         vs.hover_scrollbar = hb
                         st.dirty = true
@@ -401,8 +432,11 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
         }
         HostEventKind.Preedit | HostEventKind.Commit => {
             let commit = kind is HostEventKind.Commit
+            // Always read so the host's commit FIFO stays in sync even when dropping stale input.
             let text = host_tr_ime_text(host, commit, ev.mods)
-            if app_tr_editing(st) {
+            if st.rt.stale_actions_in_batch {
+                ()
+            } else if app_tr_editing(st) {
                 app_tr_ime(mut st, mut vs, host, commit, text)
             } else if commit && st.visible && text.len() > 0 && st.overlay.card is PanelCard.None && !st.overlay.actions.recording() {
                 for ch: u32 in text.chars() {
@@ -451,11 +485,16 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
             st.panel.blur_deferred = false
             app_check_ax_primer(mut st, host, latest_t)
             if st.mode is ViewMode.Settings {
-                app_refresh_permissions(mut st)
+                app_refresh_permissions(mut st, host, latest_t)
                 app_oc_sync_password(mut st)
                 st.dirty = true
             }
-            if st.mode is ViewMode.Onboarding { app_onboarding_tick(mut st, host, latest_t) }
+            if st.mode is ViewMode.Onboarding {
+                // macOS restores NSStatusWindowLevel on NSWindowDidBecomeKeyNotification.
+                app_sync_window_level(st, host)
+                app_onboarding_tick(mut st, host, latest_t)
+                st.dirty = true
+            }
             app_contacts_on_focus(mut st, host)
             app_menu_items_on_focus(mut st, host, now_epoch_s())
         }
@@ -470,12 +509,17 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
             if st.overlay.actions.recording() { app_recorder_mods(mut st, ev.mods) }
         }
         HostEventKind.Up => if st.visible {
-            if st.mode is ViewMode.Weather { weather_scene_move(mut st, ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0, true) }
-            st.live.translator.dragging = false
-            if st.mode is ViewMode.Audio && vs.audio_scrub is .Some {
-                app_audio_scrub(mut st, mut vs, host, ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0, true, latest_t)
-            } else if st.mode is ViewMode.Clipboard && st.overlay.paste_deck.open && st.overlay.paste_deck.dragging {
-                app_handle_paste_deck_up(mut st, host, latest_t)
+            let px = ev.a.to_f32() / 16.0
+            let py = ev.b.to_f32() / 16.0
+            if !app_scrollbar_drag_up(mut st, mut vs, px, py, latest_t) && !app_text_drag_end(mut vs) {
+                if st.mode is ViewMode.Weather { weather_scene_move(mut st, px, py, true) }
+                st.live.translator.dragging = false
+                app_pin_drag_up(mut st, mut vs, host, px, py, latest_t)
+                if st.mode is ViewMode.Audio && vs.audio_scrub is .Some {
+                    app_audio_scrub(mut st, mut vs, host, px, py, true, latest_t)
+                } else if st.mode is ViewMode.Clipboard && st.overlay.paste_deck.open && st.overlay.paste_deck.dragging {
+                    app_handle_paste_deck_up(mut st, host, px, py, latest_t)
+                }
             }
         }
         HostEventKind.Unknown => ()
@@ -485,12 +529,17 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
         vs.pop_scroll_acc = 0.0
         st.live.translator.dragging = false
         LauncherViewState.clear_pointer(mut vs)
+    } else {
+        if vs.sb_drag is .Some && !app_scrollbar_drag_valid(st, vs) {
+            let _ = app_scrollbar_drag_cancel(mut st, mut vs, latest_t)
+        }
+        if vs.text_drag is .Some && !app_text_drag_valid(st, vs) {
+            vs.text_drag = .None
+        }
     }
     // Some system commands switch directly to Root without going through app_enter_mode.
     if was_translate && !(st.mode is ViewMode.Translate) { app_tr_leave(mut st, host) }
-    if was_visible && !st.visible && st.platform.is_windows() && !st.headless {
-        host_tr_ime_cursor(host, ui.ImeCursor.inactive())
-    }
+    if was_onboarding != (st.mode is ViewMode.Onboarding) { app_sync_window_level(st, host) }
     app_resume_hotkeys_after_recorder(mut st, host)
 }
 
@@ -505,10 +554,16 @@ priv fn app_run(host: HostHandle, mut st: LauncherState, mut vs: LauncherViewSta
     provide { Arena } {
         let ev_buf: [ui.HostEvent] = std.slice.new<ui.HostEvent>(170, host_event_zero())
         let clip_buf: [u8] = std.slice.new<u8>(CLIP_POLL_CAP, 0)
+        let pi_procs = pi_procs_new()
         while !st.should_quit {
             let wait_ms = app_next_wait_ms(st, vs)
             app_step_frame(host, mut st, mut vs, wait_ms, mut ev_buf, mut clip_buf)
+            if !st.should_quit {
+                app_pi_pump(mut st, host, mut pi_procs, std.sys.Clock.now())
+                if st.visible && st.dirty { app_present(host, mut st, mut vs, std.sys.Clock.now()) }
+            }
         }
+        pi_procs_close_all(move pi_procs)
     }
     app_shutdown(host, mut st, vs, true)
 }
@@ -532,8 +587,14 @@ priv fn app_pump_frame(host: HostHandle, mut st: LauncherState, mut vs: Launcher
     let n = host_poll(host, wait_ms, mut ev_buf)
     app_begin_event_batch(mut st)
     let latest_t = std.sys.Clock.now()
+    let clip_woke = false
+    for i: u64 in 0..n {
+        if host_event_kind(ev_buf[i]) is HostEventKind.Tick && ev_buf[i].a == TICK_CLIPBOARD {
+            clip_woke = true
+        }
+    }
     let clip_poll_ns = if st.visible { CLIP_POLL_VISIBLE_NS } else { CLIP_POLL_HIDDEN_NS }
-    if st.clipboard.recording && (st.live.last_clip_poll_ns == 0 || latest_t >= st.live.last_clip_poll_ns + clip_poll_ns) {
+    if st.clipboard.recording && (clip_woke || st.live.last_clip_poll_ns == 0 || latest_t >= st.live.last_clip_poll_ns + clip_poll_ns) {
         st.live.last_clip_poll_ns = latest_t
         app_poll_clipboard(mut st, host, mut clip_buf)
     }
@@ -548,6 +609,11 @@ priv fn app_pump_frame(host: HostHandle, mut st: LauncherState, mut vs: Launcher
         // wakes must share the loop clock, or a quiet frame can skip a pending phase.
         if st.headless && !st.rt.headless_daemon && ev.t_ns > 0 { latest_t = ev.t_ns }
         app_dispatch_event(mut st, mut vs, host, ev, latest_t)
+    }
+    if st.mode is ViewMode.Onboarding {
+        if st.visible { app_onboarding_tick(mut st, host, latest_t) }
+    } else if app_wants_ax_watch(st) && app_sync_ax_trust(mut st, host, latest_t) && st.panel.ax_trusted {
+        app_menu_items_on_focus(mut st, host, now_epoch_s())
     }
     app_poll_snippet_candidate(mut st, host)
     app_sync_cmd_badges(mut st, latest_t)
@@ -623,6 +689,9 @@ priv fn app_main(args: Vec<str>) -> u8 needs { AppServices, ui.WindowHost, switc
     if cli_try_opencode_url_subcommand(args, sub_home) is .Some(code) {
         return code
     }
+    if cli_try_pi_subcommand(args, sub_home) is .Some(code) {
+        return code
+    }
     if cli_try_run_subcommand(args, sub_home) is .Some(code) {
         return code
     }
@@ -631,24 +700,24 @@ priv fn app_main(args: Vec<str>) -> u8 needs { AppServices, ui.WindowHost, switc
     }
     let opts = parse_cli(args)
     if opts.show_help {
-        let _ = std.os.print(CLI_USAGE) ?? ()
+        let _ = std.os.print(brand_cli_text(CLI_USAGE)) ?? ()
         return 0
     }
     if opts.show_version {
-        let _ = std.os.print("switchblade $SWITCHBLADE_VERSION ($SWITCHBLADE_BUILD_CHANNEL)\n") ?? ()
+        let _ = std.os.print("${brand_version_line()}\n") ?? ()
         return 0
     }
     if opts.problem is .Some(p) {
-        let _ = std.os.eprint("${cli_problem_text(p)}\n") ?? ()
+        let _ = std.os.eprint("${brand_cli_text(cli_problem_text(p))}\n") ?? ()
         return 2
     }
     if opts.startup_url.len() > 0 {
-        let is_dev_bin = args.len() > 0 && (args[0].ends_with("switchblade-dev") || args[0].ends_with("switchblade-dev.exe"))
+        let is_dev_bin = args.len() > 0 && brand_is_dev_binary(args[0])
         let allow_dev = opts.dev || is_dev_bin || (store_custom_root(sub_home) is .Some)
         let link = match deep_link_parse(opts.startup_url, DeepLinkParseOptions { allow_dev_scheme: allow_dev }) {
             .Ok(l) => l
             .Err(err) => {
-                let _ = std.os.eprint("switchblade: ${deep_link_error_text(err)}\n") ?? ()
+                let _ = std.os.eprint("$BRAND_CLI: ${deep_link_error_text(err)}\n") ?? ()
                 return 2
             }
         }
@@ -663,14 +732,16 @@ priv fn app_main(args: Vec<str>) -> u8 needs { AppServices, ui.WindowHost, switc
     if opts.has_motion_trace {
         provide { AppDemo } { run_motion_trace(opts.motion_trace_target) }
     } else if opts.has_explain {
-        run_explain(user_home, opts.custom_root, opts.explain_query)
+        run_explain(user_home, host_resolve_custom_roots(opts.custom_roots), opts.explain_query)
     } else if opts.bench_screens || opts.bench_json || (opts.bench_summon && !opts.bench) {
         provide { AppDemo } { run_benchmarks_cli(opts, user_home) }
     } else if opts.bench {
         run_benchmarks_cli(opts, user_home)
     } else {
         let platform = Platform.detect()
-        if platform.is_windows() && !opts.demo && !opts.headless {
+        // Startup URLs already attempted `open_url` forwarding above; skip the `show`/`status`
+        // handoff here so a cold launch never drops a URL on a concurrent startup race.
+        if platform.is_windows() && !opts.demo && !opts.headless && opts.startup_url.len() == 0 {
             let sock = ctl_resolve_daemon_socket(sub_home, opts.socket_path, SessionFlags { demo: false, headless: false }, std.sys.Process.pid())
             if sock.len() > 0 {
                 let op = if opts.start_hidden { "status" } else { "show" }

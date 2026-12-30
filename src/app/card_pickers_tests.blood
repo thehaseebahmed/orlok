@@ -26,6 +26,7 @@ test "the Server Password sub-view masks its draft everywhere, saves on Return a
             let st = test_launcher(ViewMode.Settings, true)
             assert settings_snapshot(st).opencode_password_set == false
             assert oc_password_state_label(false) == "Not set" && oc_password_state_label(true) == "Set"
+            st.overrides.ai_engine = AiEngine.OpenCode
             app_set_query_plain(mut st, "server password")
             st.selected = 0
             assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.OpenCodePassword)
@@ -126,6 +127,29 @@ test "Open In… shows on file rows only, steps rows instantly with arrows and �
             lin.platform = Platform.Linux
             app_open_with_path(mut lin, "/tmp/demo/main.blood", "main.blood", 300)
             assert lin.overlay.card is PanelCard.None && lin.overlay.toast == "Open In… is unavailable on Linux"
+        }
+    }
+}
+
+test "Open In… keeps the picker open and shows an error when opening fails, then allows retrying another app" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, true)
+            st.visible = true
+            app_open_with_path(mut st, "/tmp/demo/main.blood", "main.blood", 100)
+            provide { Apps.None } {
+                app_handle_card_key(mut st, mut vs, host, KEY_RETURN, 0, 0, 110)
+            }
+            assert st.overlay.card is PanelCard.OpenWith { shown: 4 }
+            assert st.overlay.open_with.open && st.visible && !st.panel.reset_to_root_on_show
+            assert st.overlay.toast == "Couldn't open main.blood in TextEdit"
+
+            app_handle_card_key(mut st, mut vs, host, KEY_DOWN, 0, 0, 120)
+            assert st.overlay.open_with.selected == 1
+            app_handle_card_key(mut st, mut vs, host, KEY_RETURN, 0, 0, 130)
+            assert st.overlay.card is PanelCard.None && !st.overlay.open_with.open && !st.visible
         }
     }
 }

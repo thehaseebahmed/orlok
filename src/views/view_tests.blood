@@ -365,18 +365,18 @@ test "customizable Root widgets persist, reorder, adapt widths, and keep draw an
     assert cfg.slots.len() == 7 && cfg.slots[0].kind == WidgetKind.Schedule && cfg.slots[0].enabled
     assert !cfg.slots[1].enabled && !cfg.slots[2].enabled && !cfg.slots[3].enabled
     let _ = WidgetConfig.toggle(mut cfg, 2)
-    let moved = WidgetConfig.move_slot(mut cfg, 2, true)
-    assert moved == 1 && cfg.slots[1].kind == WidgetKind.Clipboard
+    WidgetConfig.swap_slots(mut cfg, 2, 1)
+    assert cfg.slots[1].kind == WidgetKind.Clipboard
     let raw = WidgetConfig.encode_tsv(cfg)
     let back = WidgetConfig.decode_tsv(raw)
     assert WidgetConfig.encode_tsv(back) == raw
 
     let clip = ClipboardHistory.demo(1700000000)
     let cat = CatalogIndex.new()
-    let by_default = build_active_root_widgets(LiveWidgetsState { widgets_cfg: WidgetConfig.default_config(), schedule: sc.clone() }, wd, clip, ChatState.new(1), cat, 1700000000, 0)
+    let by_default = build_active_root_widgets(LiveWidgetsState { widgets_cfg: WidgetConfig.default_config(), schedule: sc.clone() }, wd, clip, ChatState.new(1), cat, OverrideStore.new(), 1700000000, 0)
     assert by_default.len() == 1 && by_default[0].kind == WidgetKind.Schedule
-    assert build_active_root_widgets(LiveWidgetsState { widgets_cfg: WidgetConfig.default_config() }, wd, clip, ChatState.new(1), cat, 1700000000, 0).len() == 0
-    let active = build_active_root_widgets(LiveWidgetsState { widgets_cfg: WidgetConfig.from_slug_list("schedule,weather"), schedule: sc.clone() }, wd, clip, ChatState.new(1), cat, 1700000000, 0)
+    assert build_active_root_widgets(LiveWidgetsState { widgets_cfg: WidgetConfig.default_config() }, wd, clip, ChatState.new(1), cat, OverrideStore.new(), 1700000000, 0).len() == 0
+    let active = build_active_root_widgets(LiveWidgetsState { widgets_cfg: WidgetConfig.from_slug_list("schedule,weather"), schedule: sc.clone() }, wd, clip, ChatState.new(1), cat, OverrideStore.new(), 1700000000, 0)
     assert active.len() == 2 && root_widgets_wide_first(active)
     assert active[1].title == "64°F" && active[1].trail == "San Francisco"
     let r0 = root_widget_card_rect(0, 2, true, LIST_TOP)
@@ -436,7 +436,7 @@ test "live OpenCode turns auto-surface in Root strip and duplicate unpinned rows
     ChatState.begin_turn(mut chat, "explain borrow checker", 100)
     assert chat.phase == ChatPhase.WaitingFirstToken
     let cat = CatalogIndex.new()
-    let live_ws = build_active_root_widgets(LiveWidgetsState { widgets_cfg: WidgetConfig.default_config(), schedule: sc.clone() }, wd, clip, chat, cat, now, 0)
+    let live_ws = build_active_root_widgets(LiveWidgetsState { widgets_cfg: WidgetConfig.default_config(), schedule: sc.clone() }, wd, clip, chat, cat, OverrideStore.new(), now, 0)
     assert live_ws.len() == 2 && live_ws[1].kind == WidgetKind.OpenCode && live_ws[1].trail == "Thinking…"
     assert widget_strip_primary_label(live_ws[0]) == "Join Meet"
     assert widget_strip_primary_label(live_ws[1]) == "Open OpenCode"
@@ -447,7 +447,7 @@ test "live OpenCode turns auto-surface in Root strip and duplicate unpinned rows
     let rows = build_root_rows(CatalogIndex.demo(), SearchIndex.from_entries([]), cmds, [], [], [], [], [], UsageStore.new(), ov, "", SearchScope.Root, RootQueryContext { now_s: now, tz_offset_s: 0, limit: 32 })
     assert rows[0].uri_key == "cmd:weather" && rows[0].is_pinned && rows[0].kind_label == "Command"
 
-    let both = build_active_root_widgets(LiveWidgetsState { widgets_cfg: WidgetConfig.from_slug_list("schedule,weather"), schedule: sc.clone() }, wd, clip, ChatState.new(1), cat, now, 0)
+    let both = build_active_root_widgets(LiveWidgetsState { widgets_cfg: WidgetConfig.from_slug_list("schedule,weather"), schedule: sc.clone() }, wd, clip, ChatState.new(1), cat, OverrideStore.new(), now, 0)
     let filtered = filter_root_widget_duplicates(rows, both)
     let has_pinned_weather = false
     let has_unpinned_schedule = false
@@ -650,6 +650,55 @@ test "restyling a hovered Slab sibling leaves its shared neighbor alone in layou
     slab_set_visual(mut stage.decl, mut stage.shown, pair.child("a"), ui.slab.Style { radius: 9.0 })
     assert stage.decl.style_of(a).radius == 9.0 && stage.shown.style[a].radius == 9.0
     assert stage.decl.style_of(b).radius == 4.0 && stage.shown.style[b].radius == 4.0
+}
+
+test "selection keeps row and pill text at regular weight so labels do not shift horizontally" {
+    let clip = ui.Rect.new(0.0, 0.0, PANEL_W, PANEL_H)
+    provide { TextMeasure.Fixed } {
+        for sel: u64 in 0..2 {
+            let m = ActionsMenuState {}
+            m.open_with([
+                act_make(.RunCommand, "Open", "arrow.up.right", "↵"),
+                act_make(.ConfigureHotkey, "Reveal in Finder", "folder", "⌘↵"),
+            ])
+            m.selected = sel
+            let vs = LauncherViewState.new()
+            vs.pop_p = 1.0
+            view_emit_actions_popover(mut vs, m, clip)
+            assert vt_find_run(vs, "Open") is .Some(r0) && r0.face == ui.FACE_REGULAR
+            assert vt_find_run(vs, "Reveal in Finder") is .Some(r1) && r1.face == ui.FACE_REGULAR
+        }
+
+        let ow = OpenWithState {
+            open: true,
+            file_path: "/tmp/demo/main.blood",
+            file_name: "main.blood",
+            selected: 0,
+            apps: [
+                OpenWithApp { name: "Alpha Editor", app_path: "/Applications/Alpha.app", is_default: true },
+                OpenWithApp { name: "Beta Editor", app_path: "/Applications/Beta.app", is_default: false },
+            ],
+            filtered: [0, 1],
+        }
+        let ovs = LauncherViewState.new()
+        view_emit_panel_card(mut ovs, PanelCard.OpenWith { shown: 2 }, ow, clip)
+        assert vt_find_run(ovs, "Alpha Editor") is .Some(a0) && a0.face == ui.FACE_REGULAR
+        assert vt_find_run(ovs, "Beta Editor") is .Some(b0) && b0.face == ui.FACE_REGULAR
+
+        let s0 = app_icon_slug(0)
+        let s1 = app_icon_slug(1)
+        let l0 = app_icon_label(s0)
+        let vs0 = LauncherViewState.new()
+        let vs1 = LauncherViewState.new()
+        let _ = render_studio3d_view(mut vs0, s0, false, [], GlassConfig {}, "", FrameOptions { mode: ViewMode.AppIcon, headless: true }, clip)
+        let _ = render_studio3d_view(mut vs1, s1, false, [], GlassConfig {}, "", FrameOptions { mode: ViewMode.AppIcon, headless: true }, clip)
+        if vt_find_run(vs0, l0) is .Some(f0) && vt_find_run(vs1, l0) is .Some(f1) {
+            assert f0.face == ui.FACE_REGULAR && f1.face == ui.FACE_REGULAR
+            assert vt_rect(f0.rect).x == vt_rect(f1.rect).x
+        } else {
+            assert false
+        }
+    }
 }
 
 test "outer panel corner radius aligns with Windows DWM 8 pt rounding only for explicit DWM backdrops" {

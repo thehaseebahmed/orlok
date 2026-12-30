@@ -212,7 +212,7 @@ test "Settings › Extensions lists the folder row then every pack and command, 
             let snap = et_snapshot(mut vs, st)
             assert snap.audit_warnings.len() == 0
             assert et_find(snap, "tab:extensions") is .Some(UiElement { selected: true, .. })
-            assert et_find(snap, "setting:extensions_folder") is .Some(UiElement { value: "~/.config/switchblade/extensions", .. })
+            assert et_find(snap, "setting:extensions_folder") is .Some(UiElement { value, .. }) && value == "~/.config/$BRAND_DIR/extensions"
             assert et_find(snap, "extension:ext:speedtest") is .Some(UiElement { value: "Bundled · Off", checked: .Some(false), .. })
             assert et_find(snap, "extension:ext:cleanshot/scrolling-capture") is .Some(UiElement { checked: .Some(false), .. })
             assert et_find(snap, "extension:ext:cleanshot/capture-area") is .Some(UiElement { checked: .Some(true), .. })
@@ -276,7 +276,7 @@ test "Linux lists its own packs under Extensions with no macOS words" {
         assert r.key != "ext:cleanshot" && r.key != "ext:speedtest"
         assert !std.text.contains(r.detail, "Mac") && !std.text.contains(r.title, "Finder")
     }
-    assert settings_sections_for(Platform.Linux).len() == 7
+    assert settings_sections_for(Platform.Linux).len() == 9
 }
 
 test "Extensions keeps the Root app icon on a folded pack and badges command rows at the same size" {

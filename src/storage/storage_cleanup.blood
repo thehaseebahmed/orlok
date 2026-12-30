@@ -90,9 +90,10 @@ pub fn StorageState.finish_trash(mut s: StorageState, raw: str) -> Option<u64> {
     while i > 0 {
         i -= 1
         if bits.byte(i) == '1' {
-            let path = s.cleanup.marks[i].path
+            let path = s.cleanup.marks[i].path.clone()
             if current == path || current.starts_with("$path/") { leave = true }
             let _ = (try s.cleanup.marks.remove(i)).ok()
+            s.cache_invalidate_path(path)
         }
     }
     let moved = n - s.cleanup.marks.len()
@@ -102,6 +103,8 @@ pub fn StorageState.finish_trash(mut s: StorageState, raw: str) -> Option<u64> {
         // that case; otherwise the user stays in the folder they were viewing.
         if leave {
             s.parents.clear()
+            s.last_path = ""
+            s.last_title = ""
             s.page = StoragePage {}
         } else {
             for parent in mut s.parents {

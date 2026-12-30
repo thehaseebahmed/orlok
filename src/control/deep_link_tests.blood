@@ -196,6 +196,7 @@ test "deep_link security policy is fail-closed across every built-in command and
     assert deep_link_action_policy(SystemAction.ToggleDarkMode) == DeepLinkPolicy.RunBackground
     assert deep_link_action_policy(SystemAction.ShowDesktop) == DeepLinkPolicy.RunBackground
     assert deep_link_action_policy(SystemAction.Confetti) == DeepLinkPolicy.RunBackground
+    assert deep_link_action_policy(SystemAction.ResetWindowPosition) == DeepLinkPolicy.RunBackground
 
     // Sensitive / disruptive / destructive commands are staged, never run silently.
     let staged: Vec<SystemAction> = [
@@ -293,6 +294,18 @@ test "view deep links pre-fill query locally without auto-submitting or scheduli
         assert st.live.stocks.active_symbol == ""
         assert st.live.plugin_root.inline_due_ns == 0
 
+        // Root search for uuid/uuid4/guid seeds the local CSPRNG memo so the UUID row appears immediately.
+        for q in ["uuid", "uuid4", "guid"] {
+            let r_u = app_handle_deep_link_url(mut st, mut vs, host, "switchblade://search?q=$q", 1200)
+            assert r_u == .Ok(DeepLinkOutcome.Opened)
+            assert st.mode is ViewMode.Root && st.query == q
+            assert st.rows.len() >= 1 && st.rows[0].copy_text.len() == 36
+            assert st.rows[0].subtitle.contains("UUID v4")
+        }
+        let r_calc = app_handle_deep_link_url(mut st, mut vs, host, "switchblade://search?q=2+2", 1300)
+        assert r_calc == .Ok(DeepLinkOutcome.Opened)
+        assert st.rows.len() >= 1 && st.rows[0].copy_text == "4"
+
         // Translate pre-fills source and stays awaiting_submit with no debounce timer.
         let r_tr = app_handle_deep_link_url(mut st, mut vs, host, "switchblade://mode/translate?q=bonjour%20monde", 2000)
         assert r_tr == .Ok(DeepLinkOutcome.Opened)
@@ -322,7 +335,7 @@ test "view deep links pre-fill query locally without auto-submitting or scheduli
         st.panel.pending_show = false
         assert app_handle_deep_link_url(mut st, mut vs, host, "switchblade://mode/storage", 6000) is .Err(DeepLinkError.UnsupportedPlatform { .. })
         assert app_handle_deep_link_url(mut st, mut vs, host, "switchblade://command/dark_mode", 6100) is .Err(DeepLinkError.UnsupportedPlatform { .. })
-        assert app_handle_deep_link_url(mut st, mut vs, host, "switchblade://mode/settings?tab=hotkeys", 6200) is .Err(DeepLinkError.UnsupportedPlatform { .. })
+        assert app_handle_deep_link_url(mut st, mut vs, host, "switchblade://mode/settings?tab=permissions", 6200) is .Err(DeepLinkError.UnsupportedPlatform { .. })
         assert !st.visible && !st.panel.pending_show
     }
 }
@@ -399,12 +412,13 @@ test "ctl open_url, ctl commands, and CLI startup URL parsing/forwarding work cl
         assert json_get(data, "views") is .Some(std.json.Value.List { items }) && items.len() > 0
         assert json_get(data, "commands") is .Some(std.json.Value.List { items }) && items.len() > 0
         assert json_get(data, "settings_tabs") is .Some(std.json.Value.List { items }) && items.len() > 0
-        assert std.text.contains(r_cmds, "\"url\":\"switchblade://command/window_maximize\"")
-        assert std.text.contains(r_cmds, "\"url\":\"switchblade://mode/emoji\"")
-        assert !std.text.contains(r_cmds, "\"url\":\"switchblade://mode/plugin\"")
+        assert std.text.contains(r_cmds, "\"url\":\"$SWITCHBLADE_URL_SCHEME://command/window_maximize\"")
+        assert std.text.contains(r_cmds, "\"url\":\"$SWITCHBLADE_URL_SCHEME://mode/emoji\"")
+        assert !std.text.contains(r_cmds, "\"url\":\"$SWITCHBLADE_URL_SCHEME://mode/plugin\"")
 
         let r_off_cmds = ctl_dispatch_offline("", ctl_op_req_json("commands"))
         assert ctl_response_is_ok(r_off_cmds)
+        assert std.text.contains(r_off_cmds, "\"url\":\"$SWITCHBLADE_URL_SCHEME://mode/emoji\"")
         let r_off_open = ctl_dispatch_offline("", ctl_req_json("open_url", CtlOpenUrlArgs { url: "switchblade://mode/emoji" }))
         assert !ctl_response_is_ok(r_off_open)
 
@@ -412,5 +426,98 @@ test "ctl open_url, ctl commands, and CLI startup URL parsing/forwarding work cl
         // while an explicit --socket reports failure (.Some(1)).
         assert cli_try_forward_startup_url("/tmp/nonexistent-sb-home", "", "switchblade://mode/emoji") is .None
         assert cli_try_forward_startup_url("/tmp/nonexistent-sb-home", "/tmp/nonexistent-sb.sock", "switchblade://mode/emoji") == .Some(1u8)
+    }
+}
+
+test "emoji deep link dismisses Open In picker and receives the next keystroke" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let st = test_launcher(.Root, true)
+        st.platform = .MacOS
+        st.visible = true
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        app_open_with_path(mut st, "demo.txt", "demo.txt", 100)
+        assert st.overlay.card is PanelCard.OpenWith { .. }
+        let result = app_handle_deep_link_url(mut st, mut vs, host, "switchblade://mode/emoji?q=fo", 200)
+        assert result == .Ok(DeepLinkOutcome.Opened)
+        assert st.mode is ViewMode.Emoji && st.query == "fo"
+        assert st.overlay.card is PanelCard.None
+        let ev = ui.HostEvent { kind: 8, b: 'x', ..host_event_zero() }
+        app_dispatch_event(mut st, mut vs, host, ev, 300)
+        assert st.query == "fox"
+        assert st.overlay.open_with.query == ""
+    }
+}
+
+priv fn dl_assert_catalog_scheme(raw: str, scheme: str) {
+    let prefix = "$scheme://"
+    let parsed = json_parse(raw) ?? std.json.Value.Null
+    let view_urls: u64 = 0
+    if json_get(parsed, "views") is .Some(std.json.Value.List { items }) {
+        for i: u64 in 0..items.len() {
+            let url = json_str(items[i], "url")
+            if url.len() > 0 {
+                assert url.starts_with(prefix)
+                view_urls += 1
+            }
+        }
+    }
+    assert view_urls > 0
+    let cmd_urls: u64 = 0
+    let denied_empty: u64 = 0
+    if json_get(parsed, "commands") is .Some(std.json.Value.List { items }) {
+        for i: u64 in 0..items.len() {
+            let url = json_str(items[i], "url")
+            if url.len() > 0 {
+                assert url.starts_with(prefix)
+                cmd_urls += 1
+            } else {
+                denied_empty += 1
+            }
+        }
+    }
+    assert cmd_urls > 0
+    assert denied_empty > 0
+}
+
+test "deep_link_catalog_json uses the configured URL scheme for every nonempty URL" {
+    assert deep_link_catalog_json(Platform.MacOS) == deep_link_catalog_json_for_scheme(Platform.MacOS, SWITCHBLADE_URL_SCHEME)
+
+    let prod = deep_link_catalog_json_for_scheme(Platform.MacOS, DEEP_LINK_SCHEME)
+    dl_assert_catalog_scheme(prod, DEEP_LINK_SCHEME)
+    assert std.text.contains(prod, "\"url\":\"${DEEP_LINK_SCHEME}://mode/emoji\"")
+    assert std.text.contains(prod, "\"url\":\"${DEEP_LINK_SCHEME}://command/emoji\"")
+    assert !std.text.contains(prod, "${DEEP_LINK_DEV_SCHEME}://")
+
+    let dev = deep_link_catalog_json_for_scheme(Platform.MacOS, DEEP_LINK_DEV_SCHEME)
+    dl_assert_catalog_scheme(dev, DEEP_LINK_DEV_SCHEME)
+    assert std.text.contains(dev, "\"url\":\"${DEEP_LINK_DEV_SCHEME}://mode/emoji\"")
+    assert std.text.contains(dev, "\"url\":\"${DEEP_LINK_DEV_SCHEME}://command/emoji\"")
+    assert !std.text.contains(dev, "${DEEP_LINK_SCHEME}://")
+}
+
+test "create_event deep link opens an empty editor regardless of prior query" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, true)
+        st.platform = Platform.MacOS
+        st.catalog.cmds = builtin_commands()
+
+        for prior in [
+            "switchblade://mode/emoji?q=cal%20meeting",
+            "switchblade://mode/quicklinks?q=new%20event%20planning",
+            "switchblade://search?q=cal%20meeting",
+        ] {
+            assert app_handle_deep_link_url(mut st, mut vs, host, prior, 100) == .Ok(DeepLinkOutcome.Opened)
+            assert st.query.len() > 0
+            st.overlay.confirm_action = .Some(SystemAction.EmptyTrash)
+            st.overlay.confirm_until_ns = 9_999_999_999
+            assert app_handle_deep_link_url(mut st, mut vs, host, "switchblade://command/create_event", 200) == .Ok(DeepLinkOutcome.Opened)
+            assert st.mode is ViewMode.Root && st.scope is SearchScope.Root
+            assert root_has_staged_create_event(st)
+            assert st.query == "" && st.rows.len() == 0
+            assert st.overlay.confirm_action is .None && st.overlay.confirm_until_ns == 0
+        }
     }
 }

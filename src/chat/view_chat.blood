@@ -526,8 +526,16 @@ priv fn chat_scroll_clip(chat: ChatState, top: f32, bot: f32, scroll_y: f32) -> 
     scroll_region_clip(top, bot, scroll_y, has_below, 0.0, PANEL_W)
 }
 
-priv fn chat_setup_action_label(conn: OcConnState) -> str {
-    match conn {
+priv fn chat_setup_action_label(chat: ChatState) -> str {
+    if chat.engine is AiEngine.Pi {
+        return match chat.server.conn {
+            OcConnState.OfflineInstalled => "Start Pi"
+            OcConnState.OfflineMissing => "Install Pi"
+            OcConnState.AuthRequired | OcConnState.NoModels => "Open AI Settings"
+            OcConnState.Unknown | OcConnState.Connected => ""
+        }
+    }
+    match chat.server.conn {
         OcConnState.OfflineInstalled => "Start OpenCode"
         OcConnState.OfflineMissing => "Get OpenCode"
         OcConnState.AuthRequired => "Enter Password"
@@ -537,13 +545,53 @@ priv fn chat_setup_action_label(conn: OcConnState) -> str {
 }
 
 priv fn chat_emit_empty_state(mut vs: LauncherViewState, chat: ChatState, vp_clip: ui.Rect) needs { TextMeasure } {
+    let eng_name = chat.engine.label()
+    let enter = if std.os.windows() { "Enter" } else { "↵" }
     if ChatState.is_adopted(chat) {
         let msg = if chat.adopted_dir.len() > 0 {
-            "${chat.adopted_dir} · Type a message and press ↵ to steer"
+            "${chat.adopted_dir} · Type a message and press $enter to steer"
         } else {
-            "Type a message and press ↵ to steer"
+            "Type a message and press $enter to steer"
         }
         view_emit_empty_state(mut vs, EmptyState { symbol: "terminal.fill", headline: chat_clamp_80(chat.adopted_title), message: msg, hint_label: "Open in OpenCode", hint_keys: "⌘J" }, vp_clip)
+        return ()
+    }
+    if chat.engine is AiEngine.Pi {
+        match chat.server.conn {
+            OcConnState.NoModels => view_emit_empty_state(mut vs, EmptyState {
+                symbol: "cpu",
+                headline: "Configure a provider",
+                message: "Add an API key, sign in with OAuth, or start Ollama / LM Studio",
+                hint_label: "Open AI Settings",
+                hint_keys: "↵",
+            }, vp_clip)
+            OcConnState.AuthRequired => view_emit_empty_state(mut vs, EmptyState {
+                symbol: "key",
+                headline: "API key required",
+                message: "Add a provider key in Settings › AI (stored in your OS keychain)",
+                hint_label: "Open AI Settings",
+                hint_keys: "↵",
+            }, vp_clip)
+            OcConnState.OfflineInstalled => view_emit_empty_state(mut vs, EmptyState {
+                symbol: "bolt.slash",
+                headline: "Pi isn’t running",
+                message: "Press ↵ to start Pi, or type a message to begin",
+                hint_label: "Start Pi",
+                hint_keys: "↵",
+            }, vp_clip)
+            OcConnState.OfflineMissing => view_emit_empty_state(mut vs, EmptyState {
+                symbol: CHAT_SYMBOL,
+                headline: "Set up Pi",
+                message: "Self-managed setup via pi.dev · Ollama, keychain keys, and MCP consent included",
+                hint_label: "Install Pi",
+                hint_keys: "↵",
+            }, vp_clip)
+            OcConnState.Unknown | OcConnState.Connected => view_emit_empty_state(mut vs, EmptyState {
+                symbol: CHAT_SYMBOL,
+                headline: "Ask Pi",
+                message: "Type a question above and press ↵ · ⌘H for chat history",
+            }, vp_clip)
+        }
         return ()
     }
     match chat.server.conn {
@@ -577,8 +625,8 @@ priv fn chat_emit_empty_state(mut vs: LauncherViewState, chat: ChatState, vp_cli
         }, vp_clip)
         OcConnState.Unknown | OcConnState.Connected => view_emit_empty_state(mut vs, EmptyState {
             symbol: CHAT_SYMBOL,
-            headline: "Ask OpenCode",
-            message: "Type a question above and press ↵",
+            headline: "Ask $eng_name",
+            message: "Type a question above and press $enter",
         }, vp_clip)
     }
 }
@@ -592,13 +640,14 @@ priv fn chat_emit_model_picker(mut vs: LauncherViewState, chat: ChatState, full_
     view_fill(mut vs, in_r, full_clip, 8.0, vs.th.surface_row(Surface.Sunken, State.Rest).with_alpha(0.75))
     let show_q = p.query.len() > 0
     view_ink_text(
-        mut vs, in_r.offset(10.0, 0.0).with_w(in_r.w - 20.0),
+        mut vs, in_r.inset_xy(10.0, (in_r.h - 20.0) * 0.5),
         full_clip, if show_q { p.query.clone() } else { "Filter models or variants…" },
         TYPE_LABEL, 0, RUN_OV, if show_q { Ink.Title } else { Ink.Faint }, State.Rest,
     )
     if shown == 0 {
-        let msg = if chat.server.models_loaded { "No matching models" } else { "Loading models from OpenCode…" }
-        view_ink_text(mut vs, chat_picker_row_rect(0), full_clip, msg, TYPE_LABEL, 0, RUN_OV | 1, Ink.Faint, State.Rest)
+        let msg = if chat.server.models_loaded { "No matching models" } else { "Loading models from ${chat.engine.label()}…" }
+        let empty_r = chat_picker_row_rect(0)
+        view_ink_text(mut vs, empty_r.inset_xy(0.0, (empty_r.h - 20.0) * 0.5), full_clip, msg, TYPE_LABEL, 0, RUN_OV | 1, Ink.Faint, State.Rest)
         return ()
     }
     let cur = ChatState.active_model(chat)
@@ -609,9 +658,10 @@ priv fn chat_emit_model_picker(mut vs: LauncherViewState, chat: ChatState, full_
     }
 }
 
-/// Footer: OpenCode (or Esc Stop, or the toast) on the left spine; Send (primary), Paste once an
-/// answer exists, Open in OpenCode and Actions on the right spine.
+/// Footer: Pi/OpenCode (or Esc Stop, or the toast) on the left spine; Send (primary), Paste once an
+/// answer exists, History / Open in OpenCode, and Actions on the right spine.
 priv fn chat_emit_footer(mut vs: LauncherViewState, chat: ChatState, toast: str, full_clip: ui.Rect) needs { TextMeasure } {
+    let eng_name = chat.engine.label()
     let send_lbl = if ChatState.is_adopted(chat) { "Steer" } else { "Send" }
     let is_result = chat.result_title.len() > 0
     let is_empty_setup = !is_result && !ChatState.is_adopted(chat) && chat.turns.len() == 0 && oc_conn_needs_setup(chat.server.conn)
@@ -625,14 +675,16 @@ priv fn chat_emit_footer(mut vs: LauncherViewState, chat: ChatState, toast: str,
         }
         hints.push(FooterHint { label: "Continue in Chat", keys: ["⇥"] })
     } else if is_empty_setup {
-        hints.push(FooterHint { label: chat_setup_action_label(chat.server.conn), keys: ["↵"], primary: true })
+        hints.push(FooterHint { label: chat_setup_action_label(chat), keys: ["↵"], primary: true })
         if !(chat.server.conn is OcConnState.AuthRequired) {
             hints.push(FooterHint { label: "Open Settings", keys: ["⌘", ","] })
         }
     } else {
         hints.push(FooterHint { label: send_lbl, keys: ["↵"], primary: true })
         if ChatState.has_assistant_text(chat) { hints.push(FooterHint { label: "Paste", keys: ["⌘", "↵"] }) }
-        if ChatState.is_adopted(chat) || chat.turns.len() > 0 || chat.session_created {
+        if chat.engine is AiEngine.Pi {
+            hints.push(FooterHint { label: "History", keys: ["⌘", "H"] })
+        } else if ChatState.is_adopted(chat) || chat.turns.len() > 0 || chat.session_created {
             hints.push(FooterHint { label: "Open in OpenCode", keys: ["⌘", "J"] })
         }
     }
@@ -647,9 +699,9 @@ priv fn chat_emit_footer(mut vs: LauncherViewState, chat: ChatState, toast: str,
         let foot_lbl = if chat.result_title.len() > 0 {
             chat.result_title.clone()
         } else if ChatState.is_adopted(chat) && chat.adopted_dir.len() > 0 {
-            "OpenCode · ${chat.adopted_dir}"
+            "$eng_name · ${chat.adopted_dir}"
         } else {
-            "OpenCode"
+            eng_name
         }
         view_emit_footer_left(mut vs, FooterLeft { symbol: CHAT_SYMBOL, label: foot_lbl, symbol_pt: 13.0, accent: true }, toast, hints_l, full_clip)
     }
@@ -697,7 +749,9 @@ priv fn render_chat_view(
             full_clip, "↓ Latest", TYPE_CHIP, 1, 129, Ink.Title, State.Selected,
         )
     }
-    if chat.picker.open {
+    if chat.history_picker.open {
+        chat_emit_history_picker(mut vs, chat, full_clip)
+    } else if chat.picker.open {
         chat_emit_model_picker(mut vs, chat, full_clip)
     }
     chat_emit_footer(mut vs, chat, toast, full_clip)

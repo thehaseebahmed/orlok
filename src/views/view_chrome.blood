@@ -8,6 +8,8 @@ pub struct FooterHint {
     pub keys: Vec<str>
     pub primary: bool = false
     pub danger: bool = false
+    /// Room kept for the label, so a hint whose label changes keeps its size and its neighbours stay put.
+    pub min_label_w: f32 = 0.0
 }
 
 /// One rendered footer hint's click/hover target, recorded each frame in `vs.footer_hits`.
@@ -58,7 +60,8 @@ priv fn view_emit_footer_hint(mut vs: LauncherViewState, right_x: f32, hint: Foo
     }
     if nk > 1 { keys_w = keys_w + (nk - 1).to_f32() * 3.0 }
     let kx: f32 = right_x - keys_w
-    let lw: f32 = view_text_w(hint.label, TYPE_UI, 1)
+    let text_w: f32 = view_text_w(hint.label, TYPE_UI, 1)
+    let lw: f32 = std.num.max(text_w, hint.min_label_w)
     let lx: f32 = kx - 6.0 - lw
     let hit_r = ui.Rect { x: lx - 6.0, y: FOOTER_CAP_Y - 3.0, w: (right_x - lx) + 12.0, h: 26.0 }
     let clickable = vs.hint_alpha > 0.5 && footer_hint_is_clickable(hint.label)
@@ -81,7 +84,7 @@ priv fn view_emit_footer_hint(mut vs: LauncherViewState, right_x: f32, hint: Foo
         let lbl_ink = if hint.danger { Ink.Danger } else if hov { Ink.Title } else if hint.primary { Ink.Text } else { Ink.Faint }
         let lbl_st = if hov { State.Selected } else if hint.primary { State.Rest } else { State.Selected }
         view_text(
-            mut vs, ui.Rect { x: lx, y: FOOTER_CAP_Y, w: lw + 4.0, h: 20.0 }, clip, hint.label,
+            mut vs, ui.Rect { x: kx - 6.0 - text_w, y: FOOTER_CAP_Y, w: text_w + 4.0, h: 20.0 }, clip, hint.label,
             size: TYPE_UI, weight: 1, align: RUN_OV,
             ink: lbl_ink, state: lbl_st,
         )

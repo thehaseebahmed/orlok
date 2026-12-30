@@ -30,12 +30,18 @@ pub struct CalendarDraft {
     pub minute: u64
     pub duration_min: u64
     pub all_day: bool = false
+    /// True when `duration_min` came from an explicit local clock range (e.g. `01:30-03:30`)
+    /// rather than an elapsed duration (`for 2h`) or the default 60 minutes.
+    pub wall_clock_end: bool = false
     pub recurrence: CalendarRecurrence = CalendarRecurrence.None
     pub weekday_mask: u8 = 0
 }
 
 pub fn CalendarDraft.pack_recur(d: CalendarDraft) -> u64 {
-    d.recurrence.to_code() | (d.weekday_mask.to_u64() << 8) | ((if d.all_day { 1u64 } else { 0u64 }) << 16)
+    d.recurrence.to_code()
+        | (d.weekday_mask.to_u64() << 8)
+        | ((if d.all_day { 1u64 } else { 0u64 }) << 16)
+        | ((if d.wall_clock_end && !d.all_day { 1u64 } else { 0u64 }) << 17)
 }
 
 /// Byte length of the leading "create event "/"new event "/"add event "/"cal " trigger, or 0.
@@ -205,11 +211,31 @@ pub enum CalTime {
 
 /// The time expression at word `idx`: a clock, a one-word range, or "<clock> to <clock>".
 priv fn cal_time_at(lows: Vec<str>, idx: u64) -> CalTime {
+    if idx + 1 < lows.len() && (lows[idx + 1] == "am" || lows[idx + 1] == "pm") {
+        let glued = "${lows[idx]}${lows[idx + 1]}"
+        if cal_range_word(glued) is .Some((start, end)) {
+            if end <= start { return CalTime.Bad }
+            return CalTime.Hit { start, dur: end - start, n: 2 }
+        }
+    }
     if cal_range_word(lows[idx]) is .Some((start, end)) {
         if end <= start { return CalTime.Bad }
         return CalTime.Hit { start, dur: end - start, n: 1 }
     }
-    let (c1, n1) = cal_clock_at(lows, idx) ?? return CalTime.Miss
+    let (c1, n1) = match cal_clock_at(lows, idx) {
+        .Some(hit) => hit,
+        .None => {
+            if idx + 2 < lows.len() && cal_is_range_sep(lows[idx + 1]) {
+                if cal_clock_at(lows, idx + 2) is .Some((c2, n2)) {
+                    if cal_borrow_meridiem(lows[idx], lows[idx + 1 + n2], c2) is .Some(start) {
+                        if c2 <= start { return CalTime.Bad }
+                        return CalTime.Hit { start, dur: c2 - start, n: 2 + n2 }
+                    }
+                }
+            }
+            return CalTime.Miss
+        }
+    }
     let sep = idx + n1
     if sep + 1 < lows.len() && cal_is_range_sep(lows[sep]) {
         if cal_clock_at(lows, sep + 1) is .Some((c2, n2)) {
@@ -335,22 +361,10 @@ priv fn cal_numeric_date(w: str, earliest: i64) -> CalDate {
     if b > 12 { cal_absolute_date(a, b, year, earliest, 1) } else { cal_absolute_date(b, a, year, earliest, 1) }
 }
 
-/// The date expression at word `idx`: today/tomorrow, [next|this] <weekday>, an ISO date, or
-/// a named day/month pair in either order, optionally followed by a four-digit year.
-priv fn cal_date_at(lows: Vec<str>, taken: Vec<bool>, idx: u64, today_z: i64, earliest: i64) -> CalDate {
+/// An explicit calendar date at word `idx`: an ISO or slash date, or a named day/month pair in
+/// either order, optionally followed by a four-digit year.
+priv fn cal_calendar_date_at(lows: Vec<str>, taken: Vec<bool>, idx: u64, earliest: i64) -> CalDate {
     let lw = lows[idx].clone()
-    if lw == "today" { return CalDate.Hit { z: today_z, n: 1 } }
-    if lw == "tomorrow" || lw == "tmr" || lw == "tmrw" { return CalDate.Hit { z: today_z + 1, n: 1 } }
-    let today_wd = weekday_index(today_z).to_i64()
-    if (lw == "next" || lw == "this") && idx + 1 < lows.len() {
-        let wd = dt_weekday_from_name(lows[idx + 1]) ?? return CalDate.Miss
-        let delta = dt_floor_mod(wd - today_wd, 7)
-        return CalDate.Hit { z: today_z + (if delta == 0 && lw == "next" { 7 } else { delta }), n: 2 }
-    }
-    if dt_weekday_from_name(lw) is .Some(wd) {
-        let delta = dt_floor_mod(wd - today_wd, 7)
-        return CalDate.Hit { z: today_z + (if delta == 0 { 7 } else { delta }), n: 1 }
-    }
     match cal_numeric_date(lw, earliest) {
         CalDate.Miss => (),
         date => return date,
@@ -375,6 +389,35 @@ priv fn cal_date_at(lows: Vec<str>, taken: Vec<bool>, idx: u64, today_z: i64, ea
         }
     }
     cal_absolute_date(m, d, .None, earliest, 2)
+}
+
+/// The date expression at word `idx`: today/tomorrow, [next|this] <weekday>, or an explicit
+/// calendar date optionally preceded by its matching weekday ("Tue, Jan 1, 2030").
+priv fn cal_date_at(lows: Vec<str>, taken: Vec<bool>, idx: u64, today_z: i64, earliest: i64) -> CalDate {
+    let lw = lows[idx].clone()
+    if lw == "today" { return CalDate.Hit { z: today_z, n: 1 } }
+    if lw == "tomorrow" || lw == "tmr" || lw == "tmrw" { return CalDate.Hit { z: today_z + 1, n: 1 } }
+    let today_wd = weekday_index(today_z).to_i64()
+    if (lw == "next" || lw == "this") && idx + 1 < lows.len() {
+        let wd = dt_weekday_from_name(lows[idx + 1]) ?? return CalDate.Miss
+        let delta = dt_floor_mod(wd - today_wd, 7)
+        return CalDate.Hit { z: today_z + (if delta == 0 && lw == "next" { 7 } else { delta }), n: 2 }
+    }
+    if dt_weekday_from_name(lw) is .Some(wd) {
+        if idx + 1 < lows.len() && !taken[idx + 1] {
+            match cal_calendar_date_at(lows, taken, idx + 1, earliest) {
+                CalDate.Hit { z, n } => {
+                    if weekday_index(z).to_i64() == wd { return CalDate.Hit { z, n: n + 1 } }
+                    return CalDate.Bad
+                }
+                CalDate.Bad => return CalDate.Bad,
+                CalDate.Miss => (),
+            }
+        }
+        let delta = dt_floor_mod(wd - today_wd, 7)
+        return CalDate.Hit { z: today_z + (if delta == 0 { 7 } else { delta }), n: 1 }
+    }
+    cal_calendar_date_at(lows, taken, idx, earliest)
 }
 
 /// Inline Root trigger ("create event ...", "cal ...", "new event ...", "add event ...").
@@ -415,7 +458,7 @@ priv fn cal_span(words: Vec<(u64, u64)>, offset: u64, i: u64, n: u64) -> CalSpan
 }
 
 priv fn cal_parse_input(raw: str, now_s: i64, tz_offset_s: i64, mut spans: CalSpans) -> Option<CalendarDraft> {
-    let s = cal_strip_trigger(raw)
+    let s = std.text.trim(raw)
     let offset = std.text.trim_end(raw).len() - s.len()
     let words = cal_words(s)
     if words.len() == 0 { return .None }
@@ -523,6 +566,7 @@ priv fn cal_parse_input(raw: str, now_s: i64, tz_offset_s: i64, mut spans: CalSp
     if !has_time && !all_day { return .None }
     let hour: u64 = if all_day { 0 } else { (start_min / 60).to_u64() }
     let minute: u64 = if all_day { 0 } else { (start_min % 60).to_u64() }
+    let wall_clock_end = !all_day && range_dur > 0
     let duration_min: u64 = if range_dur > 0 { range_dur.to_u64() } else if for_dur > 0 { for_dur } else { 60 }
     let base_z = explicit_day ?? earliest
     let final_z = if recurrence is CalendarRecurrence.Weekly {
@@ -561,7 +605,7 @@ priv fn cal_parse_input(raw: str, now_s: i64, tz_offset_s: i64, mut spans: CalSp
         spans.title.end = spans.title.end - (joined.len() - title_end)
     }
 
-    .Some(CalendarDraft { title, year: y, month: mo, day: d, hour, minute, duration_min, all_day, recurrence, weekday_mask })
+    .Some(CalendarDraft { title, year: y, month: mo, day: d, hour, minute, duration_min, all_day, wall_clock_end, recurrence, weekday_mask })
 }
 
 /// "Every weekday", "Every weekend", or the short day names a weekly mask repeats on.

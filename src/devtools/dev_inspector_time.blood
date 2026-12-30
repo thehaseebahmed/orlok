@@ -42,8 +42,8 @@ priv fn cron_next_runs(fields: CronFields, now_s: i64, tz_offset_s: i64, count: 
     let dow_m = (raw_dow | ((raw_dow >> 7) & 1)) & 0x7f
     if min_m == 0 || hr_m == 0 || dom_m == 0 || mon_m == 0 || dow_m == 0 { return [] }
 
-    let dom_wild = fields.dom == "*"
-    let dow_wild = fields.dow == "*"
+    let dom_star = fields.dom.starts_with("*")
+    let dow_star = fields.dow.starts_with("*")
     let out: Vec<i64> = Vec.with_capacity(count)
     let t_min: i64 = dt_floor_div(now_s + tz_offset_s, 60) + 1
     let start_day = dt_floor_div(t_min, 1440)
@@ -64,12 +64,8 @@ priv fn cron_next_runs(fields: CronFields, now_s: i64, tz_offset_s: i64, count: 
         let dow = weekday_index(day)
         let dom_ok = ((dom_m >> dom) & 1) != 0
         let dow_ok = ((dow_m >> dow) & 1) != 0
-        let day_matches = if dom_wild && dow_wild {
-            true
-        } else if dom_wild {
-            dow_ok
-        } else if dow_wild {
-            dom_ok
+        let day_matches = if dom_star || dow_star {
+            dom_ok && dow_ok
         } else {
             dom_ok || dow_ok
         }

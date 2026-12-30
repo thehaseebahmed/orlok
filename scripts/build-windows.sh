@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# Build native Windows 11 x64 Switchblade (switchblade.exe + switchblade.com CLI shim + icons).
+# Build native Windows 11 x64 Orlok (orlok.exe + orlok.com CLI shim + icons).
 #
 # Usage:
 #   scripts/build-windows.sh [--release] [--fast|--skip-tests] [-o OUT_EXE]
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+. "$ROOT/scripts/brand.sh"
 
 RELEASE_MODE=0
 FAST_MODE=0
-OUT="$ROOT/.build/win/switchblade.exe"
+OUT="$ROOT/.build/win/$BRAND_CLI.exe"
 while [ $# -gt 0 ]; do
   case "$1" in
     --release) RELEASE_MODE=1; shift ;;
@@ -56,7 +57,7 @@ export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1700000000}"
 # Keep BLOOD_CACHE_DIR outside the checkout on Windows.
 if [ -z "${BLOOD_CACHE_DIR:-}" ]; then
   TMP_BASE="${RUNNER_TEMP:-${TEMP:-${TMP:-/tmp}}}"
-  export BLOOD_CACHE_DIR="$TMP_BASE/switchblade-blood-cache"
+  export BLOOD_CACHE_DIR="$TMP_BASE/$BRAND_CLI-blood-cache"
 fi
 mkdir -p "$BLOOD_CACHE_DIR"
 
@@ -71,9 +72,36 @@ DEFAULT_VER="0.1.0"
 if [ -f "$ROOT/VERSION" ]; then
   DEFAULT_VER="$(tr -d '[:space:]' < "$ROOT/VERSION")"
 fi
-BUNDLE_VER="${SWITCHBLADE_VERSION:-$DEFAULT_VER}"
-BUNDLE_CHANNEL="${SWITCHBLADE_BUILD_CHANNEL:-local}"
+BUNDLE_VER="${ORLOK_VERSION:-${SWITCHBLADE_VERSION:-$DEFAULT_VER}}"
+BUNDLE_CHANNEL="${ORLOK_BUILD_CHANNEL:-${SWITCHBLADE_BUILD_CHANNEL:-local}}"
 "$ROOT/scripts/write-build-info.sh" "$BUNDLE_VER" "$BUNDLE_CHANNEL"
+
+SHIM_TMP=""
+PKG_BACKUP=""
+cleanup() {
+  if [ -n "$PKG_BACKUP" ] && [ -f "$PKG_BACKUP" ]; then
+    cp -f "$PKG_BACKUP" "$ROOT/src/package.blood"
+    rm -f "$PKG_BACKUP"
+  fi
+  if [ -n "$SHIM_TMP" ]; then
+    rm -rf "$SHIM_TMP"
+  fi
+}
+trap cleanup EXIT
+
+# Blood stamps orlok.exe's PE VERSIONINFO from src/package.blood's `version`.
+# In --release builds, temporarily sync it to VER_CORE (X.Y.Z) so orlok.exe
+# matches orlok.com, then restore src/package.blood on exit.
+VER_CORE="${BUNDLE_VER%%[-+]*}"
+if [ "$RELEASE_MODE" = "1" ] && [[ "$VER_CORE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  PKG_FILE="$ROOT/src/package.blood"
+  PKG_VER="$(sed -n 's/^[[:space:]]*version:[[:space:]]*"\([^"]*\)".*/\1/p' "$PKG_FILE" | head -n 1)"
+  if [ -n "$PKG_VER" ] && [ "$PKG_VER" != "$VER_CORE" ]; then
+    PKG_BACKUP="$(mktemp)"
+    cp -f "$PKG_FILE" "$PKG_BACKUP"
+    sed "s/^\([[:space:]]*version:[[:space:]]*\)\"[^\"]*\"/\1\"$VER_CORE\"/" "$PKG_BACKUP" > "$PKG_FILE"
+  fi
+fi
 
 # Evict cached FFI C objects when native Windows host sources or shared headers change.
 DB_U="$DB"
@@ -93,13 +121,14 @@ if [ -d "$DB_U/objs" ]; then
   fi
 fi
 
-if [ -z "${SWITCHBLADE_RUN_TESTS:-}" ]; then
+RUN_TESTS="${ORLOK_RUN_TESTS:-${SWITCHBLADE_RUN_TESTS:-}}"
+if [ -z "$RUN_TESTS" ]; then
   case "${CI:-}:${GITHUB_ACTIONS:-}" in
-    *true*) SWITCHBLADE_RUN_TESTS=1 ;;
-    *) SWITCHBLADE_RUN_TESTS=0 ;;
+    *true*) RUN_TESTS=1 ;;
+    *) RUN_TESTS=0 ;;
   esac
 fi
-if [ "$FAST_MODE" != "1" ] && [ "$SWITCHBLADE_RUN_TESTS" = "1" ]; then
+if [ "$FAST_MODE" != "1" ] && [ "$RUN_TESTS" = "1" ]; then
   "$ROOT/scripts/test-win-host.sh"
   "$ROOT/scripts/test.sh"
 fi
@@ -107,7 +136,8 @@ fi
 OUT_DIR="$(dirname "$OUT")"
 mkdir -p "$OUT_DIR"
 BUILD_FLAGS=()
-if [ "$RELEASE_MODE" = "0" ] && [ "${SWITCHBLADE_DEV_BUILD:-0}" = "1" ]; then
+DEV_BUILD="${ORLOK_DEV_BUILD:-${SWITCHBLADE_DEV_BUILD:-0}}"
+if [ "$RELEASE_MODE" = "0" ] && [ "$DEV_BUILD" = "1" ]; then
   BUILD_FLAGS+=(--dev)
 fi
 "$BLOOD" --db "$DB" build "${BUILD_FLAGS[@]}" switchblade.main -o "$OUT"
@@ -132,12 +162,9 @@ elif command -v llvm-rc >/dev/null 2>&1; then
   LLVM_RC="$(command -v llvm-rc)"
 fi
 
-SHIM_TMP=""
 SHIM_RES_ARGS=()
 if [ -n "$LLVM_RC" ] && [ -f "$ROOT/src/switchblade.ico" ]; then
   SHIM_TMP="$(mktemp -d)"
-  trap 'rm -rf "$SHIM_TMP"' EXIT
-  VER_CORE="${BUNDLE_VER%%[-+]*}"
   IFS='.' read -r V_MAJ V_MIN V_PAT _ <<< "$VER_CORE"
   case "${V_MAJ:-}" in ''|*[!0-9]*) V_MAJ=0 ;; esac
   case "${V_MIN:-}" in ''|*[!0-9]*) V_MIN=0 ;; esac
@@ -157,13 +184,13 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "CompanyName", "Anomaly"
-      VALUE "FileDescription", "Switchblade"
+      VALUE "CompanyName", "Haseeb Ahmed"
+      VALUE "FileDescription", "$BRAND_NAME"
       VALUE "FileVersion", "$BUNDLE_VER"
-      VALUE "InternalName", "switchblade"
-      VALUE "LegalCopyright", "Copyright (c) 2026 Anomaly"
-      VALUE "OriginalFilename", "switchblade.com"
-      VALUE "ProductName", "Switchblade"
+      VALUE "InternalName", "$BRAND_CLI"
+      VALUE "LegalCopyright", "Copyright (c) 2026 Haseeb Ahmed"
+      VALUE "OriginalFilename", "$BRAND_CLI.com"
+      VALUE "ProductName", "$BRAND_NAME"
       VALUE "ProductVersion", "$BUNDLE_VER"
     END
   END
@@ -176,14 +203,14 @@ RC
   "$LLVM_RC" -no-preprocess -I "$ROOT/src" -fo "$SHIM_TMP/cli_shim.res" "$SHIM_TMP/cli_shim.rc"
   SHIM_RES_ARGS=("$SHIM_TMP/cli_shim.res")
 else
-  echo "build-windows.sh: warning: llvm-rc not found; building switchblade.com without embedded icon/VERSIONINFO." >&2
+  echo "build-windows.sh: warning: llvm-rc not found; building $BRAND_CLI.com without embedded icon/VERSIONINFO." >&2
 fi
 
 "$BLOOD_CC" -std=c11 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DUNICODE -D_UNICODE \
   -D_CRT_SECURE_NO_WARNINGS -Wall -Wextra -Werror -fuse-ld=lld -fms-runtime-lib=static \
   -Wl,-Brepro "$ROOT/tools/win/cli_shim.c" "${SHIM_RES_ARGS[@]}" -o "$OUT_COM"
 
-# Stage bundled app icons beside switchblade.exe for App Icon Studio and the tray icon.
+# Stage bundled app icons beside orlok.exe for App Icon Studio and the tray icon.
 if [ -d "$ROOT/assets/icons" ]; then
   mkdir -p "$OUT_DIR/icons"
   for ic in "$ROOT/assets/icons/"*.png; do
@@ -224,7 +251,7 @@ find_vcruntime_redist() {
 }
 
 # Bundle app-local x64 vcruntime140.dll from the MSVC Redist when packaging a release.
-# (switchblade.exe imports VCRUNTIME140.dll only, not vcruntime140_1.dll.)
+# (orlok.exe imports VCRUNTIME140.dll only, not vcruntime140_1.dll.)
 if [ "$RELEASE_MODE" = "1" ]; then
   if VCRUNTIME_DLL="$(find_vcruntime_redist)"; then
     cp -f "$VCRUNTIME_DLL" "$OUT_DIR/vcruntime140.dll"
@@ -235,8 +262,8 @@ fi
 
 if [ "$FAST_MODE" != "1" ]; then
   BUILT_VER="$("$OUT_COM" --version | tr -d '\r')"
-  if [ "$BUILT_VER" != "switchblade $BUNDLE_VER ($BUNDLE_CHANNEL)" ]; then
-    echo "build-windows.sh: version mismatch: binary reports '$BUILT_VER', expected 'switchblade $BUNDLE_VER ($BUNDLE_CHANNEL)'" >&2
+  if [ "$BUILT_VER" != "$BRAND_CLI $BUNDLE_VER ($BUNDLE_CHANNEL)" ]; then
+    echo "build-windows.sh: version mismatch: binary reports '$BUILT_VER', expected '$BRAND_CLI $BUNDLE_VER ($BUNDLE_CHANNEL)'" >&2
     exit 1
   fi
 fi

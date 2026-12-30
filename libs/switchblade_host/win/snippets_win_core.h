@@ -55,6 +55,9 @@ static inline bool snip_exe_in_list(const char *stem, const char *const *list, s
 // backed by a text pattern stay untouched; the allowlist is deliberately conservative.
 static inline SnipExeClass snip_exe_class(const char *exe_or_path) {
     static const char *const self_names[] = {
+        "orlok.exe",
+        "orlok-dev.exe",
+        "orlok dev.exe",
         "switchblade.exe",
         "switchblade-dev.exe",
         "switchblade dev.exe",

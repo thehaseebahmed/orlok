@@ -17,7 +17,7 @@ priv const LP_THUMB_MAX_W: u64 = 480
 priv const LP_THUMB_MAX_H: u64 = 270
 priv const LP_AVATAR_MAX_W: u64 = 96
 priv const LP_AVATAR_MAX_H: u64 = 96
-priv const LP_USER_AGENT: str = "Switchblade/0.2 (+https://github.com/anomalyco/switchblade)"
+priv const LP_USER_AGENT: str = "Orlok/0.2 (+https://github.com/thehaseebahmed/orlok)"
 priv const LP_ACCEPT_LANG: str = "en-US,en;q=0.9"
 priv const LP_GH_HOST: str = "api.github.com"
 

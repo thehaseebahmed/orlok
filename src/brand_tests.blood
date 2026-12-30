@@ -1,0 +1,163 @@
+/// Unit and integration tests for Orlok brand boundary helpers, fallbacks, paths,
+/// deep links, MCP aliases, scripts, self-app protection, and user-facing copy.
+namespace switchblade
+
+priv extern service BrandTestEnv {
+    fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, overwrite: i32) -> i32 = "setenv";
+    fn unsetenv(name: std.ffi.CStr) -> i32 = "unsetenv";
+}
+
+test "brand_version_line and brand_cli_text rebrand CLI output without touching switchblade.toml" {
+    assert brand_version_line() == "$BRAND_CLI $SWITCHBLADE_VERSION ($SWITCHBLADE_BUILD_CHANNEL)"
+
+    let cli_help = brand_cli_text(CLI_USAGE)
+    assert cli_help.contains("usage: $BRAND_CLI ")
+    assert cli_help.contains("$BRAND_SCHEME://")
+    assert cli_help.contains("$BRAND_CLI ctl")
+    assert cli_help.contains("$BRAND_CLI mcp")
+    assert cli_help.contains("ORLOK_HOME")
+    assert cli_help.contains("ORLOK_CONTROL_SOCK")
+    assert !cli_help.contains("usage: switchblade")
+    assert !cli_help.contains("switchblade ctl")
+    assert !cli_help.contains("SWITCHBLADE_HOME")
+    assert !cli_help.contains("SWITCHBLADE_CONTROL_SOCK")
+
+    let ctl_help = brand_cli_text(CTL_USAGE)
+    assert ctl_help.contains("usage: $BRAND_CLI ")
+    assert ctl_help.contains("$BRAND_SCHEME://")
+    assert !ctl_help.contains("switchblade://")
+
+    let ext_help = brand_cli_text(EXT_CLI_USAGE)
+    assert ext_help.contains("usage: $BRAND_CLI ext")
+    assert brand_cli_text("open switchblade.toml via switchblade ctl") == "open switchblade.toml via $BRAND_CLI ctl"
+
+    let gif_help = brand_cli_text(GIF_CLI_USAGE)
+    assert gif_help.contains("usage: $BRAND_CLI gif")
+
+    let ai_help = brand_cli_text(ai_model_cli_help())
+    assert ai_help.contains("usage: $BRAND_CLI ")
+    assert ai_help.contains(BRAND_NAME)
+
+    let prob = brand_cli_text(cli_problem_text(CliProblem.UnknownFlag { flag: "--nope" }))
+    assert prob == "$BRAND_CLI: unknown flag --nope (try --help)"
+}
+
+test "brand_env prefers ORLOK_* and falls back to SWITCHBLADE_*" {
+    if std.os.target_os() == 2u8 { return }
+    provide { std.sys.Host, std.mem.Arena, BrandTestEnv } {
+        let k_orlok = std.ffi.cstr_static("ORLOK_BRAND_TEST_KEY")
+        let k_sb = std.ffi.cstr_static("SWITCHBLADE_BRAND_TEST_KEY")
+        let prev_orlok = std.os.env("ORLOK_BRAND_TEST_KEY") ?? ""
+        let prev_sb = std.os.env("SWITCHBLADE_BRAND_TEST_KEY") ?? ""
+        let p_orlok = std.ffi.CStr.from_str(prev_orlok)?
+        let p_sb = std.ffi.CStr.from_str(prev_sb)?
+        defer {
+            if prev_orlok.len() > 0 { let _ = BrandTestEnv.setenv(k_orlok, p_orlok, 1) } else { let _ = BrandTestEnv.unsetenv(k_orlok) }
+            if prev_sb.len() > 0 { let _ = BrandTestEnv.setenv(k_sb, p_sb, 1) } else { let _ = BrandTestEnv.unsetenv(k_sb) }
+        }
+        let _ = BrandTestEnv.unsetenv(k_orlok)
+        let _ = BrandTestEnv.unsetenv(k_sb)
+        assert brand_env("BRAND_TEST_KEY") == ""
+        assert BrandTestEnv.setenv(k_sb, std.ffi.cstr_static("legacy-val"), 1) == 0
+        assert brand_env("BRAND_TEST_KEY") == "legacy-val"
+        assert BrandTestEnv.setenv(k_orlok, std.ffi.cstr_static("orlok-val"), 1) == 0
+        assert brand_env("BRAND_TEST_KEY") == "orlok-val"
+    }
+}
+
+test "config, data, cache, and control socket paths use orlok while keeping custom root tokens" {
+    assert host_config_dir("/Users/demo") == "/Users/demo/.config/$BRAND_DIR"
+    assert host_data_dir("/Users/demo") == "/Users/demo/.local/share/$BRAND_DIR"
+    assert host_cache_dir("/Users/demo", "updates") == "/Users/demo/.cache/$BRAND_DIR/updates"
+    assert ctl_default_socket_for_home("/Users/demo") == "/Users/demo/.local/share/$BRAND_DIR/control.sock"
+    assert store_custom_root("ORLOK_HOME=/tmp/orlok-iso") is .Some("/tmp/orlok-iso")
+    assert store_custom_root("SWITCHBLADE_HOME=/tmp/sb-iso") is .Some("/tmp/sb-iso")
+    assert ctl_default_socket_for_home("ORLOK_HOME=/tmp/orlok-iso") == "/tmp/orlok-iso/control.sock"
+    assert ctl_default_socket_for_home("SWITCHBLADE_HOME=/tmp/sb-iso") == "/tmp/sb-iso/control.sock"
+}
+
+test "deep links accept orlok:// primary and switchblade:// legacy fallback and emit orlok:// catalog" {
+    assert deep_link_has_scheme("$BRAND_SCHEME://mode/emoji")
+    assert deep_link_has_scheme("$BRAND_DEV_SCHEME://search")
+    assert deep_link_has_scheme("ORLOK:bad")
+    assert deep_link_has_scheme("switchblade://mode/emoji")
+    assert deep_link_has_scheme("switchblade-dev://search")
+
+    assert deep_link_parse("$BRAND_SCHEME://mode/emoji", DeepLinkParseOptions {}) == .Ok(DeepLink.OpenView { mode: ViewMode.Emoji, query: "", settings_tab: .None })
+    assert deep_link_parse("ORLOK://search?q=hi", DeepLinkParseOptions {}) == .Ok(DeepLink.OpenView { mode: ViewMode.Root, query: "hi", settings_tab: .None })
+    assert deep_link_parse("$BRAND_DEV_SCHEME://mode/emoji", DeepLinkParseOptions {}) is .Err(DeepLinkError.UnsupportedScheme { .. })
+    assert deep_link_parse("$BRAND_DEV_SCHEME://mode/emoji", DeepLinkParseOptions { allow_dev_scheme: true }) == .Ok(DeepLink.OpenView { mode: ViewMode.Emoji, query: "", settings_tab: .None })
+    assert deep_link_parse("switchblade://mode/emoji", DeepLinkParseOptions {}) == .Ok(DeepLink.OpenView { mode: ViewMode.Emoji, query: "", settings_tab: .None })
+    assert deep_link_parse("switchblade-dev://mode/emoji", DeepLinkParseOptions { allow_dev_scheme: true }) == .Ok(DeepLink.OpenView { mode: ViewMode.Emoji, query: "", settings_tab: .None })
+
+    let cat = deep_link_catalog_json(Platform.MacOS)
+    assert cat.contains("\"$BRAND_SCHEME://mode/emoji\"")
+    assert cat.contains("\"$BRAND_SCHEME://command/window_maximize\"")
+    assert !cat.contains("\"switchblade://")
+}
+
+test "MCP advertises orlok server and orlok_* tools while accepting legacy switchblade_* aliases" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let init = mcp_handle_line("", "", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}") ?? ""
+        assert init.contains("\"name\":\"$BRAND_CLI\"")
+
+        let tools = mcp_tools_list_json()
+        assert tools.contains("\"${BRAND_MCP_PREFIX}status\"")
+        assert tools.contains("\"${BRAND_MCP_PREFIX}search\"")
+        assert !tools.contains("\"switchblade_")
+
+        assert mcp_build_ctl_request("${BRAND_MCP_PREFIX}status", std.json.Value.Null) == .Some("{\"op\":\"status\"}")
+        assert mcp_build_ctl_request("switchblade_status", std.json.Value.Null) == .Some("{\"op\":\"status\"}")
+    }
+}
+
+test "scripts, self-app protection, commands, settings search, feedback URL, and camera dir use Orlok" {
+    let sc_orlok = parse_script_metadata(ScriptId { raw: 1 }, "/home/demo/.config/$BRAND_DIR/scripts/hi.sh", "#!/bin/sh\n# @orlok.title Say Hi\n# @orlok.mode silent\n")
+    assert sc_orlok.title == "Say Hi"
+    let sc_sb = parse_script_metadata(ScriptId { raw: 2 }, "/home/demo/.config/switchblade/scripts/old.sh", "#!/bin/sh\n# @switchblade.title Old Shot\n")
+    assert sc_sb.title == "Old Shot"
+
+    assert brand_is_dev_binary("/tmp/$BRAND_CLI_DEV")
+    assert brand_is_dev_binary("C:\\Apps\\$BRAND_CLI_DEV.exe")
+    assert brand_is_dev_binary("/tmp/switchblade-dev")
+    assert brand_is_self_bundle_id(BRAND_BUNDLE_ID)
+    assert brand_is_self_bundle_id("$BRAND_BUNDLE_ID.dev")
+    assert brand_is_self_bundle_id("com.anomaly.switchblade")
+    assert app_path_is_self("/Applications/$BRAND_APP_MAC", BRAND_NAME)
+    assert app_path_is_self("/usr/share/applications/$BRAND_CLI.desktop", "")
+    assert app_path_is_self("C:\\Apps\\$BRAND_CLI.exe", "")
+    assert app_path_is_self("/Applications/Switchblade.app", "Switchblade")
+
+    let cmds = builtin_commands_for(Platform.Linux)
+    let saw_settings = false
+    let saw_quit = false
+    let saw_scripts = false
+    for c in cmds {
+        if c.action is SystemAction.OpenSettings && c.title == "$BRAND_NAME Settings" { saw_settings = true }
+        if c.action is SystemAction.QuitSwitchblade && c.title == "Quit $BRAND_NAME" { saw_quit = true }
+        if c.action is SystemAction.OpenScriptsFolder && c.subtitle.contains("~/.config/$BRAND_DIR/scripts") { saw_scripts = true }
+    }
+    assert saw_settings && saw_quit && saw_scripts
+
+    let s_hits = build_root_rows(
+        CatalogIndex.demo_for(Platform.MacOS),
+        SearchIndex.from_entries([]),
+        builtin_commands_for(Platform.MacOS),
+        [], [], [], [], [],
+        UsageStore.new(),
+        OverrideStore.new(),
+        "orlok accent",
+        SearchScope.Root,
+        RootQueryContext { platform: Platform.MacOS, now_s: 1795608000, tz_offset_s: 0, limit: 12 },
+    )
+    assert s_hits.len() > 0
+    assert s_hits[0].setting_row == Option<SettingRow>.Some(SettingRow.Accent)
+    assert s_hits[0].subtitle == "$BRAND_NAME Settings › Appearance"
+
+    let fb = feedback_issue_url("0.1.0", "local", Platform.Linux)
+    assert fb.starts_with(BRAND_FEEDBACK_URL_PREFIX)
+    assert fb.contains("${BRAND_NAME}%200.1.0")
+
+    assert camera_save_dir("/Users/demo", Platform.MacOS) == "/Users/demo/Pictures/$BRAND_NAME"
+    assert camera_save_dir("C:\\Users\\demo", Platform.Windows) == "C:\\Users\\demo\\Pictures\\$BRAND_NAME"
+}

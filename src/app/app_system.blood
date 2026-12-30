@@ -55,8 +55,9 @@ priv fn app_system_shutdown(mut st: LauncherState) needs { System } {
 /// Drop a pending two-step confirmation and its toast; Esc, typing, moving the selection and hiding
 /// the panel all go through here so a stale "Press ↵ again to …" never outlives its arming.
 priv fn app_clear_system_confirm(mut st: LauncherState) -> bool {
-    if st.overlay.confirm_action is .Some {
+    if (st.overlay.confirm_action is .Some) || (st.overlay.confirm_kill is .Some) {
         st.overlay.confirm_action = Option<SystemAction>.None
+        st.overlay.confirm_kill = Option<PendingPortKill>.None
         st.overlay.confirm_until_ns = 0
         app_clear_toast(mut st)
         st.dirty = true
@@ -113,6 +114,7 @@ priv fn app_is_confirm_armed(st: LauncherState, act: SystemAction, now_ns: u64) 
 
 /// Arm a destructive command, or consume an existing arm. True means the press only armed it.
 priv fn app_try_arm_system_confirm(mut st: LauncherState, act: SystemAction, now_ns: u64) -> bool {
+    st.overlay.confirm_kill = Option<PendingPortKill>.None
     if !cmd_requires_confirm(act) {
         st.overlay.confirm_action = Option<SystemAction>.None
         st.overlay.confirm_until_ns = 0
@@ -126,6 +128,31 @@ priv fn app_try_arm_system_confirm(mut st: LauncherState, act: SystemAction, now
     st.overlay.confirm_action = Option<SystemAction>.Some(act)
     st.overlay.confirm_until_ns = now_ns + CONFIRM_ARM_TTL_NS
     app_set_toast(mut st, cmd_confirm_toast(act, st.platform), now_ns)
+    true
+}
+
+priv fn app_is_port_kill_armed(st: LauncherState, target: PendingPortKill, now_ns: u64) -> bool {
+    if st.overlay.confirm_kill is .Some(armed) && armed == target {
+        st.overlay.confirm_until_ns > 0 && now_ns <= st.overlay.confirm_until_ns
+    } else {
+        false
+    }
+}
+
+/// Arm a listening-port process kill, or consume a matching arm. True means the press only armed it.
+priv fn app_try_arm_port_kill_confirm(mut st: LauncherState, pid: u32, port: u16, force: bool, now_ns: u64) -> bool {
+    let target = PendingPortKill { pid, port, force }
+    st.overlay.confirm_action = Option<SystemAction>.None
+    if app_is_port_kill_armed(st, target, now_ns) {
+        st.overlay.confirm_kill = Option<PendingPortKill>.None
+        st.overlay.confirm_until_ns = 0
+        return false
+    }
+    let name = proc_name_for_pid(st.live.procs, pid)
+    st.overlay.confirm_kill = Option<PendingPortKill>.Some(target)
+    st.overlay.confirm_until_ns = now_ns + CONFIRM_ARM_TTL_NS
+    app_set_toast(mut st, proc_kill_confirm_toast(name, pid, port, force, st.platform), now_ns)
+    st.overlay.toast_until_ns = st.overlay.confirm_until_ns
     true
 }
 

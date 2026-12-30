@@ -26,6 +26,7 @@
 #endif
 
 #include <windows.h>
+#include "brand.h"
 #include <aclapi.h>
 #include <mfapi.h>
 #include <mferror.h>
@@ -146,7 +147,9 @@ static void camera_com_leave(CameraCom c) {
 
 static bool camera_headless(uint64_t host) {
     wchar_t v[16];
-    DWORD n = GetEnvironmentVariableW(L"SWITCHBLADE_HEADLESS", v, (DWORD)(sizeof(v) / sizeof(v[0])));
+    DWORD n = GetEnvironmentVariableW(L"ORLOK_HEADLESS", v, (DWORD)(sizeof(v) / sizeof(v[0])));
+    if (n == 0u || n >= (DWORD)(sizeof(v) / sizeof(v[0])))
+        n = GetEnvironmentVariableW(L"SWITCHBLADE_HEADLESS", v, (DWORD)(sizeof(v) / sizeof(v[0])));
     if (n > 0u && n < (DWORD)(sizeof(v) / sizeof(v[0])) && v[0] != 0 && wcscmp(v, L"0") != 0) return true;
     if (host == 0u) return true;
     return ui_win_hwnd_for_host(host) == NULL;
@@ -479,15 +482,24 @@ static bool camera_refresh_format(IMFSourceReader *reader, uint32_t *w, uint32_t
     if (ok) {
         UINT32 ds = 0u;
         bool has_stride = SUCCEEDED(mt->lpVtbl->GetUINT32(mt, &MF_MT_DEFAULT_STRIDE, &ds));
-        int32_t signed_stride = has_stride ? (int32_t)ds : (int32_t)(uw * 4u);
-        int64_t abs_stride = signed_stride < 0 ? -(int64_t)signed_stride : (int64_t)signed_stride;
-        int64_t min_stride = (int64_t)uw * 4;
-        if (abs_stride < min_stride) abs_stride = min_stride;
-        *w = uw;
-        *h = uh;
-        *stride = (uint32_t)abs_stride;
-        // A positive Media Foundation RGB stride is a bottom-up DIB; negative is top-down.
-        *bottom_up = signed_stride >= 0;
+        LONG fallback = -(LONG)(uw * 4u);
+        if (!has_stride) {
+            GUID subtype = MFVideoFormat_RGB32;
+            (void)mt->lpVtbl->GetGUID(mt, &MF_MT_SUBTYPE, &subtype);
+            LONG calc = 0;
+            if (SUCCEEDED(MFGetStrideForBitmapInfoHeader(subtype.Data1, uw, &calc)) && calc != 0) {
+                fallback = calc;
+            }
+        }
+        uint32_t abs_stride = 0u;
+        bool is_bottom_up = false;
+        ok = sbcam_resolve_rgb32_stride(uw, has_stride, ds, (int32_t)fallback, &abs_stride, &is_bottom_up);
+        if (ok) {
+            *w = uw;
+            *h = uh;
+            *stride = abs_stride;
+            *bottom_up = is_bottom_up;
+        }
     }
     mt->lpVtbl->Release(mt);
     return ok;
@@ -598,22 +610,40 @@ static DWORD WINAPI camera_worker(LPVOID param) {
                         }
                         IMFMediaBuffer *buf = NULL;
                         if (SUCCEEDED(sample->lpVtbl->ConvertToContiguousBuffer(sample, &buf)) && buf) {
-                            BYTE *ptr = NULL;
-                            DWORD max_len = 0u, cur_len = 0u;
-                            if (SUCCEEDED(buf->lpVtbl->Lock(buf, &ptr, &max_len, &cur_len)) && ptr) {
-                                size_t need = 0u;
-                                if (sbcam_frame_size(w, h, stride, &need) && cur_len >= need && max_len >= need &&
-                                    camera_frame_reserve(&work, (size_t)w * 4u * h) &&
-                                    sbcam_normalize_bgra(work.p, work.cap, w * 4u, ptr, (int32_t)stride, w, h, bottom_up)) {
-                                    work.w = w;
-                                    work.h = h;
-                                    work.stride = w * 4u;
-                                    CameraFrame recycled = { 0 };
-                                    if (camera_publish_frame(&work, job->epoch, job->host, &recycled)) {
-                                        work = recycled;
+                            bool copied = false;
+                            IMF2DBuffer *buf2d = NULL;
+                            if (SUCCEEDED(buf->lpVtbl->QueryInterface(buf, &IID_IMF2DBuffer, (void **)&buf2d)) && buf2d) {
+                                BYTE *scanline0 = NULL;
+                                LONG pitch = 0;
+                                if (SUCCEEDED(buf2d->lpVtbl->Lock2D(buf2d, &scanline0, &pitch)) && scanline0) {
+                                    if (camera_frame_reserve(&work, (size_t)w * 4u * h) &&
+                                        sbcam_normalize_bgra_scanline0(work.p, work.cap, w * 4u, scanline0, (int32_t)pitch, w, h)) {
+                                        copied = true;
                                     }
+                                    (void)buf2d->lpVtbl->Unlock2D(buf2d);
                                 }
-                                (void)buf->lpVtbl->Unlock(buf);
+                                buf2d->lpVtbl->Release(buf2d);
+                            } else {
+                                BYTE *ptr = NULL;
+                                DWORD max_len = 0u, cur_len = 0u;
+                                if (SUCCEEDED(buf->lpVtbl->Lock(buf, &ptr, &max_len, &cur_len)) && ptr) {
+                                    size_t need = 0u;
+                                    if (sbcam_frame_size(w, h, stride, &need) && cur_len >= need && max_len >= need &&
+                                        camera_frame_reserve(&work, (size_t)w * 4u * h) &&
+                                        sbcam_normalize_bgra(work.p, work.cap, w * 4u, ptr, (int32_t)stride, w, h, bottom_up)) {
+                                        copied = true;
+                                    }
+                                    (void)buf->lpVtbl->Unlock(buf);
+                                }
+                            }
+                            if (copied) {
+                                work.w = w;
+                                work.h = h;
+                                work.stride = w * 4u;
+                                CameraFrame recycled = { 0 };
+                                if (camera_publish_frame(&work, job->epoch, job->host, &recycled)) {
+                                    work = recycled;
+                                }
                             }
                             buf->lpVtbl->Release(buf);
                         }
@@ -936,7 +966,7 @@ static bool camera_photo_path(const wchar_t *dir, wchar_t *out, size_t cap) {
     SYSTEMTIME t;
     GetLocalTime(&t);
     wchar_t base[80];
-    if (swprintf(base, 80u, L"Switchblade-%04u-%02u-%02u-%02u%02u%02u",
+    if (swprintf(base, 80u, BRAND_NAME_W L"-%04u-%02u-%02u-%02u%02u%02u",
                  (unsigned)t.wYear, (unsigned)t.wMonth, (unsigned)t.wDay,
                  (unsigned)t.wHour, (unsigned)t.wMinute, (unsigned)t.wSecond) < 0) {
         return false;
@@ -957,9 +987,9 @@ static bool camera_temp_path(wchar_t *out, size_t cap) {
     if (n == 0u || n >= (DWORD)(sizeof(dir) / sizeof(dir[0]))) return false;
     for (unsigned suffix = 0u; suffix < 1000u; suffix++) {
         int wrote = (suffix == 0u)
-            ? swprintf(out, cap, L"%lsSwitchblade-camera-%lu-%llu.png",
+            ? swprintf(out, cap, L"%ls" BRAND_NAME_W L"-camera-%lu-%llu.png",
                        dir, (unsigned long)GetCurrentProcessId(), (unsigned long long)GetTickCount64())
-            : swprintf(out, cap, L"%lsSwitchblade-camera-%lu-%llu-%u.png",
+            : swprintf(out, cap, L"%ls" BRAND_NAME_W L"-camera-%lu-%llu-%u.png",
                        dir, (unsigned long)GetCurrentProcessId(), (unsigned long long)GetTickCount64(), suffix);
         if (wrote < 0) return false;
         if (GetFileAttributesW(out) == INVALID_FILE_ATTRIBUTES) return true;

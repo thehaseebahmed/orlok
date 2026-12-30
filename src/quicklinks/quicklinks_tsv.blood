@@ -91,22 +91,55 @@ priv fn quicklink_tsv_clean(s: str) -> str {
     std.text.trim(bytes_into_str(out))
 }
 
-/// Normalize a user-entered quicklink URL: auto-prefixes `https://` for bare `host.tld/...` inputs.
+/// True when `s` starts with an RFC 3986 `scheme:` rather than a bare `host:port`.
+@budget(max_heap_allocs: 0)
+priv fn quicklink_has_uri_scheme(s: str) -> bool {
+    if s.len() < 2 { return false }
+    let b0 = s.byte(0)
+    if !((b0 >= 'a' && b0 <= 'z') || (b0 >= 'A' && b0 <= 'Z')) { return false }
+    let colon: u64 = 0
+    for i: u64 in 1..s.len() {
+        let b = s.byte(i)
+        if b == ':' { colon = i; break () }
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '+' || b == '-' || b == '.'
+        if !ok { return false }
+    }
+    if colon == 0 { return false }
+    // Keep bare host:port (e.g. example.com:8080/x, localhost:3000/a.b) eligible for https://.
+    let p = colon + 1
+    let digits: u64 = 0
+    while p < s.len() {
+        let b = s.byte(p)
+        if b == '/' || b == '?' || b == '#' { break () }
+        if b < '0' || b > '9' { return true }
+        digits = digits + 1
+        p = p + 1
+    }
+    digits == 0
+}
+
+/// Normalize a user-entered quicklink target: auto-prefixes `https://` for bare `host.tld/...`
+/// inputs while leaving paths, path-like prefixes, and explicit URI schemes untouched.
 priv fn quicklinks_normalize_url(raw: str) -> str {
     let trimmed = quicklink_tsv_clean(raw)
-    if trimmed.len() == 0 || quicklink_url_allowed(trimmed) || std.text.contains(trimmed, "://") {
+    if trimmed.len() == 0 || quicklink_is_path(trimmed) || std.text.contains(trimmed, "://") || quicklink_has_uri_scheme(trimmed) {
         trimmed
-    } else if std.text.contains(trimmed, ".") && !std.text.contains(trimmed, " ") {
-        "https://$trimmed"
     } else {
-        trimmed
+        let b0 = trimmed.byte(0)
+        let path_like = b0 == '/' || b0 == '\\' || b0 == '~' || b0 == '.'
+        if !path_like && std.text.contains(trimmed, ".") && !std.text.contains(trimmed, " ") {
+            "https://$trimmed"
+        } else {
+            trimmed
+        }
     }
 }
 
-/// Validate a quicklink's keyword, name, and URL; returns "" when valid or a concise error message.
+/// Validate a quicklink's keyword, name, and target; returns "" when valid or a concise error message.
 priv fn quicklink_validate(input: QuicklinkInput) -> str {
     let kw = quicklink_tsv_clean(input.keyword)
     let nm = quicklink_tsv_clean(input.name)
+    let raw_url = std.text.trim(input.url)
     let url = quicklinks_normalize_url(input.url)
     if kw.len() == 0 {
         "Enter a keyword (e.g. docs)"
@@ -116,8 +149,8 @@ priv fn quicklink_validate(input: QuicklinkInput) -> str {
         "Keyword cannot start with - or #"
     } else if nm.len() == 0 {
         "Enter a name"
-    } else if !quicklink_url_allowed(url) {
-        "URL must start with https:// or http://"
+    } else if quicklink_has_ctrl(raw_url) || !quicklink_url_allowed(url) {
+        QUICKLINK_INVALID_TARGET_ERR
     } else if !quicklink_app_allowed(quicklink_tsv_clean(input.app)) {
         "App name cannot start with -"
     } else {
@@ -243,7 +276,7 @@ priv fn quicklinks_changed_tsv(raw: str, before: Vec<Quicklink>, next: Vec<Quick
 priv fn quicklinks_encode_tsv(links: Vec<Quicklink>) -> str {
     let builtins = builtin_quicklinks()
     let out = std.bytes.Bytes.with_capacity(512)
-    out.push_str("# Switchblade quicklinks: keyword<TAB>name<TAB>url<TAB>optional SF Symbol<TAB>optional app, one per line.\n")
+    out.push_str("# $BRAND_NAME quicklinks: keyword<TAB>name<TAB>url<TAB>optional SF Symbol<TAB>optional app, one per line.\n")
     out.push_str("# {query} in a URL takes what you type after the keyword; a line \"-keyword\" removes a built-in.\n")
     out.push_str("# The app (e.g. Safari, Firefox, Arc) opens the link instead of the default browser.\n")
     for b in builtins {

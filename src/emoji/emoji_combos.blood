@@ -1,6 +1,6 @@
 /// Emoji combos: a run of emoji saved under a name (`Always Has Been` → 🌍👨‍🚀🔫👨‍🚀) that Emoji search
 /// finds like any emoji and pastes whole. They join the catalog after the built-in emoji as
-/// `EmojiCategory.Combos` tiles, top the empty grid, and live in `emoji-combos.tsv` as
+/// `EmojiCategory.Combos` tiles, follow recent picks on the empty grid, and live in `emoji-combos.tsv` as
 /// `glyphs\tname` rows. The editor (`EmojiComboEditorState`) names a new run or renames a saved one.
 namespace switchblade
 
@@ -231,14 +231,30 @@ pub fn EmojiComboStore.encode_tsv(st: EmojiComboStore) -> str {
     bytes_into_str(buf)
 }
 
-/// Parse `encode_tsv` output. The header, blank and `#` lines are skipped, and so is a line without
-/// a name or whose run is no emoji combo; a later line for the same run renames it.
+/// True when `s` begins with the hash keycap (`#️⃣` or unqualified `#⃣`), which shares its leading
+/// ASCII `#` byte with TSV comment lines.
+@budget(max_heap_allocs: 0)
+priv fn combo_starts_with_hash_keycap(s: str) -> bool {
+    if s.len() < 2 || s.byte(0) != '#' { return false }
+    let (c1, n1) = combo_scalar_at(s, 1)
+    if c1 == 0x20E3 { return true }
+    if c1 == 0xFE0F && 1 + n1 < s.len() {
+        let (c2, _) = combo_scalar_at(s, 1 + n1)
+        return c2 == 0x20E3
+    }
+    false
+}
+
+/// Parse `encode_tsv` output. The header, blank and `#` comment lines are skipped (while keeping
+/// rows starting with the `#️⃣` keycap), and so is a line without a name or whose run is no emoji
+/// combo; a later line for the same run renames it.
 pub fn EmojiComboStore.decode_tsv(raw: str) -> EmojiComboStore {
     let st = EmojiComboStore {}
     for line_raw in std.text.split(raw, "\n") {
         let line = strip_cr(line_raw)
         let trimmed = std.text.trim(line)
-        if trimmed.len() == 0 || trimmed.byte(0) == '#' || trimmed == EMOJI_COMBOS_TSV_HEADER { continue }
+        let is_comment = trimmed.len() > 0 && trimmed.byte(0) == '#' && !combo_starts_with_hash_keycap(trimmed)
+        if trimmed.len() == 0 || is_comment || trimmed == EMOJI_COMBOS_TSV_HEADER { continue }
         let fields: Vec<str> = std.text.split(line, "\t")
         if fields.len() < 2 { continue }
         let glyphs = emoji_combo_run(tsv_unescape(fields[0]))

@@ -174,12 +174,63 @@ priv fn color_from_oklch(l: f64, c: f64, h: f64, a: u8) -> ColorRgba {
     ColorRgba { r: color_linear_u8(lr), g: color_linear_u8(lg), b: color_linear_u8(lb), a }
 }
 
-/// HSL (hue in [0, 360), saturation and lightness in 0..=1) to sRGB.
+priv fn color_pow10_u64(exp: u64) -> u64 {
+    let p: u64 = 1
+    for _ in 0..exp { p = p * 10 }
+    p
+}
+
+/// Exact decimal HSL-to-sRGB when the combined fractional digit count fits in `u64` (<= 12),
+/// so decimal half-byte midpoints like `hsl(169.2 62.5% 50%)` avoid binary64 drift.
+priv fn color_from_hsl_exact(hue: ColorArg, s: ColorArg, l: ColorArg, a: u8) -> Option<ColorRgba> {
+    if hue.scale + s.scale + l.scale > 12 { return .None }
+    let ph = color_pow10_u64(hue.scale)
+    let ps = color_pow10_u64(s.scale)
+    let pl = color_pow10_u64(l.scale)
+    if s.mant > 100 * ps || l.mant > 100 * pl { return .None }
+    let period = 360 * ph
+    let rem = hue.mant % period
+    let hw = if hue.neg && rem > 0 { period - rem } else { rem }
+    let s60 = 60 * ph
+    let s120 = 120 * ph
+    let sector = hw / s60
+    let hm = hw % s120
+    let t = if hm <= s60 { hm } else { s120 - hm }
+    let min_l = if l.mant * 2 <= 100 * pl { l.mant } else { 100 * pl - l.mant }
+    let half_c = min_l * s.mant * s60
+    let c = 2 * half_c
+    let x = 2 * min_l * s.mant * t
+    let (r1, g1, b1): (u64, u64, u64) = match sector {
+        0 => (c, x, 0)
+        1 => (x, c, 0)
+        2 => (0, c, x)
+        3 => (0, x, c)
+        4 => (x, 0, c)
+        _ => (c, 0, x)
+    }
+    let m = l.mant * 6000 * ph * ps - half_c
+    // 255 / 600_000 = 17 / 40_000; max (v * 17 + half) is 10_220_000 * 10^12 < u64::MAX.
+    let p = ph * ps * pl
+    let den = 40_000 * p
+    let half = 20_000 * p
+    .Some(ColorRgba {
+        r: (((r1 + m) * 17 + half) / den).to_u8(),
+        g: (((g1 + m) * 17 + half) / den).to_u8(),
+        b: (((b1 + m) * 17 + half) / den).to_u8(),
+        a,
+    })
+}
+
+/// HSL (hue in [0, 360), saturation and lightness in 0..=100) to sRGB.
+/// Scales by 100 * 100 * 60 = 600_000 before dividing once so exact half-byte midpoints
+/// (such as `hsl(60 100% 5%)` -> 25.5) round identically to equivalent percentage RGB.
 priv fn color_from_hsl(h: f64, s: f64, l: f64, a: u8) -> ColorRgba {
-    let c: f64 = (1.0 - (2.0 * l - 1.0).abs()) * s
-    let hp: f64 = h / 60.0
-    let x: f64 = c * (1.0 - ((hp % 2.0) - 1.0).abs())
-    let sector: i64 = hp.to_i64()
+    let min_l: f64 = if l <= 50.0 { l } else { 100.0 - l }
+    let hm: f64 = h % 120.0
+    let t: f64 = if hm <= 60.0 { hm } else { 120.0 - hm }
+    let c: f64 = 2.0 * min_l * s * 60.0
+    let x: f64 = 2.0 * min_l * s * t
+    let sector: i64 = (h / 60.0).to_i64()
     let r1: f64 = 0.0
     let g1: f64 = 0.0
     let b1: f64 = 0.0
@@ -202,11 +253,11 @@ priv fn color_from_hsl(h: f64, s: f64, l: f64, a: u8) -> ColorRgba {
         r1 = c
         b1 = x
     }
-    let m: f64 = l - c / 2.0
+    let m: f64 = l * 6000.0 - c * 0.5
     ColorRgba {
-        r: color_round_u8((r1 + m) * 255.0),
-        g: color_round_u8((g1 + m) * 255.0),
-        b: color_round_u8((b1 + m) * 255.0),
+        r: color_round_u8((r1 + m) * 255.0 / 600_000.0),
+        g: color_round_u8((g1 + m) * 255.0 / 600_000.0),
+        b: color_round_u8((b1 + m) * 255.0 / 600_000.0),
         a,
     }
 }
@@ -388,7 +439,7 @@ priv fn color_contrast(fg: ColorRgba, bg: ColorRgba) -> ColorAnswer {
     }
     let fg_comp: ColorRgba = color_composite_over(fg, bg_solid)
     let ratio: f64 = color_contrast_ratio(fg, bg)
-    let shown: f64 = (ratio * 100.0 + 0.000001).to_i64().to_f64() / 100.0
+    let shown: f64 = (ratio * 100.0).to_i64().to_f64() / 100.0
     let ratio_text: str = fmt_decimal_trimmed(shown, 2)
     let grade: str = if ratio >= 7.0 { "AAA" } else if ratio >= 4.5 { "AA" } else if ratio >= 3.0 { "AA Large" } else { "Fail" }
     let title: str = "${ratio_text}:1  ·  ${grade}"

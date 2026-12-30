@@ -4,6 +4,7 @@
 #pragma once
 #import <Cocoa/Cocoa.h>
 #include "switchblade_abi.h"
+#include "brand.h"
 #include "../../ui/mac/ui_abi.h"
 
 // Confetti blood burst overlay (confetti_mac.m): tears down a live burst and any armed headless proof pass.
@@ -125,13 +126,19 @@ void     switchblade_post_oc_ready(void *host_ctx, int32_t menu_a);
 
 // Global snippet auto-expansion (snippets_mac.m) & shared desktop paste helpers (desktop_mac.m).
 bool switchblade_desktop_is_headless(void);
+// Cached kCGSessionOnConsoleKey state; lock-free atomic load, safe inside event-tap callbacks.
+bool switchblade_session_on_console(void);
+bool ax_can_post_events(void);
 bool ax_is_password_manager_bundle(NSString *bid);
 void switchblade_desktop_expand_snippet_for_pid(pid_t expected_pid, NSUInteger backspace_utf16_count, NSString *expanded_text, uint64_t cursor_back);
 void switchblade_snippets_on_panel_visible(bool visible);
+void switchblade_snippets_on_console(bool on_console);
 void switchblade_snippets_shutdown(void);
 
 // Summon key capture (summon_keys_mac.m): main thread only.
 void switchblade_summon_keys_on_visible(bool visible);
+void switchblade_summon_keys_on_trust(bool trusted);
+void switchblade_summon_keys_on_console(bool on_console);
 void switchblade_summon_keys_shutdown(void);
 // HID worker: request the tap separately from consuming F18. No waiting under the core lock.
 void switchblade_summon_keys_request_hyper(bool on);
@@ -139,6 +146,8 @@ bool switchblade_summon_keys_set_hyper(bool on, bool shift, uint32_t quick);
 
 // Tap thread publishes liveness without entering the HID queue.
 void switchblade_hyperkey_on_tap(bool live);
+void switchblade_hyperkey_on_console(bool on_console);
+void switchblade_clip_on_console(bool on_console);
 bool switchblade_hyperkey_consuming(void);
 void switchblade_hyperkey_shutdown(void);
 // A quick Hyperkey press set to Caps Lock: flip the Caps Lock state.

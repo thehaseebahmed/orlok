@@ -31,19 +31,24 @@ test "ViewMode.parse, ctl_parse_mode, parse_mode_arg, and ctl_mode_name unify CL
     assert ctl_mode_name(ViewMode.Root) == "root"
 }
 
-test "mcp_tools_list_json derives valid JSON Schema specs for all 19 Switchblade MCP tools" {
+test "mcp_tools_list_json derives valid JSON Schema specs for all 24 Switchblade MCP tools" {
     let raw = mcp_tools_list_json()
     let parsed = json_parse(raw) ?? std.json.Value.Null
-    assert json_get(parsed, "tools") is .Some(std.json.Value.List { items }) && items.len() == 19
-    assert std.text.contains(raw, "\"switchblade_status\"")
-    assert std.text.contains(raw, "\"switchblade_quicklinks_save_active_tab\"")
-    assert std.text.contains(raw, "\"switchblade_quicklinks_add\"")
-    assert std.text.contains(raw, "\"switchblade_inspect\"")
-    assert std.text.contains(raw, "\"switchblade_screenshot\"")
-    assert std.text.contains(raw, "\"switchblade_logs_tail\"")
-    assert std.text.contains(raw, "\"switchblade_quit\"")
-    assert std.text.contains(raw, "\"switchblade_search\"")
-    assert std.text.contains(raw, "\"switchblade_run\"")
+    assert json_get(parsed, "tools") is .Some(std.json.Value.List { items }) && items.len() == 24
+    assert std.text.contains(raw, "\"${BRAND_MCP_PREFIX}import\"")
+    assert std.text.contains(raw, "\"${BRAND_MCP_PREFIX}config_list\"")
+    assert std.text.contains(raw, "\"${BRAND_MCP_PREFIX}config_get\"")
+    assert std.text.contains(raw, "\"${BRAND_MCP_PREFIX}config_set\"")
+    assert std.text.contains(raw, "\"${BRAND_MCP_PREFIX}config_reset\"")
+    assert std.text.contains(raw, "\"${BRAND_MCP_PREFIX}status\"")
+    assert std.text.contains(raw, "\"${BRAND_MCP_PREFIX}quicklinks_save_active_tab\"")
+    assert std.text.contains(raw, "\"${BRAND_MCP_PREFIX}quicklinks_add\"")
+    assert std.text.contains(raw, "\"${BRAND_MCP_PREFIX}inspect\"")
+    assert std.text.contains(raw, "\"${BRAND_MCP_PREFIX}screenshot\"")
+    assert std.text.contains(raw, "\"${BRAND_MCP_PREFIX}logs_tail\"")
+    assert std.text.contains(raw, "\"${BRAND_MCP_PREFIX}quit\"")
+    assert std.text.contains(raw, "\"${BRAND_MCP_PREFIX}search\"")
+    assert std.text.contains(raw, "\"${BRAND_MCP_PREFIX}run\"")
     assert std.text.contains(raw, "\"required\":[\"keyword\",\"url\"]")
     assert std.text.contains(raw, "\"required\":[\"name\",\"content\"]")
     assert std.text.contains(raw, "\"required\":[\"path\"]")
@@ -746,6 +751,29 @@ test "ctl_dispatch_offline search uses host local timezone offset for time queri
             assert conv.contains("\"copy_text\":\"3:00 AM UTC\"")
             let clk = ctl_dispatch_offline(iso_home, "{\"op\":\"search\",\"query\":\"time in utc\"}")
             assert ctl_response_is_ok(clk) && clk.contains("9h behind")
+        }
+    }
+}
+
+test "offline ctl search scopes settings panes and commands to the host platform" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let tmp = std.os.temp_dir("/tmp", "sb_ctl_plat")?
+        defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
+        let iso_home = resolve_store_home("/Users/demo", tmp)
+        for q in ["wifi", "sound", "bluetooth"] {
+            let req = json_parse("{\"op\":\"search\",\"query\":\"$q\"}") ?? { assert false; return () }
+            let lin = ctl_offline_search_rows(iso_home, req, Platform.Linux)
+            for row in lin {
+                assert !(row.kind is DisplayRowKind.Pane)
+                assert !row.url.starts_with("x-apple.systempreferences:")
+            }
+        }
+        let wifi_req = json_parse("{\"op\":\"search\",\"query\":\"wifi\"}") ?? { assert false; return () }
+        let mac = ctl_offline_search_rows(iso_home, wifi_req, Platform.MacOS)
+        assert mac.len() > 0 && mac[0].url.starts_with("x-apple.systempreferences:")
+        if Platform.detect().is_linux() {
+            let resp = ctl_dispatch_offline(iso_home, "{\"op\":\"search\",\"query\":\"wifi\"}")
+            assert ctl_response_is_ok(resp) && !resp.contains("x-apple.systempreferences:")
         }
     }
 }

@@ -1,7 +1,7 @@
 {
   "name": "Switchblade",
   "short_name": "Switchblade",
-  "description": "A native launcher for macOS and Linux.",
+  "description": "A native launcher for macOS, Windows and Linux.",
   "start_url": "./",
   "scope": "./",
   "display": "browser",

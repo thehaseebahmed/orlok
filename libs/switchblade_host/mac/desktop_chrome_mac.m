@@ -1,6 +1,7 @@
 // Panel chrome: window drag, Liquid Glass knobs bridge, NSStatusItem menu bar, live Dock icon & TCC/Spotlight prefs
 // (libs/switchblade_host/mac/desktop_chrome_mac.m).
 #include "desktop_internal.h"
+#include "panel_placement.h"
 #include <crt_externs.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -93,6 +94,33 @@ uint64_t switchblade_mac_start_drag(uint64_t host) {
     return 0uLL;
 }
 
+uint64_t switchblade_mac_reset_panel_position(uint64_t host) {
+    if (host == 0) return 0uLL;
+    if (!desktop_for(host)) return 0uLL;
+    void (^apply)(void) = ^{
+        SwitchbladeDesktop *cur = desktop_for(host);
+        if (!cur) return;
+        panel_placement_reset(&cur->automatic_frame);
+        if (cur->headless) return;
+        @autoreleasepool {
+            NSWindow *win = desktop_window(cur);
+            if (!win) return;
+            desktop_cancel_summon_motion(win, true);
+            desktop_position_panel_on_active_screen(cur);
+            [win invalidateShadow];
+            if (cur->knobs_want_open && cur->knobs_ctrl && atomic_load(&cur->visible)) {
+                gui2_knobs_set_visible(cur->knobs_ctrl, true, launcher_card_screen_rect(cur));
+            }
+        }
+    };
+    if ([NSThread isMainThread]) {
+        apply();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), apply);
+    }
+    return 1uLL;
+}
+
 uint64_t switchblade_mac_set_glass_knobs(uint64_t host, const SwitchbladeGlassKnobs *knobs, uint64_t count) {
     if (!knobs || count < 1) return 0;
     SwitchbladeGlassKnobs k = knobs[0];
@@ -183,7 +211,7 @@ static NSImage *switchblade_status_bar_image(void) {
         return;
     }
     if (!d->status_item || !d->status_item.button) return;
-    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Switchblade"];
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"" BRAND_NAME];
 
     if (d->status_meeting[0] != '\0') {
         NSMenuItem *meetingItem = [[NSMenuItem alloc] initWithTitle:[NSString stringWithUTF8String:d->status_meeting] action:@selector(onJoinNextMeeting:) keyEquivalent:@""];
@@ -192,7 +220,7 @@ static NSImage *switchblade_status_bar_image(void) {
         [menu addItem:[NSMenuItem separatorItem]];
     }
 
-    NSMenuItem *openItem = [[NSMenuItem alloc] initWithTitle:@"Open Switchblade" action:@selector(onOpenSwitchblade:) keyEquivalent:@""];
+    NSMenuItem *openItem = [[NSMenuItem alloc] initWithTitle:@"Open " BRAND_NAME action:@selector(onOpenSwitchblade:) keyEquivalent:@""];
     openItem.target = self;
     [menu addItem:openItem];
 
@@ -207,7 +235,7 @@ static NSImage *switchblade_status_bar_image(void) {
 
     [menu addItem:[NSMenuItem separatorItem]];
 
-    NSMenuItem *quitItem = [[NSMenuItem alloc] initWithTitle:@"Quit Switchblade" action:@selector(onQuitSwitchblade:) keyEquivalent:@"q"];
+    NSMenuItem *quitItem = [[NSMenuItem alloc] initWithTitle:@"Quit " BRAND_NAME action:@selector(onQuitSwitchblade:) keyEquivalent:@"q"];
     quitItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
     quitItem.target = self;
     [menu addItem:quitItem];
@@ -300,11 +328,11 @@ uint64_t switchblade_mac_set_menu_bar_visible(uint64_t host, uint64_t visible) {
             NSStatusBarButton *btn = item.button;
             if (btn) {
                 NSImage *img = switchblade_status_bar_image();
-                img.accessibilityDescription = @"Switchblade";
+                img.accessibilityDescription = @"" BRAND_NAME;
                 btn.image = img;
                 btn.imagePosition = NSImageOnly;
                 btn.imageScaling = NSImageScaleProportionallyDown;
-                btn.toolTip = @"Switchblade";
+                btn.toolTip = @"" BRAND_NAME;
                 btn.target = target;
                 btn.action = @selector(onStatusItemClick:);
                 [btn sendActionOn:(NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp)];
@@ -466,10 +494,6 @@ uint64_t switchblade_mac_open_calendar_settings(void) {
     }
 }
 
-uint64_t switchblade_mac_ax_is_trusted(void) {
-    return (AXIsProcessTrusted() && CGPreflightPostEventAccess()) ? 1uLL : 0uLL;
-}
-
 uint64_t desktop_open_pref_pane(NSString *spec) {
     if (desktop_is_headless()) return 0uLL;
     NSURL *u = [NSURL URLWithString:spec];
@@ -494,10 +518,7 @@ uint64_t switchblade_mac_open_accessibility_settings(void) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(60 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (atomic_load(&g_ax_perm_prompt_gen) == gen) atomic_store(&g_ax_perm_prompt_active, false);
         });
-        desktop_yield_window_for_system_ui();
-        NSDictionary *opts = @{ (__bridge id)kAXTrustedCheckOptionPrompt: @YES };
-        (void)AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
-        (void)CGRequestPostEventAccess();
+        ax_request_access();
         (void)desktop_open_pref_pane(@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
         return 1uLL;
     }

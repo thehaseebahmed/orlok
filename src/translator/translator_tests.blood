@@ -707,3 +707,30 @@ test "staged Translate clears on submit or edit and reports clear OpenCode-only 
         assert std.text.contains(st.live.translator.error, "unreadable")
     }
 }
+
+test "Translate preserves two separate Markdown code blocks around prose" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let st = test_launcher(ViewMode.Translate, true)
+            let fence = "```"
+            let source = "${fence}text\nA\n$fence\nHello\n${fence}text\nB\n$fence"
+            let answer = "${fence}text\nA\n$fence\nHola\n${fence}text\nB\n$fence"
+            st.live.translator.src_lang = 1
+            st.live.translator.status = TrStatus.Translating
+            st.live.translator.engine = TrEngine.OpenCode
+            st.live.translator.pending = TrRequest { text: source.clone(), src: 1, dst: 2 }
+            st.live.translator.ai_chat = ChatState.new(1)
+            st.live.translator.ai_chat.run_sid = tr_run_sid(1, 1)
+            let _ = ChatState.begin_turn(mut st.live.translator.ai_chat, "Translate", 10)
+            st.live.translator.ai_live = true
+            app_ai_apply_wire(mut st, host, [OcEvent.TextDelta { msg_id: "m1", ordinal: 0, text: answer.clone() }, OcEvent.Idle], 20)
+            assert tr_return_copies(st.live.translator, source)
+            assert st.live.translator.result == answer
+            assert tr_clean_answer("Title\n$answer") == "Title\n$answer"
+            assert tr_clean_answer("$fence\nHola\n$fence") == "Hola"
+            let outer = "````"
+            assert tr_clean_answer("${outer}md\n$answer\n$outer") == answer
+        }
+    }
+}

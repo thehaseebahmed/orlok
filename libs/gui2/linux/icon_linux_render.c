@@ -1,11 +1,14 @@
 #define _GNU_SOURCE
 #include "gui2_linux.h"
 #include "icon_linux_internal.h"
+#include "icon_linux_rsvg.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+
+#include "../../ui/switchblade_mark.h"
 
 #define ICON_MAX_PNG_DIM 4096u
 
@@ -39,24 +42,7 @@ void sb_icon_draw_sf_symbol(cairo_t *cr, const char *name, uint32_t px_w, uint32
     double pi = 3.141592653589793;
 
     if (sym_eq(name, "switchblade.mark")) {
-        cairo_save(cr);
-        cairo_set_fill_rule(cr, CAIRO_FILL_RULE_EVEN_ODD);
-        cairo_move_to(cr, 21.6, 2.4); cairo_line_to(cr, 18.9, 9.5); cairo_line_to(cr, 15.1, 13.3);
-        cairo_line_to(cr, 13.6, 11.8); cairo_line_to(cr, 14.3, 11.1); cairo_line_to(cr, 11.6, 8.4);
-        cairo_line_to(cr, 15.4, 4.6); cairo_close_path(cr);
-        cairo_fill(cr);
-        cairo_move_to(cr, 9.6, 9.2); cairo_line_to(cr, 14.8, 14.4); cairo_line_to(cr, 13.5, 15.7);
-        cairo_line_to(cr, 12.6, 14.8); cairo_line_to(cr, 6.9, 20.5);
-        cairo_curve_to(cr, 6.1, 21.3, 4.8, 21.3, 4.0, 20.5);
-        cairo_line_to(cr, 3.5, 20.0);
-        cairo_curve_to(cr, 2.7, 19.2, 2.7, 17.9, 3.5, 17.1);
-        cairo_line_to(cr, 5.8, 14.8); cairo_line_to(cr, 4.8, 13.8); cairo_line_to(cr, 6.7, 11.9);
-        cairo_line_to(cr, 7.7, 12.9); cairo_line_to(cr, 9.2, 11.4); cairo_line_to(cr, 8.3, 10.5);
-        cairo_close_path(cr);
-        cairo_move_to(cr, 6.4, 16.5); cairo_line_to(cr, 7.5, 17.6); cairo_line_to(cr, 10.3, 14.8);
-        cairo_line_to(cr, 9.2, 13.7); cairo_close_path(cr);
-        cairo_fill(cr);
-        cairo_restore(cr);
+        switchblade_mark(cr);
     } else if (sym_eq(name, "chevron.left")) {
         cairo_move_to(cr, 15.0, 5.5); cairo_line_to(cr, 8.5, 12.0); cairo_line_to(cr, 15.0, 18.5);
         cairo_stroke(cr);
@@ -69,6 +55,11 @@ void sb_icon_draw_sf_symbol(cairo_t *cr, const char *name, uint32_t px_w, uint32
         cairo_move_to(cr, 16.8, 8.0); cairo_line_to(cr, 21.0, 12.0); cairo_line_to(cr, 16.8, 16.0);
         cairo_move_to(cr, 13.8, 6.2); cairo_line_to(cr, 10.2, 17.8);
         cairo_stroke(cr);
+    } else if (sym_eq(name, "bookmark") || sym_eq(name, "bookmark.fill")) {
+        cairo_move_to(cr, 6.5, 4.0); cairo_line_to(cr, 17.5, 4.0);
+        cairo_line_to(cr, 17.5, 20.0); cairo_line_to(cr, 12.0, 15.8);
+        cairo_line_to(cr, 6.5, 20.0); cairo_close_path(cr);
+        if (sym_has(name, "fill")) cairo_fill(cr); else cairo_stroke(cr);
     } else if (sym_eq(name, "link") || sym_eq(name, "link.badge.plus")) {
         cairo_save(cr);
         cairo_translate(cr, 12.0, 12.0); cairo_rotate(cr, -pi * 0.25); cairo_translate(cr, -12.0, -12.0);
@@ -672,6 +663,7 @@ bool sb_icon_try_draw_svg_or_png(cairo_t *cr, const char *path, uint32_t px_w, u
         if (stat(use_path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > ICON_MAX_FILE_BYTES) {
             return false;
         }
+        if (sb_icon_try_draw_svg_rsvg(cr, use_path, px_w, px_h)) return true;
         uint8_t *rgba = (uint8_t *)malloc((size_t)px_w * (size_t)px_h * 4u);
         if (!rgba) return false;
         bool ok = gui2_linux_rasterize_svg_rgba(use_path, px_w, px_h, rgba);

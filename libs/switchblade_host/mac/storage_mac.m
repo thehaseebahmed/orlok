@@ -174,7 +174,9 @@ static void storage_subtree(SBStorageScan *s, int fd, unsigned depth, SBStorageE
 static void storage_schedule(SBStorageScan *s, int fd, unsigned depth, SBStorageEntry *row, SBStorageEntry *child, StorageDelta *batch) {
     if (dispatch_semaphore_wait(s->helpers, DISPATCH_TIME_NOW) == 0) {
         dispatch_group_async(s->jobs, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            StorageDatalessGuard guard = storage_dataless_enter();
             @autoreleasepool { storage_subtree(s, fd, depth, row, child); }
+            storage_dataless_leave(guard);
             dispatch_semaphore_signal(s->helpers);
         });
     } else if (depth <= 2) {
@@ -209,6 +211,7 @@ static void storage_descend(SBStorageScan *s, int fd, unsigned depth, SBStorageE
         if (leaf->device != s->device || leaf->mount) return true;
         int subdir = -1;
         if (leaf->folder) {
+            if (storage_leaf_skip_dataless(leaf)) { storage_skip(batch, STORAGE_SKIP_UNREADABLE); return true; }
             if (depth >= 256) { storage_skip(batch, STORAGE_SKIP_DEEP); return true; }
             subdir = openat(fd, leaf->name, storage_open_flags);
             if (subdir < 0) { storage_skip(batch, storage_skip_reason(errno)); return true; }
@@ -240,11 +243,11 @@ static void storage_walk(uint64_t host, uint64_t seq, NSString *root) {
     SBStorageScan *s = [SBStorageScan new];
     s->host = host;
     s->seq = seq;
-    int fd = open(root.fileSystemRepresentation, storage_open_flags);
+    StorageDatalessGuard guard = storage_dataless_enter();
     struct stat base;
-    if (fd < 0 || fstat(fd, &base) != 0) {
+    int fd = storage_open_root(root.fileSystemRepresentation, storage_open_flags, &base);
+    if (fd < 0) {
         int reason = storage_skip_reason(errno);
-        if (fd >= 0) close(fd);
         StorageDelta delta = {0};
         storage_skip(&delta, reason);
         s->skipped = delta.skipped;
@@ -252,6 +255,7 @@ static void storage_walk(uint64_t host, uint64_t seq, NSString *root) {
         s->unreadable = delta.unreadable;
         s->deep = delta.deep;
         storage_snapshot(s, @"error", nil);
+        storage_dataless_leave(guard);
         return;
     }
     struct statfs volume;
@@ -268,6 +272,7 @@ static void storage_walk(uint64_t host, uint64_t seq, NSString *root) {
     storage_subtree(s, fd, 0, nil, nil);
     dispatch_group_wait(s->jobs, DISPATCH_TIME_FOREVER);
     if (storage_current(seq)) storage_snapshot(s, s->failed ? @"error" : @"done", nil);
+    storage_dataless_leave(guard);
 }
 
 uint64_t switchblade_mac_storage_scan(uint64_t host, const uint8_t *path, uint64_t len) {

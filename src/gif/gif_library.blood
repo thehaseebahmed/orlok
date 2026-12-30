@@ -7,7 +7,7 @@ namespace switchblade
 priv const GIF_CONFIG_FILE: str = "gif.tsv"
 priv const GIF_INDEX_FILE: str = "gifs.tsv"
 priv const GIF_INDEX_HEADER: str = "file\ttags\tsource"
-priv const GIF_CONFIG_SEED: str = "# Switchblade GIF settings: one key, a tab, then its value.\n# library: the GIF folder (a flat folder of .gif files, or a clone of github.com/anomalyco/gifs).\n# max_kb: the size each conversion shrinks under (2048 keeps GIFs inline in Slack).\n#library\t~/code/gifs\n#max_kb\t2048\n"
+priv const GIF_CONFIG_SEED: str = "# Orlok GIF settings: one key, a tab, then its value.\n# library: the GIF folder (a flat folder of .gif files, or a clone of github.com/anomalyco/gifs).\n# max_kb: the size each conversion shrinks under (2048 keeps GIFs inline in Slack).\n#library\t~/code/gifs\n#max_kb\t2048\n"
 
 @derive(Eq)
 pub struct GifConfig {

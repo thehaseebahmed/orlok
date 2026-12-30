@@ -136,10 +136,15 @@ test "contextual Cmd+K actions match each unified row kind" {
 
     let r_file = build_root_rows(cat, idx, cmds, emojis, qls, [], [], [], usage, ov, "launcher.blood", SearchScope.Root, ctx)
     let file_acts = build_actions_for_row(r_file[0], idx, usage, ov, "launcher.blood", 1000, Platform.MacOS)
-    assert file_acts.len() == 9
+    assert file_acts.len() == 10
     assert file_acts[1].kind is RowActionKind.OpenWith
     assert file_acts[2].kind is RowActionKind.QuickLook
     assert file_acts[4].kind is RowActionKind.CopyFile
+    assert file_acts[5].kind is RowActionKind.PasteFile && file_acts[5].title == "Paste File"
+    assert file_acts[6].kind is RowActionKind.CopyPath
+    assert file_acts[7].kind is RowActionKind.CopyName && file_acts[7].title == "Copy Name"
+    assert filter_actions(file_acts, "filename")[0].kind is RowActionKind.CopyName
+    assert !file_acts.any(|a: RowAction| -> bool { a.kind is RowActionKind.MoveToTrash })
 
     let r_calc = build_root_rows(cat, idx, cmds, emojis, qls, [], [], [], usage, ov, "2 + 2", SearchScope.Root, ctx)
     assert build_actions_for_row(r_calc[0], idx, usage, ov, "2 + 2", 1000, Platform.MacOS)[0].kind is RowActionKind.CopyResult
@@ -258,7 +263,7 @@ test "wider file candidate pool preserves frequently launched files when catalog
     assert found_fav
 }
 
-test "quiet Define fallback row leads at row 0 under Results when unmatched and trails Safari when matched" {
+test "default fallback rows lead with Search Files then Define when unmatched and trail Safari when matched" {
     let cat = CatalogIndex.demo()
     let idx = res_fixture_index()
     let cmds = builtin_commands()
@@ -269,20 +274,23 @@ test "quiet Define fallback row leads at row 0 under Results when unmatched and 
     let ctx = RootQueryContext { now_s: 1795608000, tz_offset_s: 0, limit: 12, dict_entry: dict_demo_lookup("ephemeral") }
 
     let r_miss = build_root_rows(cat, idx, cmds, emojis, qls, [], [], [], usage, ov, "ephemeral", SearchScope.Root, ctx)
-    assert r_miss.len() >= 3
-    assert r_miss[0].kind is DisplayRowKind.Dictionary
-    assert r_miss[0].title == "Define \"ephemeral\""
-    assert r_miss[0].answer_from == ""
-    assert row_primary_label(r_miss[0]) == "Define"
-    assert r_miss[1].title == "Search Google for \"ephemeral\""
-    assert r_miss[2].title == "Search GitHub for \"ephemeral\""
+    assert r_miss.len() >= 4
+    assert r_miss[0].kind is DisplayRowKind.Command && r_miss[0].title == "Search Files for \"ephemeral\""
+    assert r_miss[0].files_query == "ephemeral" && row_primary_label(r_miss[0]) == "Search"
+    assert r_miss[1].kind is DisplayRowKind.Dictionary
+    assert r_miss[1].title == "Define \"ephemeral\""
+    assert r_miss[1].answer_from == ""
+    assert row_primary_label(r_miss[1]) == "Define"
+    assert r_miss[2].title == "Search Google for \"ephemeral\""
+    assert r_miss[3].title == "Search GitHub for \"ephemeral\""
     let secs_miss = root_sections(r_miss, RootListShape.Search)
     assert secs_miss.len() == 1 && secs_miss[0].start_row == 0 && secs_miss[0].title == "Results"
 
     let r_saf = build_root_rows(cat, idx, cmds, emojis, qls, [], [], [], usage, ov, "safari", SearchScope.Root, ctx)
-    assert r_saf.len() >= 4
+    assert r_saf.len() >= 5
     assert r_saf[0].kind is DisplayRowKind.App && r_saf[0].title == "Safari"
     let n = r_saf.len()
+    assert r_saf[n - 4].kind is DisplayRowKind.Command && r_saf[n - 4].title == "Search Files for \"safari\""
     assert r_saf[n - 3].kind is DisplayRowKind.Dictionary && r_saf[n - 3].title == "Define \"safari\""
     assert r_saf[n - 2].title == "Search Google for \"safari\""
     assert r_saf[n - 1].title == "Search GitHub for \"safari\""
@@ -325,8 +333,85 @@ test "Windows direct path row renders inline in Root with Open/Reveal/Copy actio
     assert row_primary_label(rows[0]) == "Open"
     assert !row_takes_hotkey(rows[0])
     let acts = build_actions_for_row(rows[0], SearchIndex.from_entries([]), UsageStore.new(), OverrideStore.new(), "c:\\windows", 1795608000, Platform.Windows)
-    assert acts.len() == 3
+    assert acts.len() == 4
     assert acts[0].kind is RowActionKind.RunCommand
     assert acts[1].kind is RowActionKind.RevealInFinder
     assert acts[2].kind is RowActionKind.CopyPath
+    assert acts[3].kind is RowActionKind.CopyName && acts[3].title == "Copy Name"
+}
+
+test "pinned OS and Switchblade settings stay in empty Root above suggestions" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let st = test_launcher(ViewMode.Root, true)
+            st.platform = Platform.MacOS
+            st.visible = true
+            st.catalog.cat = CatalogIndex.demo_for(st.platform)
+            st.catalog.cmds = builtin_commands_for(st.platform)
+            st.catalog.panes = settings_panes_for(st.platform)
+            let vs = LauncherViewState.new()
+            let host = HostHandle { raw: 0 }
+            for key in ["pane:wifi", "setting:clip_retention", "cmd:clipboard"] {
+                let query = if key == "pane:wifi" { "wifi" } else if key == "cmd:clipboard" { "clipboard history" } else { "clipboard retention" }
+                app_set_query_plain(mut st, query)
+                app_refresh_results(mut st, mut vs, host)
+                for i: u64 in 0..st.rows.len() {
+                    if st.rows[i].uri_key == key { st.selected = i }
+                }
+                assert st.rows[st.selected].uri_key == key
+                app_open_actions(mut st, host)
+                app_handle_key(mut st, mut vs, host, 'p', MOD_CMD, 110)
+                assert OverrideStore.is_pinned(st.overrides, key)
+            }
+            app_set_query_plain(mut st, "")
+            app_refresh_results(mut st, mut vs, host)
+            assert st.rows.len() >= 4
+            assert st.rows[0].uri_key == "pane:wifi" && st.rows[0].is_pinned
+            assert st.rows[1].uri_key == "setting:clip_retention" && st.rows[1].is_pinned
+            assert st.rows[2].uri_key == "cmd:clipboard" && st.rows[2].is_pinned
+            assert !st.rows[3].is_pinned
+
+            // Unpinning Wi-Fi leaves the other two pinned in order.
+            assert !OverrideStore.toggle_pin(mut st.overrides, "pane:wifi")
+            app_refresh_results(mut st, mut vs, host)
+            assert st.rows[0].uri_key == "setting:clip_retention" && st.rows[0].is_pinned
+            assert st.rows[1].uri_key == "cmd:clipboard" && st.rows[1].is_pinned
+            assert !st.rows[2].is_pinned
+        }
+    }
+}
+
+test "excluded files do not consume search result slots or hide the last exact match" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let st = test_launcher(ViewMode.Root, true)
+            st.scope = SearchScope.Files
+            let vs = LauncherViewState.new()
+            let host = HostHandle { raw: 0 }
+            let entries: Vec<FileEntry> = []
+            for i: u64 in 0..49 {
+                entries.push(res_entry("report.md", "/demo/set$i", "/demo", false, 2))
+            }
+            st.idx = SearchIndex.from_entries(entries)
+            app_set_query_plain(mut st, "report.md")
+            app_refresh_results(mut st, mut vs, host)
+            assert st.rows.len() == 48
+            for i: u64 in 0..48 {
+                assert st.rows.len() > 0
+                app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.HideItem, 100 + i)
+                if i == 0 { assert st.rows.len() == 48 }
+            }
+            assert st.overrides.hidden.len() == 48
+            assert !OverrideStore.is_hidden(st.overrides, "file:/demo/set48/report.md")
+            assert st.rows.len() == 1 && st.rows[0].uri_key == "file:/demo/set48/report.md"
+
+            app_set_query_plain(mut st, "set48 report.md")
+            app_refresh_results(mut st, mut vs, host)
+            assert st.rows.len() == 1 && st.rows[0].uri_key == "file:/demo/set48/report.md"
+
+            app_set_query_plain(mut st, "report.md")
+            app_refresh_results(mut st, mut vs, host)
+            assert st.rows.len() == 1 && st.rows[0].uri_key == "file:/demo/set48/report.md"
+        }
+    }
 }

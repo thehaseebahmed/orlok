@@ -885,7 +885,8 @@ static int __cdecl sb_path_cmp(const void *a, const void *b) {
 static bool sb_contacts_dir(wchar_t *out, size_t cap) {
     if (!out || cap == 0u) return false;
     out[0] = 0;
-    const wchar_t *override = _wgetenv(L"SWITCHBLADE_CONTACTS_DIR");
+    const wchar_t *override = _wgetenv(L"ORLOK_CONTACTS_DIR");
+    if (!override || !override[0]) override = _wgetenv(L"SWITCHBLADE_CONTACTS_DIR");
     if (override && override[0]) {
         if (wcslen(override) >= cap) return false;
         wcscpy(out, override);

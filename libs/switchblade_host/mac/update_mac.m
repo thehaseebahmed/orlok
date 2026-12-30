@@ -21,6 +21,7 @@
 #include <pthread.h>
 #include <spawn.h>
 #include <stdio.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -104,11 +105,11 @@ static NSString *upd_running_bundle_path(void) {
 
 static BOOL upd_check_replaceable(NSString *app_path, NSString **err_out) {
     if (!app_path || app_path.length == 0) {
-        if (err_out) *err_out = @"Switchblade is not running from an app bundle";
+        if (err_out) *err_out = @"" BRAND_NAME " is not running from an app bundle";
         return NO;
     }
     if (g2_path_has_translocation(app_path)) {
-        if (err_out) *err_out = @"Move Switchblade to Applications and open it again";
+        if (err_out) *err_out = @"Move " BRAND_NAME " to Applications and open it again";
         return NO;
     }
     NSString *parent = [app_path stringByDeletingLastPathComponent];
@@ -136,7 +137,7 @@ static BOOL upd_check_replaceable(NSString *app_path, NSString **err_out) {
 static BOOL upd_url_allowed(NSURL *url) {
     if (!url || !url.scheme || !url.host) return NO;
     if ([url.scheme isEqualToString:@"https"]) return YES;
-    const char *override_svc = getenv("SWITCHBLADE_UPDATE_SERVICE");
+    const char *override_svc = brand_getenv("ORLOK_UPDATE_SERVICE", "SWITCHBLADE_UPDATE_SERVICE");
     if (override_svc && override_svc[0] != '\0' && [url.scheme isEqualToString:@"http"]) {
         NSString *h = url.host.lowercaseString;
         if ([h isEqualToString:@"127.0.0.1"] || [h isEqualToString:@"localhost"]) return YES;
@@ -489,7 +490,7 @@ static BOOL upd_relaunch_and_exit(NSString *dest_app, NSString **err_out) {
     };
     posix_spawnattr_t attr;
     posix_spawnattr_init(&attr);
-    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT);
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
     posix_spawn_file_actions_addopen(&fa, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
@@ -503,6 +504,8 @@ static BOOL upd_relaunch_and_exit(NSString *dest_app, NSString **err_out) {
         if (err_out) *err_out = [NSString stringWithFormat:@"could not start relaunch helper (%s)", strerror(sp)];
         return NO;
     }
+    // Close and unlink the control socket before exiting; the helper waits for our PID to exit.
+    (void)switchblade_mac_ctl_stop(0);
     _exit(0);
 }
 
@@ -589,9 +592,32 @@ static BOOL upd_display_sleep_prevented(void) {
     return prevented;
 }
 
+// Reading a Developer ID signature can evaluate its certificate chain. Publish
+// once from the updater queue. An unsigned build is a completed, empty result.
+static NSString *upd_running_team(void) {
+    static dispatch_once_t once;
+    static NSString *team;
+    static _Atomic bool ready;
+    dispatch_once(&once, ^{
+        dispatch_async(upd_queue(), ^{
+            @autoreleasepool {
+                team = g2_running_team_id();
+                atomic_store(&ready, true);
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    uint64_t host = switchblade_desktop_live_host(0);
+                    if (host) switchblade_desktop_notify_host(host, SWITCHBLADE_MENU_UPDATE_READY);
+                });
+            }
+        });
+    });
+    return atomic_load(&ready) ? team : nil;
+}
+
 uint64_t switchblade_mac_update_env(uint8_t *buf, uint64_t cap) {
     if (!buf || cap == 0) return 0;
     @autoreleasepool {
+        NSString *team = upd_running_team();
+        if (!team) return g2_copy_utf8_out(@"\t\t0\t0\t0\t\t\t0\t1", buf, cap, true);
         NSString *bundle = upd_running_bundle_path();
         if (bundle.length > 0 && upd_has_healthy_uptime()) {
             NSString *prev = upd_previous_bundle_path(bundle);
@@ -606,9 +632,9 @@ uint64_t switchblade_mac_update_env(uint8_t *buf, uint64_t cap) {
         BOOL display_busy = upd_display_sleep_prevented();
         NSString *repErr = @"";
         BOOL repOk = upd_check_replaceable(bundle, &repErr);
-        const char *envSvc = getenv("SWITCHBLADE_UPDATE_SERVICE");
+        const char *envSvc = brand_getenv("ORLOK_UPDATE_SERVICE", "SWITCHBLADE_UPDATE_SERVICE");
         NSString *rec = [NSString stringWithFormat:@"%@\t%@\t%d\t%llu\t%d\t%@\t%@\t%d",
-            g2_tsv_escape(g2_running_team_id()),
+            g2_tsv_escape(team),
             g2_tsv_escape(bundle),
             [[NSUserDefaults standardUserDefaults] boolForKey:@"DisableUpdates"] ? 1 : 0,
             (unsigned long long)idle_s,
@@ -629,7 +655,7 @@ uint64_t switchblade_mac_update_fetch(
     uint64_t h = switchblade_desktop_live_host(host);
     if (!h || url_len == 0 || url_len > UPD_URL_MAX) return 0;
     NSString *urlStr = g2_ns_from_utf8(url_b, url_len);
-    NSString *uaStr = g2_ns_from_utf8(ua_b, ua_len) ?: @"switchblade/dev/0.0.0";
+    NSString *uaStr = g2_ns_from_utf8(ua_b, ua_len) ?: @"" BRAND_CLI "/dev/0.0.0";
     NSString *etagStr = etag_len > 0 ? g2_ns_from_utf8(etag_b, etag_len) : nil;
     NSURL *url = urlStr ? [NSURL URLWithString:urlStr] : nil;
     if (!upd_url_allowed(url)) return 0;
@@ -665,7 +691,7 @@ uint64_t switchblade_mac_update_stage(
     uint64_t h = switchblade_desktop_live_host(host);
     if (!h || url_len == 0 || url_len > UPD_URL_MAX || sha_len != 64 || ver_len == 0 || root_len == 0) return 0;
     NSString *urlStr = g2_ns_from_utf8(url_b, url_len);
-    NSString *uaStr = g2_ns_from_utf8(ua_b, ua_len) ?: @"switchblade/dev/0.0.0";
+    NSString *uaStr = g2_ns_from_utf8(ua_b, ua_len) ?: @"" BRAND_CLI "/dev/0.0.0";
     NSString *shaStr = g2_ns_from_utf8(sha_b, sha_len);
     NSString *verStr = g2_ns_from_utf8(ver_b, ver_len);
     NSString *workRoot = g2_ns_from_utf8(root_b, root_len);
@@ -724,7 +750,7 @@ uint64_t switchblade_mac_update_install(
                         err ?: @"spawn error"];
                     upd_notify(h, @[@"INSTALL_ERR", shaStr, msg]);
                 } else {
-                    NSString *msg = [NSString stringWithFormat:@"Switchblade %@ is installed; quit and reopen (%@)",
+                    NSString *msg = [NSString stringWithFormat:@"" BRAND_NAME " %@ is installed; quit and reopen (%@)",
                         verStr, err ?: @"relaunch failed"];
                     upd_notify(h, @[@"INSTALL_ERR", shaStr, msg]);
                 }
@@ -739,10 +765,12 @@ uint64_t switchblade_mac_update_remove_dir(const uint8_t *path_b, uint64_t path_
     @autoreleasepool {
         NSString *p = g2_ns_from_utf8(path_b, path_len);
         if (!p || [p containsString:@".."]) return 0;
-        NSString *expectedParent = [[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/Switchblade/Updates"] stringByStandardizingPath];
+        NSString *expectedOrlok = [[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/" BRAND_NAME "/Updates"] stringByStandardizingPath];
+        NSString *expectedLegacy = [[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/Switchblade/Updates"] stringByStandardizingPath];
         NSString *clean = [p stringByStandardizingPath];
-        if (![[clean stringByDeletingLastPathComponent] isEqualToString:expectedParent]) return 0;
-        if (![clean.lastPathComponent hasPrefix:@"switchblade-update-"]) return 0;
+        NSString *parent = [clean stringByDeletingLastPathComponent];
+        if (!([parent isEqualToString:expectedOrlok] || [parent isEqualToString:expectedLegacy])) return 0;
+        if (!([clean.lastPathComponent hasPrefix:@"" BRAND_CLI "-update-"] || [clean.lastPathComponent hasPrefix:@"switchblade-update-"])) return 0;
         return [[NSFileManager defaultManager] removeItemAtPath:clean error:nil] ? 1 : 0;
     }
 }

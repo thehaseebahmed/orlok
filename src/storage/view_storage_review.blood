@@ -1,10 +1,37 @@
 namespace switchblade
 
-priv fn storage_header_width(c: StorageCleanup) -> f32 {
-    if c.marks.len() > 0 { storage_review_rect().w } else { 0.0 }
+priv const STORAGE_ROOT_W: f32 = 104.0
+priv const STORAGE_REVIEW_W: f32 = 96.0
+priv const STORAGE_HEADER_GAP: f32 = 8.0
+
+@budget(max_heap_allocs: 0)
+priv fn storage_root_rect() -> ui.Rect { header_pill_rect(STORAGE_ROOT_W) }
+
+@budget(max_heap_allocs: 0)
+priv fn storage_review_rect() -> ui.Rect {
+    header_pill_rect(STORAGE_REVIEW_W).offset(-(STORAGE_ROOT_W + STORAGE_HEADER_GAP), 0.0)
 }
 
-priv fn storage_review_rect() -> ui.Rect { header_pill_rect(96.0) }
+@budget(max_heap_allocs: 0)
+priv fn storage_header_width(c: StorageCleanup) -> f32 {
+    if c.marks.len() > 0 { STORAGE_ROOT_W + STORAGE_HEADER_GAP + STORAGE_REVIEW_W } else { STORAGE_ROOT_W }
+}
+
+/// The Home | Disk segmented pill, matching Weather's header track and thumb.
+priv fn view_emit_storage_root_pill(mut vs: LauncherViewState, disk: bool, clip: ui.Rect) {
+    let r = storage_root_rect()
+    let hov = view_track_hover(mut vs, r)
+    let layer = LAYER_OV_ROUND
+    let align: u8 = 1 | RUN_OV
+    view_layer_box(mut vs, r, clip, layer, RADIUS_HEADER, 0.0, view_glass_themed(vs.th, GlassTone.ChipActive), ui.Color.clear())
+    let seg_w = (r.w - 4.0) * 0.5
+    let thumb = r.inset_xy(2.0, 2.0).with_w(seg_w)
+    let active = if disk { thumb.offset(seg_w, 0.0) } else { thumb }
+    view_layer_box(mut vs, active, clip, layer, RADIUS_HEADER - 2.0, 0.0, view_glass_themed(vs.th, GlassTone.ControlLit), ui.Color.clear())
+    let ty = r.y + (r.h - 20.0) * 0.5
+    view_ink_text(mut vs, ui.Rect { x: r.x + 2.0, y: ty, w: seg_w, h: 20.0 }, clip, "Home", TYPE_CHIP, 1, align, if !disk { Ink.Title } else if hov { Ink.Text } else { Ink.Faint }, if !disk { State.Selected } else { State.Rest })
+    view_ink_text(mut vs, ui.Rect { x: r.x + 2.0 + seg_w, y: ty, w: seg_w, h: 20.0 }, clip, "Disk", TYPE_CHIP, 1, align, if disk { Ink.Title } else if hov { Ink.Text } else { Ink.Faint }, if disk { State.Selected } else { State.Rest })
+}
 
 priv fn storage_review_viewport(n: u64) -> ListViewport {
     ListViewport.standard_ex(75.0, n, row_h: 48.0)

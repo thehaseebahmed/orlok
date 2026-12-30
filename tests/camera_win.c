@@ -18,6 +18,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include "brand.h"
 
 #include "../libs/switchblade_host/win/camera_win_util.h"
 
@@ -64,22 +65,56 @@ extern uint64_t switchblade_mac_camera_size(uint64_t host);
 extern int64_t switchblade_mac_camera_scan_read(uint64_t host, uint8_t *buf, uint64_t cap);
 
 static void test_pure_helpers(void) {
-    // Bottom-up 2x2 BGRA: memory row 0 is the bottom (blue), row 1 the top (red).
+    // 2x2 BGRA buffer: memory row 0 is red (B=0, R=255), memory row 1 is blue (B=255, R=0).
     const uint8_t src[16] = {
         0u, 0u, 255u, 0u, 0u, 0u, 254u, 0u,
         255u, 0u, 0u, 0u, 254u, 0u, 0u, 0u,
     };
     uint8_t dst[16] = { 0 };
-    assert(sbcam_normalize_bgra(dst, sizeof(dst), 8u, src, 8, 2u, 2u, true));
+    uint32_t abs_stride = 0u;
+    bool bottom_up = false;
+
+    // Media Foundation MF_MT_DEFAULT_STRIDE: positive = top-down, negative = bottom-up.
+    assert(sbcam_resolve_rgb32_stride(2u, true, 8u, -8, &abs_stride, &bottom_up));
+    assert(abs_stride == 8u && !bottom_up);
+    assert(sbcam_normalize_bgra(dst, sizeof(dst), 8u, src, (int32_t)abs_stride, 2u, 2u, bottom_up));
+    assert(dst[0] == 0u && dst[2] == 255u && dst[3] == 255u);
+    assert(dst[8] == 255u && dst[10] == 0u && dst[11] == 255u);
+
+    // Negative MF_MT_DEFAULT_STRIDE (stored as UINT32 two's complement) is bottom-up RGB32.
+    assert(sbcam_resolve_rgb32_stride(2u, true, (uint32_t)(int32_t)-8, 8, &abs_stride, &bottom_up));
+    assert(abs_stride == 8u && bottom_up);
+    memset(dst, 0, sizeof(dst));
+    assert(sbcam_normalize_bgra(dst, sizeof(dst), 8u, src, -8, 2u, 2u, bottom_up));
     assert(dst[0] == 255u && dst[2] == 0u && dst[3] == 255u);
     assert(dst[8] == 0u && dst[10] == 255u && dst[11] == 255u);
+
+    // Absent MF_MT_DEFAULT_STRIDE uses MFGetStrideForBitmapInfoHeader's negative RGB32 fallback.
+    assert(sbcam_resolve_rgb32_stride(2u, false, 0u, -8, &abs_stride, &bottom_up));
+    assert(abs_stride == 8u && bottom_up);
+    // Zero fallback also defaults to bottom-up RGB32; undersized stride clamps to w * 4.
+    assert(sbcam_resolve_rgb32_stride(2u, false, 0u, 0, &abs_stride, &bottom_up));
+    assert(abs_stride == 8u && bottom_up);
+    assert(sbcam_resolve_rgb32_stride(2u, true, (uint32_t)(int32_t)-4, 0, &abs_stride, &bottom_up));
+    assert(abs_stride == 8u && bottom_up);
+    assert(!sbcam_resolve_rgb32_stride(0u, false, 0u, -8, &abs_stride, &bottom_up));
+
+    // Padded 2x2 surface (12-byte pitch) via IMF2DBuffer::Lock2D: scanline0 is always the top row.
+    const uint8_t padded[24] = {
+        0u, 0u, 255u, 0u, 0u, 0u, 254u, 0u, 0xAAu, 0xAAu, 0xAAu, 0xAAu,
+        255u, 0u, 0u, 0u, 254u, 0u, 0u, 0u, 0xBBu, 0xBBu, 0xBBu, 0xBBu,
+    };
     memset(dst, 0, sizeof(dst));
-    assert(sbcam_normalize_bgra(dst, sizeof(dst), 8u, src, 8, 2u, 2u, false));
+    assert(sbcam_normalize_bgra_scanline0(dst, sizeof(dst), 8u, padded, 12, 2u, 2u));
     assert(dst[0] == 0u && dst[2] == 255u && dst[3] == 255u);
-    // Negative Media Foundation stride is a top-down flag; rows still advance forward in memory.
+    assert(dst[8] == 255u && dst[10] == 0u && dst[11] == 255u);
+    // Bottom-up Lock2D: scanline0 points to row 1 (top row, blue) and pitch is -12.
     memset(dst, 0, sizeof(dst));
-    assert(sbcam_normalize_bgra(dst, sizeof(dst), 8u, src, -8, 2u, 2u, false));
-    assert(dst[0] == 0u && dst[2] == 255u && dst[3] == 255u);
+    assert(sbcam_normalize_bgra_scanline0(dst, sizeof(dst), 8u, padded + 12, -12, 2u, 2u));
+    assert(dst[0] == 255u && dst[2] == 0u && dst[3] == 255u);
+    assert(dst[8] == 0u && dst[10] == 255u && dst[11] == 255u);
+    assert(!sbcam_normalize_bgra_scanline0(dst, sizeof(dst), 8u, padded, -4, 2u, 2u));
+
     assert(!sbcam_normalize_bgra(dst, sizeof(dst), 8u, src, 4, 2u, 2u, true));
     assert(!sbcam_normalize_bgra(NULL, sizeof(dst), 8u, src, 8, 2u, 2u, true));
 
@@ -197,7 +232,7 @@ static void test_synthetic_pipeline(void) {
     out[wrote] = 0u;
     wchar_t snap_path[1024];
     assert(MultiByteToWideChar(CP_UTF8, 0, (const char *)out, -1, snap_path, 1024) > 0);
-    assert(wcsstr(snap_path, L"Switchblade-") != NULL);
+    assert(wcsstr(snap_path, BRAND_NAME_W L"-") != NULL);
     assert(wcslen(snap_path) > 4u && wcscmp(snap_path + wcslen(snap_path) - 4u, L".png") == 0);
     DWORD png_size = 0u;
     assert(file_is_png(snap_path, &png_size));

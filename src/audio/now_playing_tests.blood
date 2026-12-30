@@ -95,8 +95,8 @@ test "headless media commands never dispatch to a player and an absent live host
 }
 
 test "artwork lives under the home cache and every transport command has a label" {
-    assert media_art_cache_dir("/Users/me") == "/Users/me/.cache/switchblade/media-art"
-    assert media_art_cache_dir("") == ".cache/switchblade/media-art"
+    assert media_art_cache_dir("/Users/me") == "/Users/me/.cache/$BRAND_DIR/media-art"
+    assert media_art_cache_dir("") == ".cache/$BRAND_DIR/media-art"
     assert media_command_label(MEDIA_CMD_TOGGLE) == "Play / Pause"
     assert media_command_label(MEDIA_CMD_PLAY) == "Play"
     assert media_command_label(MEDIA_CMD_PAUSE) == "Pause"

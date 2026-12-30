@@ -136,6 +136,7 @@ priv fn oc_test_widgets(cfg: WidgetConfig, sessions: Vec<OpenCodeSession>, now_s
         ClipboardHistory.new(),
         ChatState.new(1),
         CatalogIndex.new(),
+        OverrideStore.new(),
         now_s,
         0,
     )
@@ -439,5 +440,59 @@ test "adopting a session clears context, hides chip dismiss while live, and empt
         app_clear_toast(mut plain)
         app_chat_copy_or_attach(mut plain, host, 700)
         assert plain.overlay.toast == "No answer to copy"
+    }
+}
+test "first live quick-chat submit reserves the next session generation so a restart opens fresh" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            let tmp = std.os.temp_dir("/tmp", "sb_chat_gen")?
+            let tmp_cleanup = tmp.clone()
+            defer { let _ = try std.sys.Fs.remove_tree(tmp_cleanup) }
+            let home = resolve_store_home("/home/demo", tmp)
+            let host = HostHandle { raw: 0 }
+
+            // Run 1 starts on slot 1; sending turn 1 keeps slot 1 in memory and saves slot 2 on disk.
+            assert load_chat_gen(home) == 1
+            let st1 = LauncherState {
+                home: home.clone(),
+                idx: SearchIndex.from_entries([]),
+                chat: ChatState.new(load_chat_gen(home)),
+                visible: true,
+            }
+            assert st1.is_live() && ChatState.session_id(st1.chat) == "ses_switchblade_quick_1"
+            app_chat_submit(mut st1, host, "Remember this word: pineapple", 1_000_000_000)
+            assert ChatState.session_id(st1.chat) == "ses_switchblade_quick_1"
+            assert load_chat_gen(home) == 2
+
+            // A follow-up in the same run stays on slot 1 without bumping the saved slot again.
+            app_chat_submit(mut st1, host, "Follow-up in same run", 2_000_000_000)
+            assert ChatState.session_id(st1.chat) == "ses_switchblade_quick_1"
+            assert load_chat_gen(home) == 2
+
+            // Simulated restart before the idle reset opens empty on the unused slot 2.
+            let st2 = LauncherState {
+                home: home.clone(),
+                idx: SearchIndex.from_entries([]),
+                chat: ChatState.new(load_chat_gen(home)),
+                visible: true,
+            }
+            assert st2.chat.turns.len() == 0 && ChatState.session_id(st2.chat) == "ses_switchblade_quick_2"
+            app_chat_new_thread(mut st2, host, 3_000_000_000)
+            assert ChatState.session_id(st2.chat) == "ses_switchblade_quick_2"
+            assert load_chat_gen(home) == 2
+
+            // Submitting on slot 2 reserves slot 3 for the next restart; New Thread moves cleanly to 3.
+            app_chat_submit(mut st2, host, "Which word?", 4_000_000_000)
+            assert ChatState.session_id(st2.chat) == "ses_switchblade_quick_2"
+            assert load_chat_gen(home) == 3
+            app_chat_new_thread(mut st2, host, 5_000_000_000)
+            assert ChatState.session_id(st2.chat) == "ses_switchblade_quick_3"
+            assert load_chat_gen(home) == 3
+
+            // Steering an adopted session does not consume a quick-chat generation.
+            ChatState.adopt(mut st2.chat, "ses_existing_1", "Existing", "repo")
+            app_chat_submit(mut st2, host, "Steer note", 6_000_000_000)
+            assert load_chat_gen(home) == 3
+        }
     }
 }

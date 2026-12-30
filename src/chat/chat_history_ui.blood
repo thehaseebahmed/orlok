@@ -1,0 +1,156 @@
+/// Inline searchable Chat History popover (`⌘H`) for browsing, resuming, and deleting
+/// persistent Pi JSONL sessions, sharing the Liquid Glass popover chrome of the model picker.
+namespace switchblade
+
+priv const CHAT_HISTORY_ROWS: u64 = 7
+
+/// State for Chat's inline history picker (`⌘H` or Actions › Chat History).
+pub struct ChatHistoryPicker {
+    pub open: bool = false
+    pub query: str = ""
+    pub sel: u64 = 0
+    pub items: Vec<PiSessionSummary> = []
+}
+
+priv fn app_chat_history_open(mut st: LauncherState) needs { std.sys.Fs } {
+    st.chat.picker.open = false
+    app_pi_refresh_sessions(mut st)
+    let items = pi_filter_sessions(st.live.http.pi.sessions, "")
+    st.chat.history_picker = ChatHistoryPicker { open: true, query: "", sel: 0, items }
+    st.dirty = true
+}
+
+priv fn app_chat_history_close(mut st: LauncherState) {
+    if st.chat.history_picker.open {
+        st.chat.history_picker.open = false
+        st.dirty = true
+    }
+}
+
+priv fn app_chat_history_set_query(mut st: LauncherState, q: str) {
+    st.chat.history_picker.query = q.clone()
+    st.chat.history_picker.items = pi_filter_sessions(st.live.http.pi.sessions, q)
+    if st.chat.history_picker.sel >= st.chat.history_picker.items.len() {
+        st.chat.history_picker.sel = 0
+    }
+    st.dirty = true
+}
+
+priv fn app_chat_history_resume(mut st: LauncherState, sum: PiSessionSummary, now_ns: u64) needs { std.sys.Fs } {
+    app_chat_history_close(mut st)
+    let raw = if sum.path.len() > 0 { std.sys.Fs.read_text(sum.path) ?? "" } else { "" }
+    let turns = pi_parse_session_turns(raw)
+    let next = app_chat_reset_state(st, st.chat.gen)
+    next.session_created = true
+    next.model = if sum.model.len() > 0 { .Some(sum.model.clone()) } else { .None }
+    next.turns = turns
+    next.phase = ChatPhase.Complete
+    next.last_activity_ns = now_ns
+    chat_relayout(mut next)
+    st.chat = next
+    if sum.path.len() > 0 && st.is_live() {
+        let _ = pi_net_switch_session(mut st.live.http.pi, sum.path, st_user_home(st), st.live.http.pi.pid)
+    }
+    app_set_toast(mut st, "Resumed ${pi_truncate_title(sum.title, 36)}", now_ns)
+    st.dirty = true
+}
+
+priv fn app_chat_history_delete_sel(mut st: LauncherState, now_ns: u64) needs { Store } {
+    let p = st.chat.history_picker
+    if p.items.len() == 0 || p.sel >= p.items.len() { return () }
+    let target = p.items[p.sel].clone()
+    if target.path.len() > 0 && st.is_live() {
+        Store.unlink(target.path)
+    }
+    st.live.http.pi.sessions.retain(|s: PiSessionSummary| -> bool { s.id != target.id })
+    st.chat.history_picker.items = pi_filter_sessions(st.live.http.pi.sessions, st.chat.history_picker.query)
+    if st.chat.history_picker.sel >= st.chat.history_picker.items.len() && st.chat.history_picker.items.len() > 0 {
+        st.chat.history_picker.sel = st.chat.history_picker.items.len() - 1
+    } else if st.chat.history_picker.items.len() == 0 {
+        st.chat.history_picker.sel = 0
+    }
+    app_set_toast(mut st, "Deleted chat", now_ns)
+    st.dirty = true
+}
+
+priv fn app_chat_history_key(mut st: LauncherState, key: u32, m: KeyMods, now_ns: u64) -> bool needs { AppServices, std.sys.Fs } {
+    if !(st.mode is ViewMode.Chat) || !st.chat.history_picker.open { return false }
+    let n = st.chat.history_picker.items.len()
+    if key == KEY_ESCAPE {
+        app_chat_history_close(mut st)
+    } else if key == KEY_DOWN && n > 0 {
+        st.chat.history_picker.sel = if st.chat.history_picker.sel + 1 < n { st.chat.history_picker.sel + 1 } else { 0 }
+        st.dirty = true
+    } else if key == KEY_UP && n > 0 {
+        st.chat.history_picker.sel = if st.chat.history_picker.sel > 0 { st.chat.history_picker.sel - 1 } else { n - 1 }
+        st.dirty = true
+    } else if key == KEY_RETURN && n > 0 {
+        let sum = st.chat.history_picker.items[std.num.min(st.chat.history_picker.sel, n - 1)].clone()
+        app_chat_history_resume(mut st, sum, now_ns)
+    } else if m.cmd && key == KEY_BACKSPACE && n > 0 {
+        app_chat_history_delete_sel(mut st, now_ns)
+    } else if key == KEY_BACKSPACE {
+        let q = st.chat.history_picker.query
+        if q.len() > 0 {
+            app_chat_history_set_query(mut st, q[0..utf8_floor(q, q.len() - 1)].clone())
+        }
+    }
+    true
+}
+
+priv fn app_chat_history_text(mut st: LauncherState, ch: i32) -> bool {
+    if !(st.mode is ViewMode.Chat) || !st.chat.history_picker.open { return false }
+    if ch >= ' ' && ch != 0x7f && st.chat.history_picker.query.len() < 120 {
+        let next = "${st.chat.history_picker.query}${std.text.from_scalar(ch.to_u32())}"
+        app_chat_history_set_query(mut st, next)
+    }
+    true
+}
+
+priv fn app_chat_history_click(mut st: LauncherState, px: f32, py: f32, now_ns: u64) -> bool needs { std.sys.Fs } {
+    if !st.chat.history_picker.open { return false }
+    let (start, shown) = oc_picker_window(st.chat.history_picker.items.len(), st.chat.history_picker.sel, CHAT_HISTORY_ROWS)
+    let box_r = chat_picker_rect(shown)
+    if !hit_test_rect(box_r, 0.0, px, py) {
+        app_chat_history_close(mut st)
+        return true
+    }
+    for vi: u64 in 0..shown {
+        if hit_test_rect(chat_picker_row_rect(vi), 0.0, px, py) {
+            let sum = st.chat.history_picker.items[start + vi].clone()
+            app_chat_history_resume(mut st, sum, now_ns)
+            return true
+        }
+    }
+    true
+}
+
+priv fn chat_emit_history_picker(mut vs: LauncherViewState, chat: ChatState, full_clip: ui.Rect) {
+    let p = chat.history_picker
+    let (start, shown) = oc_picker_window(p.items.len(), p.sel, CHAT_HISTORY_ROWS)
+    let box_r = chat_picker_rect(shown)
+    view_layer_box(mut vs, box_r, full_clip, 5, 12.0, RULE_W, vs.th.surface_row(Surface.Popover, State.Rest).with_alpha(0.97), view_glass_themed(vs.th, GlassTone.ChipRim))
+    let in_r = ui.Rect { x: box_r.x + 10.0, y: box_r.y + 10.0, w: box_r.w - 20.0, h: 32.0 }
+    view_fill(mut vs, in_r, full_clip, 8.0, vs.th.surface_row(Surface.Sunken, State.Rest).with_alpha(0.75))
+    let show_q = p.query.len() > 0
+    view_ink_text(
+        mut vs, in_r.offset(10.0, 0.0).with_w(in_r.w - 20.0),
+        full_clip, if show_q { p.query.clone() } else { "Search chat history…" },
+        TYPE_LABEL, 0, RUN_OV, if show_q { Ink.Title } else { Ink.Faint }, State.Rest,
+    )
+    if shown == 0 {
+        view_ink_text(mut vs, chat_picker_row_rect(0), full_clip, "No saved chats yet", TYPE_LABEL, 0, RUN_OV | 1, Ink.Faint, State.Rest)
+        return ()
+    }
+    for vi: u64 in 0..shown {
+        let s = p.items[start + vi]
+        let rr = chat_picker_row_rect(vi)
+        let is_sel = (start + vi) == p.sel
+        if is_sel {
+            view_fill(mut vs, rr.inset_xy(6.0, 1.0), full_clip, RADIUS_CONTROL, view_glass_themed(vs.th, GlassTone.ChipActive))
+        }
+        view_ink_text(mut vs, rr.offset(14.0, 2.0).with_w(rr.w - 130.0), full_clip, chat_clamp_80(s.title), TYPE_LABEL, if is_sel { 1 } else { 0 }, RUN_OV, if is_sel { Ink.Title } else { Ink.Text }, State.Rest)
+        let meta = if s.dir_name.len() > 0 { s.dir_name.clone() } else if s.model.len() > 0 { s.model.clone() } else { "${s.turn_count} turns" }
+        view_ink_text(mut vs, rr.offset(rr.w - 118.0, 2.0).with_w(104.0), full_clip, meta, TYPE_CHIP, 0, RUN_OV | 2, Ink.Faint, State.Rest)
+    }
+}

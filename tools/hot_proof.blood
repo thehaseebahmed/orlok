@@ -62,7 +62,10 @@ priv fn parent_dir(path: str) -> str {
 }
 
 priv fn find_root() -> str needs { std.sys.Env, std.sys.Fs } fails { ToolError } {
-    let env_root = std.os.env("SWITCHBLADE_ROOT") ?? ""
+    let env_root = std.os.env("ORLOK_ROOT") ?? ""
+    if env_root.len() == 0 {
+        env_root = std.os.env("SWITCHBLADE_ROOT") ?? ""
+    }
     let start = if env_root.len() > 0 { env_root } else { "." }
     let cur = try { std.sys.Fs.resolve(start)? } catch {
         std.sys.IoError { .. } => fail ToolError { msg: "hot_proof: cannot resolve repo root from $start" }
@@ -94,8 +97,12 @@ priv fn read_blood_tag(root: str) -> str needs { std.sys.Fs } {
 }
 
 priv fn resolve_blood(root: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let orlok_hot_blood = std.os.env("ORLOK_HOT_BLOOD") ?? ""
+    if orlok_hot_blood.len() > 0 { return orlok_hot_blood }
     let hot_blood = std.os.env("SWITCHBLADE_HOT_BLOOD") ?? ""
     if hot_blood.len() > 0 { return hot_blood }
+    let orlok_blood = std.os.env("ORLOK_BLOOD") ?? ""
+    if orlok_blood.len() > 0 { return orlok_blood }
     let sb_blood = std.os.env("SWITCHBLADE_BLOOD") ?? ""
     if sb_blood.len() > 0 { return sb_blood }
     "$root/.toolchain/${read_blood_tag(root)}/blood"
@@ -133,19 +140,24 @@ priv fn make_temp_dir() -> str needs { std.sys.Env, std.sys.Process } fails { To
 
 priv fn build_env(sb_home: str) -> Vec<str> needs { std.sys.Env } {
     let vars = std.sys.Env.vars()
-    let out: Vec<str> = Vec.with_capacity(vars.len() + 1)
-    let replaced = false
+    let out: Vec<str> = Vec.with_capacity(vars.len() + 2)
+    let replaced_orlok = false
+    let replaced_sb = false
     for i in 0..vars.len() {
         let k = vars[i].0.clone()
         let v = vars[i].1.clone()
-        if k == "SWITCHBLADE_HOME" {
+        if k == "ORLOK_HOME" {
+            out.push("ORLOK_HOME=$sb_home")
+            replaced_orlok = true
+        } else if k == "SWITCHBLADE_HOME" {
             out.push("SWITCHBLADE_HOME=$sb_home")
-            replaced = true
+            replaced_sb = true
         } else {
             out.push("$k=$v")
         }
     }
-    if !replaced { out.push("SWITCHBLADE_HOME=$sb_home") }
+    if !replaced_orlok { out.push("ORLOK_HOME=$sb_home") }
+    if !replaced_sb { out.push("SWITCHBLADE_HOME=$sb_home") }
     out
 }
 
@@ -689,7 +701,7 @@ priv fn init_ctx() -> ProofCtx needs { std.sys.Env, std.sys.Fs, std.sys.Process 
     let orig_main = read_bytes(main_path)?
     let tmp = make_temp_dir()?
     ProofCtx {
-        root: root.clone(), bin: "$root/.build/switchblade-dev", blood: resolve_blood(root),
+        root: root.clone(), bin: "$root/.build/orlok-dev", blood: resolve_blood(root),
         tmp: tmp.clone(), settings_path, main_path, orig_settings, orig_main,
         env: build_env("$tmp/home"),
     }

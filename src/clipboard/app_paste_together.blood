@@ -205,7 +205,7 @@ priv fn app_paste_dispatched(mut st: LauncherState, host: HostHandle, receipt: i
     paste_deck_sync_total(mut st.overlay.paste_deck, st.clipboard.paste_stack.len())
     if !st.visible && st.clipboard.paste_stack.len() == 0 { paste_deck_close(mut st.overlay.paste_deck) }
     app_sync_paste_deck_scope(mut st)
-    app_save_clipboard(st)
+    let _ = app_save_clipboard(st)
     st.dirty = true
 }
 
@@ -227,7 +227,7 @@ priv fn app_paste_together_apply_outcome(
             st.overlay.paste_deck.session_total = 0
             st.overlay.paste_deck.ring_init = false
             host_haptic(host, HapticKind.LevelChange)
-            app_save_clipboard(st)
+            let _ = app_save_clipboard(st)
             if st.is_live() { app_hide(mut st, host) }
             app_sync_paste_deck_scope(mut st)
             app_set_toast(mut st, msg, now_ns)
@@ -370,7 +370,7 @@ priv fn app_stack_paste_next_apply(
             if clip_stack_pop_front(mut st.clipboard) is .None { return () }
             paste_deck_sync_total(mut st.overlay.paste_deck, st.clipboard.paste_stack.len())
             let _ = ClipboardHistory.promote(mut st.clipboard, cid, now_epoch_s())
-            app_save_clipboard(st)
+            let _ = app_save_clipboard(st)
             app_refresh_clip_keep(mut st, Option<ClipId>.Some(cid))
             if st.is_live() {
                 app_hide(mut st, host)

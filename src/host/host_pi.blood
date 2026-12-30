@@ -1,0 +1,491 @@
+/// Pi host execution seam: runs pure `PiEffect` values over `Http`, `Store`, `Shell`, `PiRpc`,
+/// manages linear `std.sys.IoChild` handles inside `app_run`, and routes AI engine dispatch.
+namespace switchblade
+
+/// How often to look for changed Pi files while Settings or Chat shows.
+priv const PI_WATCH_NS: u64 = 1_000_000_000
+
+/// Linear process handles owned by `app_run` (`src/main.blood`), never stored in `LauncherState`.
+pub struct PiProcHandles {
+    pub rpc: Vec<std.sys.IoChild>
+    pub rpc_gen: u64
+    pub oneshot: Vec<std.sys.IoChild>
+    pub oneshot_gen: u64
+    pub install: Vec<std.sys.IoChild>
+    pub install_gen: u64
+    pub sign_in: Vec<std.sys.IoChild>
+}
+
+priv fn pi_procs_new() -> PiProcHandles {
+    PiProcHandles {
+        rpc: Vec.new_linear<std.sys.IoChild>(),
+        rpc_gen: 0,
+        oneshot: Vec.new_linear<std.sys.IoChild>(),
+        oneshot_gen: 0,
+        install: Vec.new_linear<std.sys.IoChild>(),
+        install_gen: 0,
+        sign_in: Vec.new_linear<std.sys.IoChild>(),
+    }
+}
+
+priv fn pi_close_child(move c: std.sys.IoChild) needs { std.sys.Process } {
+    std.sys.IoChild.close_stdin(mut c)
+    let exited = (try std.sys.IoChild.try_wait(mut c)).ok() ?? .None
+    if exited is .Some {
+        let _ = (try std.sys.IoChild.wait(move c)).ok()
+    } else {
+        std.sys.IoChild.abort(move c)
+    }
+}
+
+priv fn pi_stop_slot(mut slot: Vec<std.sys.IoChild>) needs { std.sys.Process } {
+    if slot.len() == 0 { return () }
+    let c = (try slot.pop()).ok() ?? return ()
+    pi_close_child(move c)
+}
+
+priv fn pi_procs_close_all(move h: PiProcHandles) needs { std.sys.Process } {
+    let PiProcHandles { rpc, rpc_gen: _, oneshot, oneshot_gen: _, install, install_gen: _, sign_in } = h
+    for c in move sign_in { pi_close_child(move c) }
+    for c in move oneshot { pi_close_child(move c) }
+    for c in move rpc { pi_close_child(move c) }
+    for c in move install { pi_close_child(move c) }
+}
+
+/// Start `raw_bin` with a piped stdin, writing its output to files.
+priv fn pi_spawn_piped(env: PiEnv, paths: PiPaths, raw_bin: str, raw_args: Vec<str>, cwd: str, out_path: str, err_path: str) -> Option<std.sys.IoChild> needs { std.sys.Fs, std.sys.Process } {
+    let parent = path_parent_dir(out_path)
+    if parent.len() > 0 { let _ = (try std.sys.Fs.make_dir_all(parent)).ok() }
+    let (bin, args) = pi_wrap_env(env, paths, raw_bin, raw_args)
+    let cmd = std.sys.command(bin)
+    for a in args { std.sys.arg(mut cmd, a) }
+    if cwd.len() > 0 && (std.sys.Fs.exists(cwd) ?? false) { std.sys.in_dir(mut cmd, cwd) }
+    let opts = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Pipe,
+        stdout: std.sys.Stream.File { path: out_path.clone(), append: false },
+        stderr: std.sys.Stream.File { path: err_path.clone(), append: false },
+        own_group: true,
+        reset_sigpipe: true,
+    }
+    try { .Some(std.sys.spawn_io(cmd, opts)?) } catch { std.sys.IoError { .. } => .None }
+}
+
+priv fn pi_write_slot_line(mut slot: Vec<std.sys.IoChild>, line: str) -> bool {
+    if slot.len() == 0 { return false }
+    let payload = std.bytes.of_str("$line\n")
+    (try std.sys.IoChild.write_all(mut slot[0], payload.view_of())).is_ok()
+}
+
+priv fn pi_poll_slot_exit(mut slot: Vec<std.sys.IoChild>) -> Option<bool> needs { std.sys.Process } {
+    if slot.len() == 0 { return .None }
+    let done = (try std.sys.IoChild.try_wait(mut slot[0])).ok() ?? .None
+    if done is .None { return .None }
+    let c = (try slot.pop()).ok() ?? return .None
+    let ex = (try std.sys.IoChild.wait(move c)).ok() ?? std.sys.Exit.Unknown
+    .Some(ex == std.sys.Exit.Code { code: 0 })
+}
+
+priv fn pi_read_new_bytes(path: str, off: u64) -> (Vec<u8>, u64) needs { std.sys.Fs } {
+    if path.len() == 0 { return ([], off) }
+    let bytes = (try std.sys.Fs.read(path)).ok() ?? return ([], off)
+    if bytes.len() <= off { return ([], off) }
+    let slice = bytes.slice(off, bytes.len())
+    let out: Vec<u8> = Vec.with_capacity(slice.len())
+    let v = slice.view_of()
+    for i: u64 in 0..v.len() { out.push(v[i]) }
+    (out, bytes.len())
+}
+
+priv const PI_ERR_TAIL_BYTES: u64 = 512
+
+priv fn pi_read_err_tail(path: str) -> str needs { std.sys.Fs } {
+    if path.len() == 0 { return "" }
+    let bytes = (try std.sys.Fs.read(path)).ok() ?? return ""
+    if bytes.len() == 0 { return "" }
+    let start = if bytes.len() > PI_ERR_TAIL_BYTES { bytes.len() - PI_ERR_TAIL_BYTES } else { 0 }
+    let slice = bytes.slice(start, bytes.len())
+    std.text.from_utf8_lossy(slice.view_of())
+}
+
+priv fn app_pi_env_paths(st: LauncherState) -> (PiEnv, PiPaths) {
+    let env = st.live.http.pi.env.clone()
+    if env.store_home.len() == 0 && st.home.len() > 0 { env.store_home = st.home.clone() }
+    let paths = if st.live.http.pi.paths.data_dir.len() > 0 { st.live.http.pi.paths.clone() } else { pi_resolve_paths(env) }
+    (env, paths)
+}
+
+/// Execute non-process side effects returned by `pi_net_*`.
+priv fn app_pi_run_effects(mut st: LauncherState, host: HostHandle, effs: Vec<PiEffect>) needs { AppServices, std.sys.Fs } {
+    for eff in effs {
+        match eff {
+            PiEffect.Proc { .. } => ()
+            PiEffect.HttpSend { backend, seq, spec } => {
+                let req_id = HttpRouter.alloc_id(mut st.live.http)
+                let owner = match backend {
+                    PiLocalBackend.Ollama => HttpOwner.PiOllama { seq }
+                    PiLocalBackend.LmStudio => HttpOwner.PiLmStudio { seq }
+                }
+                let empty: [u8] = []
+                if host_http_send(host, req_id, spec, empty) {
+                    HttpRouter.register(mut st.live.http, req_id, owner)
+                }
+            }
+            PiEffect.OpenUrl { url } => { let _ = Shell.open_url(url) }
+            PiEffect.SyncConsent => {
+                let _ = pi_sync_mcp_consent_files(st.live.http.pi.paths, st.overrides.mcp_consent)
+            }
+            PiEffect.SyncSignInExtension => {
+                let _ = Store.write_private(st.live.http.pi.paths.sign_in_ext_js, PI_SIGN_IN_EXTENSION_JS)
+            }
+            PiEffect.SyncModelsJson => {
+                if st.live.http.pi.paths.models_json.len() > 0 {
+                    let cur = std.sys.Fs.read_text(st.live.http.pi.paths.models_json) ?? ""
+                    let next = pi_merge_local_models_json(
+                        cur,
+                        st.live.http.pi.ollama_url,
+                        st.live.http.pi.ollama_models,
+                        st.live.http.pi.lmstudio_url,
+                        st.live.http.pi.lmstudio_models,
+                    )
+                    if next != cur {
+                        let _ = Store.write_private(st.live.http.pi.paths.models_json, next)
+                    }
+                    st.live.http.pi.models_json_dirty = false
+                    app_pi_sync_page(mut st)
+                }
+            }
+            PiEffect.ScanSessions => app_pi_refresh_sessions(mut st),
+        }
+    }
+}
+
+priv fn app_pi_refresh_config(mut st: LauncherState) needs { std.sys.Fs, std.sys.Clock } {
+    if !st.is_live() {
+        st.live.http.pi.sessions = pi_demo_sessions()
+        st.live.http.pi.sessions_loaded = true
+        st.live.http.pi.api_keys = pi_list_api_key_rows("")
+        st.live.http.pi.oauth_rows = pi_oauth_list_states("", now_epoch_s() * 1000, "")
+        st.live.http.pi.mcp_servers = [
+            PiMcpServer { name: "filesystem", transport: "stdio", target: "npx @modelcontextprotocol/server-filesystem", enabled: true, policy: McpConsentPolicy.Ask },
+            PiMcpServer { name: "github", transport: "http", target: "https://api.githubcopilot.com/mcp/", enabled: true, policy: McpConsentPolicy.Allow },
+        ]
+        st.live.http.pi.ollama_models = [
+            PiLocalModel { backend: PiLocalBackend.Ollama, id: "qwen3:8b", name: "qwen3:8b", detail: "qwen3 · 8B", base_url: PI_DEFAULT_OLLAMA_URL },
+        ]
+        return ()
+    }
+    let (env, paths) = app_pi_env_paths(st)
+    st.live.http.pi.paths = paths.clone()
+    st.live.http.pi.install = pi_detect_install(env, paths)
+    let auth_raw = if paths.auth_json.len() > 0 { std.sys.Fs.read_text(paths.auth_json) ?? "" } else { "" }
+    st.live.http.pi.api_keys = pi_list_api_key_rows(auth_raw)
+    st.live.http.pi.oauth_rows = pi_oauth_list_states(auth_raw, now_epoch_s() * 1000, st.live.http.pi.sign_in.pending_provider())
+    let mcp_raw = if paths.mcp_json.len() > 0 { std.sys.Fs.read_text(paths.mcp_json) ?? "" } else { "" }
+    st.live.http.pi.mcp_servers = pi_parse_mcp_json(mcp_raw, st.overrides.mcp_consent)
+    let models_raw = if paths.models_json.len() > 0 { std.sys.Fs.read_text(paths.models_json) ?? "" } else { "" }
+    st.live.http.pi.config_fp = pi_config_fingerprint(auth_raw, models_raw)
+    app_pi_refresh_sessions(mut st)
+    pin_rebuild_models(mut st.live.http.pi)
+    app_pi_sync_page(mut st)
+}
+
+/// Notice sign-ins, keys and models that Pi's own CLI or an editor changed while Settings or Chat shows.
+priv fn app_pi_watch_files(mut st: LauncherState, now_ns: u64) needs { std.sys.Fs, std.sys.Clock } {
+    let watching = st.is_live() && st.visible && (st.mode is ViewMode.Settings || st.mode is ViewMode.Chat)
+    st.live.http.pi.watching = watching
+    if !watching || now_ns < st.live.http.pi.files_checked_ns + PI_WATCH_NS { return () }
+    st.live.http.pi.files_checked_ns = now_ns
+    let (env, paths) = app_pi_env_paths(st)
+    let auth_raw = std.sys.Fs.read_text(paths.auth_json) ?? ""
+    let models_raw = std.sys.Fs.read_text(paths.models_json) ?? ""
+    let installed_now = !st.live.http.pi.install.is_installed() && pi_detect_install(env, paths).is_installed()
+    if installed_now || pi_config_fingerprint(auth_raw, models_raw) != st.live.http.pi.config_fp {
+        app_pi_refresh_config(mut st)
+        st.dirty = true
+    }
+}
+
+/// Start the chat's Pi again after its files changed, once no answer or question is under way.
+priv fn app_pi_restart_if_stale(mut st: LauncherState, host: HostHandle) needs { AppServices, std.sys.Fs } {
+    if !pi_net_is_stale(st.live.http.pi) || ChatState.is_live(st.chat) || (st.live.http.pi.pending_ui is .Some) { return () }
+    let effs = pi_net_restart_rpc(mut st.live.http.pi, st_user_home(st), st.live.http.pi.pid)
+    app_pi_run_effects(mut st, host, effs)
+}
+
+priv fn app_pi_refresh_sessions(mut st: LauncherState) needs { std.sys.Fs } {
+    if !st.is_live() {
+        st.live.http.pi.sessions = pi_demo_sessions()
+        st.live.http.pi.sessions_loaded = true
+        return ()
+    }
+    if st.live.http.pi.paths.sessions_dir.len() > 0 || st.live.http.pi.paths.user_sessions_dir.len() > 0 {
+        st.live.http.pi.sessions = pi_scan_sessions(st.live.http.pi.paths)
+        st.live.http.pi.sessions_loaded = true
+    }
+}
+
+priv fn app_pi_init_cached(mut st: LauncherState, host: HostHandle) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+    st.chat.engine = st.overrides.ai_engine
+    app_pi_refresh_config(mut st)
+    if st.is_live() && st.overrides.ai_engine is AiEngine.Pi {
+        let _ = pi_sync_mcp_consent_files(st.live.http.pi.paths, st.overrides.mcp_consent)
+        let effs = pi_net_scan_local(mut st.live.http.pi, pi_ollama_base_url(st.live.http.pi.env), pi_lmstudio_base_url(st.live.http.pi.env))
+        app_pi_run_effects(mut st, host, effs)
+    }
+}
+
+priv fn app_pi_init(mut st: LauncherState, host: HostHandle) needs { AppServices, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let env = pi_read_env(st.home)
+    st.live.http.pi.paths = pi_resolve_paths(env)
+    st.live.http.pi.env = env
+    app_pi_init_cached(mut st, host)
+}
+
+priv fn app_pi_flush(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+    let evs = pi_net_drain(mut st.live.http.pi)
+    if evs.len() > 0 {
+        app_apply_opencode_ready(mut st, host, evs, now_ns)
+        app_pi_sync_page(mut st)
+    }
+}
+
+priv fn app_pi_tick(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    st.chat.engine = st.overrides.ai_engine
+    if st.is_live() && st.live.http.pi.paths.data_dir.len() == 0 {
+        let env = pi_read_env(st.home)
+        st.live.http.pi.paths = pi_resolve_paths(env)
+        st.live.http.pi.env = env
+    }
+    if st.live.http.pi.pending_install {
+        st.live.http.pi.pending_install = false
+        if st.is_live() {
+            let (env, paths) = app_pi_env_paths(st)
+            st.live.http.pi.paths = paths.clone()
+            let (method, bin, args) = pi_plan_install(env, paths)
+            let effs = pi_net_start_install(mut st.live.http.pi, method, bin, args, st.live.http.pi.pid)
+            app_pi_run_effects(mut st, host, effs)
+            app_pi_sync_page(mut st)
+        }
+    }
+    if st.live.http.pi.pending_start {
+        st.live.http.pi.pending_start = false
+        if st.is_live() {
+            app_pi_refresh_config(mut st)
+            let effs = pi_net_start_rpc(mut st.live.http.pi, st_user_home(st), st.live.http.pi.pid)
+            app_pi_run_effects(mut st, host, effs)
+        }
+    }
+    if st.live.http.pi.consent_dirty && st.is_live() {
+        st.live.http.pi.consent_dirty = false
+        let _ = pi_sync_mcp_consent_files(st.live.http.pi.paths, st.overrides.mcp_consent)
+        let mcp_raw = std.sys.Fs.read_text(st.live.http.pi.paths.mcp_json) ?? ""
+        st.live.http.pi.mcp_servers = pi_parse_mcp_json(mcp_raw, st.overrides.mcp_consent)
+    }
+    app_pi_watch_files(mut st, now_ns)
+    app_pi_restart_if_stale(mut st, host)
+    app_pi_flush(mut st, host, now_ns)
+}
+
+/// Update one MCP server's consent policy, persist `overrides.tsv`, and mark live consent dirty.
+priv fn app_pi_set_mcp_policy(mut st: LauncherState, server: str, policy: McpConsentPolicy) -> bool needs { Store } {
+    if !pi_mcp_set_policy(mut st.overrides.mcp_consent, server, policy) { return false }
+    save_override_store(st.home, st.overrides)
+    st.live.http.pi.consent_dirty = true
+    for i: u64 in 0..st.live.http.pi.mcp_servers.len() {
+        if std.text.lower(st.live.http.pi.mcp_servers[i].name) == std.text.lower(std.text.trim(server)) {
+            st.live.http.pi.mcp_servers[i].policy = policy
+        }
+    }
+    true
+}
+
+/// Store an API key in the OS keychain/keyring/DPAPI (or 0600 fallback on headless Linux) and
+/// write only a `!command` pointer into `<agent_dir>/auth.json`. Never logs the key.
+priv fn app_pi_save_api_key(mut st: LauncherState, provider: str, key: str) -> (bool, str) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+    let prov = std.text.lower(std.text.trim(provider))
+    if !pi_provider_id_valid(prov) { return (false, "Invalid provider ID") }
+    if !pi_api_key_valid(key) { return (false, "API key contains invalid characters or length") }
+    if !st.is_live() { return (true, "Saved in demo") }
+    let (_, paths) = app_pi_env_paths(st)
+    if paths.auth_json.len() == 0 { return (false, "Missing Pi config directory") }
+    if !pi_json_is_editable(std.sys.Fs.read_text(paths.auth_json) ?? "") { return (false, PI_AUTH_UNREADABLE) }
+    let ext = if st.platform.is_windows() { "dpapi" } else { "key" }
+    let sec_path = pi_secret_file_path(paths, prov, ext)
+    let (prog, args, stdin_txt) = pi_key_store_plan(st.platform, prov, key, sec_path)
+    let (stored_os, _) = PiRpc.run_stdin(prog, args, stdin_txt, 8000)
+    let (key_ref, kind_lbl) = if stored_os {
+        (pi_key_lookup_cmd(st.platform, prov, sec_path), if st.platform.is_macos() { "Keychain" } else if st.platform.is_windows() { "DPAPI" } else { "Keyring" })
+    } else if st.platform.is_linux() && sec_path.len() > 0 && Store.write_private(sec_path, key) {
+        (pi_private_file_lookup_cmd(sec_path), "private file (0600)")
+    } else {
+        return (false, "Could not store key in OS secret store")
+    }
+    let cur = std.sys.Fs.read_text(paths.auth_json) ?? ""
+    let next = pi_auth_json_upsert_key(cur, prov, key_ref)
+    if !Store.write_private(paths.auth_json, next) {
+        return (false, "Could not update auth.json")
+    }
+    app_pi_refresh_config(mut st)
+    (true, "Saved $prov key in $kind_lbl")
+}
+
+/// Remove a provider's API key from the OS secret store, fallback file, and `auth.json`.
+priv fn app_pi_delete_api_key(mut st: LauncherState, provider: str) -> (bool, str) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+    let prov = std.text.lower(std.text.trim(provider))
+    if !pi_provider_id_valid(prov) { return (false, "Invalid provider ID") }
+    if !st.is_live() { return (true, "Removed in demo") }
+    let (_, paths) = app_pi_env_paths(st)
+    if !pi_json_is_editable(std.sys.Fs.read_text(paths.auth_json) ?? "") { return (false, PI_AUTH_UNREADABLE) }
+    let (del_prog, del_args) = pi_key_delete_plan(st.platform, prov)
+    if del_prog.len() > 0 { let _ = PiRpc.run_stdin(del_prog, del_args, "", 5000) }
+    for ext in ["key", "dpapi"] {
+        let p = pi_secret_file_path(paths, prov, ext)
+        if p.len() > 0 { Store.unlink(p) }
+    }
+    if paths.auth_json.len() > 0 {
+        let cur = std.sys.Fs.read_text(paths.auth_json) ?? ""
+        let next = pi_auth_json_remove_typed(cur, prov, "api_key")
+        let _ = Store.write_private(paths.auth_json, next)
+    }
+    app_pi_refresh_config(mut st)
+    (true, "Removed $prov API key")
+}
+
+/// Remove one OAuth subscription entry from `auth.json` without touching API keys.
+priv fn app_pi_oauth_logout(mut st: LauncherState, provider: str) -> bool needs { AppServices, std.sys.Fs, std.sys.Clock } {
+    let prov = std.text.lower(std.text.trim(provider))
+    if !pi_oauth_is_known(prov) { return false }
+    if !st.is_live() { return true }
+    let (_, paths) = app_pi_env_paths(st)
+    if paths.auth_json.len() == 0 { return false }
+    let cur = std.sys.Fs.read_text(paths.auth_json) ?? ""
+    if !pi_json_is_editable(cur) { return false }
+    if st.live.http.pi.sign_in.pending_provider() == prov { let _ = pi_net_sign_in_cancel(mut st.live.http.pi) }
+    let next = pi_auth_json_remove_typed(cur, prov, "oauth")
+    let ok = Store.write_private(paths.auth_json, next)
+    if ok {
+        if !st.live.http.pi.sign_in.is_busy() { st.live.http.pi.sign_in.step = PiSignStep.Idle }
+        app_pi_refresh_config(mut st)
+    }
+    ok
+}
+
+/// Follow the sign-in Pi, and show each step on the sign-in page.
+priv fn app_pi_pump_sign_in(mut st: LauncherState, host: HostHandle, mut slot: Vec<std.sys.IoChild>, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let before = st.live.http.pi.sign_in.step.clone()
+    let (chunk, next_off) = pi_read_new_bytes(st.live.http.pi.sign_in.out_path, st.live.http.pi.sign_in.out_off)
+    if chunk.len() > 0 {
+        st.live.http.pi.sign_in.out_off = next_off
+        let effs = pi_net_on_sign_in_bytes(mut st.live.http.pi, chunk.view_of())
+        app_pi_run_effects(mut st, host, effs)
+    }
+    if pi_poll_slot_exit(mut slot) is .Some {
+        pi_net_on_sign_in_exit(mut st.live.http.pi, pi_read_err_tail(st.live.http.pi.sign_in.err_path))
+    }
+    if st.live.http.pi.sign_in.step != before {
+        app_pi_refresh_config(mut st)
+        if !st.live.http.pi.sign_in.is_busy() { app_set_toast(mut st, st.live.http.pi.sign_in.note(), now_ns) }
+        st.dirty = true
+    }
+}
+
+/// Pump queued `PiProcCmd` commands, incremental JSONL stdout tails, and process exits in `app_run`.
+priv fn app_pi_pump(mut st: LauncherState, host: HostHandle, mut procs: PiProcHandles, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if !st.is_live() {
+        st.live.http.pi.outbox.clear()
+        return ()
+    }
+    let cmds = std.mem.take(mut st.live.http.pi.outbox)
+    let (env, paths) = app_pi_env_paths(st)
+    for cmd in cmds {
+        match cmd {
+            PiProcCmd.StartRpc { gen, bin, args, cwd, out_path, err_path } => {
+                pi_stop_slot(mut procs.rpc)
+                if pi_spawn_piped(env, paths, bin, args, cwd, out_path, err_path) is .Some(child) {
+                    procs.rpc.push(move child)
+                    procs.rpc_gen = gen
+                } else {
+                    pi_net_on_rpc_exit(mut st.live.http.pi, gen, false, pi_read_err_tail(st.live.http.pi.rpc_err_path))
+                }
+            }
+            PiProcCmd.WriteRpc { gen, line } => {
+                if procs.rpc_gen == gen && !pi_write_slot_line(mut procs.rpc, line) {
+                    pi_net_on_rpc_exit(mut st.live.http.pi, gen, false, pi_read_err_tail(st.live.http.pi.rpc_err_path))
+                }
+            }
+            PiProcCmd.StopRpc { .. } => pi_stop_slot(mut procs.rpc),
+            PiProcCmd.StartOneshot { gen, bin, args, cwd, out_path, err_path, prompt_line } => {
+                pi_stop_slot(mut procs.oneshot)
+                if pi_spawn_piped(env, paths, bin, args, cwd, out_path, err_path) is .Some(child) {
+                    procs.oneshot.push(move child)
+                    procs.oneshot_gen = gen
+                    let _ = pi_write_slot_line(mut procs.oneshot, prompt_line)
+                } else {
+                    st.live.http.pi.oneshot_running = false
+                    pin_emit(mut st.live.http.pi, OcEvent.Error { code: 0, msg: "Failed to start Pi." })
+                }
+            }
+            PiProcCmd.StopOneshot { .. } => pi_stop_slot(mut procs.oneshot),
+            PiProcCmd.StartInstall { gen, bin, args, out_path, err_path } => {
+                pi_stop_slot(mut procs.install)
+                if pi_spawn_piped(env, paths, bin, args, "", out_path, err_path) is .Some(child) {
+                    procs.install.push(move child)
+                    procs.install_gen = gen
+                } else {
+                    pi_net_on_install_exit(mut st.live.http.pi, gen, false, "Could not start installer.")
+                }
+            }
+            PiProcCmd.StartSignIn { bin, args, out_path, err_path, prompt_line } => {
+                pi_stop_slot(mut procs.sign_in)
+                if pi_spawn_piped(env, paths, bin, args, "", out_path, err_path) is .Some(child) {
+                    procs.sign_in.push(move child)
+                    let _ = pi_write_slot_line(mut procs.sign_in, prompt_line)
+                } else {
+                    pi_net_on_sign_in_exit(mut st.live.http.pi, "")
+                }
+            }
+            PiProcCmd.WriteSignIn { line } => { let _ = pi_write_slot_line(mut procs.sign_in, line) }
+            PiProcCmd.StopSignIn => pi_stop_slot(mut procs.sign_in),
+        }
+    }
+    if procs.rpc.len() > 0 {
+        let (chunk, next_off) = pi_read_new_bytes(st.live.http.pi.rpc_out_path, st.live.http.pi.rpc_out_off)
+        if chunk.len() > 0 {
+            st.live.http.pi.rpc_out_off = next_off
+            let effs = pi_net_on_rpc_bytes(mut st.live.http.pi, chunk.view_of())
+            app_pi_run_effects(mut st, host, effs)
+        }
+        if pi_poll_slot_exit(mut procs.rpc) is .Some(ok) {
+            pi_net_on_rpc_exit(mut st.live.http.pi, procs.rpc_gen, ok, pi_read_err_tail(st.live.http.pi.rpc_err_path))
+        }
+    }
+    if procs.oneshot.len() > 0 {
+        let (chunk, next_off) = pi_read_new_bytes(st.live.http.pi.oneshot_out_path, st.live.http.pi.oneshot_out_off)
+        if chunk.len() > 0 {
+            st.live.http.pi.oneshot_out_off = next_off
+            let effs = pi_net_on_oneshot_bytes(mut st.live.http.pi, chunk.view_of())
+            app_pi_run_effects(mut st, host, effs)
+        }
+        if pi_poll_slot_exit(mut procs.oneshot) is .Some(ok) {
+            st.live.http.pi.oneshot_running = false
+            if !ok {
+                pin_emit(mut st.live.http.pi, OcEvent.Error { code: 0, msg: pi_exit_reason(pi_read_err_tail(st.live.http.pi.oneshot_err_path)) })
+            }
+        }
+    }
+    if procs.sign_in.len() > 0 { app_pi_pump_sign_in(mut st, host, mut procs.sign_in, now_ns) }
+    if procs.install.len() > 0 {
+        if pi_poll_slot_exit(mut procs.install) is .Some(ok) {
+            let tail = if ok { "" } else { pi_read_err_tail(st.live.http.pi.install_err_path) }
+            pi_net_on_install_exit(mut st.live.http.pi, procs.install_gen, ok, tail)
+            if ok {
+                app_pi_refresh_config(mut st)
+                app_set_toast(mut st, "Pi installed and ready", now_ns)
+            } else {
+                app_set_toast(mut st, "Pi installation failed", now_ns)
+            }
+            st.dirty = true
+        }
+    }
+    app_pi_flush(mut st, host, now_ns)
+}

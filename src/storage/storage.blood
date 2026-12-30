@@ -3,6 +3,8 @@
 namespace switchblade
 
 pub const STORAGE_DISK: str = "/System/Volumes/Data"
+pub const STORAGE_CACHE_TTL_S: i64 = 900
+priv const STORAGE_CACHE_LIMIT: u64 = 16
 priv const STORAGE_LIMIT: u64 = 512
 
 pub struct StoragePart {
@@ -38,6 +40,7 @@ pub struct StoragePage {
     pub skip_deep: u64 = 0
     pub free: u64 = 0
     pub count: u64 = 0
+    pub scanned_at_s: i64 = 0
     pub rows: Vec<StorageRow> = []
     pub visible: Vec<u64> = []
     pub arcs: Vec<StorageArc> = []
@@ -54,8 +57,96 @@ pub struct StorageState {
     pub cleanup: StorageCleanup = StorageCleanup {}
     pub page: StoragePage = StoragePage {}
     pub parents: Vec<StorageBack> = []
+    pub cache: Vec<StoragePage> = []
+    pub cache_live: bool = false
+    pub last_path: str = ""
+    pub last_title: str = ""
     pub request: u64 = 0
     pub awaiting_focus: bool = false
+}
+
+pub fn storage_is_disk_path(path: str) -> bool {
+    path == STORAGE_DISK || path.starts_with("$STORAGE_DISK/")
+}
+
+pub fn storage_fresh(scanned_at_s: i64, now_s: i64) -> bool {
+    scanned_at_s > 0 && now_s >= scanned_at_s && now_s - scanned_at_s < STORAGE_CACHE_TTL_S
+}
+
+pub fn storage_age_label(scanned_at_s: i64, now_s: i64) -> str {
+    if scanned_at_s <= 0 || now_s < scanned_at_s { return "" }
+    let age = now_s - scanned_at_s
+    if age < 60 { return "Scanned just now" }
+    let mins = age / 60
+    if mins < 60 { return "Scanned ${mins}m ago" }
+    let hrs = mins / 60
+    "Scanned ${hrs}h ago"
+}
+
+/// Drop cached scans and remembered location when switching between demo and live.
+pub fn StorageState.sync_mode(mut s: StorageState, live: bool) {
+    if s.cache_live == live { return }
+    s.cache.clear()
+    s.parents.clear()
+    s.last_path = ""
+    s.last_title = ""
+    s.cache_live = live
+}
+
+pub fn StorageState.cache_put(mut s: StorageState, page: StoragePage, live: bool, now_s: i64) {
+    if page.status != StorageStatus.Ready || page.path.len() == 0 || now_s <= 0 { return }
+    s.sync_mode(live)
+    let i = s.cache.len()
+    while i > 0 {
+        i -= 1
+        if s.cache[i].path == page.path || !storage_fresh(s.cache[i].scanned_at_s, now_s) {
+            let _ = (try s.cache.remove(i)).ok()
+        }
+    }
+    if s.cache.len() >= STORAGE_CACHE_LIMIT {
+        let _ = (try s.cache.remove(0)).ok()
+    }
+    let entry = page.clone()
+    entry.scanned_at_s = now_s
+    entry.track_selection = false
+    s.cache.push(entry)
+}
+
+pub fn StorageState.cache_get(mut s: StorageState, path: str, live: bool, now_s: i64) -> Option<StoragePage> {
+    s.sync_mode(live)
+    let idx = s.cache.find_index(|p: StoragePage| -> bool { p.path == path }) ?? return .None
+    if !storage_fresh(s.cache[idx].scanned_at_s, now_s) {
+        let _ = (try s.cache.remove(idx)).ok()
+        return .None
+    }
+    let entry = (try s.cache.remove(idx)).ok() ?? return .None
+    let out = entry.clone()
+    s.cache.push(entry)
+    .Some(out)
+}
+
+pub fn StorageState.cache_remove(mut s: StorageState, path: str) {
+    let idx = s.cache.find_index(|p: StoragePage| -> bool { p.path == path }) ?? return ()
+    let _ = (try s.cache.remove(idx)).ok()
+}
+
+/// Remove cached pages affected by trashing `path`: the item itself, any
+/// cached descendant, and any cached ancestor whose totals included it.
+pub fn StorageState.cache_invalidate_path(mut s: StorageState, path: str) {
+    let target = storage_local_path(path)
+    if target.len() == 0 { return }
+    let i = s.cache.len()
+    while i > 0 {
+        i -= 1
+        let cached = storage_local_path(s.cache[i].path)
+        let is_disk_root = s.cache[i].path == STORAGE_DISK && target.starts_with("/")
+        let is_same = cached == target
+        let is_desc = cached.starts_with("$target/")
+        let is_anc = cached == "/" || target.starts_with("$cached/")
+        if is_disk_root || is_same || is_desc || is_anc {
+            let _ = (try s.cache.remove(i)).ok()
+        }
+    }
 }
 
 pub fn StoragePage.filter(mut p: StoragePage, query: str) {

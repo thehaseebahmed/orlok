@@ -1,0 +1,123 @@
+/// Tests that Settings and Root search show the rows of the selected AI engine and hide the other engine's.
+namespace switchblade
+
+priv const SHARED_AI_ROWS: [SettingRow; 2] = [SettingRow.AiEngine, SettingRow.AiCommandsModel]
+priv const PI_ROWS: [SettingRow; 5] = [SettingRow.PiSetup, SettingRow.PiApiKeys, SettingRow.PiOAuth, SettingRow.PiLocalModels, SettingRow.PiMcpConsent]
+priv const OPENCODE_ROWS: [SettingRow; 3] = [SettingRow.OpenCodeUrl, SettingRow.OpenCodePassword, SettingRow.OpenCodeCliHint]
+
+priv fn engine_state(engine: AiEngine) -> LauncherState {
+    let st = tabs_state(Platform.MacOS)
+    st.panel.settings.tab = SettingsSection.OpenCode
+    st.overrides.ai_engine = engine
+    st
+}
+
+/// The AI tab's rows for `engine`, in list order.
+priv fn engine_tab_rows(engine: AiEngine) -> Vec<SettingRow> {
+    let out: Vec<SettingRow> = []
+    for r in SHARED_AI_ROWS { out.push(r) }
+    match engine {
+        AiEngine.Pi => for r in PI_ROWS { out.push(r) }
+        AiEngine.OpenCode => for r in OPENCODE_ROWS { out.push(r) }
+    }
+    out
+}
+
+test "the AI tab lists the shared rows and the selected engine's rows" {
+    for engine in [AiEngine.Pi, AiEngine.OpenCode] {
+        assert settings_state_rows(engine_state(engine)) == engine_tab_rows(engine)
+    }
+}
+
+test "Settings search finds an engine's rows only while that engine is selected" {
+    for engine in [AiEngine.Pi, AiEngine.OpenCode] {
+        let st = engine_state(engine)
+        for r in PI_ROWS {
+            st.query = r.title()
+            assert tabs_has_row(settings_state_rows(st), r) == (engine is AiEngine.Pi)
+        }
+        for r in OPENCODE_ROWS {
+            st.query = r.title()
+            assert tabs_has_row(settings_state_rows(st), r) == (engine is AiEngine.OpenCode)
+        }
+    }
+}
+
+test "switching the engine keeps AI Engine selected, in its tab and in search results" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        for query in ["", "pi"] {
+            let st = engine_state(AiEngine.Pi)
+            st.query = query.clone()
+            let rows = settings_state_rows(st)
+            for i: u64 in 0..rows.len() {
+                if rows[i] == SettingRow.AiEngine { st.selected = i }
+            }
+            for want in [AiEngine.OpenCode, AiEngine.Pi] {
+                app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 100)
+                assert st.overrides.ai_engine == want
+                assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.AiEngine)
+            }
+        }
+    }
+}
+
+test "switching the engine over ctl moves the selection off a row it hides and leaves other views alone" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let to_opencode = "{\"op\":\"ai-engine\",\"action\":\"set\",\"engine\":\"opencode\"}"
+        let st = engine_state(AiEngine.Pi)
+        st.selected = settings_state_rows(st).len() - 1
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, to_opencode, 100))
+        assert st.overrides.ai_engine == AiEngine.OpenCode && st.selected == 0
+
+        let clips = engine_state(AiEngine.Pi)
+        clips.mode = ViewMode.Clipboard
+        clips.selected = 3
+        assert ctl_response_is_ok(ctl_dispatch_live(mut clips, mut vs, host, to_opencode, 100))
+        assert clips.overrides.ai_engine == AiEngine.OpenCode && clips.selected == 3
+    }
+}
+
+test "switching the engine over ctl keeps a hotkey row selected when the setting rows above it change" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = hk_launcher()
+        app_set_query_plain(mut st, "cli")
+        let before = settings_state_rows(st).len()
+        assert settings_hotkey_rows(st)[0].key == "cmd:clipboard"
+        st.selected = before + settings_ext_rows(st).len()
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"ai-engine\",\"action\":\"set\",\"engine\":\"opencode\"}", 100))
+        assert settings_state_rows(st).len() > before
+        assert st.selected == settings_state_rows(st).len() + settings_ext_rows(st).len()
+    }
+}
+
+test "switching the engine over ctl refreshes open Root results" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = ss_test_launcher(Platform.MacOS)
+        st.overrides.ai_engine = AiEngine.OpenCode
+        app_set_query_plain(mut st, "settings server url")
+        app_rebuild_rows(mut st, host)
+        assert ss_test_find(st.rows, SettingRow.OpenCodeUrl) is .Some
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"ai-engine\",\"action\":\"set\",\"engine\":\"pi\"}", 100))
+        assert ss_test_find(st.rows, SettingRow.OpenCodeUrl) is .None
+        assert st.selected == 0
+    }
+}
+
+test "Root search offers an engine's settings only while that engine is selected" {
+    for engine in [AiEngine.Pi, AiEngine.OpenCode] {
+        let ov = OverrideStore.new()
+        ov.ai_engine = engine
+        let url = ss_test_rows_with(Platform.MacOS, ov, "settings server url", SearchScope.Root, 12)
+        assert (ss_test_find(url, SettingRow.OpenCodeUrl) is .Some) == (engine is AiEngine.OpenCode)
+        let setup = ss_test_rows_with(Platform.MacOS, ov, "settings pi setup", SearchScope.Root, 12)
+        assert (ss_test_find(setup, SettingRow.PiSetup) is .Some) == (engine is AiEngine.Pi)
+    }
+}

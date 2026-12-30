@@ -227,9 +227,9 @@ static void test_cache(void) {
 
     dict_test_clear_mem();
     wchar_t child[2048];
-    int cw = swprintf(child, sizeof(child) / sizeof(child[0]), L"%ls\\Switchblade\\dict", root);
+    int cw = swprintf(child, sizeof(child) / sizeof(child[0]), L"%ls\\Orlok\\dict", root);
     if (cw > 0) (void)RemoveDirectoryW(child);
-    int sw = swprintf(child, sizeof(child) / sizeof(child[0]), L"%ls\\Switchblade", root);
+    int sw = swprintf(child, sizeof(child) / sizeof(child[0]), L"%ls\\Orlok", root);
     if (sw > 0) (void)RemoveDirectoryW(child);
     (void)RemoveDirectoryW(root);
     CHECK(SetEnvironmentVariableW(L"LOCALAPPDATA", had_saved ? saved : NULL) != 0);

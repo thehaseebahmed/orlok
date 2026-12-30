@@ -30,11 +30,11 @@ bool sb_sh_resolve_daemon_sock_path(char *out, size_t out_sz, bool create_dir) {
     if (xdg && xdg[0] == '/' && lstat(xdg, &st) == 0 &&
         S_ISDIR(st.st_mode) && !S_ISLNK(st.st_mode) &&
         st.st_uid == uid && (st.st_mode & 0077) == 0) {
-        int w = snprintf(out, out_sz, "%s/switchblade.sock", xdg);
+        int w = snprintf(out, out_sz, "%s/" BRAND_CLI ".sock", xdg);
         if (w > 0 && (size_t)w < out_sz && (size_t)w < sun_cap) return true;
     }
     char dir[128];
-    snprintf(dir, sizeof(dir), "/tmp/switchblade-%u", (unsigned)uid);
+    snprintf(dir, sizeof(dir), "/tmp/" BRAND_CLI "-%u", (unsigned)uid);
     if (create_dir) (void)mkdir(dir, 0700);
     if (lstat(dir, &st) != 0 || !S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode) || st.st_uid != uid) {
         out[0] = '\0';
@@ -152,18 +152,30 @@ static void switchblade_linux_early_daemon_client(void) {
         while (i < n && buf[i] != 0) i++;
         i++;
     }
-    const char *env_ctl = getenv("SWITCHBLADE_CONTROL_SOCK");
-    bool want_quit = false, want_show = false, want_hide = false, want_doctor = false, start_hidden = false;
+    const char *env_ctl = brand_getenv("ORLOK_CONTROL_SOCK", "SWITCHBLADE_CONTROL_SOCK");
+    bool want_quit = false, want_show = false, want_hide = false, want_toggle = false;
+    bool want_doctor = false, start_hidden = false;
     bool bypass = (env_ctl != NULL && env_ctl[0] != '\0');
     for (int a = 1; a < argc; a++) {
         const char *arg = argv[a];
+        if (strcmp(arg, "--") == 0) {
+            if (a + 1 < argc) bypass = true;
+            break;
+        }
         if (strcmp(arg, "--doctor") == 0 || strcmp(arg, "doctor") == 0) want_doctor = true;
         else if (strcmp(arg, "--quit") == 0 || strcmp(arg, "quit") == 0) want_quit = true;
         else if (strcmp(arg, "--show") == 0 || strcmp(arg, "show") == 0) want_show = true;
         else if (strcmp(arg, "--hide") == 0 || strcmp(arg, "hide") == 0) want_hide = true;
+        else if (strcmp(arg, "--toggle") == 0 || strcmp(arg, "toggle") == 0) want_toggle = true;
         else if (strcmp(arg, "--hidden") == 0 || strcmp(arg, "--background") == 0) start_hidden = true;
         else if (argv_bypasses_daemon(arg)) bypass = true;
-        if (cli_arg_takes_value(arg) && a + 1 < argc) a++;
+        // Hand deep links, subcommands, and aliases to main() instead of sending a bare toggle.
+        // Keep this out of argv_bypasses_daemon() so cold-launching a deep link stays single-instance.
+        else if (arg[0] != '\0' && arg[0] != '-') bypass = true;
+        if (cli_arg_takes_value(arg)) {
+            if (a + 1 < argc) a++;
+            else bypass = true;
+        }
     }
     if (want_doctor && !bypass) {
         gui2_linux_run_doctor();
@@ -183,7 +195,7 @@ static void switchblade_linux_early_daemon_client(void) {
         sb_sh_send_daemon_cmd(sp, "hide\n");
         _exit(0);
     }
-    const char *msg = start_hidden ? "ping\n" : (want_show ? "show\n" : "toggle\n");
+    const char *msg = want_toggle ? "toggle\n" : (start_hidden ? "ping\n" : (want_show ? "show\n" : "toggle\n"));
     if (sb_sh_send_daemon_cmd(sp, msg)) {
         _exit(0);
     }
@@ -250,6 +262,8 @@ void sb_sh_parse_argv(LinuxShell *s, int argc, const char *const *argv, const ch
             s->light_mode = true;
         } else if (strcmp(arg, "--hidden") == 0 || strcmp(arg, "--background") == 0) {
             s->start_hidden = true;
+        } else if (strcmp(arg, "--show") == 0 || strcmp(arg, "--toggle") == 0) {
+            s->start_hidden = false;
         } else if (strcmp(arg, "--resident") == 0) {
             resident = true;
         } else if (strcmp(arg, "--quit") == 0) {
@@ -263,7 +277,7 @@ void sb_sh_parse_argv(LinuxShell *s, int argc, const char *const *argv, const ch
 }
 
 void sb_sh_parse_cmdline(LinuxShell *s, bool *want_quit) {
-    const char *env_ctl = getenv("SWITCHBLADE_CONTROL_SOCK");
+    const char *env_ctl = brand_getenv("ORLOK_CONTROL_SOCK", "SWITCHBLADE_CONTROL_SOCK");
     FILE *f = fopen("/proc/self/cmdline", "rb");
     if (!f) {
         sb_sh_parse_argv(s, 0, NULL, env_ctl, want_quit);
@@ -289,7 +303,7 @@ void sb_sh_handle_daemon_clients(LinuxShell *s) {
     if (s->daemon_fd < 0) return;
     bool woke = false;
     for (;;) {
-        int cfd = accept(s->daemon_fd, NULL, NULL);
+        int cfd = accept4(s->daemon_fd, NULL, NULL, SOCK_CLOEXEC);
         if (cfd < 0) break;
         if (!peer_uid_matches(cfd)) {
             close(cfd);

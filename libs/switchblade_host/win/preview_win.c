@@ -46,7 +46,7 @@ uint64_t switchblade_win_preview_visible(void);
 #endif
 #define SBP_DWMWCP_ROUND 2
 
-#define SBP_CLASS L"SwitchbladeFilePreview"
+#define SBP_CLASS L"OrlokFilePreview"
 #define SBP_TEXT_BYTES (256u * 1024u)
 #define SBP_MAX_IMAGE_DIM 16384u
 #define SBP_MAX_IMAGE_PIXELS (64u * 1024u * 1024u)
@@ -177,7 +177,9 @@ static wchar_t *preview_utf8_to_wide(const uint8_t *s, uint64_t n) {
 
 static bool preview_headless(void) {
     wchar_t v[16];
-    DWORD n = GetEnvironmentVariableW(L"SWITCHBLADE_HEADLESS", v, (DWORD)(sizeof(v) / sizeof(v[0])));
+    DWORD n = GetEnvironmentVariableW(L"ORLOK_HEADLESS", v, (DWORD)(sizeof(v) / sizeof(v[0])));
+    if (n == 0u || n >= (DWORD)(sizeof(v) / sizeof(v[0])))
+        n = GetEnvironmentVariableW(L"SWITCHBLADE_HEADLESS", v, (DWORD)(sizeof(v) / sizeof(v[0])));
     if (n == 0u || n >= (DWORD)(sizeof(v) / sizeof(v[0]))) return false;
     return v[0] != 0 && wcscmp(v, L"0") != 0;
 }
@@ -525,7 +527,7 @@ static wchar_t *preview_meta_text(SbPreviewKind kind, const wchar_t *note, const
     if (!wbuf_append(&b, L"\n")) goto fail;
     if (note && !wbuf_append(&b, note)) goto fail;
     if (note && !wbuf_append(&b, L"\n")) goto fail;
-    if (!wbuf_append(&b, L"\nSwitchblade previews this file read-only and never runs it.\n")) goto fail;
+    if (!wbuf_append(&b, L"\nOrlok previews this file read-only and never runs it.\n")) goto fail;
     return b.p;
 fail:
     wbuf_free(&b);
@@ -1018,7 +1020,24 @@ static void preview_render(Preview *p, HDC dc, uint32_t *bits, int w, int h, int
     GdiFlush();
     preview_fill(bits, w, h, bg_px);
     int pad = MulDiv(24, dpi, 96);
+    int line_pad = MulDiv(2, dpi, 96);
+    int gap = MulDiv(2, dpi, 96);
+    int vpad = MulDiv(10, dpi, 96);
+    // Size header text rects from real font metrics so descenders (g, j, p, q, y) never clip at
+    // 100%-200% DPI (Segoe UI 20 pt em-height excludes internal leading and has ~36 DIP tmHeight).
+    HGDIOBJ old_font = SelectObject(dc, preview_pick_font(p->font_title));
+    TEXTMETRICW tm_title;
+    int title_h = GetTextMetricsW(dc, &tm_title)
+        ? (int)(tm_title.tmHeight + tm_title.tmExternalLeading) + line_pad
+        : MulDiv(38, dpi, 96);
+    SelectObject(dc, preview_pick_font(p->font_small));
+    TEXTMETRICW tm_sub;
+    int sub_h = GetTextMetricsW(dc, &tm_sub)
+        ? (int)(tm_sub.tmHeight + tm_sub.tmExternalLeading) + line_pad
+        : MulDiv(22, dpi, 96);
     int header_h = MulDiv(78, dpi, 96);
+    int min_header_h = title_h + gap + sub_h + vpad * 2;
+    if (header_h < min_header_h) header_h = min_header_h;
     int footer_h = MulDiv(36, dpi, 96);
     HBRUSH header_brush = CreateSolidBrush(hdr_col);
     RECT hr = {0, 0, w, header_h};
@@ -1026,6 +1045,7 @@ static void preview_render(Preview *p, HDC dc, uint32_t *bits, int w, int h, int
     DeleteObject(header_brush);
     RECT card = {pad, header_h + pad / 2, w - pad, h - footer_h - pad / 2};
     if (card.right <= card.left || card.bottom <= card.top) {
+        SelectObject(dc, old_font);
         GdiFlush();
         for (size_t i = 0u; i < (size_t)w * (size_t)h; i++) bits[i] |= 0xFF000000u;
         return;
@@ -1037,15 +1057,17 @@ static void preview_render(Preview *p, HDC dc, uint32_t *bits, int w, int h, int
     FrameRect(dc, &card, border_brush);
     DeleteObject(border_brush);
 
-    HGDIOBJ old_font = SelectObject(dc, preview_pick_font(p->font_title));
+    int text_top = (header_h - (title_h + gap + sub_h)) / 2;
+    if (text_top < 0) text_top = 0;
+    SelectObject(dc, preview_pick_font(p->font_title));
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, title_col);
-    RECT tr = {pad, header_h / 2 - MulDiv(26, dpi, 96), w - pad, header_h / 2};
+    RECT tr = {pad, text_top, w - pad, text_top + title_h};
     DrawTextW(dc, p->content.title ? p->content.title : L"Preview", -1, &tr,
               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
     SelectObject(dc, preview_pick_font(p->font_small));
     SetTextColor(dc, sub_col);
-    RECT sr = {pad, header_h / 2, w - pad, header_h - 4};
+    RECT sr = {pad, tr.bottom + gap, w - pad, tr.bottom + gap + sub_h};
     DrawTextW(dc, p->content.subtitle ? p->content.subtitle : L"", -1, &sr,
               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
@@ -1248,7 +1270,7 @@ static bool preview_window_create(void) {
     if (!preview_bounds_for_panel(&b)) return false;
     HWND owner = g_preview.panel;
     HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-                                SBP_CLASS, L"Switchblade Preview", WS_POPUP,
+                                SBP_CLASS, L"Orlok Preview", WS_POPUP,
                                 b.x, b.y, b.w, b.h, owner, NULL, GetModuleHandleW(NULL), NULL);
     if (!hwnd) return false;
     BOOL dark = g_preview.light_theme ? FALSE : TRUE;
@@ -1417,10 +1439,12 @@ static bool preview_encode_png(const wchar_t *out, int w, int h, const void *bit
     return ok;
 }
 
-uint64_t switchblade_win_preview_render_offscreen(const uint8_t *path, uint64_t path_len,
-                                                  const uint8_t *out_png, uint64_t out_len,
-                                                  uint64_t width, uint64_t height) {
+uint64_t switchblade_win_preview_render_offscreen_dpi(const uint8_t *path, uint64_t path_len,
+                                                      const uint8_t *out_png, uint64_t out_len,
+                                                      uint64_t width, uint64_t height,
+                                                      uint64_t dpi_in) {
     if (!path || path_len == 0u || !out_png || out_len == 0u) return 0u;
+    int dpi = (dpi_in >= 48u && dpi_in <= 480u) ? (int)dpi_in : 96;
     wchar_t *wp = preview_utf8_to_wide(path, path_len);
     wchar_t *out = preview_utf8_to_wide(out_png, out_len);
     if (!wp || !out) {
@@ -1471,8 +1495,8 @@ uint64_t switchblade_win_preview_render_offscreen(const uint8_t *path, uint64_t 
     memset(&local, 0, sizeof(local));
     local.content = content;
     local.light_theme = light;
-    preview_fonts_init(&local, 96);
-    preview_render(&local, dc, (uint32_t *)bits, w, h, 96);
+    preview_fonts_init(&local, dpi);
+    preview_render(&local, dc, (uint32_t *)bits, w, h, dpi);
     bool ok = preview_encode_png(out, w, h, bits);
     preview_fonts_free(&local);
     DeleteDC(dc);
@@ -1481,4 +1505,10 @@ uint64_t switchblade_win_preview_render_offscreen(const uint8_t *path, uint64_t 
     free(wp);
     free(out);
     return ok ? 1u : 0u;
+}
+
+uint64_t switchblade_win_preview_render_offscreen(const uint8_t *path, uint64_t path_len,
+                                                  const uint8_t *out_png, uint64_t out_len,
+                                                  uint64_t width, uint64_t height) {
+    return switchblade_win_preview_render_offscreen_dpi(path, path_len, out_png, out_len, width, height, 96u);
 }

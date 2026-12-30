@@ -1,6 +1,7 @@
 // Linux audio (pactl), color picker, OCR (tesseract), and ctl socket.
 #define _GNU_SOURCE
 #include "os_linux_internal.h"
+#include "os_linux_audio.h"
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/un.h>
@@ -8,116 +9,8 @@
 // ============================================================================
 // PipeWire / PulseAudio Audio Device Switcher & Volume (pactl)
 // ============================================================================
-typedef struct {
-    uint64_t id;
-    bool     is_input;
-    char     pactl_name[256];
-} AudioDevMap;
-static AudioDevMap g_audio_devs[64];
-static uint32_t    g_audio_dev_count = 0;
-
-
-// One line of `pactl <arg1> <arg2>`, forced to LC_ALL=C: pactl translates its own yes/no values,
-// so a localized session would otherwise read "ja"/"nein" as neither. False on any failure or empty output.
-static bool read_pactl_one_line_argv(const char *arg1, const char *arg2, char *out, size_t out_sz) {
-    out[0] = 0;
-    char *argv[4] = { (char *)"pactl", (char *)arg1, (char *)arg2, NULL };
-    Gui2LinuxChildOpts opts = { .timeout_ms = 200, .merge_stderr = false, .drain_to_eof = false, .force_c_locale = true };
-    int code = 127;
-    size_t n = gui2_linux_run_child(argv, &opts, out, out_sz, &code);
-    if (code != 0 || n == 0) {
-        out[0] = 0;
-        return false;
-    }
-    char *nl = strchr(out, '\n');
-    if (nl) *nl = 0;
-    os_lin_trim_nl(out);
-    return out[0] != 0;
-}
-
-static size_t emit_pactl_dev(
-    bool is_input, uint64_t cur_id, const char *cur_name, const char *cur_desc,
-    const char *def_name, uint8_t *buf, size_t off, size_t cap
-) {
-    if (!cur_name[0] || (is_input && strstr(cur_name, ".monitor") != NULL)) return off;
-    int is_def = (def_name[0] && strcmp(cur_name, def_name) == 0) ? 1 : 0;
-    const char *tr = strstr(cur_name, "bluez") ? "bluetooth" : (strstr(cur_name, "usb") ? "usb" : "builtin");
-    const char *disp = cur_desc[0] ? cur_desc : cur_name;
-    if (g_audio_dev_count < 64) {
-        g_audio_devs[g_audio_dev_count].id = cur_id;
-        g_audio_devs[g_audio_dev_count].is_input = is_input;
-        snprintf(g_audio_devs[g_audio_dev_count].pactl_name, sizeof(g_audio_devs[0].pactl_name), "%s", cur_name);
-        g_audio_dev_count++;
-    }
-    int w = snprintf((char *)buf + off, cap - off, "DEV\t%llu\t%s\t%d\t%s\t%s\n",
-                     (unsigned long long)cur_id, is_input ? "in" : "out", is_def, tr, disp);
-    if (w > 0 && off + (size_t)w < cap) off += (size_t)w;
-    return off;
-}
-
-static size_t append_pactl_devs(bool is_input, const char *def_name, uint8_t *buf, size_t off, size_t cap) {
-    char *raw = (char *)malloc(65536u);
-    if (!raw) return off;
-    char *argv[4] = { (char *)"pactl", (char *)"list", (char *)(is_input ? "sources" : "sinks"), NULL };
-    Gui2LinuxChildOpts opts = { .timeout_ms = 200, .merge_stderr = false, .drain_to_eof = false, .force_c_locale = true };
-    int code = 127;
-    size_t n = gui2_linux_run_child(argv, &opts, raw, 65536u, &code);
-    if (n == 0 || code == 124) {
-        free(raw);
-        return off;
-    }
-    uint64_t cur_id = 0;
-    char cur_name[256] = { 0 };
-    char cur_desc[256] = { 0 };
-    bool have = false;
-    char *cursor = raw;
-    while (*cursor) {
-        char *line = cursor;
-        char *nl = strchr(cursor, '\n');
-        if (nl) { *nl = '\0'; cursor = nl + 1; }
-        else { cursor += strlen(cursor); }
-        os_lin_trim_nl(line);
-        const char *p = line;
-        while (*p == ' ' || *p == '\t') p++;
-        if (strncmp(line, is_input ? "Source #" : "Sink #", is_input ? 8 : 6) == 0) {
-            if (have) off = emit_pactl_dev(is_input, cur_id, cur_name, cur_desc, def_name, buf, off, cap);
-            cur_id = gui2_parse_u64(line + (is_input ? 8 : 6), NULL);
-            cur_name[0] = 0; cur_desc[0] = 0; have = true;
-        } else if (strncmp(p, "Name: ", 6) == 0) {
-            snprintf(cur_name, sizeof(cur_name), "%s", p + 6);
-        } else if (strncmp(p, "Description: ", 13) == 0) {
-            snprintf(cur_desc, sizeof(cur_desc), "%s", p + 13);
-        }
-    }
-    if (have) off = emit_pactl_dev(is_input, cur_id, cur_name, cur_desc, def_name, buf, off, cap);
-    free(raw);
-    return off;
-}
-
 uint64_t switchblade_mac_audio_read(uint8_t *buf, uint64_t cap) {
-    if (!buf || cap == 0 || !os_lin_has_cmd("pactl")) return 0;
-    g_audio_dev_count = 0;
-    char def_sink[256] = { 0 }, def_src[256] = { 0 }, vol_s[256] = { 0 }, mute_s[128] = { 0 };
-    // Bail immediately if PipeWire/PulseAudio is unresponsive instead of stalling across 6 calls.
-    if (!read_pactl_one_line_argv("get-default-sink", NULL, def_sink, sizeof(def_sink))) return 0;
-    if (!read_pactl_one_line_argv("get-default-source", NULL, def_src, sizeof(def_src))) return 0;
-    (void)read_pactl_one_line_argv("get-sink-volume", "@DEFAULT_SINK@", vol_s, sizeof(vol_s));
-    (void)read_pactl_one_line_argv("get-sink-mute", "@DEFAULT_SINK@", mute_s, sizeof(mute_s));
-    uint64_t pct = 50;
-    char *pc = strchr(vol_s, '%');
-    if (pc) {
-        char *q = pc;
-        while (q > vol_s && q[-1] >= '0' && q[-1] <= '9') q--;
-        pct = gui2_parse_u64(q, NULL);
-        if (pct > 100) pct = 100;
-    }
-    int muted = strstr(mute_s, "yes") ? 1 : 0;
-    size_t off = 0;
-    int w = snprintf((char *)buf, (size_t)cap, "VOL\t%llu\t%d\t1\n", (unsigned long long)pct, muted);
-    if (w > 0 && (size_t)w < cap) off = (size_t)w;
-    off = append_pactl_devs(false, def_sink, buf, off, (size_t)cap);
-    off = append_pactl_devs(true, def_src, buf, off, (size_t)cap);
-    return (uint64_t)off;
+    return os_lin_audio_read(buf, cap);
 }
 
 static uint64_t spawn_detached_pactl(const char *subcmd, const char *arg1, const char *arg2) {
@@ -162,42 +55,97 @@ uint64_t switchblade_mac_system_command(uint64_t op) {
     (void)gui2_linux_run_child(argv, &opts, out, sizeof(out), &code);
     if (code != 0) return 0;
     char mute_s[128] = { 0 };
-    if (!read_pactl_one_line_argv("get-source-mute", "@DEFAULT_SOURCE@", mute_s, sizeof(mute_s))) return 0;
+    if (!read_pactl_one_line_argv("get-source-mute", "@DEFAULT_SOURCE@", mute_s, sizeof(mute_s), NULL)) return 0;
     if (strstr(mute_s, "yes")) return 2uLL;
     if (strstr(mute_s, "no")) return 1uLL;
     return 0;
 }
 
 // ============================================================================
-// Color Picker (hyprpicker / kdialog / zenity) & Screen OCR (grim + slurp + tesseract)
+// Color Picker (session-aware) & Screen OCR (grim + slurp + tesseract)
 // ============================================================================
-static void *color_pick_thread(void *arg) {
-    uint64_t host = (uint64_t)(uintptr_t)arg;
-    char *argv_hp[] = { (char *)"hyprpicker", (char *)"-n", NULL };
-    char *argv_kd[] = { (char *)"kdialog", (char *)"--getcolor", NULL };
-    char *argv_zn[] = { (char *)"zenity", (char *)"--color-selection", NULL };
-    char *const *argv = NULL;
-    if (os_lin_has_cmd("hyprpicker")) argv = argv_hp;
-    else if (os_lin_has_cmd("kdialog")) argv = argv_kd;
-    else if (os_lin_has_cmd("zenity")) argv = argv_zn;
-    if (!argv) { gui2_linux_shell_post_menu(host, GUI2_MENU_COLOR_CANCELLED, 0); return NULL; }
-
-    char out[128] = { 0 };
-    Gui2LinuxChildOpts opts = { .timeout_ms = 120000, .merge_stderr = false, .drain_to_eof = true };
-    int code = 127;
-    if (gui2_linux_run_child((char *const *)argv, &opts, out, sizeof(out), &code) > 0 && code == 0) {
-        os_lin_trim_nl(out);
+static bool color_pick_is_hyprland(bool is_wl) {
+    const char *sig = getenv("HYPRLAND_INSTANCE_SIGNATURE");
+    if (!is_wl || !sig || !sig[0] || strchr(sig, '/')) return false;
+    char path[512];
+    struct stat st;
+    const char *rt = getenv("XDG_RUNTIME_DIR");
+    if (rt && rt[0]) {
+        int n = snprintf(path, sizeof(path), "%s/hypr/%s/.socket.sock", rt, sig);
+        if (n > 0 && (size_t)n < sizeof(path) && stat(path, &st) == 0 && S_ISSOCK(st.st_mode)) return true;
     }
-    char *h = strchr(out, '#');
+    int n = snprintf(path, sizeof(path), "/tmp/hypr/%s/.socket.sock", sig);
+    return n > 0 && (size_t)n < sizeof(path) && stat(path, &st) == 0 && S_ISSOCK(st.st_mode);
+}
+
+static bool color_pick_parse_rgb(const char *out, int32_t *packed_out) {
+    const char *h = strchr(out, '#');
     if (h && strlen(h) >= 7) {
         int r1 = os_lin_hex_val(h[1]), r2 = os_lin_hex_val(h[2]);
         int g1 = os_lin_hex_val(h[3]), g2 = os_lin_hex_val(h[4]);
         int b1 = os_lin_hex_val(h[5]), b2 = os_lin_hex_val(h[6]);
         if (r1 >= 0 && r2 >= 0 && g1 >= 0 && g2 >= 0 && b1 >= 0 && b2 >= 0) {
-            int32_t packed = ((r1 * 16 + r2) << 16) | ((g1 * 16 + g2) << 8) | (b1 * 16 + b2);
-            gui2_linux_shell_post_menu(host, GUI2_MENU_COLOR_PICKED, packed);
-            return NULL;
+            *packed_out = ((r1 * 16 + r2) << 16) | ((g1 * 16 + g2) << 8) | (b1 * 16 + b2);
+            return true;
         }
+    }
+    // GTK3/GTK4 zenity --color-selection prints rgb(r,g,b) or rgba(r,g,b,a).
+    const char *p = strstr(out, "rgb");
+    if (p) {
+        int r = -1, g = -1, b = -1;
+        if ((sscanf(p, "rgb(%d , %d , %d)", &r, &g, &b) == 3 ||
+             sscanf(p, "rgba(%d , %d , %d ,", &r, &g, &b) == 3) &&
+            r >= 0 && r <= 255 && g >= 0 && g <= 255 && b >= 0 && b <= 255) {
+            *packed_out = (r << 16) | (g << 8) | b;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void *color_pick_thread(void *arg) {
+    uint64_t host = (uint64_t)(uintptr_t)arg;
+    // Omit hyprpicker's -n (--notify) so it does not double-notify alongside Switchblade.
+    char *argv_hp[] = { (char *)"hyprpicker", NULL };
+    char *argv_xc[] = { (char *)"xcolor", NULL };
+    char *argv_kd[] = { (char *)"kdialog", (char *)"--getcolor", NULL };
+    char *argv_kc[] = { (char *)"kcolorchooser", (char *)"--print", NULL };
+    char *argv_zn[] = { (char *)"zenity", (char *)"--color-selection", NULL };
+    char *argv_gp[] = { (char *)"gpick", (char *)"-p", (char *)"-s", (char *)"-o", NULL };
+
+    const char *wl = getenv("WAYLAND_DISPLAY"), *st = getenv("XDG_SESSION_TYPE");
+    const char *x11 = getenv("DISPLAY"), *de = getenv("XDG_CURRENT_DESKTOP");
+    bool is_wl = (wl && wl[0]) || (st && strcmp(st, "wayland") == 0);
+    bool is_gnome = de && (strcasestr(de, "GNOME") || strcasestr(de, "Unity") ||
+                           strcasestr(de, "Pantheon") || strcasestr(de, "Budgie"));
+    typedef struct { char *const *argv; bool exit1_is_cancel; } PickerCand;
+    PickerCand cands[6];
+    size_t nc = 0;
+    if (color_pick_is_hyprland(is_wl)) cands[nc++] = (PickerCand){ argv_hp, false };
+    if (!is_wl && x11 && x11[0]) cands[nc++] = (PickerCand){ argv_xc, true };
+    if (is_gnome) cands[nc++] = (PickerCand){ argv_zn, true };
+    cands[nc++] = (PickerCand){ argv_kd, true };
+    cands[nc++] = (PickerCand){ argv_kc, true };
+    if (!is_gnome) cands[nc++] = (PickerCand){ argv_zn, true };
+    cands[nc++] = (PickerCand){ argv_gp, true };
+
+    Gui2LinuxChildOpts opts = { .timeout_ms = 120000, .merge_stderr = false, .drain_to_eof = true };
+    for (size_t i = 0; i < nc; i++) {
+        if (!os_lin_has_cmd(cands[i].argv[0])) continue;
+        char out[128] = { 0 };
+        int code = 127;
+        size_t got = gui2_linux_run_child(cands[i].argv, &opts, out, sizeof(out), &code);
+        if (got > 0 && code == 0) {
+            os_lin_trim_nl(out);
+            int32_t packed = 0;
+            if (color_pick_parse_rgb(out, &packed)) {
+                gui2_linux_shell_post_menu(host, GUI2_MENU_COLOR_PICKED, packed);
+                return NULL;
+            }
+        }
+        // Stop on user cancel (exit 0 with no color, or exit 1 for dialog pickers) and timeout;
+        // fall through when hyprpicker or a broken backend fails to run.
+        if (code == 0 || code == 124 || (code == 1 && cands[i].exit1_is_cancel)) break;
     }
     gui2_linux_shell_post_menu(host, GUI2_MENU_COLOR_CANCELLED, 0);
     return NULL;
@@ -214,70 +162,204 @@ static pthread_mutex_t g_socr_mu = PTHREAD_MUTEX_INITIALIZER;
 static char            g_socr_buf[32768];
 static size_t          g_socr_len = 0;
 
+typedef enum { SOCR_OK = 0, SOCR_CANCEL = 1, SOCR_ERR = 2 } SocrCapStatus;
+typedef enum {
+    SOCR_TOOL_GRIM,
+    SOCR_TOOL_SPECTACLE,
+    SOCR_TOOL_GNOME,
+    SOCR_TOOL_FLAMESHOT,
+    SOCR_TOOL_MAIM,
+    SOCR_TOOL_SCROT,
+    SOCR_TOOL_XFCE,
+    SOCR_TOOL_IMPORT,
+} SocrTool;
+
+static void socr_finish(uint64_t host, const char *prefix, const char *msg) {
+    pthread_mutex_lock(&g_socr_mu);
+    if (msg && msg[0]) snprintf(g_socr_buf, sizeof(g_socr_buf), "%s%s", prefix, msg);
+    else snprintf(g_socr_buf, sizeof(g_socr_buf), "%s", prefix);
+    g_socr_len = strlen(g_socr_buf);
+    pthread_mutex_unlock(&g_socr_mu);
+    gui2_linux_shell_post_menu(host, GUI2_MENU_SCREEN_OCR_READY, 0);
+}
+
+static bool socr_file_nonempty(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0;
+}
+
+static bool socr_looks_cancelled(const char *msg) {
+    return !msg[0] || strcasestr(msg, "cancel") != NULL || strcasestr(msg, "abort") != NULL;
+}
+
+static bool socr_tool_available(SocrTool t) {
+    switch (t) {
+        case SOCR_TOOL_GRIM:      return os_lin_has_cmd("grim") && os_lin_has_cmd("slurp");
+        case SOCR_TOOL_SPECTACLE: return os_lin_has_cmd("spectacle");
+        case SOCR_TOOL_GNOME:     return os_lin_has_cmd("gnome-screenshot");
+        case SOCR_TOOL_FLAMESHOT: return os_lin_has_cmd("flameshot");
+        case SOCR_TOOL_MAIM:      return os_lin_has_cmd("maim");
+        case SOCR_TOOL_SCROT:     return os_lin_has_cmd("scrot");
+        case SOCR_TOOL_XFCE:      return os_lin_has_cmd("xfce4-screenshooter");
+        case SOCR_TOOL_IMPORT:    return os_lin_has_cmd("import");
+    }
+    return false;
+}
+
+static SocrCapStatus socr_run_file_tool(char *const argv[], const char *png_path, char *err, size_t err_sz) {
+    char out[256] = { 0 };
+    Gui2LinuxChildOpts opts = { .timeout_ms = 60000, .merge_stderr = true, .drain_to_eof = true };
+    int code = 127;
+    (void)gui2_linux_run_child(argv, &opts, out, sizeof(out), &code);
+    os_lin_trim_clean(out);
+    if (code == 0 && socr_file_nonempty(png_path)) return SOCR_OK;
+    if (code == 0 || (code == 1 && socr_looks_cancelled(out))) return SOCR_CANCEL;
+    snprintf(err, err_sz, "Screen capture failed (%s)", argv[0]);
+    return SOCR_ERR;
+}
+
+static SocrCapStatus socr_run_tool(SocrTool t, const char *png_path, char *err, size_t err_sz) {
+    unlink(png_path);
+    if (t == SOCR_TOOL_GRIM) {
+        char geom[256] = { 0 };
+        char *slurp_argv[] = { (char *)"slurp", NULL };
+        Gui2LinuxChildOpts sopts = { .timeout_ms = 60000, .merge_stderr = true, .drain_to_eof = true };
+        int scode = 127;
+        (void)gui2_linux_run_child(slurp_argv, &sopts, geom, sizeof(geom), &scode);
+        os_lin_trim_clean(geom);
+        if (scode != 0 || !geom[0]) {
+            if (scode == 0 || (scode == 1 && socr_looks_cancelled(geom))) return SOCR_CANCEL;
+            snprintf(err, err_sz, "Region selection failed (slurp unsupported on this compositor)");
+            return SOCR_ERR;
+        }
+        char *grim_argv[] = { (char *)"grim", (char *)"-g", geom, (char *)png_path, NULL };
+        Gui2LinuxChildOpts gopts = { .timeout_ms = 5000, .merge_stderr = false, .drain_to_eof = true };
+        char sink[64];
+        int gcode = 127;
+        (void)gui2_linux_run_child(grim_argv, &gopts, sink, sizeof(sink), &gcode);
+        if (gcode == 0 && socr_file_nonempty(png_path)) return SOCR_OK;
+        snprintf(err, err_sz, "Screen capture failed (grim)");
+        return SOCR_ERR;
+    }
+    if (t == SOCR_TOOL_FLAMESHOT) {
+        const size_t cap = 16u * 1024u * 1024u + 1u;
+        uint8_t *buf = (uint8_t *)malloc(cap);
+        if (!buf) { snprintf(err, err_sz, "Out of memory during screen capture"); return SOCR_ERR; }
+        char *argv[] = { (char *)"flameshot", (char *)"gui", (char *)"--raw", NULL };
+        Gui2LinuxChildOpts opts = { .timeout_ms = 60000, .merge_stderr = false, .drain_to_eof = false };
+        int code = 127;
+        size_t n = gui2_linux_run_child(argv, &opts, (char *)buf, cap, &code);
+        bool is_png = (code == 0 && n >= 24u && buf[0] == 0x89u && buf[1] == 'P' && buf[2] == 'N' && buf[3] == 'G');
+        bool wrote = is_png && gui2_linux_write_private_bytes(png_path, buf, n);
+        free(buf);
+        if (wrote) return SOCR_OK;
+        if (n == 0 && (code == 0 || code == 1)) return SOCR_CANCEL;
+        snprintf(err, err_sz, "Screen capture failed (flameshot)");
+        return SOCR_ERR;
+    }
+    char *a_spec[]  = { (char *)"spectacle", (char *)"-b", (char *)"-n", (char *)"-r", (char *)"-o", (char *)png_path, NULL };
+    char *a_gnome[] = { (char *)"gnome-screenshot", (char *)"-a", (char *)"-f", (char *)png_path, NULL };
+    char *a_maim[]  = { (char *)"maim", (char *)"-s", (char *)png_path, NULL };
+    char *a_scrot[] = { (char *)"scrot", (char *)"-s", (char *)png_path, NULL };
+    char *a_xfce[]  = { (char *)"xfce4-screenshooter", (char *)"-r", (char *)"-s", (char *)png_path, NULL };
+    char *a_imp[]   = { (char *)"import", (char *)png_path, NULL };
+    switch (t) {
+        case SOCR_TOOL_SPECTACLE: return socr_run_file_tool(a_spec, png_path, err, err_sz);
+        case SOCR_TOOL_GNOME:     return socr_run_file_tool(a_gnome, png_path, err, err_sz);
+        case SOCR_TOOL_MAIM:      return socr_run_file_tool(a_maim, png_path, err, err_sz);
+        case SOCR_TOOL_SCROT:     return socr_run_file_tool(a_scrot, png_path, err, err_sz);
+        case SOCR_TOOL_XFCE:      return socr_run_file_tool(a_xfce, png_path, err, err_sz);
+        case SOCR_TOOL_IMPORT:    return socr_run_file_tool(a_imp, png_path, err, err_sz);
+        default: break;
+    }
+    return SOCR_ERR;
+}
+
+static SocrCapStatus socr_capture_region(const char *png_path, char *err, size_t err_sz) {
+    const char *wl = getenv("WAYLAND_DISPLAY");
+    const char *st = getenv("XDG_SESSION_TYPE");
+    const char *x11 = getenv("DISPLAY");
+    const char *de = getenv("XDG_CURRENT_DESKTOP");
+    bool is_wl = (wl && wl[0]) || (st && strcmp(st, "wayland") == 0);
+    bool is_x11 = !is_wl && x11 && x11[0];
+    if (!is_wl && !is_x11) {
+        snprintf(err, err_sz, "Screen OCR needs an active Wayland or X11 display");
+        return SOCR_ERR;
+    }
+    bool is_kde = de && strcasestr(de, "KDE") != NULL;
+    bool is_gnome = de && (strcasestr(de, "GNOME") != NULL || strcasestr(de, "Unity") != NULL ||
+                           strcasestr(de, "Pantheon") != NULL || strcasestr(de, "Budgie") != NULL);
+
+    static const SocrTool kWlKde[]   = { SOCR_TOOL_SPECTACLE, SOCR_TOOL_FLAMESHOT, SOCR_TOOL_GRIM, SOCR_TOOL_GNOME };
+    static const SocrTool kWlGnome[] = { SOCR_TOOL_GNOME, SOCR_TOOL_FLAMESHOT, SOCR_TOOL_SPECTACLE, SOCR_TOOL_GRIM };
+    static const SocrTool kWlOther[] = { SOCR_TOOL_GRIM, SOCR_TOOL_SPECTACLE, SOCR_TOOL_GNOME, SOCR_TOOL_FLAMESHOT };
+    static const SocrTool kX11[]     = { SOCR_TOOL_MAIM, SOCR_TOOL_SCROT, SOCR_TOOL_FLAMESHOT, SOCR_TOOL_SPECTACLE,
+                                         SOCR_TOOL_GNOME, SOCR_TOOL_XFCE, SOCR_TOOL_IMPORT };
+    const SocrTool *order = is_x11 ? kX11 : (is_kde ? kWlKde : (is_gnome ? kWlGnome : kWlOther));
+    size_t count = is_x11 ? (sizeof(kX11) / sizeof(kX11[0])) : 4u;
+
+    bool tried = false;
+    for (size_t i = 0; i < count; i++) {
+        if (!socr_tool_available(order[i])) continue;
+        tried = true;
+        SocrCapStatus rc = socr_run_tool(order[i], png_path, err, err_sz);
+        if (rc != SOCR_ERR) return rc;
+    }
+    if (!tried) {
+        if (is_x11) snprintf(err, err_sz, "Install maim, scrot, or flameshot for Screen OCR");
+        else if (is_kde) snprintf(err, err_sz, "Install spectacle or flameshot for Screen OCR");
+        else if (is_gnome) snprintf(err, err_sz, "Install gnome-screenshot or flameshot for Screen OCR");
+        else snprintf(err, err_sz, "Install grim and slurp (or spectacle/gnome-screenshot) for Screen OCR");
+    }
+    return SOCR_ERR;
+}
+
 static void *screen_ocr_thread(void *arg) {
     uint64_t host = (uint64_t)(uintptr_t)arg;
-    if (!os_lin_has_cmd("tesseract") || !os_lin_has_cmd("grim") || !os_lin_has_cmd("slurp")) {
-        pthread_mutex_lock(&g_socr_mu);
-        snprintf(g_socr_buf, sizeof(g_socr_buf), "CANCEL\n");
-        g_socr_len = strlen(g_socr_buf);
-        pthread_mutex_unlock(&g_socr_mu);
-        gui2_linux_shell_post_menu(host, GUI2_MENU_SCREEN_OCR_READY, 0);
+    if (!os_lin_has_cmd("tesseract")) {
+        socr_finish(host, "ERROR\t", "Install tesseract to use Screen OCR");
         return NULL;
     }
 
-    char geom[128] = { 0 };
-    char *slurp_argv[] = { (char *)"slurp", NULL };
-    Gui2LinuxChildOpts slurp_opts = { .timeout_ms = 60000, .merge_stderr = false, .drain_to_eof = true };
-    int slurp_code = 127;
-    (void)gui2_linux_run_child(slurp_argv, &slurp_opts, geom, sizeof(geom), &slurp_code);
-    os_lin_trim_nl(geom);
-    if (slurp_code != 0 || !geom[0]) {
-        pthread_mutex_lock(&g_socr_mu);
-        snprintf(g_socr_buf, sizeof(g_socr_buf), "CANCEL\n");
-        g_socr_len = strlen(g_socr_buf);
-        pthread_mutex_unlock(&g_socr_mu);
-        gui2_linux_shell_post_menu(host, GUI2_MENU_SCREEN_OCR_READY, 0);
+    char tmp_dir[256] = "/tmp/" BRAND_CLI "-socr-XXXXXX";
+    const char *rt = getenv("XDG_RUNTIME_DIR");
+    if (rt && rt[0] == '/' && access(rt, W_OK | X_OK) == 0) {
+        int tw = snprintf(tmp_dir, sizeof(tmp_dir), "%s/" BRAND_CLI "-socr-XXXXXX", rt);
+        if (tw <= 0 || (size_t)tw >= sizeof(tmp_dir)) snprintf(tmp_dir, sizeof(tmp_dir), "/tmp/" BRAND_CLI "-socr-XXXXXX");
+    }
+    if (mkdtemp(tmp_dir) == NULL) {
+        socr_finish(host, "ERROR\t", "Could not create temporary directory for Screen OCR");
+        return NULL;
+    }
+    (void)chmod(tmp_dir, 0700);
+    char png_path[320];
+    snprintf(png_path, sizeof(png_path), "%s/crop.png", tmp_dir);
+
+    char err[256] = { 0 };
+    SocrCapStatus cap_rc = socr_capture_region(png_path, err, sizeof(err));
+    if (cap_rc != SOCR_OK) {
+        unlink(png_path);
+        rmdir(tmp_dir);
+        if (cap_rc == SOCR_CANCEL) socr_finish(host, "CANCEL\n", NULL);
+        else socr_finish(host, "ERROR\t", err[0] ? err : "Screen capture failed");
         return NULL;
     }
 
     char raw[30000] = { 0 };
-    size_t n = 0;
-    char tmp_dir[256] = "/tmp/switchblade-socr-XXXXXX";
-    const char *rt = getenv("XDG_RUNTIME_DIR");
-    if (rt && rt[0] == '/' && access(rt, W_OK | X_OK) == 0) {
-        int tw = snprintf(tmp_dir, sizeof(tmp_dir), "%s/switchblade-socr-XXXXXX", rt);
-        if (tw <= 0 || (size_t)tw >= sizeof(tmp_dir)) snprintf(tmp_dir, sizeof(tmp_dir), "/tmp/switchblade-socr-XXXXXX");
-    }
-    if (mkdtemp(tmp_dir) != NULL) {
-        (void)chmod(tmp_dir, 0700);
-        char png_path[320];
-        snprintf(png_path, sizeof(png_path), "%s/crop.png", tmp_dir);
-        char *grim_argv[] = { (char *)"grim", (char *)"-g", geom, png_path, NULL };
-        Gui2LinuxChildOpts grim_opts = { .timeout_ms = 5000, .merge_stderr = false, .drain_to_eof = true };
-        char sink_out[64];
-        int grim_code = 127;
-        (void)gui2_linux_run_child(grim_argv, &grim_opts, sink_out, sizeof(sink_out), &grim_code);
-        if (grim_code == 0) {
-            char *tess_argv[] = { (char *)"tesseract", png_path, (char *)"stdout", NULL };
-            Gui2LinuxChildOpts tess_opts = { .timeout_ms = 10000, .merge_stderr = false, .drain_to_eof = true };
-            int tess_code = 127;
-            n = gui2_linux_run_child(tess_argv, &tess_opts, raw, sizeof(raw), &tess_code);
-            if (tess_code != 0) { n = 0; raw[0] = 0; }
-        }
-        unlink(png_path);
-        rmdir(tmp_dir);
+    char *tess_argv[] = { (char *)"tesseract", png_path, (char *)"stdout", NULL };
+    Gui2LinuxChildOpts tess_opts = { .timeout_ms = 10000, .merge_stderr = false, .drain_to_eof = true };
+    int tess_code = 127;
+    size_t n = gui2_linux_run_child(tess_argv, &tess_opts, raw, sizeof(raw), &tess_code);
+    unlink(png_path);
+    rmdir(tmp_dir);
+    if (tess_code != 0) {
+        socr_finish(host, "ERROR\t", "Tesseract failed; check that OCR language data is installed");
+        return NULL;
     }
 
     while (n > 0 && (raw[n - 1] == '\n' || raw[n - 1] == '\r' || raw[n - 1] == ' ')) raw[--n] = 0;
-    pthread_mutex_lock(&g_socr_mu);
-    if (n == 0) {
-        snprintf(g_socr_buf, sizeof(g_socr_buf), "EMPTY\n");
-    } else {
-        snprintf(g_socr_buf, sizeof(g_socr_buf), "OK\t%s", raw);
-    }
-    g_socr_len = strlen(g_socr_buf);
-    pthread_mutex_unlock(&g_socr_mu);
-    gui2_linux_shell_post_menu(host, GUI2_MENU_SCREEN_OCR_READY, 0);
+    if (n == 0) socr_finish(host, "EMPTY\n", NULL);
+    else socr_finish(host, "OK\t", raw);
     return NULL;
 }
 
@@ -360,7 +442,7 @@ static void *ctl_accept_thread(void *arg) {
     while (!atomic_load(&g_ctl_stop_flag)) {
         int lfd = atomic_load(&g_ctl_listen);
         if (lfd < 0) break;
-        int cfd = accept(lfd, NULL, NULL);
+        int cfd = accept4(lfd, NULL, NULL, SOCK_CLOEXEC);
         if (cfd < 0) {
             if (errno == EINTR) continue;
             break;

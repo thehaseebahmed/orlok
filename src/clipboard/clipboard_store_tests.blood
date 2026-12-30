@@ -110,7 +110,7 @@ test "decode_tsv skips header, blank, corrupt, oversized and duplicate rows with
     assert !none.recording
 }
 
-test "decode_tsv reads at most CLIP_DECODE_MAX_ROWS then trims to default TwoThousand cap" {
+test "decode_tsv reads at most CLIP_DECODE_MAX_ROWS and leaves cap trimming to enforce_limits" {
     let max_items = ClipMaxItems.TwoThousand.cap()
     let raw: str = "SWITCHBLADE_CLIP_V2\n"
     let too_big: str = clip_test_repeat_ascii(CLIP_MAX_BYTES + 1)
@@ -121,11 +121,13 @@ test "decode_tsv reads at most CLIP_DECODE_MAX_ROWS then trims to default TwoTho
         raw.push("0\t$i\t0\t0\t0\t\tclip-$i\n")
     }
     let h: ClipboardHistory = ClipboardHistory.decode_tsv(raw)
+    assert h.items.len() == CLIP_DECODE_MAX_ROWS
+    assert h.next_id.to_u64() == CLIP_DECODE_MAX_ROWS + 1
+    assert ClipboardHistory.enforce_limits(mut h) == CLIP_DECODE_MAX_ROWS - max_items
     assert h.items.len() == max_items
     assert h.items[0].text.len() == CLIP_MAX_BYTES
     assert h.items[1].text == "clip-0"
     assert h.items[max_items - 1].text == "clip-1998"
-    assert h.next_id.to_u64() == CLIP_DECODE_MAX_ROWS + 1
 }
 
 
@@ -230,4 +232,340 @@ test "decode_tsv accepts future trailing columns and blocks cache sweep when row
         "SWITCHBLADE_CLIP_V2\n0\t78\t4\t0\t80\t/fixture/zero.png\t\n0\t79\t4\t10\t10\t\t\n0\t80\t0\t0\t0\t\t   \n"
     )
     assert bad_img.items.len() == 0 && bad_img.skipped_rows == 3 && !clip_sweep_allowed(bad_img)
+}
+
+priv struct ClipStoreLog {
+    allow_write: bool
+    ops: Vec<str> = []
+    writes: Vec<str> = []
+    unlinks: Vec<str> = []
+}
+
+priv service ClipStoreSpyCtl {
+    fn record_write(path: str) -> bool
+    fn record_unlink(path: str)
+    fn snapshot() -> ClipStoreLog
+    fn reset(allow: bool)
+}
+
+priv fn clip_store_spy_new(allow_write: bool) -> std.sync.Shared<std.sync.Mutex<ClipStoreLog>> {
+    std.sync.Shared.new_mutex<ClipStoreLog>(ClipStoreLog { allow_write })
+}
+
+priv layer ClipStoreSpyState(initial_allow: bool): ClipStoreSpyCtl {
+    let state: std.sync.Shared<std.sync.Mutex<ClipStoreLog>> = clip_store_spy_new(initial_allow)
+    fn record_write(path: str) -> bool {
+        let ok = false
+        std.sync.Shared.with_mutex<ClipStoreLog, ()>(state, { mut s: ClipStoreLog =>
+            s.ops.push("write")
+            s.writes.push(path.clone())
+            ok = s.allow_write
+        })
+        ok
+    }
+    fn record_unlink(path: str) {
+        std.sync.Shared.with_mutex<ClipStoreLog, ()>(state, { mut s: ClipStoreLog =>
+            s.ops.push("unlink")
+            s.unlinks.push(path.clone())
+        })
+    }
+    fn snapshot() -> ClipStoreLog {
+        let out = ClipStoreLog { allow_write: false }
+        std.sync.Shared.with_mutex<ClipStoreLog, ()>(state, { mut s: ClipStoreLog => out = s.clone() })
+        out
+    }
+    fn reset(allow: bool) {
+        std.sync.Shared.with_mutex<ClipStoreLog, ()>(state, { mut s: ClipStoreLog =>
+            s = ClipStoreLog { allow_write: allow }
+        })
+    }
+}
+
+priv layer ClipStoreSpy: Store needs { ClipStoreSpyCtl } {
+    fn write_config(home: str, name: str, text: str) -> bool { let _ = home; let _ = name; let _ = text; true }
+    fn read_private(path: str) -> str { let _ = path; "" }
+    fn read_private_checked(path: str) -> ConfigRead { let _ = path; ConfigRead.Missing }
+    fn write_private(path: str, text: str) -> bool { let _ = text; ClipStoreSpyCtl.record_write(path) }
+    fn unlink(path: str) { ClipStoreSpyCtl.record_unlink(path) }
+}
+
+priv fn clip_save_test_select(mut st: LauncherState, target: ClipId) {
+    for i: u64 in 0..st.input.clip_indices.len() {
+        if st.clipboard.items[st.input.clip_indices[i]].id == target {
+            st.selected = i
+            return ()
+        }
+    }
+}
+
+priv fn clip_save_test_launcher(demo: bool, home: str, img_path: str) -> (LauncherState, ClipId, ClipId, ClipId) {
+    let st = test_launcher(ViewMode.Clipboard, demo)
+    st.home = home.clone()
+    st.clipboard = clip_test_history()
+    assert ClipboardHistory.record(mut st.clipboard, "pinned synthetic note", 100)
+    let pin_id = st.clipboard.items[0].id
+    assert ClipboardHistory.toggle_pin(mut st.clipboard, pin_id)
+    assert ClipboardHistory.record(mut st.clipboard, "unpinned synthetic note", 200)
+    let txt_id = st.clipboard.items[0].id
+    assert ClipboardHistory.record_image(mut st.clipboard, img_path, 64, 64, 300)
+    let img_id = st.clipboard.items[0].id
+    let _ = clip_stack_push(mut st.clipboard, img_id)
+    app_refresh_clip_keep_at(mut st, .None, 400)
+    (st, pin_id, txt_id, img_id)
+}
+
+test "clipboard delete, clear unpinned, and pin roll back and keep attachments when save fails" {
+    provide { std.sys.Host, AppTest } {
+        provide { ClipStoreSpyState(false) } {
+            provide { ClipStoreSpy } {
+                let home = resolve_store_home("/Users/demo", "/fixture/sb-clip-fail")
+                let tsv_path = host_data_path(home, "clipboard.tsv")
+                let img_path = "${host_data_path(home, "clip-images")}/shot.png"
+                let (st, pin_id, txt_id, img_id) = clip_save_test_launcher(false, home, img_path)
+                let host = HostHandle { raw: 0 }
+                let vs = LauncherViewState.new()
+                let before_tsv = ClipboardHistory.encode_tsv(st.clipboard)
+                let before_rev = st.clipboard.stack_revision
+                let before_indices = st.input.clip_indices.clone()
+
+                // DeleteClip fails: entry, paste stack, selection, and backing PNG stay intact.
+                clip_save_test_select(mut st, img_id)
+                let sel_img = st.selected
+                app_exec_clip_action(mut st, host, RowActionKind.DeleteClip, 10)
+                assert ClipboardHistory.encode_tsv(st.clipboard) == before_tsv
+                assert st.clipboard.evicted_image_paths.len() == 0
+                assert st.clipboard.paste_stack == [img_id] && st.clipboard.stack_revision == before_rev
+                assert st.input.clip_indices == before_indices && st.selected == sel_img
+                assert st.overlay.toast == CLIP_SAVE_FAILED_TOAST
+                assert !st.overlay.toast.contains("Deleted")
+                let log1 = ClipStoreSpyCtl.snapshot()
+                assert log1.writes == [tsv_path.clone()] && log1.unlinks.len() == 0
+
+                // ClearClips fails: unpinned entries and backing PNG stay intact.
+                ClipStoreSpyCtl.reset(false)
+                st.scroll_y = 12.0
+                app_exec_clip_action(mut st, host, RowActionKind.ClearClips, 20)
+                assert ClipboardHistory.encode_tsv(st.clipboard) == before_tsv
+                assert st.clipboard.evicted_image_paths.len() == 0
+                assert st.clipboard.paste_stack == [img_id] && st.clipboard.stack_revision == before_rev
+                assert st.input.clip_indices == before_indices && st.selected == sel_img && st.scroll_y == 12.0
+                assert st.overlay.toast == CLIP_SAVE_FAILED_TOAST
+                assert !st.overlay.toast.contains("Cleared")
+                let log2 = ClipStoreSpyCtl.snapshot()
+                assert log2.writes == [tsv_path.clone()] && log2.unlinks.len() == 0
+
+                // PinClip fails: pinned state is restored and no success toast is shown.
+                ClipStoreSpyCtl.reset(false)
+                clip_save_test_select(mut st, txt_id)
+                app_toggle_clip_pin(mut st, mut vs, host, 30)
+                assert !ClipboardHistory.is_pinned(st.clipboard, txt_id)
+                assert ClipboardHistory.is_pinned(st.clipboard, pin_id)
+                assert ClipboardHistory.encode_tsv(st.clipboard) == before_tsv
+                assert st.overlay.toast == CLIP_SAVE_FAILED_TOAST
+                assert ClipStoreSpyCtl.snapshot().writes == [tsv_path.clone()]
+
+                // Live run with empty home also refuses to report deletion.
+                ClipStoreSpyCtl.reset(true)
+                st.home = ""
+                clip_save_test_select(mut st, txt_id)
+                app_exec_clip_action(mut st, host, RowActionKind.DeleteClip, 40)
+                assert ClipboardHistory.encode_tsv(st.clipboard) == before_tsv
+                assert st.overlay.toast == CLIP_SAVE_FAILED_TOAST
+                assert ClipStoreSpyCtl.snapshot().writes.len() == 0
+                assert ClipStoreSpyCtl.snapshot().unlinks.len() == 0
+
+                // Background recording does not unlink evicted attachments when save fails.
+                st.home = home.clone()
+                ClipStoreSpyCtl.reset(false)
+                st.clipboard.evicted_image_paths.push(img_path.clone())
+                app_after_clip_recorded(mut st, .None)
+                assert ClipStoreSpyCtl.snapshot().unlinks.len() == 0
+                assert st.clipboard.evicted_image_paths == [img_path]
+            }
+        }
+    }
+}
+
+test "clipboard delete, clear unpinned, and pin save before unlinking when write succeeds" {
+    provide { std.sys.Host, AppTest } {
+        provide { ClipStoreSpyState(true) } {
+            provide { ClipStoreSpy } {
+                let home = resolve_store_home("/Users/demo", "/fixture/sb-clip-ok")
+                let img_dir = host_data_path(home, "clip-images")
+                let img1 = "$img_dir/one.png"
+                let img2 = "$img_dir/two.png"
+                let (st, pin_id, txt_id, img_id) = clip_save_test_launcher(false, home, img1)
+                let host = HostHandle { raw: 0 }
+                let vs = LauncherViewState.new()
+
+                clip_save_test_select(mut st, img_id)
+                app_exec_clip_action(mut st, host, RowActionKind.DeleteClip, 10)
+                assert st.clipboard.items.len() == 2
+                assert st.clipboard.paste_stack.len() == 0
+                assert st.overlay.toast == "Deleted"
+                let log1 = ClipStoreSpyCtl.snapshot()
+                assert log1.ops == ["write", "unlink"]
+                assert log1.unlinks == [img1]
+
+                ClipStoreSpyCtl.reset(true)
+                clip_save_test_select(mut st, txt_id)
+                app_toggle_clip_pin(mut st, mut vs, host, 20)
+                assert ClipboardHistory.is_pinned(st.clipboard, txt_id)
+                assert st.overlay.toast == "Pinned"
+                app_toggle_clip_pin(mut st, mut vs, host, 30)
+                assert !ClipboardHistory.is_pinned(st.clipboard, txt_id)
+                assert st.overlay.toast == "Unpinned"
+
+                assert ClipboardHistory.record_image(mut st.clipboard, img2, 32, 32, 500)
+                app_refresh_clip_keep_at(mut st, .None, 500)
+                ClipStoreSpyCtl.reset(true)
+                app_exec_clip_action(mut st, host, RowActionKind.ClearClips, 40)
+                assert st.clipboard.items.len() == 1 && st.clipboard.items[0].id == pin_id
+                assert st.selected == 0 && st.scroll_y == 0.0
+                assert st.overlay.toast == "Cleared unpinned"
+                let log2 = ClipStoreSpyCtl.snapshot()
+                assert log2.ops == ["write", "unlink"]
+                assert log2.unlinks == [img2]
+            }
+        }
+    }
+}
+
+test "clipboard delete, clear unpinned, and pin succeed in demo mode without touching Store" {
+    provide { std.sys.Host, AppTest } {
+        provide { ClipStoreSpyState(false) } {
+            provide { ClipStoreSpy } {
+                let home = resolve_store_home("/Users/demo", "/fixture/sb-clip-demo")
+                let img_path = "${host_data_path(home, "clip-images")}/demo.png"
+                let (st, pin_id, txt_id, img_id) = clip_save_test_launcher(true, home, img_path)
+                let host = HostHandle { raw: 0 }
+                let vs = LauncherViewState.new()
+
+                clip_save_test_select(mut st, txt_id)
+                app_toggle_clip_pin(mut st, mut vs, host, 10)
+                assert ClipboardHistory.is_pinned(st.clipboard, txt_id) && st.overlay.toast == "Pinned"
+                app_toggle_clip_pin(mut st, mut vs, host, 20)
+                assert !ClipboardHistory.is_pinned(st.clipboard, txt_id) && st.overlay.toast == "Unpinned"
+
+                clip_save_test_select(mut st, img_id)
+                app_exec_clip_action(mut st, host, RowActionKind.DeleteClip, 30)
+                assert st.clipboard.items.len() == 2 && st.overlay.toast == "Deleted"
+
+                app_exec_clip_action(mut st, host, RowActionKind.ClearClips, 40)
+                assert st.clipboard.items.len() == 1 && st.clipboard.items[0].id == pin_id
+                assert st.overlay.toast == "Cleared unpinned"
+
+                let log = ClipStoreSpyCtl.snapshot()
+                assert log.writes.len() == 0 && log.unlinks.len() == 0
+            }
+        }
+    }
+}
+
+test "Store.Live clipboard delete preserves backing PNG when clipboard.tsv cannot be replaced" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            let tmp = "${std.sys.temp_dir()}/sb-clip-save-${std.sys.Process.pid()}"
+            let _ = std.sys.Fs.remove_tree(tmp) ?? ()
+            defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }
+            let home = resolve_store_home("/Users/demo", tmp)
+            let img_dir = host_data_path(home, "clip-images")
+            let tsv_path = host_data_path(home, "clipboard.tsv")
+            let img_path = "$img_dir/sample.png"
+            std.sys.Fs.make_dir_all(img_dir)?
+            std.sys.Fs.write(img_path, std.bytes.of_str("synthetic-png"))?
+            // A directory at clipboard.tsv makes atomic rename fail on POSIX (even as root) and Windows.
+            std.sys.Fs.make_dir_all(tsv_path)?
+
+            let (st, pin_id, _txt_id, img_id) = clip_save_test_launcher(false, home, img_path)
+            let host = HostHandle { raw: 0 }
+            clip_save_test_select(mut st, img_id)
+            app_exec_clip_action(mut st, host, RowActionKind.DeleteClip, 10)
+            assert st.clipboard.items.len() == 3
+            assert st.overlay.toast == CLIP_SAVE_FAILED_TOAST
+            assert std.sys.Fs.exists(img_path)?
+
+            // Once clipboard.tsv can be written, deletion persists and removes the backing PNG.
+            std.sys.Fs.remove_tree(tsv_path)?
+            app_exec_clip_action(mut st, host, RowActionKind.DeleteClip, 20)
+            assert st.clipboard.items.len() == 2
+            assert st.overlay.toast == "Deleted"
+            assert !std.sys.Fs.exists(img_path)?
+            let reloaded = ClipboardHistory.decode_tsv(load_clipboard_tsv_raw(home))
+            assert reloaded.items.len() == 2
+            assert reloaded.items.any(|e: ClipEntry| -> bool { e.pinned && e.text == "pinned synthetic note" })
+            assert !reloaded.items.any(|e: ClipEntry| -> bool { e.kind is ClipKind.Image })
+            let _ = pin_id
+        }
+    }
+}
+
+test "reload past CLIP_DECODE_MAX_ROWS preserves pinned images and blocks sweep when unpinned rows are omitted" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            let tmp = "${std.sys.temp_dir()}/sb-clip-limit-${std.sys.Process.pid()}"
+            let _ = std.sys.Fs.remove_tree(tmp) ?? ()
+            std.sys.Fs.make_dir_all(tmp)?
+            defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }
+
+            let st = test_launcher(ViewMode.Root, false)
+            st.home = resolve_store_home("/fixture", tmp)
+            st.overrides.clip_max_items = ClipMaxItems.Unlimited
+            st.overrides.clip_retention = ClipRetention.Forever
+            let dir = host_data_path(st.home, "clip-images")
+            let pin_img = "$dir/pin.png"
+            let orphan_img = "$dir/orphan.png"
+            let tail_img = "$dir/tail.png"
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.Fs.write(pin_img, std.bytes.of_str("synthetic-pin"))?
+            std.sys.Fs.write(orphan_img, std.bytes.of_str("synthetic-orphan"))?
+
+            let h = ClipboardHistory.new()
+            h.max_items = ClipMaxItems.Unlimited
+            h.retention = ClipRetention.Forever
+            for i: u64 in 0..CLIP_DECODE_MAX_ROWS {
+                let id = clip_next_id(mut h)
+                h.items.push(clip_make_entry(id, "sample-$i", 2))
+            }
+            let pin = clip_next_id(mut h)
+            h.items.push(clip_make_image_entry(pin, pin_img, 10, 10, 13, 1))
+            assert ClipboardHistory.toggle_pin(mut h, pin)
+            assert ClipboardHistory.enforce_limits(mut h) == 0
+            st.clipboard = h
+            assert app_save_clipboard(st)
+
+            // Complete load: 20,000 unpinned + 1 pinned image. Sweep removes only the true orphan.
+            let raw = load_clipboard_tsv_raw(st.home)
+            st.clipboard = ClipboardHistory.decode_tsv(raw)
+            assert st.clipboard.items.len() == CLIP_DECODE_MAX_ROWS + 1
+            assert st.clipboard.skipped_rows == 0 && clip_sweep_allowed(st.clipboard)
+            assert ClipboardHistory.filter_by(st.clipboard, "", ClipFilter.Pinned).len() == 1
+            app_clip_apply_limits(mut st, HostHandle { raw: 0 }, 3)
+            assert std.sys.Fs.exists(pin_img)?
+            assert !std.sys.Fs.exists(orphan_img)?
+
+            // A second save and reload keeps the pinned image and its backing file.
+            assert app_save_clipboard(st)
+            let saved_again = load_clipboard_tsv_raw(st.home)
+            assert saved_again.contains("pin.png")
+            let again = ClipboardHistory.decode_tsv(saved_again)
+            assert again.items.len() == CLIP_DECODE_MAX_ROWS + 1
+            assert ClipboardHistory.filter_by(again, "", ClipFilter.Pinned).len() == 1
+            assert std.sys.Fs.exists(pin_img)?
+
+            // Truncated load: an extra unpinned image past the cap is omitted, increments skipped_rows,
+            // and blocks orphan sweep so its backing file stays intact while still listed on disk.
+            std.sys.Fs.write(tail_img, std.bytes.of_str("synthetic-tail"))?
+            let with_tail = saved_again.clone()
+            with_tail.push("0\t1\t4\t10\t10\t$tail_img\t\t\t\t14\n")
+            assert save_clipboard_tsv_raw(st.home, with_tail)
+            st.clipboard = ClipboardHistory.decode_tsv(load_clipboard_tsv_raw(st.home))
+            assert st.clipboard.items.len() == CLIP_DECODE_MAX_ROWS + 1
+            assert st.clipboard.skipped_rows == 1 && !clip_sweep_allowed(st.clipboard)
+            assert ClipboardHistory.filter_by(st.clipboard, "", ClipFilter.Pinned).len() == 1
+            app_clip_apply_limits(mut st, HostHandle { raw: 0 }, 4)
+            assert std.sys.Fs.exists(pin_img)?
+            assert std.sys.Fs.exists(tail_img)?
+        }
+    }
 }

@@ -24,9 +24,14 @@ priv fn watch_restore_root_selection(rows: Vec<DisplayRow>, prev_sel: u64, keep_
     (clamped, actions_open)
 }
 
+priv fn app_watch_roots(st: LauncherState) -> Vec<str> {
+    if st.rt.synthetic_catalog || !st.is_live() { return [] }
+    effective_watch_roots(st_user_home(st), st.rt.custom_roots, st.overrides.file_include_folders, st.platform)
+}
+
 priv fn app_watch_start(mut st: LauncherState, host: HostHandle) needs { Apps } {
     if st.rt.synthetic_catalog || st.rt.watching { return () }
-    st.rt.watching = host_watch_start_for(host, st.home, st_user_home(st), st.rt.custom_root)
+    st.rt.watching = host_watch_start_for(host, st.home, st_user_home(st), app_watch_roots(st))
 }
 
 priv fn app_watch_stop(mut st: LauncherState, host: HostHandle) needs { Apps } {
@@ -35,18 +40,34 @@ priv fn app_watch_stop(mut st: LauncherState, host: HostHandle) needs { Apps } {
     st.rt.watching = false
 }
 
+/// Restart the live filesystem watcher only when it is already active (never in demo/onboarding).
+priv fn app_watch_restart(mut st: LauncherState, host: HostHandle) needs { Apps } {
+    if !st.rt.watching || st.rt.synthetic_catalog || !st.is_live() { return () }
+    app_watch_stop(mut st, host)
+    app_watch_start(mut st, host)
+}
+
+/// Mark the file index stale and refresh watched roots after `file_include_folders` changes.
+priv fn app_on_include_folders_changed(mut st: LauncherState, host: HostHandle) needs { Apps } {
+    st.rt.idx_stale = true
+    app_watch_restart(mut st, host)
+}
+
 /// Rebuild Root rows after a live watch mutation without resetting query text or cursor.
 priv fn app_refresh_root_after_watch(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, prev_sel: u64, keep_uri: str) needs { AppServices, std.sys.Clock } {
     if !(st.mode is ViewMode.Root) { return () }
-    if vs.row_flip.active { vs.row_flip = RootRowFlip {} }
+    // A held favorite springs home when its list survives the update, and is let go when it doesn't.
+    app_pin_drag_cancel(mut st, mut vs, std.sys.Clock.now())
+    let keys = if vs.row_flip.held { root_flip_keys(st.rows) } else { [] }
     app_rebuild_rows(mut st, host)
+    if vs.row_flip.active && (keys.len() == 0 || keys != root_flip_keys(st.rows)) { vs.row_flip = RootRowFlip {} }
     let (next_sel, close_acts) = watch_restore_root_selection(st.rows, prev_sel, keep_uri, st.overlay.actions.open)
     st.selected = next_sel
     if close_acts { ActionsMenuState.close(mut st.overlay.actions) }
     if prev_sel == 0 && !st.overlay.actions.open {
         st.scroll_y = 0.0
     } else {
-        st.scroll_y = root_viewport(st).reveal(st.scroll_y, st.selected)
+        st.scroll_y = root_viewport(st).reveal(st.scroll_y, root_viewport_row(st, st.selected))
     }
     st.dirty = true
 }
@@ -121,7 +142,13 @@ priv fn app_on_files_changed(mut st: LauncherState, mut vs: LauncherViewState, h
 priv fn app_apply_file_changes(mut st: LauncherState, raw: str) -> bool needs { std.sys.Fs } {
     if raw.len() == 0 { return false }
     let home = st_user_home(st)
-    let (changed, full) = SearchIndex.apply_delta_tsv(mut st.idx, raw, home, st.rt.custom_root, INDEX_MAX_DEPTH)
+    let roots = effective_watch_roots(home, st.rt.custom_roots, st.overrides.file_include_folders, st.platform)
+    let filter = FileIgnoreFilter.from_overrides(st.overrides, st.platform)
+    let (changed, full) = if filter.is_empty() {
+        SearchIndex.apply_delta_tsv(mut st.idx, raw, home, roots, INDEX_MAX_DEPTH)
+    } else {
+        SearchIndex.apply_delta_tsv_filtered(mut st.idx, raw, home, roots, INDEX_MAX_DEPTH, filter)
+    }
     if full { st.rt.idx_stale = true }
     changed
 }
@@ -134,7 +161,7 @@ priv fn app_refresh_file_rows(mut st: LauncherState, mut vs: LauncherViewState, 
 }
 
 priv fn app_file_scan_due(st: LauncherState) -> bool {
-    st.rt.idx_stale && !st.rt.idx_scanning && st.visible && !st.panel.pending_summon_refresh && !st.should_quit && st.is_live()
+    st.rt.idx_stale && !st.rt.idx_scanning && st.visible && !st.panel.pending_summon_refresh && !st.should_quit && st.is_live() && !(st.mode is ViewMode.Onboarding)
 }
 
 /// A single scoped worker owns the new index. The main thread keeps its old
@@ -142,9 +169,11 @@ priv fn app_file_scan_due(st: LauncherState) -> bool {
 /// The scope also keeps dev reload and shutdown from unloading a running worker.
 priv fn app_run_file_scan(host: HostHandle, mut st: LauncherState, mut vs: LauncherViewState, mut events: [ui.HostEvent], mut clip: [u8]) needs { AppServices, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Env } {
     let home = st_user_home(st)
-    let root = st.rt.custom_root.clone()
+    let roots = st.rt.custom_roots.clone()
     if st.platform.is_windows() && st.is_live() { st.rt.win_env = WinEnv.from_env() }
     let win_env = st.rt.win_env.clone()
+    let file_filter = FileIgnoreFilter.from_overrides(st.overrides, st.platform)
+    let include_folders = st.overrides.file_include_folders.clone()
     let started = std.sys.Clock.now()
     st.rt.idx_stale = false
     st.rt.idx_scanning = true
@@ -152,7 +181,7 @@ priv fn app_run_file_scan(host: HostHandle, mut st: LauncherState, mut vs: Launc
     let done = std.sync.WaitFlag.new()
     let result = scope {
         let job = fork {
-            let next = provide { std.sys.SystemFs } { index_files_soa_with_env(home, root, INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES, win_env) }
+            let next = provide { std.sys.SystemFs } { index_files_soa_configured(home, roots, INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES, win_env, file_filter, include_folders) }
             done.notify_all()
             next
         }

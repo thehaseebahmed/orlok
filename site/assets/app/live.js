@@ -1,8 +1,8 @@
 // The launcher on this page is the desktop app, compiled to WebAssembly and running on demo data.
 // This feeds it input, keeps the tabs in step with it and opens the windows it asks for.
 import { session, KEY, MOD, maxInput } from './session.js?v=2'
-import { painter, measure, width, height } from './paint.js'
-import { desk } from './windows.js?v=3'
+import { painter, measure, width, height } from './paint.js?v=4'
+import { desk } from './windows.js?v=4'
 
 const app = document.querySelector('#app'), shots = app.querySelector('.shots')
 const tabs = [...app.querySelectorAll('input[name=view]')]
@@ -15,7 +15,7 @@ function stylesheet() {
   return new Promise((resolve, reject) => {
     const link = document.createElement('link')
     link.rel = 'stylesheet'
-    link.href = here('app.css?v=3')
+    link.href = here('app.css?v=4')
     link.onload = resolve
     link.onerror = () => reject(Error('Couldn’t load app.css'))
     document.head.append(link)
@@ -27,7 +27,7 @@ export async function boot({ adapter, pressed, lost }) {
   const root = document.createElement('div')
   root.className = 'live'
   const [source] = await Promise.all([
-    fetch(here('switchblade.wasm?v=2')).then(r => {
+    fetch(here('switchblade.wasm?v=4')).then(r => {
       if (!r.ok) throw Error(`Couldn’t load the launcher (${r.status})`)
       return r.arrayBuffer()
     }),
@@ -343,9 +343,8 @@ export async function boot({ adapter, pressed, lost }) {
   shots.append(root)
   pen.resize()
   wasm.settle(quiet)
-  const start = tabs.findIndex(tab => tab.checked)
-  if (start > 0) show(views[start])
-  else { wasm.tick(); turn() }
+  // Showing a view builds its rows again, now that the page's own apps are in the catalog.
+  show(views[Math.max(0, tabs.findIndex(tab => tab.checked))])
   if (dead) return
   // The stills give way in one frame, at the same size and in the same place.
   requestAnimationFrame(() => shots.classList.add('live-on'))

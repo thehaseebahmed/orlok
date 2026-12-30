@@ -32,6 +32,12 @@ xdg-open "switchblade://mode/emoji"
 switchblade "switchblade://command/window_maximize"
 ```
 
+```powershell
+# Windows (installer registers HKCU\Software\Classes\switchblade; forwards to the running instance, or starts Switchblade)
+Start-Process "switchblade://mode/emoji"
+switchblade "switchblade://command/window_maximize"
+```
+
 ## Discovering IDs
 
 List every supported view, built-in command ID, policy, and Settings tab for your platform as JSON

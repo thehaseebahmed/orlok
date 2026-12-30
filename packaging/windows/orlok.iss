@@ -1,0 +1,225 @@
+; Per-user Windows 11 x64 installer for Orlok.
+;
+; Installs into %LOCALAPPDATA%\Programs\Orlok (writable without elevation
+; so the in-app updater can replace orlok.exe in place):
+;
+;   {app}\orlok.exe               GUI-subsystem application
+;   {app}\orlok.com               Console-subsystem CLI shim (must sit beside .exe)
+;   {app}\icons\*.png             Bundled icons for App Icon Studio and the tray
+;   {app}\vcruntime140.dll        App-local MSVC runtime (when staged in SourceDir)
+;   {app}\LICENSE                 Orlok MIT license
+;   {app}\LICENSE.bwasm           Vendored WebAssembly runtime MIT license
+;   {app}\uninstall\unins000.exe  Uninstaller (signed via SignedUninstaller)
+;
+; User data in %LOCALAPPDATA%\Orlok and %APPDATA%\Orlok is kept on
+; uninstall.
+;
+; Compile with scripts/build-windows-installer.ps1, which passes:
+;   /DAppVersion=<version> /DVersionInfoVersion=<X.Y.Z.0>
+;   /DSourceDir=<staged dir> /DOutputDir=<dir>
+;   [/DSignedEngineDir=<dir of the signed uninst-*.e32>]
+
+#ifndef AppVersion
+  #error Pass /DAppVersion=<version>
+#endif
+#ifndef SourceDir
+  #error Pass /DSourceDir=<path to staged Windows build directory>
+#endif
+#ifndef OutputDir
+  #define OutputDir "."
+#endif
+#ifndef VersionInfoVersion
+  #define DashPos Pos("-", AppVersion)
+  #if DashPos > 0
+    #define VersionInfoVersion Copy(AppVersion, 1, DashPos - 1) + ".0"
+  #else
+    #define VersionInfoVersion AppVersion + ".0"
+  #endif
+#endif
+
+[Setup]
+; Keep this AppId forever: it uniquely identifies Orlok in Apps & Features
+; and allows in-place upgrades and reinstalls.
+AppId={{5A6D1D8C-306C-4F8F-A935-13621731B906}
+AppName=Orlok
+AppVersion={#AppVersion}
+AppVerName=Orlok {#AppVersion}
+AppPublisher=Haseeb Ahmed
+AppPublisherURL=https://orlok.thehaseebahmed.com
+AppSupportURL=https://github.com/thehaseebahmed/orlok/issues
+AppUpdatesURL=https://orlok.thehaseebahmed.com
+VersionInfoVersion={#VersionInfoVersion}
+VersionInfoProductVersion={#VersionInfoVersion}
+VersionInfoTextVersion={#AppVersion}
+VersionInfoProductTextVersion={#AppVersion}
+VersionInfoCompany=Haseeb Ahmed
+VersionInfoDescription=Orlok Setup
+VersionInfoProductName=Orlok
+PrivilegesRequired=lowest
+DefaultDirName={localappdata}\Programs\Orlok
+DisableProgramGroupPage=yes
+DisableWelcomePage=yes
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0.22000
+SetupIconFile=switchblade.ico
+UninstallDisplayName=Orlok
+UninstallDisplayIcon={app}\orlok.exe
+UninstallFilesDir={app}\uninstall
+Compression=lzma2/ultra64
+SolidCompression=yes
+WizardStyle=modern
+OutputDir={#OutputDir}
+OutputBaseFilename=Orlok-{#AppVersion}-windows-x64-setup
+CloseApplications=yes
+CloseApplicationsFilter=*.exe,*.com
+RestartApplications=no
+; Adding or removing {app} on PATH reaches new terminals without signing out.
+ChangesEnvironment=yes
+; Setup runs from a copy of its engine that it extracts to %TEMP%, and the
+; uninstaller it writes is another copy of it. Windows 11 Smart App Control
+; (VerifiedAndReputableDesktop) blocks an unsigned copy ("Unable to execute
+; file in the temporary directory", error 4551), so the engine must be signed.
+; scripts/build-windows-installer.ps1 compiles once with -ExtractSignedEngine
+; to emit the unsigned uninst-*.e32 ISCC asks to have signed, and again with
+; -SignedEngineDir pointing at the signed file. Without the define (unsigned
+; builds) the compile is a single unsigned pass.
+#ifdef SignedEngineDir
+SignedUninstaller=yes
+SignedUninstallerDir="{#SignedEngineDir}"
+#endif
+
+[Tasks]
+Name: "addtopath"; Description: "Add Orlok to your user PATH (for orlok ctl and orlok mcp)"
+Name: "autostart"; Description: "Start Orlok when you sign in to Windows"
+
+[Files]
+Source: "{#SourceDir}\orlok.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\orlok.com"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\icons\*.png"; DestDir: "{app}\icons"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#SourceDir}\vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#SourceDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\libs\bwasm\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.bwasm"; Flags: ignoreversion
+
+[Icons]
+Name: "{autoprograms}\Orlok"; Filename: "{app}\orlok.exe"; WorkingDir: "{app}"; AppUserModelID: "TheHaseebAhmed.Orlok"; Comment: "Orlok"
+
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Orlok"; ValueData: """{app}\orlok.exe"" --background"; Flags: uninsdeletevalue; Tasks: autostart
+; Also clear startup entries created or toggled in-app or via Task Manager on uninstall.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Orlok"; Flags: dontcreatekey uninsdeletevalue
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"; ValueType: none; ValueName: "Orlok"; Flags: dontcreatekey uninsdeletevalue
+; Register the per-user orlok:// deep-link URL protocol (removed on uninstall).
+Root: HKCU; Subkey: "Software\Classes\orlok"; ValueType: string; ValueName: ""; ValueData: "URL:Orlok Protocol"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\orlok"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\orlok\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\orlok.exe,0"
+Root: HKCU; Subkey: "Software\Classes\orlok\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\orlok.exe"" ""%1"""
+
+[Run]
+Filename: "{app}\orlok.exe"; Description: "Launch Orlok"; Flags: nowait postinstall skipifsilent
+
+[UninstallDelete]
+Type: files; Name: "{app}\orlok.exe.old"
+Type: files; Name: "{app}\orlok.exe.new"
+Type: files; Name: "{app}\orlok.com.old"
+Type: files; Name: "{app}\orlok.com.new"
+Type: files; Name: "{app}\.orlok-update-*.exe"
+
+[Code]
+{ Stops only orlok processes launched from this install directory so
+  unrelated dev builds or isolated installs are never disturbed. }
+procedure StopInstalledOrlok();
+var
+  ResultCode: Integer;
+  AppPrefix: String;
+begin
+  AppPrefix := AddBackslash(ExpandConstant('{app}'));
+  StringChangeEx(AppPrefix, '''', '''''', True);
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -WindowStyle Hidden -Command "Get-Process orlok -ErrorAction SilentlyContinue | ' +
+    'Where-Object { $_.Path -and $_.Path.StartsWith(''' + AppPrefix + ''', [StringComparison]::OrdinalIgnoreCase) } | ' +
+    'Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 300"',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  StopInstalledOrlok();
+  Result := '';
+end;
+
+{ Compare PATH entries case-insensitively, ignoring a trailing backslash. }
+function NormalPath(Path: String): String;
+begin
+  Result := ';' + AnsiLowercase(Path) + ';';
+  StringChangeEx(Result, '\;', ';', True);
+end;
+
+function PathHas(Path, Folder: String): Boolean;
+begin
+  Result := Pos(';' + AnsiLowercase(RemoveBackslashUnlessRoot(Folder)) + ';', NormalPath(Path)) > 0;
+end;
+
+// Adds {app} (where orlok.com sits beside orlok.exe) to the user's
+// PATH while preserving REG_EXPAND_SZ and unexpanded %VAR% entries.
+procedure AddAppToPath();
+var
+  Path, AppDir: String;
+begin
+  AppDir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
+  if RegValueExists(HKCU, 'Environment', 'Path') then
+  begin
+    if not RegQueryStringValue(HKCU, 'Environment', 'Path', Path) then
+      exit;
+  end
+  else
+    Path := '';
+  if PathHas(Path, AppDir) then
+    exit;
+  if (Path <> '') and (Copy(Path, Length(Path), 1) <> ';') then
+    Path := Path + ';';
+  RegWriteExpandStringValue(HKCU, 'Environment', 'Path', Path + AppDir);
+end;
+
+procedure RemoveAppFromPath();
+var
+  Path, AppDir, Entry, Kept: String;
+  At: Integer;
+begin
+  AppDir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
+  if not RegQueryStringValue(HKCU, 'Environment', 'Path', Path) then
+    exit;
+  if not PathHas(Path, AppDir) then
+    exit;
+  { Rebuild without the entry so remaining entries keep their original case. }
+  Path := Path + ';';
+  Kept := '';
+  while Path <> '' do
+  begin
+    At := Pos(';', Path);
+    Entry := Copy(Path, 1, At - 1);
+    Delete(Path, 1, At);
+    if (Entry <> '') and not PathHas(Entry, AppDir) then
+    begin
+      if Kept <> '' then
+        Kept := Kept + ';';
+      Kept := Kept + Entry;
+    end;
+  end;
+  RegWriteExpandStringValue(HKCU, 'Environment', 'Path', Kept);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if (CurStep = ssPostInstall) and WizardIsTaskSelected('addtopath') then
+    AddAppToPath();
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    StopInstalledOrlok();
+    RemoveAppFromPath();
+  end;
+end;

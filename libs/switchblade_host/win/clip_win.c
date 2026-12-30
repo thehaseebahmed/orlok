@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include "switchblade_abi.h"
 
 // ============================================================================
 // Limits (mirroring os_linux_clip.c / desktop_clip_mac.m)
@@ -40,6 +41,11 @@
 // Global poll state (same role as macOS pb_last_change_count / Linux g_last_*_hash).
 static SRWLOCK g_clip_lock = SRWLOCK_INIT;
 static uint64_t g_seen_seq = 0u;
+// Sequence numbers whose text read failed transiently (busy / TOCTOU) so the immediate
+// fallback clipboard_poll_image call in app_poll_clipboard cannot mark a text-only copy seen.
+static uint64_t g_defer_img_seq = 0u;
+// Sequence number already verified to have no usable text while an image format was present.
+static uint64_t g_text_empty_seq = 0u;
 static uint64_t g_last_text_hash = 0u;
 static uint64_t g_last_img_hash = 0u;
 static HWND g_owner_hwnd = NULL;
@@ -47,7 +53,9 @@ static char g_src_bundle[256] = { 0 };
 static char g_src_name[256] = { 0 };
 
 extern void *ui_win_hwnd_for_host(uint64_t host);
+extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
 extern HWND switchblade_win_previous_window(void);
+extern int switchblade_win_has_previous_window(void);
 extern uint64_t switchblade_mac_write_private_file(const uint8_t *path, uint64_t path_len,
                                                    const uint8_t *data, uint64_t data_len);
 
@@ -323,6 +331,8 @@ static void clip_note_source_from_owner(void) {
 static void clip_mark_seen(uint64_t seq) {
     AcquireSRWLockExclusive(&g_clip_lock);
     g_seen_seq = seq;
+    if (g_defer_img_seq == seq) g_defer_img_seq = 0u;
+    if (g_text_empty_seq == seq) g_text_empty_seq = 0u;
     ReleaseSRWLockExclusive(&g_clip_lock);
 }
 
@@ -331,6 +341,265 @@ static uint64_t clip_seen_seq(void) {
     uint64_t seq = g_seen_seq;
     ReleaseSRWLockShared(&g_clip_lock);
     return seq;
+}
+
+static void clip_set_defer_img_seq(uint64_t seq) {
+    AcquireSRWLockExclusive(&g_clip_lock);
+    g_defer_img_seq = seq;
+    ReleaseSRWLockExclusive(&g_clip_lock);
+}
+
+// ============================================================================
+// Event-driven clipboard format listener (HWND_MESSAGE + WM_CLIPBOARDUPDATE)
+// ============================================================================
+// Wakes the Blood event loop immediately via SWITCHBLADE_TICK_CLIPBOARD even while the
+// panel is hidden (including --background launches), keeping 0% idle CPU between copies.
+#define CLIP_LISTENER_CLASS    L"SwitchbladeClipListener"
+#define CLIP_RETRY_TIMER_ID    1u
+#define CLIP_RETRY_DELAY_MS    50u
+#define CLIP_RETRY_MAX         6u
+#define CLIP_WM_SCHEDULE_RETRY (WM_APP + 1u)
+#define CLIP_LISTENER_READY_MS 1000u
+#define CLIP_LISTENER_STOP_MS  2000u
+
+static SRWLOCK  g_listener_lock = SRWLOCK_INIT;
+static uint64_t g_listener_host = 0u;
+static HWND     g_listener_hwnd = NULL;
+static bool     g_listener_stopping = false;
+static uint64_t g_retry_seq = 0u;
+static uint32_t g_retry_count = 0u;
+#ifndef CLIP_WIN_TEST_HOOKS
+static HANDLE   g_listener_thread = NULL;
+static HANDLE   g_listener_ready = NULL;
+static DWORD    g_listener_tid = 0u;
+static bool     g_listener_started = false;
+static bool     g_listener_atexit_registered = false;
+#endif
+
+static void clip_listener_reset_retry(void) {
+    AcquireSRWLockExclusive(&g_listener_lock);
+    g_retry_seq = 0u;
+    g_retry_count = 0u;
+    ReleaseSRWLockExclusive(&g_listener_lock);
+}
+
+static bool clip_listener_post_wake(void) {
+    AcquireSRWLockShared(&g_listener_lock);
+    uint64_t host = g_listener_stopping ? 0u : g_listener_host;
+    ReleaseSRWLockShared(&g_listener_lock);
+    if (host == 0u) return false;
+    return blood_ui_post_event(host, (uint64_t)SWITCHBLADE_EV_TICK, 0u,
+                               (int64_t)SWITCHBLADE_TICK_CLIPBOARD, 0) != 0u;
+}
+
+static void clip_listener_schedule_retry(uint64_t seq) {
+    HWND hwnd = NULL;
+    bool arm = false;
+    AcquireSRWLockExclusive(&g_listener_lock);
+    if (!g_listener_stopping) {
+        if (seq != g_retry_seq) {
+            g_retry_seq = seq;
+            g_retry_count = 0u;
+        }
+        if (g_retry_count < CLIP_RETRY_MAX) {
+            g_retry_count++;
+            hwnd = g_listener_hwnd;
+            arm = true;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_listener_lock);
+    if (arm && hwnd) {
+        (void)PostMessageW(hwnd, CLIP_WM_SCHEDULE_RETRY, 0u, 0);
+    }
+}
+
+static LRESULT CALLBACK clip_listener_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_CLIPBOARDUPDATE: {
+            (void)KillTimer(hwnd, CLIP_RETRY_TIMER_ID);
+            uint64_t seq = GetClipboardSequenceNumber();
+            if (seq != 0u && seq == clip_seen_seq()) return 0;
+            clip_listener_reset_retry();
+            if (!clip_listener_post_wake()) {
+                clip_listener_schedule_retry(seq);
+            }
+            return 0;
+        }
+        case CLIP_WM_SCHEDULE_RETRY: {
+            AcquireSRWLockShared(&g_listener_lock);
+            bool stopping = g_listener_stopping;
+            ReleaseSRWLockShared(&g_listener_lock);
+            if (!stopping) {
+                (void)SetTimer(hwnd, CLIP_RETRY_TIMER_ID, CLIP_RETRY_DELAY_MS, NULL);
+            }
+            return 0;
+        }
+        case WM_TIMER:
+            if (wp == CLIP_RETRY_TIMER_ID) {
+                (void)KillTimer(hwnd, CLIP_RETRY_TIMER_ID);
+                uint64_t seq = GetClipboardSequenceNumber();
+                if (seq == 0u || seq != clip_seen_seq()) {
+                    if (!clip_listener_post_wake()) {
+                        clip_listener_schedule_retry(seq);
+                    }
+                }
+                return 0;
+            }
+            break;
+        case WM_CLOSE:
+            DestroyWindow(hwnd);
+            return 0;
+        case WM_DESTROY:
+            (void)KillTimer(hwnd, CLIP_RETRY_TIMER_ID);
+            (void)RemoveClipboardFormatListener(hwnd);
+            PostQuitMessage(0);
+            return 0;
+        default:
+            break;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+#ifndef CLIP_WIN_TEST_HOOKS
+static DWORD WINAPI clip_listener_thread_fn(LPVOID arg) {
+    (void)arg;
+    // Create the thread message queue before signaling ready so PostThreadMessageW(WM_QUIT) succeeds.
+    MSG msg;
+    (void)PeekMessageW(&msg, NULL, WM_USER, WM_USER, PM_NOREMOVE);
+
+    HINSTANCE hinst = GetModuleHandleW(NULL);
+    WNDCLASSEXW wc;
+    memset(&wc, 0, sizeof(wc));
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = clip_listener_wndproc;
+    wc.hInstance = hinst;
+    wc.lpszClassName = CLIP_LISTENER_CLASS;
+    (void)RegisterClassExW(&wc);
+
+    HWND hwnd = CreateWindowExW(0u, CLIP_LISTENER_CLASS, L"", 0u, 0, 0, 0, 0,
+                                HWND_MESSAGE, NULL, hinst, NULL);
+    if (hwnd && !AddClipboardFormatListener(hwnd)) {
+        DestroyWindow(hwnd);
+        hwnd = NULL;
+    }
+
+    AcquireSRWLockExclusive(&g_listener_lock);
+    bool stopping = g_listener_stopping;
+    if (hwnd && !stopping) g_listener_hwnd = hwnd;
+    HANDLE ready = g_listener_ready;
+    ReleaseSRWLockExclusive(&g_listener_lock);
+
+    if (ready) (void)SetEvent(ready);
+    if (!hwnd) return 0u;
+    if (stopping) {
+        DestroyWindow(hwnd);
+        return 0u;
+    }
+
+    while (GetMessageW(&msg, NULL, 0u, 0u) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    AcquireSRWLockExclusive(&g_listener_lock);
+    if (g_listener_hwnd == hwnd) g_listener_hwnd = NULL;
+    ReleaseSRWLockExclusive(&g_listener_lock);
+    if (IsWindow(hwnd)) DestroyWindow(hwnd);
+    return 0u;
+}
+
+static void clip_listener_shutdown(void) {
+    AcquireSRWLockExclusive(&g_listener_lock);
+    g_listener_stopping = true;
+    g_listener_host = 0u;
+    HANDLE thread = g_listener_thread;
+    HANDLE ready = g_listener_ready;
+    DWORD tid = g_listener_tid;
+    HWND hwnd = g_listener_hwnd;
+    ReleaseSRWLockExclusive(&g_listener_lock);
+
+    if (!thread) {
+        if (ready) {
+            CloseHandle(ready);
+            AcquireSRWLockExclusive(&g_listener_lock);
+            g_listener_ready = NULL;
+            ReleaseSRWLockExclusive(&g_listener_lock);
+        }
+        return;
+    }
+    // Skip self-join if process exit was triggered from the listener thread.
+    if (tid != 0u && tid == GetCurrentThreadId()) return;
+
+    if (!hwnd && ready) {
+        (void)WaitForSingleObject(ready, CLIP_LISTENER_READY_MS);
+        AcquireSRWLockShared(&g_listener_lock);
+        hwnd = g_listener_hwnd;
+        ReleaseSRWLockShared(&g_listener_lock);
+    }
+    if (hwnd) {
+        (void)PostMessageW(hwnd, WM_CLOSE, 0u, 0);
+    } else if (tid != 0u) {
+        (void)PostThreadMessageW(tid, WM_QUIT, 0u, 0);
+    }
+    if (WaitForSingleObject(thread, CLIP_LISTENER_STOP_MS) == WAIT_OBJECT_0) {
+        CloseHandle(thread);
+        if (ready) CloseHandle(ready);
+        AcquireSRWLockExclusive(&g_listener_lock);
+        g_listener_thread = NULL;
+        g_listener_ready = NULL;
+        g_listener_hwnd = NULL;
+        g_listener_tid = 0u;
+        ReleaseSRWLockExclusive(&g_listener_lock);
+    }
+}
+#endif
+
+static void clip_listener_ensure(uint64_t host) {
+    if (host == 0u) return;
+#ifdef CLIP_WIN_TEST_HOOKS
+    if (!ui_win_hwnd_for_host(host)) return;
+    AcquireSRWLockExclusive(&g_listener_lock);
+    if (!g_listener_stopping) g_listener_host = host;
+    ReleaseSRWLockExclusive(&g_listener_lock);
+#else
+    AcquireSRWLockShared(&g_listener_lock);
+    bool already = g_listener_stopping || (g_listener_started && g_listener_host == host);
+    ReleaseSRWLockShared(&g_listener_lock);
+    if (already) return;
+
+    // Never attach a real clipboard listener to headless or invalid hosts.
+    if (!ui_win_hwnd_for_host(host)) return;
+
+    HANDLE wait_ready = NULL;
+    bool register_atexit = false;
+    AcquireSRWLockExclusive(&g_listener_lock);
+    if (!g_listener_stopping) {
+        g_listener_host = host;
+        if (!g_listener_started) {
+            HANDLE ready = CreateEventW(NULL, TRUE, FALSE, NULL);
+            g_listener_ready = ready;
+            DWORD tid = 0u;
+            HANDLE thread = CreateThread(NULL, 0u, clip_listener_thread_fn, NULL, 0u, &tid);
+            if (thread) {
+                g_listener_thread = thread;
+                g_listener_tid = tid;
+                g_listener_started = true;
+                wait_ready = ready;
+                if (!g_listener_atexit_registered) {
+                    g_listener_atexit_registered = true;
+                    register_atexit = true;
+                }
+            } else {
+                g_listener_ready = NULL;
+                if (ready) CloseHandle(ready);
+            }
+        }
+    }
+    ReleaseSRWLockExclusive(&g_listener_lock);
+
+    if (register_atexit) (void)atexit(clip_listener_shutdown);
+    if (wait_ready) (void)WaitForSingleObject(wait_ready, CLIP_LISTENER_READY_MS);
+#endif
 }
 
 // ============================================================================
@@ -414,6 +683,10 @@ uint64_t switchblade_mac_read_clipboard(uint64_t host, uint8_t *buf, uint64_t ca
     (void)host;
     if (!buf || cap < 2u) return 0u;
     return clip_read_text(buf, cap, NULL, NULL);
+}
+
+uint64_t switchblade_mac_read_clipboard_for_paste(uint64_t host, uint8_t *buf, uint64_t cap) {
+    return switchblade_mac_read_clipboard(host, buf, cap);
 }
 
 static HGLOBAL clip_hglobal(const void *data, size_t len) {
@@ -579,6 +852,9 @@ uint64_t switchblade_mac_clipboard_set_secret(const uint8_t *text, uint64_t text
 
 uint64_t switchblade_mac_clipboard_sync(uint64_t host) {
     (void)clip_owner_hwnd(host);
+    // Start the listener before snapshotting the sequence number so copies during --background
+    // boot cannot slip between the initial sync and AddClipboardFormatListener registration.
+    clip_listener_ensure(host);
     uint8_t tmp[4096];
     uint64_t n = clip_read_text(tmp, sizeof(tmp), NULL, NULL);
     if (n > 0u) {
@@ -588,11 +864,12 @@ uint64_t switchblade_mac_clipboard_sync(uint64_t host) {
         ReleaseSRWLockExclusive(&g_clip_lock);
     }
     clip_mark_seen(GetClipboardSequenceNumber());
+    clip_listener_reset_retry();
     return 1u;
 }
 
 uint64_t switchblade_mac_clipboard_poll(uint64_t host, uint8_t *buf, uint64_t cap) {
-    (void)host;
+    clip_listener_ensure(host);
     if (!buf || cap < 2u) return 0u;
     uint64_t seq = GetClipboardSequenceNumber();
     uint64_t seen = clip_seen_seq();
@@ -601,20 +878,37 @@ uint64_t switchblade_mac_clipboard_poll(uint64_t host, uint8_t *buf, uint64_t ca
     ClipTextResult status = CLIP_TEXT_EMPTY;
     bool has_image = false;
     uint64_t n = clip_read_text(buf, cap, &status, &has_image);
-    // Leave seq unseen when another process holds the clipboard so the next poll retries it.
-    if (status == CLIP_TEXT_BUSY) return 0u;
+    // Leave seq unseen when another process holds the clipboard and schedule a short retry.
+    if (status == CLIP_TEXT_BUSY) {
+        clip_set_defer_img_seq(seq);
+        clip_listener_schedule_retry(seq);
+        return 0u;
+    }
     if (status == CLIP_TEXT_BLOCKED) {
         clip_mark_seen(seq);
+        clip_listener_reset_retry();
         return 0u;
     }
     if (n == 0u) {
-        if (!has_image) clip_mark_seen(seq);
+        if (!has_image) {
+            clip_mark_seen(seq);
+            clip_listener_reset_retry();
+        } else {
+            AcquireSRWLockExclusive(&g_clip_lock);
+            if (g_defer_img_seq == seq) g_defer_img_seq = 0u;
+            g_text_empty_seq = seq;
+            ReleaseSRWLockExclusive(&g_clip_lock);
+        }
         return 0u;
     }
     // TOCTOU guard: the owner may have republished inside the read window.
-    // Leave seq2 unseen so the next poll captures the newer copy.
+    // Leave seq2 unseen and schedule a retry so the next poll captures the newer copy.
     uint64_t seq2 = GetClipboardSequenceNumber();
-    if (seq2 != seq) return 0u;
+    if (seq2 != seq) {
+        clip_set_defer_img_seq(seq2);
+        clip_listener_schedule_retry(seq2);
+        return 0u;
+    }
     uint64_t h = clip_fnv1a_bytes(buf, (size_t)n);
     bool fresh = false;
     AcquireSRWLockExclusive(&g_clip_lock);
@@ -623,7 +917,10 @@ uint64_t switchblade_mac_clipboard_poll(uint64_t host, uint8_t *buf, uint64_t ca
         fresh = true;
     }
     g_seen_seq = seq;
+    if (g_defer_img_seq == seq) g_defer_img_seq = 0u;
+    if (g_text_empty_seq == seq) g_text_empty_seq = 0u;
     ReleaseSRWLockExclusive(&g_clip_lock);
+    clip_listener_reset_retry();
     if (!fresh) return 0u;
     clip_note_source_from_owner();
     return n;
@@ -950,16 +1247,19 @@ typedef enum {
     CLIP_IMG_BUSY = 3,
 } ClipImgResult;
 
-static ClipImgResult clip_read_clipboard_png(uint8_t **out_png, size_t *out_len, uint32_t *out_w, uint32_t *out_h) {
+static ClipImgResult clip_read_clipboard_png(uint8_t **out_png, size_t *out_len, uint32_t *out_w, uint32_t *out_h,
+                                             bool *has_text) {
     *out_png = NULL;
     *out_len = 0u;
     *out_w = 0u;
     *out_h = 0u;
+    if (has_text) *has_text = false;
     if (!clip_open_clipboard(NULL)) return CLIP_IMG_BUSY;
     if (clip_clipboard_blocked_locked()) {
         CloseClipboard();
         return CLIP_IMG_BLOCKED;
     }
+    if (has_text) *has_text = IsClipboardFormatAvailable(CF_UNICODETEXT) != FALSE;
     uint8_t *raw = NULL;
     size_t raw_len = 0u;
     bool raw_is_png = false;
@@ -1142,32 +1442,49 @@ static bool clip_write_image_to_clipboard(HWND owner, const uint8_t *dib, size_t
 
 uint64_t switchblade_mac_clipboard_poll_image(uint64_t host, const uint8_t *dir, uint64_t dir_len,
                                               uint8_t *out_buf, uint64_t out_cap) {
-    (void)host;
+    clip_listener_ensure(host);
     if (!dir || dir_len == 0u || dir_len > CLIP_PATH_CAP || !out_buf || out_cap == 0u) return 0u;
     if (memchr(dir, 0, (size_t)dir_len)) return 0u;
 
     uint64_t seq = GetClipboardSequenceNumber();
-    uint64_t seen = clip_seen_seq();
-    if (seq != 0u && seq == seen) return 0u;
+    AcquireSRWLockShared(&g_clip_lock);
+    uint64_t seen = g_seen_seq;
+    uint64_t defer_seq = g_defer_img_seq;
+    uint64_t text_empty_seq = g_text_empty_seq;
+    ReleaseSRWLockShared(&g_clip_lock);
+    if (seq != 0u && (seq == seen || seq == defer_seq)) return 0u;
 
     uint8_t *png = NULL;
     size_t png_len = 0u;
     uint32_t pw = 0u;
     uint32_t ph = 0u;
-    ClipImgResult r = clip_read_clipboard_png(&png, &png_len, &pw, &ph);
-    // Leave seq unseen when another process holds the clipboard so the next poll retries it.
-    if (r == CLIP_IMG_BUSY) return 0u;
+    bool has_text = false;
+    ClipImgResult r = clip_read_clipboard_png(&png, &png_len, &pw, &ph, &has_text);
+    // Leave seq unseen when another process holds the clipboard and schedule a short retry.
+    if (r == CLIP_IMG_BUSY) {
+        clip_listener_schedule_retry(seq);
+        return 0u;
+    }
     if (r == CLIP_IMG_BLOCKED) {
         clip_mark_seen(seq);
+        clip_listener_reset_retry();
         return 0u;
     }
     if (r != CLIP_IMG_OK || !png) {
+        // Do not consume a text-only sequence that arrived after clipboard_poll ran.
+        if (has_text && (seq == 0u || seq != text_empty_seq)) {
+            clip_listener_schedule_retry(seq);
+            return 0u;
+        }
         clip_mark_seen(seq);
+        clip_listener_reset_retry();
         return 0u;
     }
-    // TOCTOU guard: leave a newer sequence unseen so the next poll captures it.
-    if (GetClipboardSequenceNumber() != seq) {
+    // TOCTOU guard: leave a newer sequence unseen and schedule a retry so the next poll captures it.
+    uint64_t seq2 = GetClipboardSequenceNumber();
+    if (seq2 != seq) {
         free(png);
+        clip_listener_schedule_retry(seq2);
         return 0u;
     }
     uint64_t hash = clip_fnv1a_bytes(png, png_len);
@@ -1178,7 +1495,10 @@ uint64_t switchblade_mac_clipboard_poll_image(uint64_t host, const uint8_t *dir,
         fresh = true;
     }
     g_seen_seq = seq;
+    if (g_defer_img_seq == seq) g_defer_img_seq = 0u;
+    if (g_text_empty_seq == seq) g_text_empty_seq = 0u;
     ReleaseSRWLockExclusive(&g_clip_lock);
+    clip_listener_reset_retry();
     if (!fresh) {
         free(png);
         return 0u;
@@ -1525,7 +1845,7 @@ static size_t clip_build_paste_inputs(uint32_t held_mask, bool use_shift_insert,
 
 static bool clip_send_paste(HWND target) {
     if (clip_target_blocked_by_uipi(target)) {
-        OutputDebugStringA("switchblade: paste-back skipped (target has higher integrity level)\n");
+        OutputDebugStringA("orlok: paste-back skipped (target has higher integrity level)\n");
         return false;
     }
     INPUT in[16];
@@ -1535,7 +1855,7 @@ static bool clip_send_paste(HWND target) {
     SetLastError(0u);
     UINT sent = SendInput((UINT)n, in, (int)sizeof(INPUT));
     if (sent != (UINT)n) {
-        OutputDebugStringA("switchblade: paste-back SendInput blocked or incomplete\n");
+        OutputDebugStringA("orlok: paste-back SendInput blocked or incomplete\n");
         return false;
     }
     return true;
@@ -1627,10 +1947,17 @@ static uint64_t clip_start_paste_back(uint64_t cursor_back) {
         // Called on the UI thread; switchblade_win_previous_window() validates the identity
         // captured when the panel was shown, with no arbitrary timeout while the user browses.
         HWND prev = switchblade_win_previous_window();
-        if (clip_window_is_foreign(prev)) target = prev;
+        if (clip_window_is_foreign(prev)) {
+            target = prev;
+        } else if (switchblade_win_has_previous_window()) {
+            // The recorded summon target closed (or was recycled) while the panel was open;
+            // do not fall back to pasting into whichever window receives focus next.
+            OutputDebugStringA("switchblade: paste-back skipped (recorded target window closed)\n");
+            return 0u;
+        }
     }
     if (target && clip_target_blocked_by_uipi(target)) {
-        OutputDebugStringA("switchblade: paste-back skipped (target has higher integrity level)\n");
+        OutputDebugStringA("orlok: paste-back skipped (target has higher integrity level)\n");
         return 0u;
     }
     ClipPasteJob *job = (ClipPasteJob *)malloc(sizeof(*job));
@@ -1651,6 +1978,11 @@ uint64_t switchblade_mac_ax_paste_back(uint64_t host, const uint8_t *text, uint6
     return clip_start_paste_back(cursor_back);
 }
 
+uint64_t switchblade_mac_ax_paste_back_secret(uint64_t host, const uint8_t *text, uint64_t text_len) {
+    if (host == 0u || !clip_write_text_internal(clip_owner_hwnd(host), text, text_len, true, NULL, 0, NULL, 0)) return 0u;
+    return clip_start_paste_back(0u);
+}
+
 uint64_t switchblade_mac_ax_paste_back_rich(uint64_t host, const uint8_t *text, uint64_t text_len,
                                           const uint8_t *rtf, uint64_t rtf_len,
                                           const uint8_t *html, uint64_t html_len) {
@@ -1660,5 +1992,10 @@ uint64_t switchblade_mac_ax_paste_back_rich(uint64_t host, const uint8_t *text, 
 
 uint64_t switchblade_mac_ax_paste_back_image(uint64_t host, const uint8_t *path, uint64_t path_len) {
     if (!switchblade_mac_write_clipboard_image(host, path, path_len)) return 0u;
+    return clip_start_paste_back(0u);
+}
+
+uint64_t switchblade_mac_ax_paste_back_file(uint64_t host, const uint8_t *path, uint64_t path_len) {
+    if (host == 0u || !switchblade_mac_write_clipboard_file(host, path, path_len)) return 0u;
     return clip_start_paste_back(0u);
 }

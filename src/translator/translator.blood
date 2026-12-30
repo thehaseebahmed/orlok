@@ -90,6 +90,12 @@ pub struct TranslatorState {
     pub prefs_unreadable: bool = false
     /// True while text loaded on live entry is staged and waiting for an explicit submit or edit.
     pub awaiting_submit: bool = false
+    /// True after live entry without a selection until the summon's `ContextReady` arrives or the user edits/submits.
+    pub awaiting_context: bool = false
+    /// Non-zero while a macOS custom hotkey waits for its explicit hidden-panel AX capture before opening Translate.
+    pub pending_open_seq: u64 = 0
+    /// Whether the pending `pending_open_seq` Translate hotkey started from a hidden (or standalone) panel.
+    pub pending_open_direct: bool = false
     pub result: str = ""
     /// What `result` answers (`tr_request_key`), so an edited source or a new language shows it stale.
     pub result_key: str = ""
@@ -170,6 +176,45 @@ priv fn tr_source_label(tr: TranslatorState) -> str {
 priv fn tr_prompt(text: str, src_lang: u64, dst_lang: u64) -> str {
     let from = if src_lang == TR_LANG_DETECT { "" } else { " from ${tr_lang_name(src_lang)}" }
     "Translate the text below$from into ${tr_lang_name(dst_lang)}. Reply with only the translation: keep its line breaks and formatting, and add no quotes, notes or explanations.\n\n$text"
+}
+
+/// True when `line` is a closing backtick fence of at least `min_len` backticks and nothing else.
+priv fn tr_is_fence_close(line: str, min_len: u64) -> bool {
+    let s = std.text.trim(line)
+    if s.len() < min_len { return false }
+    for i: u64 in 0..s.len() {
+        if s.byte(i) != '`' { return false }
+    }
+    true
+}
+
+/// Clean an OpenCode translation reply: strip one wrapping backtick fence only when no earlier
+/// line closes it (keeping separate fenced blocks around prose intact), else delegate to
+/// `ai_clean_answer` for trimming and outer quote stripping.
+priv fn tr_clean_answer(raw: str) -> str {
+    let t = std.text.trim(raw)
+    if t.starts_with("```") && t.ends_with("```") && t.len() >= 6 {
+        let open_len: u64 = 0
+        while open_len < t.len() && t.byte(open_len) == '`' { open_len = open_len + 1 }
+        let nl = (try std.text.find(t, "\n")).ok() ?? return t
+        if std.text.contains(t[open_len..nl], "`") { return t }
+        let body_start = nl + 1
+        let pos = body_start
+        while pos < t.len() {
+            let line_end = (try t.find_from("\n", pos)).ok() ?? t.len()
+            let line = t[pos..line_end]
+            if line_end == t.len() {
+                if tr_is_fence_close(line, open_len) {
+                    return std.text.trim(t[body_start..pos])
+                }
+                return t
+            }
+            if tr_is_fence_close(line, open_len) { return t }
+            pos = line_end + 1
+        }
+        return t
+    }
+    ai_clean_answer(t)
 }
 
 /// A fresh OpenCode session per translation, kept out of Root's session list like an AI command run.
