@@ -252,6 +252,7 @@ priv fn mig_starts_ci(s: str, pfx: str) -> bool {
 /// subdomains use the existing URL-encoded query token.
 priv fn mig_rewrite_quicklink(raw_url: str, mut warnings: Vec<str>) -> str {
     let slots: Vec<str> = []
+    let host_slots: Vec<str> = []
     let buf = std.bytes.Bytes.with_capacity(raw_url.len())
     let start: u64 = if mig_starts_ci(raw_url, "http://") { 7 } else { 8 }
     let path = for idx: u64 in std.num.min(start, raw_url.len())..raw_url.len() {
@@ -268,15 +269,19 @@ priv fn mig_rewrite_quicklink(raw_url: str, mut warnings: Vec<str>) -> str {
                 let head_low: str = std.text.lower(raw_url[head_start..head_end])
                 if head_low == "argument" && i > path {
                     if tpl_parse_arg(raw_url, i) is .Some(named) {
-                        i = named.end
-                        continue
-                    }
-                    if mig_encoded_arg(raw_url, i, head_end, close) is .Some(clean) {
-                        if i > run { buf.push_str(raw_url[run..i]) }
-                        buf.push_str(clean)
-                        run = close + 1
-                        i = run
-                        continue
+                        if !host_slots.contains(std.text.lower(named.name)) {
+                            i = named.end
+                            continue
+                        }
+                    } else if mig_encoded_arg(raw_url, i, head_end, close) is .Some(clean) {
+                        let shared = tpl_parse_arg(clean, 0) is .Some(named) && host_slots.contains(std.text.lower(named.name))
+                        if !shared {
+                            if i > run { buf.push_str(raw_url[run..i]) }
+                            buf.push_str(clean)
+                            run = close + 1
+                            i = run
+                            continue
+                        }
                     }
                 }
                 if head_end == close && head_low == "query" {
@@ -289,6 +294,7 @@ priv fn mig_rewrite_quicklink(raw_url: str, mut warnings: Vec<str>) -> str {
                 } else if head_low == "argument" && (head_end == close || mig_is_hspace(raw_url.byte(head_end))) {
                     match mig_parse_argument_tag(raw_url, head_end, close) {
                         MigArgTag.Clean { slot } => {
+                            if i < path && slot.len() > 0 { mig_push_slot(mut host_slots, slot) }
                             let key: str = if slot.len() == 0 { "query" } else { slot.clone() }
                             mig_push_slot(mut slots, key)
                             if i > run { buf.push_str(raw_url[run..i]) }
@@ -296,6 +302,7 @@ priv fn mig_rewrite_quicklink(raw_url: str, mut warnings: Vec<str>) -> str {
                             run = close + 1
                         }
                         MigArgTag.Warn { slot } => {
+                            if i < path && slot.len() > 0 { mig_push_slot(mut host_slots, slot) }
                             let key: str = if slot.len() == 0 { "query" } else { slot.clone() }
                             mig_push_slot(mut slots, key)
                             let tok: str = mig_token_preview(raw_url[i..(close + 1)].clone())

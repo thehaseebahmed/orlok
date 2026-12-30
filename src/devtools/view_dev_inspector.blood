@@ -208,18 +208,33 @@ priv fn app_dev_inspect_toggle(mut st: LauncherState, mut vs: LauncherViewState,
     st.dirty = true
 }
 
-/// Copy the currently selected left-pane field value with alignment haptic + toast.
-priv fn app_dev_inspect_copy_field(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
+priv fn app_dev_inspect_copy_selected(mut st: LauncherState, host: HostHandle, now_ns: u64, reveal: bool) needs { AppServices } {
     if !app_dev_inspect_ensure(mut st, 0) { return () }
     let toast_msg: str = ""
     let sel = st.overlay.dev_inspect.selected
+    let sy = st.overlay.dev_inspect.scroll_y
+    let new_sy = sy
     if st.overlay.dev_inspect.cache_model is .Some(m) && sel < m.fields.len() {
+        if reveal { new_sy = dev_inspect_viewport(m.fields).reveal(sy, sel) }
         let f = m.fields[sel]
-        host_write_clipboard(host, f.copy_value)
-        host_haptic(host, HapticKind.Alignment)
-        toast_msg = "Copied ${f.label}"
+        if host_write_clipboard_as(host, f.copy_value, ClipboardWriteKind.Standard) {
+            host_haptic(host, HapticKind.Alignment)
+            toast_msg = "Copied ${f.label}"
+        } else {
+            toast_msg = "Couldn’t copy to clipboard"
+        }
+    }
+    if new_sy != sy {
+        if (new_sy - sy).abs() > 0.1 { st.input.scroll_last_ns = now_ns }
+        st.overlay.dev_inspect.scroll_y = new_sy
+        st.dirty = true
     }
     if toast_msg.len() > 0 { app_set_toast(mut st, toast_msg, now_ns) }
+}
+
+/// Copy the currently selected left-pane field value (revealing it if scrolled offscreen) with alignment haptic + toast.
+priv fn app_dev_inspect_copy_field(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
+    app_dev_inspect_copy_selected(mut st, host, now_ns, true)
 }
 
 /// Copy the full pretty-printed right-pane payload (`copy_all`) with alignment haptic + toast.
@@ -227,9 +242,12 @@ priv fn app_dev_inspect_copy_all(mut st: LauncherState, host: HostHandle, now_ns
     if !app_dev_inspect_ensure(mut st, 0) { return () }
     let toast_msg: str = ""
     if st.overlay.dev_inspect.cache_model is .Some(m) && m.copy_all.len() > 0 {
-        host_write_clipboard(host, m.copy_all)
-        host_haptic(host, HapticKind.Alignment)
-        toast_msg = "Copied ${m.body_title}"
+        if host_write_clipboard_as(host, m.copy_all, ClipboardWriteKind.Standard) {
+            host_haptic(host, HapticKind.Alignment)
+            toast_msg = "Copied ${m.body_title}"
+        } else {
+            toast_msg = "Couldn’t copy to clipboard"
+        }
     }
     if toast_msg.len() > 0 { app_set_toast(mut st, toast_msg, now_ns) }
 }
@@ -251,12 +269,13 @@ priv fn app_dev_inspect_key(
     let sel = st.overlay.dev_inspect.selected
     let next = sel
     let new_sy = sy
-    if st.overlay.dev_inspect.cache_model is .Some(m) {
+    let nav = NavStep.for_key(key, mods)
+    if nav is .Some && st.overlay.dev_inspect.cache_model is .Some(m) {
         let lv = dev_inspect_viewport(m.fields)
-        next = step_list_index(sel, lv.count, lv.first_full_row(sy), lv.page_rows(), key, mods)
-        if next != sel { new_sy = lv.reveal(sy, next) }
+        next = step_list_by(sel, lv.count, lv.first_full_row(sy), lv.page_rows(), nav)
+        if lv.count > 0 { new_sy = lv.reveal(sy, next) }
     }
-    if next != sel {
+    if next != sel || new_sy != sy {
         st.overlay.dev_inspect.selected = next
         if (new_sy - sy).abs() > 0.1 { st.input.scroll_last_ns = now_ns }
         st.overlay.dev_inspect.scroll_y = new_sy
@@ -273,7 +292,7 @@ priv fn app_dev_inspect_click(mut st: LauncherState, host: HostHandle, px: f32, 
     } else { .None }
     if hit is .Some(ri) {
         st.overlay.dev_inspect.selected = ri
-        app_dev_inspect_copy_field(mut st, host, now_ns)
+        app_dev_inspect_copy_selected(mut st, host, now_ns, false)
         true
     } else {
         false

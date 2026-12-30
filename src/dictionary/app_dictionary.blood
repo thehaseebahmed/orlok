@@ -117,10 +117,13 @@ priv fn app_dict_prepare_root(mut st: LauncherState, host: HostHandle) needs { L
         } else if st.platform.is_windows() {
             st.dict.root_entry = DictEntry { status: DictStatus.Idle, headword: trig.word.clone() }
             st.dict.root_loading = false
-        } else {
+        } else if host_dict_request(host, trig.word) {
             st.dict.root_entry = DictEntry { status: DictStatus.Loading, headword: trig.word.clone() }
             st.dict.root_loading = true
-            let _ = host_dict_request(host, trig.word)
+        } else {
+            // A word the host refuses to look up must not spin forever or accept an older reply.
+            st.dict.root_entry = DictEntry { status: DictStatus.Miss, headword: trig.word.clone(), source: "Dictionary" }
+            st.dict.root_loading = false
         }
     } else if st.dict.root_query.len() > 0 {
         st.dict.root_query = ""
@@ -133,8 +136,8 @@ priv fn app_dict_on_ready(mut st: LauncherState, mut vs: LauncherViewState, host
     if raw.len() == 0 { return () }
     let parsed = dict_parse_tsv(raw)
     if st.mode is ViewMode.Dictionary {
-        // A cache miss for the next partial word must not be overwritten by an older request.
-        if st.platform.is_windows() && !(st.dict.entry.status is DictStatus.Loading) { return () }
+        // A cache hit, miss, or refused query for a newer word must not be overwritten by an older request.
+        if !(st.dict.entry.status is DictStatus.Loading) { return () }
         st.dict.entry = parsed.clone()
         if st.dict.entry.status is DictStatus.Ready {
             let hw = st.dict.entry.headword.clone()

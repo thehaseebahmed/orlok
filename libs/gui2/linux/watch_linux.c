@@ -189,6 +189,7 @@ static void watch_free(LinuxWatch *w) {
     if (w->ino_fd >= 0) close(w->ino_fd);
     if (w->stop_pipe[0] >= 0) close(w->stop_pipe[0]);
     if (w->stop_pipe[1] >= 0) close(w->stop_pipe[1]);
+    sb_watch_free_roots(w);
     free(w->ents);
     free(w->wd_map);
     free(w->apps_buf);
@@ -264,12 +265,10 @@ uint64_t switchblade_mac_watch_start(
         const char *e = getenv("HOME");
         snprintf(w->home, WL_PATH_CAP, "%s", e ? e : "");
     }
-    if (custom_root && root_len > 0) {
-        size_t n = root_len < WL_PATH_CAP - 1u ? (size_t)root_len : WL_PATH_CAP - 1u;
-        memcpy(w->root, custom_root, n);
-        w->root[n] = 0;
-    } else {
-        snprintf(w->root, WL_PATH_CAP, "%s", w->home);
+    if (!sb_watch_set_roots(w, custom_root, root_len)) {
+        watch_free(w);
+        pthread_mutex_unlock(&g_life_mu);
+        return 0;
     }
     if (cache_path && cache_len > 0) {
         size_t n = cache_len < WL_PATH_CAP - 1u ? (size_t)cache_len : WL_PATH_CAP - 1u;

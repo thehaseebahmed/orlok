@@ -1,4 +1,4 @@
-/// Snippet placeholder grammar: `{cursor}`, `{clipboard}`, `{selection}`, and `{date}`/`{time}`/`{day}`
+/// Snippet placeholder grammar: `{cursor}`, `{clipboard}` (optional `| trim`), `{selection}`, and `{date}`/`{time}`/`{day}`
 /// with a `format="…"` pattern and a case-sensitive `offset=±N[mhdwMy]` shift on the local clock.
 namespace switchblade
 
@@ -20,6 +20,7 @@ pub struct SnippetPlaceholder {
     pub has_format: bool = false
     pub offset_secs: i64 = 0
     pub offset_months: i64 = 0
+    pub trim: bool = false
     pub end: u64 = 0
 }
 
@@ -156,14 +157,30 @@ priv fn snip_parse_dated(content: str, at: u64, kind: SnippetTokenKind, name_len
     .Some(SnippetPlaceholder { kind, format: fmt, has_format, offset_secs: secs, offset_months: months, end: i + 1 })
 }
 
+/// `{clipboard}` or `{clipboard | trim}` (optional horizontal ASCII whitespace around `|`).
+priv fn snip_parse_clipboard(content: str, at: u64) -> Option<SnippetPlaceholder> {
+    let i = at + 10
+    if i >= content.len() { return .None }
+    if content.byte(i) == '}' {
+        return .Some(SnippetPlaceholder { kind: SnippetTokenKind.Clipboard, end: i + 1 })
+    }
+    i = snip_skip_hspace(content, i)
+    if i >= content.len() || content.byte(i) != '|' { return .None }
+    i = snip_skip_hspace(content, i + 1)
+    if !snip_tag_at(content, i, "trim") { return .None }
+    i = i + 4
+    if i >= content.len() || content.byte(i) != '}' { return .None }
+    .Some(SnippetPlaceholder { kind: SnippetTokenKind.Clipboard, trim: true, end: i + 1 })
+}
+
 /// Parse the placeholder starting at byte `at` (where `content.byte(at) == '{'`); None keeps it literal.
 priv fn snippet_parse_placeholder(content: str, at: u64) -> Option<SnippetPlaceholder> {
     if at >= content.len() || content.byte(at) != '{' { return .None }
     if snip_tag_at(content, at, "{cursor}") {
         return .Some(SnippetPlaceholder { kind: SnippetTokenKind.Cursor, end: at + 8 })
     }
-    if snip_tag_at(content, at, "{clipboard}") {
-        return .Some(SnippetPlaceholder { kind: SnippetTokenKind.Clipboard, end: at + 11 })
+    if snip_tag_at(content, at + 1, "clipboard") {
+        return snip_parse_clipboard(content, at)
     }
     if snip_tag_at(content, at, "{selection}") {
         return .Some(SnippetPlaceholder { kind: SnippetTokenKind.Selection, end: at + 11 })
@@ -237,9 +254,9 @@ priv fn snip_emit_run(letter: u8, run: u64, local_s: i64, mut buf: std.bytes.Byt
     let sec: u64 = (tod % 60).to_u64()
     let out: str = match letter {
         'y' => if run == 2 { fmt_pad2((year % 100).to_u64()) } else if run == 1 { "$year" } else { snip_pad4(year) },
-        'M' => if run == 1 { "$month" } else if run == 2 { fmt_pad2(month) } else if run == 3 { month_name(month) } else { month_long_name(month) },
+        'M' => if run == 1 { "$month" } else if run == 2 { fmt_pad2(month) } else if run == 3 { month_name(month) } else if run == 5 { month_name(month)[0..1].clone() } else { month_long_name(month) },
         'd' => if run == 1 { "$dom" } else { fmt_pad2(dom) },
-        'E' => if run <= 3 { weekday_name(day) } else { weekday_long_name(day) },
+        'E' => if run <= 3 { weekday_name(day) } else if run == 5 { weekday_name(day)[0..1].clone() } else if run == 6 { weekday_name(day)[0..2].clone() } else { weekday_long_name(day) },
         'H' => if run == 1 { "$h24" } else { fmt_pad2(h24) },
         'h' => {
             let h12: u64 = if h24 % 12 == 0 { 12 } else { h24 % 12 }
@@ -253,7 +270,7 @@ priv fn snip_emit_run(letter: u8, run: u64, local_s: i64, mut buf: std.bytes.Byt
 }
 
 /// Format a local second with a UTS #35 pattern over English Gregorian month and weekday names:
-/// `yyyy MM MMM MMMM dd EEE EEEE HH hh mm ss a`, `'quoted'` literals, and every other byte verbatim.
+/// `yyyy MM MMM MMMM MMMMM dd EEE EEEE EEEEE EEEEEE HH hh mm ss a`, `'quoted'` literals, and every other byte verbatim.
 priv fn snippet_format_datetime(local_s: i64, fmt: str) -> str {
     if fmt.len() == 0 { return "" }
     let buf = std.bytes.Bytes.with_capacity(fmt.len() + 16)
@@ -319,7 +336,11 @@ priv fn snippet_expand_with_args(content: str, ctx: SnippetExpandContext, fields
                     cursor_byte = buf.len()
                 }
             } else if kind is SnippetTokenKind.Clipboard {
-                buf.push_str(clip[0..clip.len()])
+                if p.trim {
+                    buf.push_str(std.text.trim_view(clip))
+                } else {
+                    buf.push_str(clip[0..clip.len()])
+                }
             } else if kind is SnippetTokenKind.Selection {
                 buf.push_str(sel[0..sel.len()])
             } else {
@@ -355,6 +376,22 @@ priv fn snippet_expand_with_args(content: str, ctx: SnippetExpandContext, fields
         0
     }
     SnippetExpanded { text, cursor_back }
+}
+
+/// True when `content` contains a parsed clipboard placeholder (`{clipboard}` or `{clipboard | trim}`).
+priv fn snippet_uses_clipboard(content: str) -> bool {
+    let i: u64 = 0
+    while i < content.len() {
+        if content.byte(i) == '{' {
+            if snippet_parse_placeholder(content, i) is .Some(p) {
+                if p.kind is SnippetTokenKind.Clipboard { return true }
+                i = p.end
+                continue
+            }
+        }
+        i = i + 1
+    }
+    false
 }
 
 /// The placeholder kinds `content` uses, as `{date}`, `{time}`, `{day}`, `{clipboard}`,

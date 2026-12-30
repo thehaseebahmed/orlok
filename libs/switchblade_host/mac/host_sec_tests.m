@@ -51,13 +51,10 @@ static uint32_t test_crc32(const void *data, size_t len) {
     return ~c;
 }
 
-bool switchblade_desktop_is_headless(void) {
-    return true;
-}
-uint64_t switchblade_desktop_attached_host(uint64_t host) {
-    (void)host;
-    return 0uLL;
-}
+uint64_t switchblade_mac_ax_is_trusted(void) { return 0; }
+bool switchblade_desktop_is_headless(void) { return true; }
+uint64_t switchblade_desktop_attached_host(uint64_t host) { (void)host; return 0uLL; }
+uint64_t switchblade_mac_ctl_stop(uint64_t host) { (void)host; return 1uLL; }
 static uint64_t g_test_live_host = 0uLL;
 uint64_t switchblade_desktop_live_host(uint64_t host) {
     return (g_test_live_host != 0uLL && host == g_test_live_host) ? host : 0uLL;
@@ -767,6 +764,11 @@ int main(void) {
         NSString *tmp_root = [[NSFileManager defaultManager]
             stringWithFileSystemRepresentation:dir_buf length:strlen(dir_buf)];
 
+        dispatch_suspend(upd_queue());
+        SEC_CHECK(upd_running_team() == nil);
+        dispatch_resume(upd_queue());
+        dispatch_sync(upd_queue(), ^{});
+        SEC_CHECK(upd_running_team() != nil);
         test_updater_zip_and_tree_hardening(tmp_root);
         test_http_ssrf_gates();
         test_script_env_scrub_and_detached_spawn(tmp_root);

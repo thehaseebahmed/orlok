@@ -44,6 +44,11 @@ uint64_t switchblade_mac_set_hotkey_recorder(uint64_t host, uint64_t enabled) {
     return 0u;
 }
 
+uint64_t switchblade_mac_clipboard_watch(uint64_t host, uint64_t enabled) {
+    (void)host; (void)enabled;
+    return 0u;
+}
+
 uint64_t switchblade_mac_storage_scan(uint64_t host, const uint8_t *path, uint64_t len) {
     (void)host; (void)path; (void)len;
     return 0u;

@@ -72,6 +72,13 @@ priv fn app_sync_update_cmds(mut st: LauncherState) {
 }
 
 priv fn app_update_tick(mut st: LauncherState, host: HostHandle, now_s: i64, now_ns: u64) needs { Updater } {
+    if st.rt.updater.signing_pending {
+        let env = host_update_env()
+        if env.signing_pending { return () }
+        st.rt.updater = update_init_state(env, st.home, st.rt.updater.automatic, st.rt.updater.channel, st.rt.updater.rollout_bucket, now_s, UpdateRunMode.Live)
+        app_sync_update_cmds(mut st)
+        st.dirty = true
+    }
     if !st.rt.updater.enabled { return () }
     let wd = update_check_busy_timeout(mut st.rt.updater, now_s)
     if wd.toast.len() > 0 {

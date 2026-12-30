@@ -235,6 +235,7 @@ bool gui2_linux_gpu_rebind_surface(Gui2LinuxGpu *g, const Gui2LinuxSurfaceDesc *
     (void)g; (void)sd; (void)w; (void)h; (void)sc;
     return true;
 }
+void gui2_linux_gpu_release_hidden(Gui2LinuxGpu *g) { (void)g; }
 void gui2_linux_gpu_resize(Gui2LinuxGpu *g, uint32_t w, uint32_t h, float sc) {
     (void)g; (void)w; (void)h; (void)sc;
 }

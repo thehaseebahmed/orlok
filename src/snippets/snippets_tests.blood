@@ -39,6 +39,53 @@ test "clipboard and selection expand, unknown braces stay as written" {
     assert snippet_expand("plain", snip_test_ctx()) == "plain"
 }
 
+test "clipboard trim filter strips outer whitespace while keeping plain clipboard and unknown filters" {
+    let padded = SnippetExpandContext { now_s: 0, tz_offset_s: 0, clipboard: "  a  b\n" }
+    assert snippet_expand("<{clipboard | trim}>", padded) == "<a  b>"
+    assert snippet_expand("<{clipboard|trim}>", padded) == "<a  b>"
+    assert snippet_expand("<{clipboard\t|  trim}>", padded) == "<a  b>"
+    assert snippet_expand("<{clipboard}>", padded) == "<  a  b\n>"
+
+    let crlf = SnippetExpandContext { now_s: 0, tz_offset_s: 0, clipboard: "\t\r\n  a  b \t\r\n" }
+    assert snippet_expand("<{clipboard | trim}>", crlf) == "<a  b>"
+
+    let empty = SnippetExpandContext { now_s: 0, tz_offset_s: 0, clipboard: "" }
+    assert snippet_expand("<{clipboard | trim}>", empty) == "<>"
+    let blank = SnippetExpandContext { now_s: 0, tz_offset_s: 0, clipboard: " \t\r\n " }
+    assert snippet_expand("<{clipboard | trim}>", blank) == "<>"
+
+    let caret = snippet_expand_with_cursor("{cursor}<{clipboard | trim}>", padded)
+    assert caret.text == "<a  b>" && caret.cursor_back == 6
+    let literal_clip = SnippetExpandContext { now_s: 0, tz_offset_s: 0, clipboard: "  {cursor}  " }
+    let untouched = snippet_expand_with_cursor("<{clipboard | trim}>", literal_clip)
+    assert untouched.text == "<{cursor}>" && untouched.cursor_back == 0
+
+    for bad in [
+        "{clipboard | unknown}",
+        "{clipboard|unknown}",
+        "{clipboard | uppercase}",
+        "{clipboard | trimmed}",
+        "{clipboard | trim | trim}",
+        "{clipboard | TRIM}",
+        "{clipboard | }",
+        "{clipboard }",
+        "{clipboard | trim }",
+        "{clipboard | trim",
+        "{clipboard |\ntrim}",
+    ] {
+        assert snippet_expand(bad, padded) == bad
+        assert !snippet_uses_clipboard(bad)
+    }
+
+    let toks = snippet_tokens("<{clipboard | trim}>")
+    assert toks.len() == 1 && toks[0] == "{clipboard}"
+    assert snippet_uses_clipboard("{clipboard}")
+    assert snippet_uses_clipboard("5\n<{clipboard | trim}>")
+    assert snippet_uses_clipboard("5\n<{clipboard|trim}>")
+    assert !snippet_uses_clipboard("{date}")
+    assert !snippet_uses_clipboard("{date format=\"{clipboard}\"}")
+}
+
 test "snippet_tokens lists placeholders in a fixed order" {
     let toks = snippet_tokens("{clipboard} on {date}")
     assert toks.len() == 2
@@ -101,6 +148,14 @@ test "fresh_keyword takes the first word and avoids taken keywords" {
     let _ = SnippetStore.add(mut st, SnippetInput { keyword: ";hello", name: "Hello", symbol: "", content: "Hello" })
     assert SnippetStore.fresh_keyword(st, "hello again") == ";hello2"
     assert SnippetStore.fresh_keyword(st, "!!!") == ";snip"
+    assert SnippetStore.fresh_keyword(st, "Café") == ";café"
+    assert SnippetStore.fresh_keyword(st, "CAFÉ") == ";café"
+    assert SnippetStore.fresh_keyword(st, "会議 tomorrow") == ";会議"
+    assert SnippetStore.fresh_keyword(st, "こんにちは") == ";こんにちは"
+    assert SnippetStore.fresh_keyword(st, "「こんにちは」") == ";こんにちは"
+    assert SnippetStore.fresh_keyword(st, "あいうえおかきくけこさしすせそ") == ";あいうえおかきくけこさし"
+    let _ = SnippetStore.add(mut st, SnippetInput { keyword: ";café", name: "Coffee", symbol: "", content: "Café" })
+    assert SnippetStore.fresh_keyword(st, "Café latte") == ";café2"
 }
 
 test "snippet_key prefers the keyword and gives keywordless snippets stable non-colliding keys" {
@@ -418,6 +473,12 @@ test "a Windows UIA candidate expands through Blood placeholders and cursor dist
     } else {
         assert false
     }
+    let padded = SnippetExpandContext { now_s: snip_test_now(), tz_offset_s: 0, clipboard: "  a  b\n" }
+    if snippet_pending_expand("5\n<{clipboard | trim}>", padded) is .Some(trimmed) {
+        assert trimmed.text == "<a  b>" && trimmed.cursor_back == 0
+    } else {
+        assert false
+    }
     assert snippet_pending_expand("\n;date {date}", snip_test_ctx()) is .None
     assert snippet_pending_expand("1\n;date {date}", snip_test_ctx()) is .None
     assert snippet_pending_expand("33\n;date {date}", snip_test_ctx()) is .None
@@ -471,7 +532,7 @@ test "macOS global snippet expansion routes through the pending/take/apply ABI w
             "SNIP_KW_MAX_UTF16",
             "IsSecureEventInputEnabled()",
             "ax_is_password_manager_bundle",
-            "CGPreflightPostEventAccess()",
+            "ax_can_post_events()",
         ] {
             assert m.contains(needle)
         }
@@ -494,6 +555,17 @@ test "macOS global snippet expansion routes through the pending/take/apply ABI w
         let app: str = std.sys.Fs.read_text("src/snippets/app_snippets.blood")?
         assert app.contains("if !host_snippets_pending(host) { return }")
         assert app.contains("host_snippets_take") && app.contains("snippet_pending_expand") && app.contains("host_snippets_apply")
-        assert app.contains("std.text.contains(payload, \"{clipboard}\")")
+        assert app.contains("snippet_uses_clipboard(payload)")
     }
+}
+
+test "snippet date patterns expand narrow and short month and weekday widths" {
+    let ctx = SnippetExpandContext { now_s: 0, tz_offset_s: 0 }
+    assert snippet_expand("{date format=\"MMM EEE\"}", ctx) == "Jan Thu"
+    assert snippet_expand("{date format=\"MMMM EEEE\"}", ctx) == "January Thursday"
+    let tpl = "{date format=\"MMMMM EEEEE EEEEEE\"}"
+    assert snippet_editor_placeholder_issue(tpl) == ""
+    assert snippet_expand(tpl, ctx) == "J T Th"
+    assert snippet_expand("{date format=\"MMMMM EEEEE EEEEEE\"}", snip_at(2026, 9, 20, 12, 0)) == "S S Su"
+    assert snippet_expand("{date format=\"MMMMM EEEEE EEEEEE\"}", snip_at(2026, 12, 22, 12, 0)) == "D T Tu"
 }

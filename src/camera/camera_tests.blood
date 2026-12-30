@@ -359,3 +359,32 @@ test "apply_scan_tsv skips reparsing identical raw TSV, refreshes scan_seen_ms, 
     assert CameraState.apply_scan_tsv(mut c, raw, 4000) == CameraScanUpdate { changed: true, payload_changed: true }
     assert c.scan_raw == raw && c.scan_seen_ms == 4000
 }
+
+test "live camera feed ImageInst clips to the panel corner radius (22 pt default, 8 pt DWM)" {
+    let full = ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H }
+    let cam = CameraState { status: CameraStatus.Live, ..CameraState.new() }
+
+    let vs = LauncherViewState.new()
+    render_camera_view(mut vs, cam, ActionsMenuState {}, "", full, Platform.Windows)
+    provide { switchblade_host.DesktopHost } {
+        materialize_host_media(0, mut vs.buffers, mut vs.icons, mut vs.text)
+    }
+    assert vs.buffers.images.len() == 1
+    let im = vs.buffers.images[0]
+    assert (im.flags & ui.IMAGE_CLIP_INDEX) != 0u32
+    let r = std.simd.f32x4.to_array(vs.buffers.clips[(im.flags >> 16u32).to_u64()].radii)
+    assert r[0] == PANEL_RADIUS && r[1] == PANEL_RADIUS && r[2] == PANEL_RADIUS && r[3] == PANEL_RADIUS
+
+    let dwm_vs = LauncherViewState.new()
+    let g = GlassConfig { preset: GlassPreset.Obsidian, backdrop: GlassBackdrop.Mica }
+    view_emit_glass_card(mut dwm_vs, g, false, panel_corner_radius(Platform.Windows, g.backdrop), full)
+    render_camera_view(mut dwm_vs, cam, ActionsMenuState {}, "", full, Platform.Windows)
+    provide { switchblade_host.DesktopHost } {
+        materialize_host_media(0, mut dwm_vs.buffers, mut dwm_vs.icons, mut dwm_vs.text)
+    }
+    assert dwm_vs.buffers.images.len() == 1
+    let dim = dwm_vs.buffers.images[0]
+    assert (dim.flags & ui.IMAGE_CLIP_INDEX) != 0u32
+    let dr = std.simd.f32x4.to_array(dwm_vs.buffers.clips[(dim.flags >> 16u32).to_u64()].radii)
+    assert dr[0] == PANEL_RADIUS_DWM && dr[3] == PANEL_RADIUS_DWM
+}

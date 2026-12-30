@@ -1,5 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
-#include "gui2_linux.h"
+#include "text_linux_atlas.h"
 #include "icon_linux_internal.h"
 #include <fontconfig/fontconfig.h>
 #include <ft2build.h>
@@ -30,7 +30,8 @@ struct Gui2LinuxIcon {
     hb_font_t *emoji_hb;
     hb_buffer_t *emoji_buf;
     IconEntry  map[ICON_MAP_CAP];
-    uint8_t   *atlas; // BGRA8 premultiplied (2048 x 2048 x 4)
+    uint8_t   *atlas; // BGRA8 premultiplied, lazy 512x256 growing up to 2048x2048
+    uint32_t   atlas_w, atlas_h;
     uint32_t   pen_x, pen_y, shelf_h;
     bool       dirty;
     bool       reset_pending;
@@ -75,9 +76,8 @@ static bool fc_find_emoji(char *out, size_t sz) {
 Gui2LinuxIcon *gui2_linux_icon_create(void) {
     Gui2LinuxIcon *ic = (Gui2LinuxIcon *)calloc(1, sizeof(Gui2LinuxIcon));
     if (!ic) return NULL;
-    ic->atlas = (uint8_t *)calloc((size_t)GUI2_LINUX_ICON_ATLAS_DIM * GUI2_LINUX_ICON_ATLAS_DIM * 4u, 1);
-    if (!ic->atlas) { free(ic); return NULL; }
-    ic->pen_x = 1; ic->pen_y = 1; ic->shelf_h = 0; ic->dirty = true;
+    // Atlas is allocated lazily on the first rasterized icon (512x256, doubling up to 2048x2048).
+    ic->pen_x = 1; ic->pen_y = 1; ic->shelf_h = 0; ic->dirty = false;
     if (FT_Init_FreeType(&ic->ft) == 0) {
         char epath[512] = { 0 };
         if (fc_find_emoji(epath, sizeof(epath))) {
@@ -421,14 +421,16 @@ static IconEntry *atlas_get_or_raster(
         return NULL;
     }
 
-    uint32_t px = ic->pen_x, py = ic->pen_y, shelf = ic->shelf_h;
-    if (px + px_w + 2u >= GUI2_LINUX_ICON_ATLAS_DIM) {
-        px = 1u; py += shelf + 2u; shelf = 0u;
-    }
-    if (py + px_h + 2u >= GUI2_LINUX_ICON_ATLAS_DIM) {
-        ic->reset_pending = true;
+    uint32_t px = 0u, py = 0u, shelf = 0u;
+    bool grew = false, full = false;
+    if (!sb_bgra_atlas_reserve(&ic->atlas, &ic->atlas_w, &ic->atlas_h, GUI2_LINUX_ICON_ATLAS_DIM,
+                               ic->pen_x, ic->pen_y, ic->shelf_h, px_w, px_h,
+                               &px, &py, &shelf, &grew, &full)) {
+        if (grew) ic->dirty = true;
+        if (full) ic->reset_pending = true;
         return NULL;
     }
+    if (grew) ic->dirty = true;
 
     cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, (int)px_w, (int)px_h);
     if (!surf || cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
@@ -482,7 +484,7 @@ static IconEntry *atlas_get_or_raster(
     }
     for (uint32_t r = 0; r < px_h; r++) {
         memcpy(
-            ic->atlas + ((size_t)(py + r) * GUI2_LINUX_ICON_ATLAS_DIM + px) * 4u,
+            ic->atlas + ((size_t)(py + r) * ic->atlas_w + px) * 4u,
             src + (size_t)r * (size_t)stride,
             (size_t)px_w * 4u
         );
@@ -516,7 +518,9 @@ void gui2_linux_icon_evict_path(Gui2LinuxIcon *ic, const uint8_t *path, uint32_t
 void gui2_linux_icon_invalidate_all(Gui2LinuxIcon *ic) {
     if (!ic) return;
     memset(ic->map, 0, sizeof(ic->map));
-    memset(ic->atlas, 0, (size_t)GUI2_LINUX_ICON_ATLAS_DIM * GUI2_LINUX_ICON_ATLAS_DIM * 4u);
+    if (ic->atlas && ic->atlas_w > 0u && ic->atlas_h > 0u) {
+        memset(ic->atlas, 0, (size_t)ic->atlas_w * ic->atlas_h * 4u);
+    }
     ic->pen_x = 1u; ic->pen_y = 1u; ic->shelf_h = 0u;
     ic->dirty = true;
     ic->reset_pending = false;
@@ -592,4 +596,9 @@ uint32_t gui2_linux_icon_shape_runs(
 
 const uint8_t *gui2_linux_icon_atlas_pixels(const Gui2LinuxIcon *ic) {
     return ic ? ic->atlas : NULL;
+}
+
+void sb_icon_atlas_size(const Gui2LinuxIcon *ic, uint32_t *out_w, uint32_t *out_h) {
+    if (out_w) *out_w = ic ? ic->atlas_w : 0u;
+    if (out_h) *out_h = ic ? ic->atlas_h : 0u;
 }

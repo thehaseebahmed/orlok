@@ -151,7 +151,7 @@ URL: $BRAND_REPO_URL
 AutoReqProv: no
 Requires: glibc >= $glibc_min, libgcc_s.so.1()(64bit)
 Requires: libcairo.so.2()(64bit), libpng16.so.16()(64bit), libharfbuzz.so.0()(64bit), libfontconfig.so.1()(64bit), libfreetype.so.6()(64bit), libwayland-client.so.0()(64bit), libxkbcommon.so.0()(64bit), libxcb.so.1()(64bit), libvulkan.so.1()(64bit), curl
-Recommends: wl-clipboard, xclip, xdg-utils
+Recommends: wl-clipboard, xclip, xdg-utils, libnotify
 
 %description
 $BRAND_NAME is a fast native launcher for Linux (Wayland/X11 + Vulkan).
@@ -203,7 +203,7 @@ Priority: optional
 Maintainer: $BRAND_MAINTAINER
 Homepage: $BRAND_REPO_URL
 Depends: libc6 (>= $glibc_min), libgcc-s1, libcairo2, libpng16-16t64 | libpng16-16, libharfbuzz0b, libfontconfig1, libfreetype6, libwayland-client0, libxkbcommon0, libxcb1, libvulkan1, curl
-Recommends: mesa-vulkan-drivers, wl-clipboard, xclip, xdg-utils
+Recommends: mesa-vulkan-drivers, wl-clipboard, xclip, xdg-utils, libnotify-bin
 Description: Fast native launcher
  $BRAND_NAME is a fast native launcher for Linux (Wayland/X11 + Vulkan).
 EOF

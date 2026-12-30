@@ -13,6 +13,7 @@ Package {
             c_sources: [
                 "mac/desktop_mac.m",
                 "mac/desktop_ax_mac.m",
+                "mac/ax_access_mac.m",
                 "mac/desktop_clip_mac.m",
                 "mac/clip_rich_mac.m",
                 "mac/desktop_chrome_mac.m",
@@ -38,6 +39,7 @@ Package {
                 "mac/dict_mac.m",
                 "mac/notify_mac.m",
                 "mac/tabs_mac.m",
+                "mac/bookmarks_mac.m",
                 "mac/media_mac.m",
                 "mac/snippets_mac.m",
                 "mac/summon_keys_mac.m",
@@ -94,6 +96,7 @@ Package {
                 "win/apps_win.c",
                 "win/audio_media_win.c",
                 "win/bluetooth_win.c",
+                "win/bookmarks_win.c",
                 "win/camera_win.c",
                 "win/clip_win.c",
                 "win/confetti_win.c",

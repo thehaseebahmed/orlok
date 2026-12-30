@@ -99,7 +99,8 @@ priv fn res_rank_candidate(
         UsageStore.affinity_cb_and_latch(usage, uri_key, q_low, ctx.now_s)
     }
     let tier = std.num.max(cand.alias_tier, cand.kw_tier)
-    let stratum: u64 = if tier >= 2 { 6 } else if tier == 1 { 5 } else if latched { 4 } else { 3 }
+    let unlearned_loose = (cand.mr.class is MatchClass.LooseFuzzy) && aff == 0
+    let stratum: u64 = if tier >= 2 { 6 } else if tier == 1 { 5 } else if latched { 4 } else if unlearned_loose { 2 } else { 3 }
     let lex = if cand.mr.lexical_cb > 0 { cand.mr.lexical_cb } else { 2000 }
     let post = cand.prior_cb + cand.health_cb + frec + lex + aff - cand.len_pen
     let rk = pack_rank_key(stratum, post, lex, cand.health_cb, cand.tie)
@@ -173,10 +174,21 @@ priv fn res_score_titled_keywords(
     if ok { MatchReceipt { class: best_cls, lexical_cb: tot, hl_mask64: hl } } else { MatchReceipt {} }
 }
 
+/// Prior for a built-in command. A bare "settings" (or its prefix from "set") means the app's own
+/// settings, so Orlok Settings gets back the 8 cb per byte `match_contiguous` takes for the
+/// "Orlok " ahead of the match. That puts it above Glass Settings and the OS panes, still below
+/// the System Settings app, and usage can still reorder them.
+@budget(max_heap_allocs: 0)
+priv fn res_cmd_prior_cb(action: SystemAction, q_low: str) -> i64 {
+    let own = action is SystemAction.OpenSettings && q_low.len() >= 3 && "settings".starts_with(q_low)
+    if own { 1150 + "Orlok ".len().to_i64() * 8 } else { 1150 }
+}
+
 priv fn res_score_app(a: AppRecord, terms: Vec<str>, explicit_file: bool) -> MatchReceipt {
     let tot: i64 = 0
     let hl: u64 = 0
     let best_cls = MatchClass.None
+    let has_loose = false
     let single_term = terms.len() == 1
     let ok: bool = terms.len() > 0
     for t in terms {
@@ -200,12 +212,21 @@ priv fn res_score_app(a: AppRecord, terms: Vec<str>, explicit_file: bool) -> Mat
             }
         }
         res_score_keywords(a.kws_lower, a.kws_ws, t, 62, mut best_cb, mut best_hl, mut t_cls)
+        let need_loose = best_cb == 0 || (single_term && best_cb < LOOSE_FUZZY_MIN_PER_BYTE * t.len().to_i64())
+        if need_loose && !explicit_file {
+            let lm = match_loose_fuzzy_app(a.title_lower, a.ws_mask, t)
+            if lm.lexical_cb > best_cb {
+                best_cb = lm.lexical_cb; best_hl = lm.hl_mask64; t_cls = lm.class
+            }
+        }
         if best_cb <= 0 { ok = false; break () }
         tot = tot + best_cb
         hl = hl | best_hl
+        if t_cls is MatchClass.LooseFuzzy { has_loose = true }
         best_cls = t_cls
     }
-    if ok { MatchReceipt { class: best_cls, lexical_cb: tot, hl_mask64: hl } } else { MatchReceipt {} }
+    let out_cls = if has_loose { MatchClass.LooseFuzzy } else { best_cls }
+    if ok { MatchReceipt { class: out_cls, lexical_cb: tot, hl_mask64: hl } } else { MatchReceipt {} }
 }
 
 priv struct FileRecentGroup {
@@ -264,6 +285,7 @@ priv fn res_add_file_suggestion(mut out: Vec<DisplayRow>, idx: SearchIndex, over
         if (idx.name_masks[slot] & APP_MASK_BIT) != 0 { return () }
         if !res_would_enter_entry(out, rk, id, ctx.limit) { return () }
         let e = idx.entries[slot]
+        if OverrideStore.is_file_excluded(overrides, e.path, e.kind is EntryKind.Dir, ctx.platform) { return () }
         res_insert_ranked(mut out, row_from_entry_rc(e, id, uk.clone(), is_pin, RankReceipt { rank_key: rk, stratum }), ctx.limit)
     }
 }

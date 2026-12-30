@@ -175,7 +175,7 @@ priv fn dict_fallback_word(query: str) -> Option<str> {
     }
 }
 
-/// Build the quiet `Define "<word>"` fallback row (stratum 1, ahead of Google/GitHub fallbacks).
+/// Build the quiet `Define "<word>"` fallback row (stratum 1, ordered by Fallback Commands).
 priv fn dict_fallback_row(word: str) -> DisplayRow {
     let rk = pack_rank_key(1, 10100, 10100, 0, 0)
     let rc = RankReceipt { rank_key: rk, stratum: 1, prior_cb: 10100, lexical_cb: 10100 }
@@ -463,12 +463,13 @@ priv fn dict_build_root_row(trig: DictTrigger, e: DictEntry, loading: bool) -> D
         DictTab.Thesaurus => "$hw · syn",
         DictTab.Etymology => if e.etym_era.len() > 0 { "$hw · ${e.etym_era}" } else { "$hw · origin" },
     }
+    let enter = if std.os.windows() { "Enter" } else { "↵" }
     let ans = if loading {
         "Looking up $hw…"
     } else if e.status is DictStatus.Idle {
-        "Press ↵ to look up '$hw'"
+        "Press $enter to look up '$hw'"
     } else if !(e.status is DictStatus.Ready) {
-        "No entry found for '$hw' — press ↵ to search"
+        "No entry found for '$hw' — press $enter to search"
     } else {
         match trig.tab {
             DictTab.Definitions => {
@@ -477,10 +478,10 @@ priv fn dict_build_root_row(trig: DictTrigger, e: DictEntry, loading: bool) -> D
             }
             DictTab.Thesaurus => {
                 let s = dict_syn_summary(e, 6)
-                if s.len() > 0 { s } else { "No synonyms found — press ↵ for definitions" }
+                if s.len() > 0 { s } else { "No synonyms found — press $enter for definitions" }
             }
             DictTab.Etymology => {
-                if e.etym_text.len() > 0 { e.etym_text.clone() } else { "No etymology recorded — press ↵ for definitions" }
+                if e.etym_text.len() > 0 { e.etym_text.clone() } else { "No etymology recorded — press $enter for definitions" }
             }
         }
     }

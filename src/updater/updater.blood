@@ -63,9 +63,9 @@ pub fn UpdateStatus.summary(s: UpdateStatus) -> str {
 }
 
 pub fn UpdateStatus.pill_label(s: UpdateStatus, version: str) -> str {
-    match s {
-        UpdateStatus.Off => "v$version · Local"
-        UpdateStatus.Idle => "v$version · Check"
+    let state = match s {
+        UpdateStatus.Off => "Local"
+        UpdateStatus.Idle => "Check"
         UpdateStatus.Checking => "Checking…"
         UpdateStatus.UpToDate => "Up to date"
         UpdateStatus.Available { version: v } | UpdateStatus.Ready { version: v } => "Install $v"
@@ -73,6 +73,7 @@ pub fn UpdateStatus.pill_label(s: UpdateStatus, version: str) -> str {
         UpdateStatus.Installing { .. } => "Installing…"
         UpdateStatus.Failed { .. } => "Retry"
     }
+    if version.len() > 0 { "v$version · $state" } else { state }
 }
 
 pub fn UpdateStatus.installable(s: UpdateStatus) -> Option<str> {
@@ -122,6 +123,7 @@ priv fn update_sig_policy(is_linux: bool, pinned_pubkey_hex: str) -> SignaturePo
 }
 
 pub struct UpdateEnv {
+    pub signing_pending: bool = false
     pub running_team: str = ""
     pub bundle_path: str = ""
     pub disabled_by_policy: bool = false
@@ -137,6 +139,7 @@ priv fn parse_update_env(raw: str) -> UpdateEnv {
     if raw.len() == 0 { return UpdateEnv {} }
     let cols = std.text.split(raw, "\t")
     UpdateEnv {
+        signing_pending: cols.len() > 8 && cols[8] == "1",
         running_team: if cols.len() > 0 { tsv_unescape(cols[0]) } else { "" },
         bundle_path: if cols.len() > 1 { tsv_unescape(cols[1]) } else { "" },
         disabled_by_policy: cols.len() > 2 && cols[2] == "1",
@@ -211,6 +214,7 @@ pub enum UpdateAction {
 }
 
 pub struct UpdateState {
+    pub signing_pending: bool = false
     pub enabled: bool = false
     pub automatic: bool = true
     pub service: str = SWITCHBLADE_RELEASE_SERVICE
@@ -317,6 +321,7 @@ priv fn update_init_state_with_build(
     }
     let enabled = (run_mode is UpdateRunMode.Live) && !env.disabled_by_policy && home.len() > 0 && eligible
     UpdateState {
+        signing_pending: env.signing_pending && run_mode is UpdateRunMode.Live,
         enabled,
         automatic,
         service: svc,

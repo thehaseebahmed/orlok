@@ -259,9 +259,9 @@ priv const ICON_CAMERA_FEED: u8 = 6
 priv const ICON_IMAGE_FILE: u8 = 7
 priv const ICON_FAVICON: u8 = 8
 priv const ICON_THUMB: u8 = 9
-/// A card thumbnail with the Switchblade mark while its bundled image is loading or unavailable.
-priv const ICON_APP_THUMB: u8 = 10
 priv const ICON_CONTACT: u8 = 11
+/// A GIF card thumbnail with a centered play glyph while its image is loading or unavailable.
+priv const ICON_GIF_THUMB: u8 = 12
 priv const ICON_OVERLAY: u8 = 128
 
 /// Push one `ui.ImageInst` with explicit normalized `(u0, v0, u1, v1)` UVs and opacity `alpha`.
@@ -285,7 +285,7 @@ priv fn encode_image_uv(
 @budget(max_heap_allocs: 0)
 priv fn encode_camera_feed(
     mut fb: ui.FrameBuffers, rect: ui.Rect, clip: ui.Rect,
-    cam_w: u32, cam_h: u32, mirrored: bool, shutter_flash: f32,
+    cam_w: u32, cam_h: u32, mirrored: bool, shutter_flash: f32, radius: f32,
 ) {
     let cw: f32 = if cam_w > 0 { cam_w.to_f32() } else { 1280.0 }
     let ch: f32 = if cam_h > 0 { cam_h.to_f32() } else { 720.0 }
@@ -295,10 +295,15 @@ priv fn encode_camera_feed(
     let v0: f32 = if ratio < 1.0 { 0.5 - 0.5 * ratio } else { 0.0 }
     let v1: f32 = if ratio < 1.0 { 0.5 + 0.5 * ratio } else { 1.0 }
     let cam_id = ui.ImageId { raw: ui.IMAGE_EXTERNAL | switchblade_host.CAMERA_EXTERNAL_SLOT }
-    encode_image_uv(mut fb, rect, clip, cam_id, if mirrored { u1 } else { u0 }, v0, if mirrored { u0 } else { u1 }, v1, 0, 1.0)
+    let flags: u32 = if radius > 0.0 && fb.clips.len() < ui.MAX_CLIPS {
+        let ix = fb.clips.len().to_u32()
+        fb.clips.push(ui.clip_rect_rounded(ui.slab.clip_to(clip, rect), radius, radius, radius, radius))
+        ui.IMAGE_CLIP_INDEX | (ix << 16u32)
+    } else { 0 }
+    encode_image_uv(mut fb, rect, clip, cam_id, if mirrored { u1 } else { u0 }, v0, if mirrored { u0 } else { u1 }, v1, flags, 1.0)
     if shutter_flash > 0.001 {
         let white = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: std.num.min(shutter_flash, 1.0) * 0.85 }
-        encode_quad(mut fb, rect, clip, ui.QUAD_RECT, 0, 0.0, 0.0, white, color_clear(), 0.0, 0.0, 0.0, 1.0)
+        encode_quad(mut fb, rect, clip, ui.QUAD_RECT, 0, radius, 0.0, white, color_clear(), 0.0, 0.0, 0.0, 1.0)
     }
 }
 
@@ -326,7 +331,7 @@ priv fn uh_push_lit(mut text: std.bytes.Bytes, s: str) -> (u32, u32) {
 }
 
 /// Pre-present pass: syncs live camera & ready thumbs, and lowers Switchblade virtual `IconRun` kinds
-/// (`ICON_FOLDER`, `ICON_EXT`, `ICON_CAMERA_FEED`, `ICON_IMAGE_FILE`, `ICON_FAVICON`, `ICON_THUMB`, `ICON_APP_THUMB`, `ICON_CONTACT`)
+/// (`ICON_FOLDER`, `ICON_EXT`, `ICON_CAMERA_FEED`, `ICON_IMAGE_FILE`, `ICON_FAVICON`, `ICON_THUMB`, `ICON_CONTACT`, `ICON_GIF_THUMB`)
 /// into `libs/ui` native `IconRun`s and `ImageInst`s while keeping `render_launcher` 100% pure.
 priv fn materialize_host_media(
     host: u64,
@@ -361,15 +366,15 @@ priv fn materialize_host_media(
             let dims: u64 = if host != 0 { switchblade_host.DesktopHost.camera_size(host) } else { (1280 << 32) | 720 }
             let cw = ((dims >> 32) & 0xffff_ffff).to_u32()
             let ch = (dims & 0xffff_ffff).to_u32()
-            encode_camera_feed(mut fb, rect, clip, cw, ch, ic.weight != 0, ic.rgba[0].to_f32() / 255.0)
-        } else if base == ICON_FAVICON || base == ICON_THUMB || base == ICON_APP_THUMB || base == ICON_IMAGE_FILE || base == ICON_CONTACT {
+            encode_camera_feed(mut fb, rect, clip, cw, ch, ic.weight != 0, ic.rgba[0].to_f32() / 255.0, ic.size_milli.to_f32() / 16.0)
+        } else if base == ICON_FAVICON || base == ICON_THUMB || base == ICON_GIF_THUMB || base == ICON_IMAGE_FILE || base == ICON_CONTACT {
             let tv = text.view_of()
             let b0 = ic.byte_off.to_u64()
             let b1 = b0 + ic.byte_len.to_u64()
             let is_stage = base == ICON_IMAGE_FILE && (rect.w > 48.0 || rect.h > 48.0)
             let tkind = if base == ICON_FAVICON { switchblade_host.THUMB_FAVICON }
                 else if base == ICON_CONTACT { switchblade_host.THUMB_CONTACT }
-                else if base == ICON_THUMB || base == ICON_APP_THUMB { switchblade_host.THUMB_CARD }
+                else if base == ICON_THUMB || base == ICON_GIF_THUMB { switchblade_host.THUMB_CARD }
                 else if is_stage { switchblade_host.THUMB_PREVIEW }
                 else { switchblade_host.THUMB_MINI }
             let resolved: u64 = if host != 0 && ic.byte_len > 0 && b1 <= tv.len() {
@@ -382,15 +387,17 @@ priv fn materialize_host_media(
                     let fh = std.num.max((ph.to_f32() * sc).floor(), 1.0)
                     ui.Rect { x: (rect.x + (rect.w - fw) * 0.5).floor(), y: (rect.y + (rect.h - fh) * 0.5).floor(), w: fw, h: fh }
                 } else { rect }
-                encode_image_uv(mut fb, draw_r, clip, img_id, 0.0, 0.0, 1.0, 1.0, ov_flag, alpha_f)
+                let img_a: f32 = if base == ICON_GIF_THUMB { 1.0 } else { alpha_f }
+                encode_image_uv(mut fb, draw_r, clip, img_id, 0.0, 0.0, 1.0, 1.0, ov_flag, img_a)
             } else if base == ICON_CONTACT {
                 let (off, len) = uh_push_lit(mut text, "person.crop.circle")
                 let glyph = rect.inset(if rect.w > 20.0 { 4.0 } else { 2.5 })
                 icons[w_ix] = ui.icon_run(glyph, clip, off, len, if rect.w > 20.0 { 12.0 } else { 9.2 }, ui.ICON_SYMBOL | ov, 2, ic.rgba[0], ic.rgba[1], ic.rgba[2], a8)
                 w_ix = w_ix + 1
-            } else if base == ICON_APP_THUMB {
-                let (off, len) = uh_push_lit(mut text, "switchblade.mark")
-                icons[w_ix] = ui.icon_run(rect, clip, off, len, rect.w, ui.ICON_SYMBOL | ov, 1, ic.rgba[0], ic.rgba[1], ic.rgba[2], a8)
+            } else if base == ICON_GIF_THUMB {
+                let (off, len) = uh_push_lit(mut text, "play.rectangle.on.rectangle")
+                let glyph = ui.Rect { x: rect.x + rect.w * 0.5 - 14.0, y: rect.y + rect.h * 0.5 - 14.0, w: 28.0, h: 28.0 }
+                icons[w_ix] = ui.icon_run(glyph, clip, off, len, 22.0, ui.ICON_SYMBOL | ov, 0, ic.rgba[0], ic.rgba[1], ic.rgba[2], a8)
                 w_ix = w_ix + 1
             } else if base == ICON_FAVICON {
                 let (goff, glen) = uh_push_lit(mut text, "globe")
@@ -528,6 +535,8 @@ priv const KEY_F20: u32 = 63255
 
 priv const TICK_CAMERA_FRAME: i32 = 2
 priv const TICK_ANIMATION: i32 = 3
+priv const TICK_AX_CHANGED: i32 = 4
+priv const TICK_CLIPBOARD: i32 = 5
 
 priv const MENU_GLASS_CHANGED: i32 = 100
 priv const MENU_GLASS_SAVE: i32 = 101
@@ -568,6 +577,7 @@ priv const MENU_CONTACTS_READY: i32 = 329
 priv const MENU_RUNNING_APPS_CHANGED: i32 = 331
 priv const MENU_SYSTEM_WAKE: i32 = 332
 priv const MENU_APPEARANCE_CHANGED: i32 = 334
+priv const MENU_AUDIO_READY: i32 = 335
 priv const MENU_STORAGE_READY: i32 = 333
 priv const MENU_CONTEXT_READY: i32 = 401
 priv const MENU_PASTE_DISPATCHED: i32 = switchblade_host.MENU_PASTE_DISPATCHED
@@ -610,11 +620,11 @@ pub enum HostMenuEvent {
     StatusOpen, StatusSettings, ToggleMenuBar, StatusJoinMeeting, ScheduleCreateDone,
     ColorPicked, ColorCancelled, ScheduleReady, ClipOcrReady,
     ScreenOcrReady, ScriptDone, UpdateReady, ControlReq,
-    DictReady, TabsReady, AppearanceChanged, StorageReady, WindowsReady, CmdTabNext, CmdTabPrev, CmdTabApp, CmdTabAppPrev, CmdTabCommit, CmdTabCancel, UninstallScanReady, UninstallDone, ContactsReady, FocusCheck, MediaReady, AppsReady, FilesChanged, BluetoothReady, MenuItemsReady,
+    DictReady, TabsReady, AppearanceChanged, AudioReady, StorageReady, WindowsReady, CmdTabNext, CmdTabPrev, CmdTabApp, CmdTabAppPrev, CmdTabCommit, CmdTabCancel, UninstallScanReady, UninstallDone, ContactsReady, FocusCheck, MediaReady, AppsReady, FilesChanged, BluetoothReady, MenuItemsReady,
     ContextReady, EmojiSemanticReady, PasteDispatched, PastePartial, HttpReady, RunningAppsChanged, SystemWake, Unknown,
 }
 
-priv const MENU_EVENT_TABLE: [(i32, HostMenuEvent); 45] = [
+priv const MENU_EVENT_TABLE: [(i32, HostMenuEvent); 46] = [
     (MENU_GLASS_CHANGED, HostMenuEvent.GlassChanged), (MENU_GLASS_SAVE, HostMenuEvent.GlassSave),
     (MENU_GLASS_COPY, HostMenuEvent.GlassCopy), (MENU_GLASS_PRESET, HostMenuEvent.GlassPreset),
     (MENU_KNOBS_CLOSED, HostMenuEvent.KnobsClosed), (MENU_STATUS_OPEN, HostMenuEvent.StatusOpen),
@@ -636,6 +646,7 @@ priv const MENU_EVENT_TABLE: [(i32, HostMenuEvent); 45] = [
     (MENU_SCHEDULE_CREATE_DONE, HostMenuEvent.ScheduleCreateDone),
     (MENU_CONTACTS_READY, HostMenuEvent.ContactsReady),
     (MENU_APPEARANCE_CHANGED, HostMenuEvent.AppearanceChanged),
+    (MENU_AUDIO_READY, HostMenuEvent.AudioReady),
     (MENU_STORAGE_READY, HostMenuEvent.StorageReady),
     (MENU_MEDIA_READY, HostMenuEvent.MediaReady), (MENU_APPS_READY, HostMenuEvent.AppsReady),
     (MENU_SYSTEM_WAKE, HostMenuEvent.SystemWake),

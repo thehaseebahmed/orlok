@@ -1,4 +1,4 @@
-// libs: dwmapi.lib user32.lib
+// libs: dwmapi.lib user32.lib version.lib
 // Windows window switcher (WINS_V1), monitor geometry and native window placement.
 //
 // Real symbols: switchblade_mac_windows_request / windows_read / windows_action,
@@ -202,6 +202,7 @@ DWORD switchblade_win_effective_pid(HWND hwnd) {
 static int win_skip_class(const wchar_t *cls) {
     static const wchar_t *const skip[] = {
         L"Progman", L"WorkerW", L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd",
+        L"$$$Secure UAP Dummy Window Class For Interim Dialog",
         L"MultitaskingViewFrame", L"ForegroundStaging", L"ApplicationManager_DesktopShellWindow",
         L"Windows.UI.Core.CoreWindow", L"SysShadow",
     };
@@ -269,6 +270,114 @@ static int win_is_candidate(HWND hwnd, DWORD self_pid, DWORD *out_pid) {
     return 1;
 }
 
+static int win_ends_i(const wchar_t *s, const wchar_t *suffix) {
+    if (!s || !suffix) return 0;
+    size_t sl = wcslen(s), fl = wcslen(suffix);
+    return sl >= fl && _wcsicmp(s + sl - fl, suffix) == 0;
+}
+
+static int win_skip_exe(const wchar_t *exe) {
+    if (!exe || !exe[0]) return 0;
+    const wchar_t *base = exe;
+    for (const wchar_t *p = exe; *p; p++) {
+        if (*p == L'\\' || *p == L'/') base = p + 1;
+    }
+    // UAC dummy/prompt host windows must not appear in the Window Switcher.
+    return _wcsicmp(base, L"consent.exe") == 0;
+}
+
+#define WIN_NAME_CACHE_CAP 64u
+typedef struct {
+    wchar_t exe[512];
+    wchar_t name[128];
+} WinNameCacheEntry;
+
+static SRWLOCK           g_name_cache_lock = SRWLOCK_INIT;
+static WinNameCacheEntry g_name_cache[WIN_NAME_CACHE_CAP];
+static size_t            g_name_cache_n = 0u;
+static size_t            g_name_cache_next = 0u;
+
+static int win_ver_name_ok(const wchar_t *s) {
+    if (!s || !s[0]) return 0;
+    size_t n = wcslen(s);
+    if (n > 64u || win_ends_i(s, L".exe")) return 0;
+    if (wcsstr(s, L"Operating System") != NULL) return 0;
+    return 1;
+}
+
+// Resolve a friendly display name for a packaged/UWP executable (e.g. CalculatorApp -> Calculator,
+// WindowsTerminal -> Windows Terminal) from its version resource, cached by exe path.
+static int win_packaged_display_name(const wchar_t *exe, wchar_t *out, size_t cap) {
+    if (!exe || !exe[0] || !out || cap == 0u) return 0;
+    size_t elen = wcslen(exe);
+    if (elen < 512u) {
+        AcquireSRWLockShared(&g_name_cache_lock);
+        for (size_t i = 0u; i < g_name_cache_n; i++) {
+            if (_wcsicmp(g_name_cache[i].exe, exe) == 0) {
+                int hit = g_name_cache[i].name[0] != 0;
+                if (hit) win_wcopy(out, cap, g_name_cache[i].name);
+                ReleaseSRWLockShared(&g_name_cache_lock);
+                return hit;
+            }
+        }
+        ReleaseSRWLockShared(&g_name_cache_lock);
+    }
+
+    wchar_t chosen[128] = {0};
+    DWORD dummy = 0u;
+    DWORD sz = GetFileVersionInfoSizeW(exe, &dummy);
+    if (sz > 0u && sz <= (4u * 1024u * 1024u)) {
+        void *block = malloc(sz);
+        if (block) {
+            if (GetFileVersionInfoW(exe, 0u, sz, block)) {
+                struct { WORD lang; WORD cp; } *tr = NULL;
+                UINT tr_len = 0u;
+                if (VerQueryValueW(block, L"\\VarFileInfo\\Translation", (void **)&tr, &tr_len) &&
+                    tr && tr_len >= sizeof(*tr)) {
+                    wchar_t key[96], desc[128] = {0}, prod[128] = {0};
+                    wchar_t *val = NULL;
+                    UINT vlen = 0u;
+                    swprintf(key, 96, L"\\StringFileInfo\\%04x%04x\\FileDescription", tr->lang, tr->cp);
+                    if (VerQueryValueW(block, key, (void **)&val, &vlen) && val) {
+                        win_wcopy(desc, sizeof(desc) / sizeof(desc[0]), val);
+                        win_trim(desc);
+                    }
+                    val = NULL;
+                    vlen = 0u;
+                    swprintf(key, 96, L"\\StringFileInfo\\%04x%04x\\ProductName", tr->lang, tr->cp);
+                    if (VerQueryValueW(block, key, (void **)&val, &vlen) && val) {
+                        win_wcopy(prod, sizeof(prod) / sizeof(prod[0]), val);
+                        win_trim(prod);
+                    }
+                    int desc_ok = win_ver_name_ok(desc);
+                    int prod_ok = win_ver_name_ok(prod);
+                    if (desc_ok && win_ends_i(desc, L" Host") && prod_ok && wcslen(prod) < wcslen(desc)) {
+                        win_wcopy(chosen, sizeof(chosen) / sizeof(chosen[0]), prod);
+                    } else if (desc_ok) {
+                        win_wcopy(chosen, sizeof(chosen) / sizeof(chosen[0]), desc);
+                    } else if (prod_ok) {
+                        win_wcopy(chosen, sizeof(chosen) / sizeof(chosen[0]), prod);
+                    }
+                }
+            }
+            free(block);
+        }
+    }
+
+    if (elen < 512u) {
+        AcquireSRWLockExclusive(&g_name_cache_lock);
+        size_t slot = g_name_cache_next;
+        g_name_cache_next = (g_name_cache_next + 1u) % WIN_NAME_CACHE_CAP;
+        if (g_name_cache_n < WIN_NAME_CACHE_CAP) g_name_cache_n++;
+        win_wcopy(g_name_cache[slot].exe, sizeof(g_name_cache[slot].exe) / sizeof(wchar_t), exe);
+        win_wcopy(g_name_cache[slot].name, sizeof(g_name_cache[slot].name) / sizeof(wchar_t), chosen);
+        ReleaseSRWLockExclusive(&g_name_cache_lock);
+    }
+    if (!chosen[0]) return 0;
+    win_wcopy(out, cap, chosen);
+    return 1;
+}
+
 static void win_lookup_app(DWORD pid, WinEntry *e) {
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!h) return;
@@ -280,7 +389,14 @@ static void win_lookup_app(DWORD pid, WinEntry *e) {
     win_trim(e->exe);
     win_trim(e->bundle);
     win_stem(e->exe, e->app, sizeof(e->app) / sizeof(e->app[0]));
-    if (!e->bundle[0]) win_wcopy(e->bundle, sizeof(e->bundle) / sizeof(e->bundle[0]), e->app);
+    if (e->bundle[0]) {
+        wchar_t friendly[128] = {0};
+        if (win_packaged_display_name(e->exe, friendly, sizeof(friendly) / sizeof(friendly[0]))) {
+            win_wcopy(e->app, sizeof(e->app) / sizeof(e->app[0]), friendly);
+        }
+    } else {
+        win_wcopy(e->bundle, sizeof(e->bundle) / sizeof(e->bundle[0]), e->app);
+    }
 }
 
 static BOOL CALLBACK win_enum_cb(HWND hwnd, LPARAM lp) {
@@ -298,6 +414,7 @@ static BOOL CALLBACK win_enum_cb(HWND hwnd, LPARAM lp) {
     win_trim(e->title);
     if (!e->title[0]) return TRUE;
     win_lookup_app(pid, e);
+    if (win_skip_exe(e->exe)) return TRUE;
     e->flags = IsIconic(hwnd) ? WINS_FLAG_MINIMIZED : WINS_FLAG_ON_SCREEN;
     if (c->fg_hwnd && hwnd == c->fg_hwnd) e->flags |= WINS_FLAG_FRONTMOST;
     c->n++;
@@ -1160,4 +1277,14 @@ uint64_t switchblade_mac_window_set_frame(uint64_t host, uint64_t wid, uint64_t 
 HWND switchblade_win_previous_window(void) {
     WmWindowId target;
     return wm_resolve_target(&target);
+}
+
+// True when a summon target was captured before showing the panel, even if it has since closed
+// or had its HWND recycled. Lets paste-back distinguish an unrecorded target (e.g. a tool window)
+// from a recorded target that disappeared while the panel stayed open.
+int switchblade_win_has_previous_window(void) {
+    AcquireSRWLockShared(&g_wm_target_lock);
+    int had = wm_previous.hwnd != NULL && wm_previous.pid != 0u;
+    ReleaseSRWLockShared(&g_wm_target_lock);
+    return had;
 }

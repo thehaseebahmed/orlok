@@ -1,4 +1,4 @@
-/// Time zones for date answers: the city and abbreviation table, the US, EU, Egypt, AU and NZ
+/// Time zones for date answers: the city and abbreviation table, the US, EU, Israel, Egypt, AU and NZ
 /// daylight-saving rules, "time in <place>" world clocks and "<time> <zone> in <zone>" conversion.
 namespace switchblade
 
@@ -8,6 +8,7 @@ pub enum DtRule {
     Fixed,
     Us,
     Eu,
+    Israel,
     Egypt,
     Au,
     Nz,
@@ -60,7 +61,7 @@ priv fn dt_zone(word: str) -> Option<DtZone> {
         "mt" | "mountain" => dt_zone_of("Mountain Time", -25200, DtRule.Us)
         "denver" | "colorado" => dt_zone_of("Denver", -25200, DtRule.Us)
         "salt lake city" | "utah" => dt_zone_of("Salt Lake City", -25200, DtRule.Us)
-        "calgary" => dt_zone_of("Calgary", -25200, DtRule.Us)
+        "calgary" => dt_zone_of("Calgary", -21600, DtRule.Fixed)
         "phoenix" | "arizona" => dt_zone_of("Phoenix", -25200, DtRule.Fixed)
         "cst" => dt_zone_of("CST", -21600, DtRule.Fixed)
         "cdt" => dt_zone_of("CDT", -18000, DtRule.Fixed)
@@ -129,7 +130,7 @@ priv fn dt_zone(word: str) -> Option<DtZone> {
         "hungary" | "budapest" => dt_zone_of("Hungary", 3600, DtRule.Eu)
         "croatia" | "zagreb" => dt_zone_of("Croatia", 3600, DtRule.Eu)
         "nigeria" | "lagos" => dt_zone_of("Nigeria", 3600, DtRule.Fixed)
-        "morocco" | "casablanca" => dt_zone_of("Morocco", 3600, DtRule.Fixed)
+        "morocco" | "casablanca" => dt_zone_of("Morocco", 0, DtRule.Fixed)
         "eet" => dt_zone_of("EET", 7200, DtRule.Fixed)
         "eest" => dt_zone_of("EEST", 10800, DtRule.Fixed)
         "finland" | "helsinki" => dt_zone_of("Finland", 7200, DtRule.Eu)
@@ -137,7 +138,7 @@ priv fn dt_zone(word: str) -> Option<DtZone> {
         "romania" | "bucharest" => dt_zone_of("Romania", 7200, DtRule.Eu)
         "bulgaria" | "sofia" => dt_zone_of("Bulgaria", 7200, DtRule.Eu)
         "ukraine" | "kyiv" => dt_zone_of("Ukraine", 7200, DtRule.Eu)
-        "israel" | "tel aviv" | "jerusalem" => dt_zone_of("Israel", 7200, DtRule.Eu)
+        "israel" | "tel aviv" | "jerusalem" => dt_zone_of("Israel", 7200, DtRule.Israel)
         "south africa" | "johannesburg" | "cape town" => dt_zone_of("South Africa", 7200, DtRule.Fixed)
         "egypt" | "cairo" | "africa/cairo" => dt_zone_of("Egypt", 7200, DtRule.Egypt)
         "turkey" | "istanbul" => dt_zone_of("Turkey", 10800, DtRule.Fixed)
@@ -231,6 +232,14 @@ priv fn dt_eu_dst(t: i64) -> bool {
     t >= start && t < end
 }
 
+/// Israel (since 2013): Friday before the last Sunday of March 02:00 standard to last Sunday of October 02:00 daylight.
+priv fn dt_israel_dst(std_s: i64, t: i64) -> bool {
+    let y: i64 = dt_year_at(t + std_s)
+    let start: i64 = (dt_last_sunday(y, 3) - 2) * DT_DAY_S + 7200 - std_s
+    let end: i64 = dt_last_sunday(y, 10) * DT_DAY_S + 7200 - (std_s + 3600)
+    t >= start && t < end
+}
+
 /// Egypt (since April 2023): last Friday of April 00:00 standard to last Thursday of October 24:00 daylight.
 priv fn dt_egypt_dst(std_s: i64, t: i64) -> bool {
     let y: i64 = dt_year_at(t + std_s)
@@ -263,6 +272,7 @@ priv fn dt_offset_at(zone: DtZone, t: i64) -> i64 {
         DtRule.Fixed => false,
         DtRule.Us => dt_us_dst(base, t),
         DtRule.Eu => dt_eu_dst(t),
+        DtRule.Israel => dt_israel_dst(base, t),
         DtRule.Egypt => dt_egypt_dst(base, t),
         DtRule.Au => dt_au_dst(base, t),
         DtRule.Nz => dt_nz_dst(base, t),
@@ -393,22 +403,38 @@ priv fn dt_split_zones(rest: str) -> Option<DtZonePair> {
     found
 }
 
+priv fn dt_local_convert_target(tail_q: str) -> Option<DtZone> {
+    let target = dt_suffix(tail_q, "in ") ?? dt_suffix(tail_q, "to ") ?? dt_suffix(tail_q, "as ") ?? dt_suffix(tail_q, "->") ?? return .None
+    dt_zone(std.text.trim(target))
+}
+
+/// UTC probe instant (`wall - local_offset_s`) for an implicit-local zone conversion such as
+/// `"3pm in utc"`, matching how `dt_eval_convert_zone` resolves a named source zone's DST offset.
+priv fn dt_local_convert_epoch_s(q: str, now_s: i64, local_offset_s: i64) -> Option<i64> {
+    let c = dt_parse_clock(q) ?? return .None
+    let tail_q: str = std.text.trim(q[c.end..q.len()])
+    if dt_split_zones(tail_q) is .Some { return .None }
+    if dt_local_convert_target(tail_q) is .None { return .None }
+    let day: i64 = dt_floor_div(now_s + local_offset_s, DT_DAY_S)
+    let wall: i64 = day * DT_DAY_S + c.minutes * 60
+    .Some(wall - local_offset_s)
+}
+
 /// "<time> [<zone>] (in|to|as|->) <zone>": wall-clock moment in another zone (defaults source to Local).
-priv fn dt_eval_convert_zone(q: str, now_s: i64, local_offset_s: i64) -> Option<DateTimeAnswer> {
+priv fn dt_eval_convert_zone(q: str, now_s: i64, local_offset_s: i64, target_offset_s: i64) -> Option<DateTimeAnswer> {
     let c = dt_parse_clock(q) ?? return Option<DateTimeAnswer>.None
     let tail_q: str = std.text.trim(q[c.end..q.len()])
-    let zones = match dt_split_zones(tail_q) {
-        .Some(zp) => zp
+    let (zones, from_local) = match dt_split_zones(tail_q) {
+        .Some(zp) => (zp, false)
         .None => {
-            let target = dt_suffix(tail_q, "in ") ?? dt_suffix(tail_q, "to ") ?? dt_suffix(tail_q, "->") ?? return Option<DateTimeAnswer>.None
-            let to = dt_zone(std.text.trim(target)) ?? return Option<DateTimeAnswer>.None
-            DtZonePair { from: DtZone { name: "Local", std_offset_s: local_offset_s, rule: DtRule.Fixed }, to }
+            let to = dt_local_convert_target(tail_q) ?? return Option<DateTimeAnswer>.None
+            (DtZonePair { from: DtZone { name: "Local", std_offset_s: local_offset_s, rule: DtRule.Fixed }, to }, true)
         }
     }
     let guess: i64 = dt_offset_at(zones.from, now_s)
     let day: i64 = dt_floor_div(now_s + guess, DT_DAY_S)
     let wall: i64 = day * DT_DAY_S + c.minutes * 60
-    let from_off: i64 = dt_offset_at(zones.from, wall - guess)
+    let from_off: i64 = if from_local { target_offset_s } else { dt_offset_at(zones.from, wall - guess) }
     let at: i64 = wall - from_off
     let to_off: i64 = dt_offset_at(zones.to, at)
     let to_local: i64 = at + to_off

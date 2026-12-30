@@ -23,7 +23,8 @@ priv fn ctl_mutate_snippets(
                 return CtlSnippetMutation { reply: ctl_err_json("content is required") }
             }
             let name = json_trimmed(req, "name")
-            let kw_in = json_trimmed(req, "keyword")
+            // Match macOS snip_parse_tsv, which trims Unicode whitespace (including U+00A0).
+            let kw_in = mig_trim_ws(json_str(req, "keyword"))
             let kw = if kw_in.len() > 0 { kw_in } else { SnippetStore.fresh_keyword(store, content) }
             let nm = if name.len() > 0 { name } else { snippet_preview_line(content) }
             let ed = SnippetEditorState {
@@ -34,7 +35,17 @@ priv fn ctl_mutate_snippets(
             }
             let id = match snippet_edit_verdict(store, ed) {
                 SnippetEditVerdict.Refused { note, .. } => return CtlSnippetMutation { reply: ctl_err_json(note) }
-                SnippetEditVerdict.Save { keyword, name, symbol, content } => SnippetStore.add(mut store, SnippetInput { keyword: keyword.clone(), name: name.clone(), symbol: symbol.clone(), content: content.clone() })
+                SnippetEditVerdict.Save { keyword, name, symbol, content } => {
+                    let kw_low = std.text.lower(keyword)
+                    if kw_low.len() > 0 {
+                        for s in store.items {
+                            if std.text.lower(mig_trim_ws(s.keyword)) == kw_low {
+                                return CtlSnippetMutation { reply: ctl_err_json("\"$keyword\" already expands ${s.name}") }
+                            }
+                        }
+                    }
+                    SnippetStore.add(mut store, SnippetInput { keyword: keyword.clone(), name: name.clone(), symbol: symbol.clone(), content: content.clone() })
+                }
             }
             (Option<SnippetId>.Some(id), ctl_ok_saved_snippet(store, id))
         }

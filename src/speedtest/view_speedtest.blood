@@ -73,7 +73,7 @@ priv fn speed_info(s: SpeedTest, i: u64) -> (str, str) {
         if m.isp.len() == 0 && m.asn_name.len() > 0 { return ("Network (ASN)", m.asn_name.clone()) }
         ("ISP", if m.isp.len() > 0 { m.isp.clone() } else { missing })
     } else if i == 1 {
-        if m.server.len() == 0 && !s.fallback { return ("Test provider", "Apple") }
+        if m.server.len() == 0 && !s.fallback && !std.os.windows() { return ("Test provider", "Apple") }
         ("Test server", if m.server.len() > 0 { m.server.clone() } else { missing })
     } else {
         ("Server location", if m.location.len() > 0 { m.location.clone() } else { missing })

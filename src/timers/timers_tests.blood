@@ -52,6 +52,31 @@ test "timers: a Root query needs the timer keyword so plain searches never start
     assert timers_test_secs(i) == 7200
 }
 
+test "timers: space-separated units and decimal durations parse cleanly" {
+    let s = timer_parse_query("timer 30 seconds")
+    assert timers_test_secs(s) == 30 && timers_test_label(s) == ""
+    let h = timer_parse_query("timer 2 hours")
+    assert timers_test_secs(h) == 7200 && timers_test_label(h) == ""
+    let hm = timer_parse_query("timer 1 hour 30 minutes")
+    assert timers_test_secs(hm) == 5400 && timers_test_label(hm) == ""
+    let hml = timer_parse_query("timer 1 hr 15 mins pasta")
+    assert timers_test_secs(hml) == 4500 && timers_test_label(hml) == "pasta"
+    let dec_h = timer_parse_query("timer 1.5h")
+    assert timers_test_secs(dec_h) == 5400 && timers_test_label(dec_h) == ""
+    let dec_hs = timer_parse_query("timer 1.5 hours")
+    assert timers_test_secs(dec_hs) == 5400 && timers_test_label(dec_hs) == ""
+    let dec_m = timer_parse_query("timer 0.5m tea")
+    assert timers_test_secs(dec_m) == 30 && timers_test_label(dec_m) == "tea"
+    let bare_lbl = timer_parse_query("timer 12 pasta")
+    assert timers_test_secs(bare_lbl) == 720 && timers_test_label(bare_lbl) == "pasta"
+    let word_bound = timer_parse_query("timer 5 m2")
+    assert timers_test_secs(word_bound) == 300 && timers_test_label(word_bound) == "m2"
+    let bare_sp = timer_parse_bare_spec("30 seconds")
+    assert timers_test_secs(bare_sp) == 30 && timers_test_label(bare_sp) == ""
+    assert timer_parse_query("timer 1.h") is .None
+    assert timer_parse_query("timer 1.5.2h") is .None
+}
+
 test "timers: bare specs work only inside the Timers view" {
     let a = timer_parse_bare_spec("12m pasta")
     assert timers_test_secs(a) == 720 && timers_test_label(a) == "pasta"
@@ -124,15 +149,15 @@ test "timers: pause freezes the remainder and resume restarts from it" {
 test "timers: adding a minute extends the span and a shortened timer still finishes" {
     let st = TimersState.new()
     let id = TimersState.start(mut st, 300, "x", 1000)
-    TimersState.add_seconds(mut st, id, 60, 1100)
+    assert TimersState.add_seconds(mut st, id, 60, 1100)
     assert st.items[0].ends_s == 1360
     assert st.items[0].total_s == 360
-    TimersState.add_seconds(mut st, id, 0 - 400, 1100)
+    assert TimersState.add_seconds(mut st, id, 0 - 400, 1100)
     assert st.items[0].ends_s == 1100
     assert st.items[0].left_s == 0
     TimersState.tick(mut st, 1100)
     assert st.items[0].run is TimerRun.Done
-    TimersState.add_seconds(mut st, id, 60, 1200)
+    assert !TimersState.add_seconds(mut st, id, 60, 1200)
     assert st.items[0].run is TimerRun.Done
     TimersState.reset(mut st, id, 2000)
     assert st.items[0].run is TimerRun.Running
@@ -142,7 +167,7 @@ test "timers: adding a minute extends the span and a shortened timer still finis
     let frozen = TimersState.new()
     let fid = TimersState.start(mut frozen, 300, "y", 1000)
     TimersState.pause_toggle(mut frozen, fid, 1100)
-    TimersState.add_seconds(mut frozen, fid, 60, 5000)
+    assert TimersState.add_seconds(mut frozen, fid, 60, 5000)
     assert frozen.items[0].left_s == 260
     assert frozen.items[0].total_s == 360
     TimersState.pause_toggle(mut frozen, fid, 5000)
@@ -296,8 +321,10 @@ test "timers: actions and Enter wire the app seam" {
     let _ = TimersState.start(mut done_st, 10, "z", 1000)
     let _ = TimersState.tick(mut done_st, 1011)
     let dacts = timers_build_actions(done_st)
-    assert dacts.len() == 4
-    assert dacts[3].kind is TimerActionKind.ClearDone
+    assert dacts.len() == 3
+    assert dacts[0].kind is TimerActionKind.Reset
+    assert dacts[1].kind is TimerActionKind.Remove
+    assert dacts[2].kind is TimerActionKind.ClearDone
 }
 
 test "timers: ⌘K actions carry the timer id, and removal kinds are destructive" {
@@ -563,5 +590,187 @@ test "timers hero stays bound to the last focused timer while a preset pill is s
         st.live.timers.selected = 5
         st.live.timers.last_timer = 9
         assert TimersState.hero_index(st.live.timers) == 0
+    }
+}
+
+test "timers: durations over an hour keep seconds and round-trip through copy_text" {
+    assert timer_format_duration(3779) == "1h 2m 59s"
+    assert timer_format_duration(3605) == "1h 5s"
+    assert timer_format_duration(3660) == "1h 1m"
+    assert timer_format_duration(3600) == "1h"
+    let parsed = timer_parse_query("timer 1h2m59s Toast")
+    assert parsed is .Some
+    if parsed is .Some(spec) {
+        assert spec.secs == 3779 && spec.label == "Toast"
+        let preview = timer_build_root_row(spec)
+        assert preview.title == "1h 2m 59s · Toast"
+        assert preview.copy_text == "timer 1h 2m 59s Toast"
+        let again = timer_parse_query(preview.copy_text)
+        assert again is .Some
+        if again is .Some(rt) {
+            assert rt.secs == 3779 && rt.label == "Toast"
+        }
+    }
+    let no_min = timer_build_root_row(TimerSpec { secs: 3605, label: "Egg" })
+    assert no_min.copy_text == "timer 1h 5s Egg"
+    if timer_parse_query(no_min.copy_text) is .Some(rt) {
+        assert rt.secs == 3605 && rt.label == "Egg"
+    } else {
+        assert false
+    }
+}
+
+test "timers: removing or clearing an earlier timer keeps selection on the same timer" {
+    let st = TimersState.new()
+    let esp = TimersState.start(mut st, 3, "Espresso", 1000)
+    let pasta = TimersState.start(mut st, 600, "Pasta", 1000)
+    let tea = TimersState.start(mut st, 1200, "Tea", 1000)
+    let _ = TimersState.tick(mut st, 1005)
+    st.selected = 1
+    st.last_timer = 1
+    TimersState.clear_done(mut st)
+    assert st.items.len() == 2 && st.selected == 0 && st.last_timer == 0
+    assert st.items[st.selected].id == pasta
+
+    // Removing a timer below the selection leaves it on Pasta.
+    TimersState.remove(mut st, tea)
+    assert st.items.len() == 1 && st.selected == 0 && st.items[0].id == pasta
+
+    // Removing by id above the selection also shifts selected and last_timer.
+    let st2 = TimersState.new()
+    let e2 = TimersState.start(mut st2, 3, "Espresso", 1000)
+    let p2 = TimersState.start(mut st2, 600, "Pasta", 1000)
+    let t2 = TimersState.start(mut st2, 1200, "Tea", 1000)
+    st2.selected = 1
+    st2.last_timer = 2
+    TimersState.remove(mut st2, e2)
+    assert st2.selected == 0 && st2.items[st2.selected].id == p2
+    assert st2.last_timer == 1 && st2.items[st2.last_timer].id == t2
+    // Clearing when nothing is done leaves a preset-pill selection untouched.
+    st2.selected = 3
+    TimersState.clear_done(mut st2)
+    assert st2.selected == 3
+    // Removing the selected timer keeps a valid index.
+    st2.selected = 0
+    TimersState.remove(mut st2, p2)
+    assert st2.items.len() == 1 && st2.selected == 0 && st2.items[0].id == t2
+    let _ = esp
+}
+
+test "timers: finished timer omits Add 1 Minute and never shows a false +1 minute toast" {
+    provide { std.sys.Host, AppTest } {
+        let st = test_launcher(ViewMode.Timers, true)
+        let host = HostHandle { raw: 0 }
+        let now = now_epoch_s()
+        st.live.timers = TimersState.new()
+        let esp = TimersState.start(mut st.live.timers, 3, "Espresso", now - 10)
+        let pasta = TimersState.start(mut st.live.timers, 600, "Pasta", now)
+        let tea = TimersState.start(mut st.live.timers, 300, "Tea", now)
+        TimersState.pause_toggle(mut st.live.timers, tea, now)
+        let _ = TimersState.tick(mut st.live.timers, now)
+        assert st.live.timers.items[0].run is TimerRun.Done
+
+        let acts = timers_build_actions(st.live.timers)
+        assert !acts.any(|a: TimerAction| -> bool { a.id == esp && a.kind == TimerActionKind.AddMinute })
+        assert acts.any(|a: TimerAction| -> bool { a.id == pasta && a.kind == TimerActionKind.AddMinute })
+        assert acts.any(|a: TimerAction| -> bool { a.id == tea && a.kind == TimerActionKind.AddMinute })
+
+        st.overlay.toast = ""
+        app_exec_timer_action(mut st, host, RowActionKind.TimerAddMinute, esp.to_u64(), 100)
+        assert st.overlay.toast == ""
+        assert st.live.timers.items[0].total_s == 3 && st.live.timers.items[0].run is TimerRun.Done
+
+        app_exec_timer_action(mut st, host, RowActionKind.TimerAddMinute, pasta.to_u64(), 200)
+        assert st.overlay.toast == "+1 minute"
+        assert st.live.timers.items[1].total_s == 660
+
+        st.overlay.toast = ""
+        app_exec_timer_action(mut st, host, RowActionKind.TimerAddMinute, tea.to_u64(), 300)
+        assert st.overlay.toast == "+1 minute"
+        assert st.live.timers.items[2].total_s == 360
+    }
+}
+
+test "timers: fractional components sum before rounding to whole seconds" {
+    let combo = timer_parse_query("timer 1.125m 2.5s")
+    assert timers_test_secs(combo) == 70 && timers_test_secs(timer_parse_query("timer 70s")) == 70
+    if combo is .Some(spec) {
+        let row = timer_build_root_row(spec)
+        assert row.title == "1m 10s" && row.copy_text == "timer 1m 10s"
+    }
+    assert timers_test_secs(timer_parse_query("timer 0.5s 0.5s")) == 1
+    assert timers_test_secs(timer_parse_query("timer 0.25s 0.25s 0.25s 0.25s")) == 1
+    assert timers_test_secs(timer_parse_query("timer 0.25s 0.25s")) == 1
+    assert timers_test_secs(timer_parse_query("timer 1:00 0.5s 0.5s")) == 61
+    assert timers_test_secs(timer_parse_query("timer 0.00001s 0.99999s")) == 1
+    assert timer_parse_query("timer 0.2s 0.2s") is .None
+}
+
+test "timers: opening Timers and starting a countdown reveal the selected row" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, true)
+        let now = now_epoch_s()
+        st.live.timers = TimersState.demo(now)
+        let init_sel = st.live.timers.selected
+
+        app_enter_mode(mut st, mut vs, host, ViewMode.Timers)
+        assert st.live.timers.items.len() == 4 && st.live.timers.selected == init_sel
+        assert st.scroll_y == 0.0
+        assert al_snapshot(mut vs, st).audit_warnings.len() == 0
+
+        app_enter_mode(mut st, mut vs, host, ViewMode.Root)
+        for label in ["Orange", "Green", "Gold"] {
+            app_start_timer_spec(mut st, host, TimerSpec { secs: 600, label: label.clone() }, now, 100)
+        }
+        assert st.live.timers.items.len() == 7 && st.live.timers.selected == 6
+
+        app_enter_mode(mut st, mut vs, host, ViewMode.Timers)
+        assert st.live.timers.selected == 6 && st.selected == 6
+        assert st.scroll_y > 0.0 && st.scroll_y <= timers_max_scroll(7)
+        let r6 = timer_row_rect(6, st.scroll_y)
+        assert r6.y >= TIMERS_LIST_TOP && r6.bottom() <= TIMERS_LIST_BOT
+        assert al_snapshot(mut vs, st).audit_warnings.len() == 0
+
+        app_start_timer_spec(mut st, host, TimerSpec { secs: 600, label: "Plum" }, now, 200)
+        assert st.live.timers.selected == 7 && st.selected == 7
+        let r7 = timer_row_rect(7, st.scroll_y)
+        assert r7.y >= TIMERS_LIST_TOP && r7.bottom() <= TIMERS_LIST_BOT
+        assert al_snapshot(mut vs, st).audit_warnings.len() == 0
+    }
+}
+
+test "timers: clearing finished timers keeps a selected preset pill selected" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Timers, true)
+        st.platform = Platform.MacOS
+        let now = now_epoch_s()
+        st.live.timers = TimersState.new()
+        let _ = TimersState.start(mut st.live.timers, 3, "Espresso", now - 10)
+        let pasta = TimersState.start(mut st.live.timers, 600, "Pasta", now)
+        let _ = TimersState.tick(mut st.live.timers, now)
+        app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 100)
+        assert st.live.timers.selected == 2
+        assert timers_footer_hints(st.live.timers, false, true)[0].label == "Start Preset"
+
+        app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_CMD | MOD_SHIFT, 200)
+        assert st.live.timers.items.len() == 1 && st.live.timers.selected == 1
+        assert timers_footer_hints(st.live.timers, false, true)[0].label == "Start Preset"
+
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 300)
+        assert st.live.timers.items.len() == 2
+        assert st.live.timers.items[0].id == pasta && st.live.timers.items[0].run is TimerRun.Running
+        assert st.live.timers.items[1].label == "Quick" && st.live.timers.items[1].total_s == 300
+
+        // Clearing the only finished timer preserves a later preset offset too.
+        let only = TimersState.new()
+        let _ = TimersState.start(mut only, 3, "Shot", 1000)
+        let _ = TimersState.tick(mut only, 1010)
+        only.selected = 2
+        TimersState.clear_done(mut only)
+        assert only.items.len() == 0 && only.selected == 1
     }
 }

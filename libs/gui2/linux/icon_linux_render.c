@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "gui2_linux.h"
 #include "icon_linux_internal.h"
+#include "icon_linux_rsvg.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -54,6 +55,11 @@ void sb_icon_draw_sf_symbol(cairo_t *cr, const char *name, uint32_t px_w, uint32
         cairo_move_to(cr, 16.8, 8.0); cairo_line_to(cr, 21.0, 12.0); cairo_line_to(cr, 16.8, 16.0);
         cairo_move_to(cr, 13.8, 6.2); cairo_line_to(cr, 10.2, 17.8);
         cairo_stroke(cr);
+    } else if (sym_eq(name, "bookmark") || sym_eq(name, "bookmark.fill")) {
+        cairo_move_to(cr, 6.5, 4.0); cairo_line_to(cr, 17.5, 4.0);
+        cairo_line_to(cr, 17.5, 20.0); cairo_line_to(cr, 12.0, 15.8);
+        cairo_line_to(cr, 6.5, 20.0); cairo_close_path(cr);
+        if (sym_has(name, "fill")) cairo_fill(cr); else cairo_stroke(cr);
     } else if (sym_eq(name, "link") || sym_eq(name, "link.badge.plus")) {
         cairo_save(cr);
         cairo_translate(cr, 12.0, 12.0); cairo_rotate(cr, -pi * 0.25); cairo_translate(cr, -12.0, -12.0);
@@ -657,6 +663,7 @@ bool sb_icon_try_draw_svg_or_png(cairo_t *cr, const char *path, uint32_t px_w, u
         if (stat(use_path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > ICON_MAX_FILE_BYTES) {
             return false;
         }
+        if (sb_icon_try_draw_svg_rsvg(cr, use_path, px_w, px_h)) return true;
         uint8_t *rgba = (uint8_t *)malloc((size_t)px_w * (size_t)px_h * 4u);
         if (!rgba) return false;
         bool ok = gui2_linux_rasterize_svg_rgba(use_path, px_w, px_h, rgba);

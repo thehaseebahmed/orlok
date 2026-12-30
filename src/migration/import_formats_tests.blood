@@ -1,0 +1,264 @@
+/// Unit tests for pure-Blood universal importers (Espanso YAML, CSV/TSV, macOS Text Replacements
+/// XML plist & JSON, TextExpander XML plist, Tinycast/standard JSON, and auto-detection).
+/// All fixtures are synthetic and contain zero personal or clipboard data.
+namespace switchblade
+
+test "Espanso YAML imports quoted, unquoted, multi-trigger, and block-scalar matches with placeholder mapping" {
+    let yaml = "---\n# Sample Espanso config\nglobal_vars:\n  - name: unused\n    type: echo\nmatches:\n  - trigger: \":greet\"\n    label: Greeting\n    replace: \"Hello $|$, pasted {{clipboard}} on {{date}} at {{time}}\"\n  - trigger: ':apos'\n    replace: 'It''s fine # not a comment'\n  - trigger: :plain # inline comment\n    replace: Plain value # trailing comment\n  - triggers: [\":hi\", ':hey']\n    label: Wave\n    replace: \"Hi there!\"\n  - triggers:\n      - \":b1\"\n      - \":b2\"\n    replace: |-\n      line one\n      line two\n  - trigger: \":clip\"\n    replace: |\n      kept newline\n  - trigger: \":fold\"\n    replace: >-\n      first\n      second\n\n      para two\n  - trigger: \":esc\"\n    replace: \"tab\\there\\n\\u00e9\"\n"
+    let batch = import_espanso_decode(yaml)
+    assert batch.issue.len() == 0
+    assert batch.rejected == 0
+    assert batch.warnings.len() == 0
+    assert batch.items.len() == 10
+
+    assert batch.items[0].name == "Greeting"
+    assert batch.items[0].keyword == ":greet"
+    assert batch.items[0].value == "Hello {cursor}, pasted {clipboard} on {date} at {time}"
+    assert batch.items[0].warning.len() == 0
+
+    assert batch.items[1].keyword == ":apos"
+    assert batch.items[1].value == "It's fine # not a comment"
+
+    assert batch.items[2].keyword == ":plain"
+    assert batch.items[2].value == "Plain value"
+
+    // Multi-trigger with shared label gets distinct names so import_plan keeps both.
+    assert batch.items[3].name == "Wave (:hi)" && batch.items[3].keyword == ":hi"
+    assert batch.items[4].name == "Wave (:hey)" && batch.items[4].keyword == ":hey"
+    let plan = import_plan([batch.items[3].clone(), batch.items[4].clone()], true, "")
+    assert plan.ready == 2 && plan.skipped == 0
+
+    assert batch.items[5].keyword == ":b1" && batch.items[5].value == "line one\nline two"
+    assert batch.items[6].keyword == ":b2" && batch.items[6].value == "line one\nline two"
+    assert batch.items[7].keyword == ":clip" && batch.items[7].value == "kept newline\n"
+    assert batch.items[8].keyword == ":fold" && batch.items[8].value == "first second\npara two"
+    assert batch.items[9].keyword == ":esc" && batch.items[9].value == "tab\there\né"
+}
+
+test "Espanso YAML skips vars, shell, script, regex, form, image_path, rich-only, and unknown vars with warning count" {
+    let yaml = "matches:\n  - trigger: \":ok\"\n    replace: \"Safe text\"\n    vars: []\n  - trigger: \":sh\"\n    replace: \"{{output}}\"\n    vars:\n      - name: output\n        type: shell\n        params:\n          cmd: \"echo nope\"\n  - trigger: \":scr\"\n    replace: \"x\"\n    script: \"run.sh\"\n  - regex: \":num\\\\((?P<n>\\\\d+)\\\\)\"\n    replace: \"{{n}}\"\n  - trigger: \":frm\"\n    form: \"Name: [[name]]\"\n  - trigger: \":img\"\n    image_path: \"/tmp/pic.png\"\n  - trigger: \":html\"\n    html: \"<b>bold</b>\"\n  - trigger: \":unk\"\n    replace: \"Hello {{custom_var}}\"\n  - trigger: \":alias\"\n    replace: *anchor\n"
+    let batch = import_espanso_decode(yaml)
+    assert batch.issue.len() == 0
+    assert batch.items.len() == 1
+    assert batch.items[0].keyword == ":ok" && batch.items[0].value == "Safe text"
+    assert batch.rejected == 8
+    assert batch.warnings.len() == 1
+    assert batch.warnings[0].contains("Skipped 7 Espanso matches")
+}
+
+test "Espanso YAML handles CRLF, BOM, indent-0 dash, Unicode-whitespace triggers, empty, tabs, NUL, and oversize" {
+    let crlf = "\u{feff}matches:\r\n- trigger: \":a\"\r\n  replace: \"one\"\r\n- trigger: \":b\\u00a0\"\r\n  replace: \"two\"\r\n"
+    let b = import_espanso_decode(crlf)
+    assert b.issue.len() == 0 && b.items.len() == 2
+    assert b.items[0].keyword == ":a" && b.items[0].value == "one"
+    assert b.items[1].keyword == ":b" && b.items[1].warning.contains("whitespace")
+    // import_plan skips padded keyword with warning.
+    let plan = import_plan(b.items, true, "")
+    assert plan.ready == 1 && plan.skipped == 1
+
+    let empty = import_espanso_decode("matches: []\n")
+    assert empty.issue.len() == 0 && empty.items.len() == 0 && empty.rejected == 0
+
+    assert import_espanso_decode("other: 1\n").issue.contains("matches:")
+    assert import_espanso_decode("matches:\n\t- trigger: a\n").issue.contains("tab")
+    assert import_espanso_decode("matches:\n  - trigger: \"a\0b\"\n").issue.contains("NUL")
+    assert import_espanso_decode(std.text.repeat("a", MIGRATION_MAX_RAW_BYTES + 1)).issue.contains("1 MiB")
+    assert import_espanso_decode("matches:\n  - trigger: \":keep\"\n    replace: |+\n      hi\n\n").items[0].value == "hi\n\n"
+}
+
+test "Espanso YAML folded block scalars preserve blank lines around more-indented text" {
+    let yaml = "matches:\n  - trigger: \":usage\"\n    replace: >-\n      To use the app:\n\n          switchblade ctl status\n\n      Check the result.\n  - trigger: \":spec\"\n    replace: >\n      folded\n      line\n\n      next\n      line\n        * bullet\n\n        * list\n        * lines\n\n      last\n      line\n  - trigger: \":lead\"\n    replace: >-\n\n      hello\n      world\n"
+    let b = import_espanso_decode(yaml)
+    assert b.issue.len() == 0 && b.rejected == 0 && b.items.len() == 3
+    assert b.items[0].value == "To use the app:\n\n    switchblade ctl status\n\nCheck the result."
+    assert b.items[1].value == "folded line\nnext line\n  * bullet\n\n  * list\n  * lines\n\nlast line\n"
+    assert b.items[2].value == "\nhello world"
+}
+
+test "CSV and TSV parse RFC 4180 quoting, escaped quotes, CRLF, headers, quicklinks, and headerless 2-col" {
+    let csv = "\u{feff}Name,Trigger,Body,URL,Open With\r\n\"Quote, Test\",;qt,\"She said \"\"hello\"\"\r\nline 2\",,\r\nDocs,docsx,,\"https://example.org/search?q={argument name=\"\"Term\"\"}\",Safari\r\nBadLink,bad,,javascript:alert(1),\r\nBoth,both,text,https://example.org,\r\nFormula,;fx,\"=CMD|' /C calc'!A0\",,\r\n"
+    let b = import_csv_decode(csv, "export.csv")
+    assert b.issue.len() == 0
+    assert b.items.len() == 3
+    assert b.rejected == 2
+
+    assert b.items[0].kind is MigrationKind.Snippet
+    assert b.items[0].name == "Quote, Test"
+    assert b.items[0].keyword == ";qt"
+    assert b.items[0].value == "She said \"hello\"\nline 2"
+
+    assert b.items[1].kind is MigrationKind.Quicklink
+    assert b.items[1].name == "Docs"
+    assert b.items[1].keyword == "docsx"
+    assert b.items[1].app == "Safari"
+    assert b.items[1].value.starts_with("https://example.org/search?q=")
+
+    // Formula-like snippet stays literal plain text (never executed), while formula URL is rejected.
+    assert b.items[2].kind is MigrationKind.Snippet
+    assert b.items[2].value == "=CMD|' /C calc'!A0"
+    let bad_url = import_csv_decode("name,url\nEvil,\"=CMD|' /C calc'!A0\"\n", "links.csv")
+    assert bad_url.items.len() == 0 && bad_url.rejected == 1
+
+    // TSV with abbreviation/content/label (TextExpander/aText-style headers).
+    let tsv = "abbreviation\tcontent\tlabel\n;ty\tThank you!\tThanks\n;brb\tBe right back\t\n"
+    let tb = import_csv_decode(tsv, "snips.tsv")
+    assert tb.issue.len() == 0 && tb.items.len() == 2
+    assert tb.items[0].name == "Thanks" && tb.items[0].keyword == ";ty"
+    assert tb.items[1].name == ";brb" && tb.items[1].value == "Be right back"
+
+    // Headerless 2-column fallback (including row 1 starting with "text" which is not a 2-role header).
+    let raw2 = ";alpha,First value\n;beta,\"Second, value\"\n;bad,too,many\n"
+    let b2 = import_csv_decode(raw2, "plain.csv")
+    assert b2.issue.len() == 0 && b2.items.len() == 2 && b2.rejected == 1
+    assert b2.items[0].keyword == ";alpha" && b2.items[0].name == ";alpha" && b2.items[0].value == "First value"
+    assert b2.items[1].value == "Second, value"
+
+    let not_hdr = import_csv_decode("text,hello world\n", "plain.csv")
+    assert not_hdr.issue.len() == 0 && not_hdr.items.len() == 1 && not_hdr.items[0].keyword == "text"
+}
+
+test "CSV rejects malformed quoting, 3-col headerless, NUL, too many columns, and >2000 rows" {
+    assert import_csv_decode("keyword,text\n;a,\"unclosed", "a.csv").issue.contains("unclosed")
+    assert import_csv_decode("keyword,text\n;a,\"ok\"trailing\n", "a.csv").issue.contains("closing quote")
+    assert import_csv_decode("keyword,text\n;a,bad\"quote\n", "a.csv").issue.contains("unquoted")
+    assert import_csv_decode("a,b,c\n1,2,3\n", "a.csv").issue.contains("header")
+    assert import_csv_decode("keyword,text\n;a,x\0y\n", "a.csv").issue.contains("NUL")
+    assert import_csv_decode("${std.text.repeat("c,", 64)}c\n", "a.csv").issue.contains("columns")
+
+    let many = std.bytes.Bytes.with_capacity(20_000)
+    many.push_str("keyword,text\n")
+    for i: u64 in 0..2001 {
+        many.push_str(";k$i,v\n")
+    }
+    assert import_csv_decode(bytes_into_str(many), "many.csv").issue.contains("2,000")
+}
+
+test "macOS Text Replacements imports XML plist array, NSUserReplacementItems dict, and JSON, rejecting XXE and bplist" {
+    let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<array>\n  <dict>\n    <key>phrase</key>\n    <string>On my way! &amp; &lt;soon&gt;</string>\n    <key>shortcut</key>\n    <string>omw</string>\n  </dict>\n  <dict>\n    <key>on</key>\n    <integer>0</integer>\n    <key>replace</key>\n    <string>off1</string>\n    <key>with</key>\n    <string>Disabled</string>\n  </dict>\n  <dict>\n    <key>on</key>\n    <true/>\n    <key>replace</key>\n    <string>shrug</string>\n    <key>with</key>\n    <string>line1\r\nline2 &#x2603;</string>\n  </dict>\n</array>\n</plist>\n"
+    let b = import_macos_plist_decode(xml)
+    assert b.issue.len() == 0 && b.items.len() == 2 && b.rejected == 1
+    assert b.items[0].keyword == "omw" && b.items[0].value == "On my way! & <soon>"
+    assert b.items[1].keyword == "shrug" && b.items[1].value == "line1\nline2 ☃"
+
+    let wrapped = "<plist version=\"1.0\"><dict><key>Other</key><string>x</string><key>NSUserReplacementItems</key><array><dict><key>shortcut</key><string>;ok</string><key>phrase</key><string>Sounds good</string></dict></array></dict></plist>"
+    let wb = import_macos_plist_decode(wrapped)
+    assert wb.issue.len() == 0 && wb.items.len() == 1 && wb.items[0].keyword == ";ok"
+
+    let j1 = "{\"NSUserReplacementItems\":[{\"shortcut\":\";ty\",\"phrase\":\"Thanks!\"},{\"replace\":\";no\",\"with\":\"Skip\",\"on\":0}]}"
+    let jb = import_macos_plist_decode(j1)
+    assert jb.issue.len() == 0 && jb.items.len() == 1 && jb.rejected == 1 && jb.items[0].value == "Thanks!"
+
+    let j2 = "[{\"shortcut\":\";hi\",\"phrase\":\"Hello\"}]"
+    let (fmt2, jb2) = import_decode_text(j2, "replacements.json", ImportFormat.Auto)
+    assert fmt2 == ImportFormat.MacosPlist && jb2.items.len() == 1
+
+    // XXE / entity declaration and DOCTYPE internal subset are rejected.
+    let xxe = "<!DOCTYPE plist [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]><plist><array/></plist>"
+    assert import_macos_plist_decode(xxe).issue.len() > 0
+    let subset = "<!DOCTYPE plist []><plist><array/></plist>"
+    assert import_macos_plist_decode(subset).issue.len() > 0
+    let bplist = "bplist00\x01\x02"
+    let (bf, bb) = import_decode_bytes(std.bytes.of_str(bplist).view_of(), "Text.plist", ImportFormat.Auto)
+    assert bf == ImportFormat.MacosPlist && bb.issue.contains("plutil")
+}
+
+test "TextExpander XML plist imports plain-text snippets, maps safe macros, and skips scripts/rich/fill-ins" {
+    let te = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n  <key>groupInfo</key>\n  <dict><key>groupName</key><string>Sample</string></dict>\n  <key>snippetPlists</key>\n  <array>\n    <dict>\n      <key>abbreviation</key><string>;sig</string>\n      <key>label</key><string>Sign off</string>\n      <key>plainText</key><string>Best, %| (100%% ready: %clipboard)</string>\n      <key>snippetType</key><integer>0</integer>\n    </dict>\n    <dict>\n      <key>abbreviation</key><string>;sh</string>\n      <key>label</key><string>Shell</string>\n      <key>plainText</key><string>#!/bin/sh\necho hi</string>\n      <key>snippetType</key><integer>3</integer>\n    </dict>\n    <dict>\n      <key>abbreviation</key><string>;fill</string>\n      <key>plainText</key><string>Hi %filltext:name=Who%</string>\n      <key>snippetType</key><integer>0</integer>\n    </dict>\n    <dict>\n      <key>abbreviation</key><string>;nolabel</string>\n      <key>plainText</key><string>Plain without type</string>\n    </dict>\n  </array>\n</dict>\n</plist>"
+    let b = import_textexpander_decode(te)
+    assert b.issue.len() == 0
+    assert b.items.len() == 2 && b.rejected == 2
+    assert b.items[0].name == "Sign off" && b.items[0].keyword == ";sig"
+    assert b.items[0].value == "Best, {cursor} (100% ready: {clipboard})"
+    assert b.items[1].name == ";nolabel" && b.items[1].value == "Plain without type"
+    assert b.warnings.len() == 1 && b.warnings[0].contains("Skipped 2 TextExpander snippets")
+
+    // Legacy snippetsTE2 key is also auto-detected.
+    let legacy = "<plist version=\"1.0\"><dict><key>snippetsTE2</key><array><dict><key>abbreviation</key><string>;old</string><key>plainText</key><string>Legacy</string></dict></array></dict></plist>"
+    let (lf, lb) = import_decode_text(legacy, "Settings.plist", ImportFormat.Auto)
+    assert lf == ImportFormat.TextExpander && lb.items.len() == 1 && lb.items[0].keyword == ";old"
+}
+
+test "Auto-detection, Tinycast quicklinks JSON, import_items, and T-framed decoding work together" {
+    let tiny = "{\"version\":1,\"quicklinks\":[{\"id\":\"00000000-0000-0000-0000-000000000001\",\"name\":\"Example\",\"link\":\"https://example.org/?q={argument}\",\"isEnabled\":true}]}"
+    let (tf, tb) = import_decode_text(tiny, "quicklinks.json", ImportFormat.Auto)
+    assert tf == ImportFormat.Json && tb.items.len() == 1
+    assert tb.items[0].kind is MigrationKind.Quicklink && tb.items[0].value == "https://example.org/?q={query}"
+
+    // Extension-less auto-detection via import_items (used by app_import).
+    assert import_items("matches:\n  - trigger: \":x\"\n    replace: \"yes\"\n").items.len() == 1
+    assert import_items("keyword,text\n;x,yes\n").items.len() == 1
+    assert import_items("<plist version=\"1.0\"><array><dict><key>shortcut</key><string>;x</string><key>phrase</key><string>yes</string></dict></array></plist>").items.len() == 1
+    // Arbitrary text without extension must NOT trigger headerless 2-col CSV fallback.
+    let junk = import_items("hello, world\n")
+    assert junk.items.len() == 0 && junk.rejected == 0 && junk.issue.len() == 0
+
+    // Framed T\n transport accepts valid UTF-8 and rejects empty, NUL, and oversize.
+    let framed = launcher_import_decode_framed(std.bytes.of_str("T\nkeyword,text\n;k,v\n").view_of())
+    assert framed == "keyword,text\n;k,v\n"
+    assert launcher_import_decode_framed(std.bytes.of_str("T\n").view_of()) == "ERROR"
+    assert launcher_import_decode_framed(std.bytes.of_str("T\na\0b").view_of()) == "ERROR"
+    let over = std.bytes.Bytes.with_capacity(MIGRATION_MAX_RAW_BYTES + 3)
+    over.push_str("T\n")
+    over.push_str(std.text.repeat("a", MIGRATION_MAX_RAW_BYTES + 1))
+    assert launcher_import_decode_framed(over.view_of()) == "ERROR"
+
+    // Explicit --format aliases.
+    assert ImportFormat.parse("auto") == .Some(ImportFormat.Auto)
+    assert ImportFormat.parse("tsv") == .Some(ImportFormat.Csv)
+    assert ImportFormat.parse("yaml") == .Some(ImportFormat.Espanso)
+    assert ImportFormat.parse("macos-plist") == .Some(ImportFormat.MacosPlist)
+    assert ImportFormat.parse("textexpander") == .Some(ImportFormat.TextExpander)
+    assert ImportFormat.parse("bogus") is .None
+}
+
+test "Espanso YAML block scalars omit synthetic trailing newline at EOF and decode NBSP escape" {
+    let clip = import_espanso_decode("matches:\n  - trigger: \":signclip\"\n    replace: |\n      Warm regards")
+    let keep = import_espanso_decode("matches:\n  - trigger: \":signkeep\"\n    replace: |+\n      Warm regards")
+    let strip = import_espanso_decode("matches:\n  - trigger: \":signstrip\"\n    replace: |-\n      Warm regards")
+    let line = import_espanso_decode("matches:\n  - trigger: \":signline\"\n    replace: |\n      Warm regards\n")
+    let strip_nl = import_espanso_decode("matches:\n  - trigger: \":signstripnl\"\n    replace: |-\n      Warm regards\n")
+    let keep_sp = import_espanso_decode("matches:\n  - trigger: \":signkeepsp\"\n    replace: |+\n      Warm regards\n   ")
+    assert clip.items.len() == 1 && clip.items[0].value == "Warm regards"
+    assert keep.items.len() == 1 && keep.items[0].value == "Warm regards"
+    assert strip.items.len() == 1 && strip.items[0].value == "Warm regards"
+    assert line.items.len() == 1 && line.items[0].value == "Warm regards\n"
+    assert strip_nl.items.len() == 1 && strip_nl.items[0].value == "Warm regards"
+    assert keep_sp.items.len() == 1 && keep_sp.items[0].value == "Warm regards\n"
+
+    let nbsp = import_espanso_decode("matches:\n  - trigger: \":short\"\n    replace: \"10\\_kg\"\n  - trigger: \":long\"\n    replace: \"10\\u00A0kg\"\n")
+    assert nbsp.issue.len() == 0 && nbsp.rejected == 0 && nbsp.items.len() == 2
+    assert nbsp.items[0].value == "10\u{00a0}kg"
+    assert nbsp.items[0].value == nbsp.items[1].value
+}
+
+test "macOS JSON import treats all numeric zero spellings of on as disabled" {
+    let raw = "{\"NSUserReplacementItems\":[{\"replace\":\";a\",\"with\":\"Int\",\"on\":0},{\"replace\":\";b\",\"with\":\"Dec\",\"on\":0.0},{\"replace\":\";c\",\"with\":\"Exp\",\"on\":0e0},{\"replace\":\";d\",\"with\":\"Enabled\",\"on\":1},{\"replace\":\";e\",\"with\":\"Neg\",\"on\":-0},{\"replace\":\";f\",\"with\":\"ExpPos\",\"on\":0E+5},{\"replace\":\";g\",\"with\":\"Frac\",\"on\":0.5}]}"
+    let b = import_macos_plist_decode(raw)
+    assert b.issue.len() == 0 && b.items.len() == 2 && b.rejected == 5
+    assert b.items[0].keyword == ";d" && b.items[0].value == "Enabled"
+    assert b.items[1].keyword == ";g" && b.items[1].value == "Frac"
+}
+
+test "Framed C and V imports preserve CSV and TSV hints for headerless files" {
+    for (tag, sep) in [("C", ","), ("V", "\t")] {
+        let row = ";hi${sep}Hello\n"
+        let header = "keyword${sep}text\n"
+        let plain = launcher_import_decode_framed(std.bytes.of_str("$tag\n$row").view_of())
+        let headed = launcher_import_decode_framed(std.bytes.of_str("$tag\n$header$row").view_of())
+        assert plain != "ERROR" && headed != "ERROR"
+        let bp = import_items(plain)
+        let bh = import_items(headed)
+        assert bp.items.len() == 1 && bp.items[0].keyword == ";hi" && bp.items[0].value == "Hello"
+        assert bh.items.len() == 1 && bh.items[0].keyword == ";hi" && bh.items[0].value == "Hello"
+        assert launcher_import_decode_framed(std.bytes.of_str("$tag\n").view_of()) == "ERROR"
+        assert launcher_import_decode_framed(std.bytes.of_str("$tag\na\0b").view_of()) == "ERROR"
+    }
+    // TSV delimiter stays tab even when the value contains commas.
+    let tsv_comma = launcher_import_decode_framed(std.bytes.of_str("V\n;hi\tHello, world, friend\n").view_of())
+    let bc = import_items(tsv_comma)
+    assert bc.items.len() == 1 && bc.items[0].keyword == ";hi" && bc.items[0].value == "Hello, world, friend"
+    // Extensionless T\n text still refuses headerless 2-column guessing.
+    let plain_t = launcher_import_decode_framed(std.bytes.of_str("T\n;hi,Hello\n").view_of())
+    let bt = import_items(plain_t)
+    assert bt.items.len() == 0 && bt.rejected == 0 && bt.issue.len() == 0
+}

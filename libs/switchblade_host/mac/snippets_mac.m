@@ -20,6 +20,7 @@
 #include <unistd.h>
 
 #include "switchblade_internal.h"
+#include "tap_guard.h"
 #include "switchblade_mac_util.h"
 
 #define SNIP_RING_UTF16_CAP    64u
@@ -94,6 +95,11 @@ static SnipInFlight     g_snip_in_flight;
 static CFMachPortRef    g_snip_tap = NULL;
 static CFRunLoopSourceRef g_snip_rl_src = NULL;
 static id               g_snip_ws_obs = nil;
+static uint64_t         g_snip_generation;
+static uint64_t         g_snip_retry;
+static bool             g_snip_installing;
+static void snip_teardown_on_main(void);
+static bool snip_install_on_main(void);
 
 static inline bool snip_unichar_is_ascii_alnum(unichar c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
@@ -150,6 +156,7 @@ static void snip_clear_buffer(void) {
 
 static bool snip_target_is_safe(pid_t expected_pid) {
     if (expected_pid <= 0 || expected_pid == getpid()) return false;
+    if (!switchblade_session_on_console()) return false;
     if (atomic_load_explicit(&g_snip_panel_visible, memory_order_acquire)) return false;
     if (IsSecureEventInputEnabled()) return false;
     if ([NSRunningApplication currentApplication].active) return false;
@@ -247,7 +254,13 @@ static CGEventRef snip_event_tap_cb(CGEventTapProxy proxy, CGEventType type, CGE
 
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
         snip_clear_buffer();
-        if (g_snip_tap) CGEventTapEnable(g_snip_tap, true);
+        g_snip_retry = tap_retry_deadline(g_snip_retry, snip_now_ns(), type == kCGEventTapDisabledByTimeout);
+        uint64_t generation = g_snip_generation;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (generation != g_snip_generation) return;
+            snip_teardown_on_main();
+            if (atomic_load(&g_snip_host)) snip_install_on_main();
+        });
         return event;
     }
 
@@ -263,12 +276,9 @@ static CGEventRef snip_event_tap_cb(CGEventTapProxy proxy, CGEventType type, CGE
 
     if (type != kCGEventKeyDown) return event;
 
-    if (IsSecureEventInputEnabled()) {
-        snip_clear_buffer();
-        return event;
-    }
-
-    if (atomic_load_explicit(&g_snip_panel_visible, memory_order_acquire)) {
+    if (!switchblade_session_on_console() ||
+        atomic_load_explicit(&g_snip_panel_visible, memory_order_acquire) ||
+        IsSecureEventInputEnabled()) {
         snip_clear_buffer();
         return event;
     }
@@ -407,7 +417,7 @@ static CGEventRef snip_event_tap_cb(CGEventTapProxy proxy, CGEventType type, CGE
                 if (atomic_load_explicit(&g_snip_epoch, memory_order_acquire) != epoch) return;
                 uint64_t saved_host = atomic_load_explicit(&g_snip_host, memory_order_acquire);
                 uint64_t live = (saved_host != 0uLL) ? switchblade_desktop_live_host(saved_host) : 0uLL;
-                if (live == 0uLL || !AXIsProcessTrusted()) return;
+                if (live == 0uLL || !switchblade_mac_ax_is_trusted()) return;
                 @autoreleasepool {
                     if (!snip_target_is_safe(front_pid)) return;
                     NSUInteger tlen = tpl_copy.length;
@@ -451,13 +461,19 @@ static CGEventRef snip_event_tap_cb(CGEventTapProxy proxy, CGEventType type, CGE
     return event;
 }
 
+static void snip_close_tap(CFMachPortRef tap) {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        CFMachPortInvalidate(tap);
+        CFRelease(tap);
+    });
+}
+
 static void snip_teardown_on_main(void) {
+    g_snip_generation++;
+    g_snip_installing = false;
     if (g_snip_ws_obs) {
         [[[NSWorkspace sharedWorkspace] notificationCenter] removeObserver:g_snip_ws_obs];
         g_snip_ws_obs = nil;
-    }
-    if (g_snip_tap) {
-        CGEventTapEnable(g_snip_tap, false);
     }
     if (g_snip_rl_src) {
         CFRunLoopRemoveSource(CFRunLoopGetMain(), g_snip_rl_src, kCFRunLoopCommonModes);
@@ -465,53 +481,74 @@ static void snip_teardown_on_main(void) {
         g_snip_rl_src = NULL;
     }
     if (g_snip_tap) {
-        CFMachPortInvalidate(g_snip_tap);
-        CFRelease(g_snip_tap);
+        snip_close_tap(g_snip_tap);
         g_snip_tap = NULL;
     }
     snip_clear_buffer();
 }
 
+// This tap only receives copies. Keep delivery with the AppKit focus and
+// password-manager guards so no unvetted keystrokes queue up in the app.
+// Port creation (which checks access) and destruction run off main.
 static bool snip_install_on_main(void) {
-    if (g_snip_tap) return true;
-    if (switchblade_desktop_is_headless() || !AXIsProcessTrusted()) return false;
-
-    CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) |
-                       CGEventMaskBit(kCGEventLeftMouseDown) |
-                       CGEventMaskBit(kCGEventRightMouseDown);
-    CFMachPortRef tap = CGEventTapCreate(
-        kCGSessionEventTap,
-        kCGHeadInsertEventTap,
-        kCGEventTapOptionListenOnly,
-        mask,
-        snip_event_tap_cb,
-        NULL
-    );
-    if (!tap) return false;
-
-    CFRunLoopSourceRef src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0);
-    if (!src) {
-        CFMachPortInvalidate(tap);
-        CFRelease(tap);
-        return false;
+    if (g_snip_tap || g_snip_installing) return true;
+    if (!switchblade_mac_ax_is_trusted() || g_snip_retry == UINT64_MAX) return false;
+    // Keep synced rules while off-console so returning to the console reinstalls the tap.
+    if (!switchblade_session_on_console()) return true;
+    g_snip_installing = true;
+    uint64_t generation = ++g_snip_generation;
+    uint64_t now = snip_now_ns();
+    if (now < g_snip_retry) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(g_snip_retry - now)), dispatch_get_main_queue(), ^{
+            if (generation != g_snip_generation) return;
+            g_snip_installing = false;
+            if (atomic_load(&g_snip_host)) snip_install_on_main();
+        });
+        return true;
     }
-
-    g_snip_tap = tap;
-    g_snip_rl_src = src;
-    CFRunLoopAddSource(CFRunLoopGetMain(), src, kCFRunLoopCommonModes);
-    CGEventTapEnable(tap, true);
-
-    if (!g_snip_ws_obs) {
-        NSNotificationCenter *wsnc = [[NSWorkspace sharedWorkspace] notificationCenter];
-        g_snip_ws_obs = [wsnc addObserverForName:NSWorkspaceDidActivateApplicationNotification
-                                          object:nil
-                                           queue:[NSOperationQueue mainQueue]
-                                      usingBlock:^(NSNotification * _Nonnull note) {
-            (void)note;
-            snip_clear_buffer();
-        }];
-    }
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventLeftMouseDown) |
+                           CGEventMaskBit(kCGEventRightMouseDown) | CGEventMaskBit(kCGEventOtherMouseDown);
+        CFMachPortRef tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap,
+                                             kCGEventTapOptionListenOnly, mask, snip_event_tap_cb, NULL);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (generation != g_snip_generation) {
+                if (tap) snip_close_tap(tap);
+                return;
+            }
+            g_snip_installing = false;
+            if (!tap) return;
+            if (!atomic_load(&g_snip_host) || !switchblade_mac_ax_is_trusted() || !switchblade_session_on_console()) {
+                snip_close_tap(tap);
+                return;
+            }
+            g_snip_rl_src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0);
+            if (!g_snip_rl_src) {
+                snip_close_tap(tap);
+                return;
+            }
+            g_snip_tap = tap;
+            CFRunLoopAddSource(CFRunLoopGetMain(), g_snip_rl_src, kCFRunLoopCommonModes);
+            NSNotificationCenter *wsnc = NSWorkspace.sharedWorkspace.notificationCenter;
+            g_snip_ws_obs = [wsnc addObserverForName:NSWorkspaceDidActivateApplicationNotification
+                                              object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+                (void)note;
+                snip_clear_buffer();
+            }];
+        });
+    });
     return true;
+}
+
+void switchblade_snippets_on_console(bool on_console) {
+    if (!on_console) {
+        atomic_fetch_add_explicit(&g_snip_epoch, 1uLL, memory_order_acq_rel);
+        snip_teardown_on_main();
+        return;
+    }
+    if (atomic_load_explicit(&g_snip_host, memory_order_acquire)) {
+        (void)snip_install_on_main();
+    }
 }
 
 void switchblade_snippets_on_panel_visible(bool visible) {
@@ -548,7 +585,7 @@ uint64_t switchblade_mac_snippets_sync(uint64_t host, const uint8_t *tsv, uint64
         return 0uLL;
     }
     @autoreleasepool {
-        if (!tsv || tsv_len == 0uLL || !AXIsProcessTrusted()) {
+        if (!tsv || tsv_len == 0uLL || !switchblade_mac_ax_is_trusted()) {
             switchblade_snippets_shutdown();
             return 0uLL;
         }
@@ -714,7 +751,7 @@ uint64_t switchblade_mac_snippets_apply(uint64_t host, const uint8_t *text, uint
         atomic_load_explicit(&g_snip_epoch, memory_order_acquire) != inflight.epoch) {
         return 0uLL;
     }
-    if (!AXIsProcessTrusted() || !CGPreflightPostEventAccess()) return 0uLL;
+    if (!ax_can_post_events()) return 0uLL;
 
     @autoreleasepool {
         if (!snip_target_is_safe(inflight.pid)) return 0uLL;

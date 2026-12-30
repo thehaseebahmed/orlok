@@ -112,21 +112,7 @@ priv fn rank_root_panes_list(
         if alias_tier > 0 || mr.lexical_cb >= min_lex {
             let cand = RankCandidate { mr, prior_cb: 1040, tie: 35000 - i, alias_tier }
             if res_rank_candidate(ranked, usage, p.slug, q_low, cand, ctx) is .Some(rc) {
-                let row = DisplayRow {
-                    kind: DisplayRowKind.Pane,
-                    title: p.title.clone(),
-                    subtitle: if ctx.platform.is_windows() { "Windows Settings" } else { "System Settings" },
-                    kind_label: "Setting",
-                    copy_text: p.url.clone(),
-                    uri_key: p.slug.clone(),
-                    hl_mask64: rc.hl_mask64,
-                    rank_key: rc.rank_key,
-                    receipt: rc,
-                    is_pinned: OverrideStore.is_pinned(overrides, p.slug),
-                    sf_symbol: p.symbol.clone(),
-                    url: p.url.clone(),
-                }
-                res_insert_ranked(mut ranked, row, ctx.limit)
+                res_insert_ranked(mut ranked, row_from_pane_rc(p, ctx.platform, OverrideStore.is_pinned(overrides, p.slug), rc), ctx.limit)
             }
             hits = hits + 1
         }
@@ -150,6 +136,43 @@ priv fn rank_root_panes_with(
         rank_root_panes_list(mut ranked, panes, usage, overrides, q_low, terms, min_lex, ctx)
     } else {
         rank_root_panes_list(mut ranked, settings_panes_for(ctx.platform), usage, overrides, q_low, terms, min_lex, ctx)
+    }
+}
+
+priv fn row_from_pane_rc(p: SettingsPane, platform: Platform, pinned: bool, rc: RankReceipt) -> DisplayRow {
+    DisplayRow {
+        kind: DisplayRowKind.Pane,
+        title: p.title.clone(),
+        subtitle: if platform.is_windows() { "Windows Settings" } else { "System Settings" },
+        kind_label: "Setting",
+        copy_text: p.url.clone(),
+        uri_key: p.slug.clone(),
+        hl_mask64: rc.hl_mask64,
+        rank_key: rc.rank_key,
+        receipt: rc.clone(),
+        is_pinned: pinned,
+        sf_symbol: p.symbol.clone(),
+        url: p.url.clone(),
+    }
+}
+
+priv fn suggest_root_panes_list(mut out: Vec<DisplayRow>, panes: Vec<SettingsPane>, usage: UsageStore, overrides: OverrideStore, ctx: RootQueryContext) {
+    for p in panes {
+        if !OverrideStore.is_pinned(overrides, p.slug) { continue }
+        if res_suggestion_receipt(out, usage, overrides, p.slug, ctx) is .Some(rc) {
+            res_insert_ranked(mut out, row_from_pane_rc(p, ctx.platform, rc.stratum == 6, rc), ctx.limit)
+        }
+    }
+}
+
+/// Insert pinned OS Settings panes into empty Root's Pinned section.
+priv fn suggest_root_panes(mut out: Vec<DisplayRow>, panes: Vec<SettingsPane>, usage: UsageStore, overrides: OverrideStore, ctx: RootQueryContext) {
+    let has_pane_pin = for k in overrides.pins { if k.starts_with("pane:") { break true } } else { false }
+    if !has_pane_pin { return () }
+    if panes.len() > 0 {
+        suggest_root_panes_list(mut out, panes, usage, overrides, ctx)
+    } else {
+        suggest_root_panes_list(mut out, settings_panes_for(ctx.platform), usage, overrides, ctx)
     }
 }
 

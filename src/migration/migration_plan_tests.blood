@@ -90,3 +90,104 @@ test "Review counts malformed siblings and keeps manual and named snippets out o
     assert other.rejected == 1 && plan.ready == 2 && plan.triggers == 0
     assert snippet_encode_expander_tsv(SnippetStore.decode_tsv(plan.after)).len() == 0
 }
+
+test "import_plan excludes templates over 16384 UTF-8 bytes from the 512-trigger limit" {
+    let existing = "SWITCHBLADE_SNIPPETS_V1\n"
+    for i: u64 in 0..512 {
+        existing.push(";item$i\tItem$i\ttext.quote\tHi\n")
+    }
+    let exact_body = std.text.repeat("a", 16_384)
+    let over_body = std.text.repeat("a", 16_385)
+
+    let exact_items: Vec<MigrationItem> = [
+        MigrationItem { kind: MigrationKind.Snippet, name: "Exact", keyword: ";exact", value: exact_body.clone() },
+    ]
+    let exact_solo = import_plan(exact_items, true, "")
+    assert exact_solo.ready == 1 && exact_solo.triggers == 1
+    let exact_full = import_plan(exact_items, true, existing)
+    assert exact_full.ready == 1 && exact_full.triggers == 1
+    assert exact_full.review.contains("Only the first 512")
+
+    let over_items: Vec<MigrationItem> = [
+        MigrationItem { kind: MigrationKind.Snippet, name: "Over", keyword: ";over", value: over_body.clone() },
+    ]
+    let over_solo = import_plan(over_items, true, "")
+    assert over_solo.ready == 1 && over_solo.triggers == 0
+    let over_full = import_plan(over_items, true, existing)
+    assert over_full.ready == 1 && over_full.triggers == 0
+    assert !over_full.review.contains("Only the first 512")
+
+    // An oversized template followed by 512 short snippets keeps all 513 saved with no overflow warning.
+    let batch: Vec<MigrationItem> = [
+        MigrationItem { kind: MigrationKind.Snippet, name: "Note", keyword: ";note", value: over_body.clone() },
+    ]
+    for i: u64 in 0..512 {
+        batch.push(MigrationItem { kind: MigrationKind.Snippet, name: "Item$i", keyword: ";item$i", value: "Hi" })
+    }
+    let plan = import_plan(batch, true, "")
+    assert plan.ready == 513 && plan.triggers == 512
+    assert !plan.review.contains("Only the first 512")
+
+    // An existing oversized snippet does not consume one of the 512 trigger slots either.
+    let existing_with_over = "SWITCHBLADE_SNIPPETS_V1\n;big\tBig\ttext.quote\t$over_body\n"
+    for i: u64 in 0..511 {
+        existing_with_over.push(";item$i\tItem$i\ttext.quote\tHi\n")
+    }
+    let one_more: Vec<MigrationItem> = [
+        MigrationItem { kind: MigrationKind.Snippet, name: "Last", keyword: ";last", value: "Hi" },
+    ]
+    let fits = import_plan(one_more, true, existing_with_over)
+    assert fits.ready == 1 && fits.triggers == 1
+    assert !fits.review.contains("Only the first 512")
+}
+
+test "Snippet import skips keywords padded with Unicode whitespace such as NBSP" {
+    let raw = "[{\"name\":\"Greeting\",\"text\":\"Hello\",\"keyword\":\";hi\\u00a0\"}]"
+    let framed = "J\n$raw"
+    let decoded = launcher_import_decode_framed(std.bytes.of_str(framed).view_of())
+    let batch = import_items(decoded)
+    assert batch.items.len() == 1 && batch.items[0].warning.contains("whitespace")
+    assert batch.items[0].keyword == ";hi"
+    let plan = import_plan(batch.items, true, "")
+    assert plan.ready == 0 && plan.skipped == 1 && plan.triggers == 0
+
+    let plain = import_plan(import_items(std.text.replace(raw, "\\u00a0", "")).items, true, "")
+    assert plain.ready == 1 && plain.skipped == 0 && plain.triggers == 1
+
+    // Leading NBSP, narrow NBSP, ideographic space, and NEL are also skipped.
+    let leading = "[{\"name\":\"Lead\",\"text\":\"Hello\",\"keyword\":\"\\u00a0;hi\"}]"
+    let nnbsp = "[{\"name\":\"Narrow\",\"text\":\"Hello\",\"keyword\":\";hi\\u202f\"}]"
+    let ideo = "[{\"name\":\"Ideo\",\"text\":\"Hello\",\"keyword\":\";hi\\u3000\"}]"
+    let nel = "[{\"name\":\"Nel\",\"text\":\"Hello\",\"keyword\":\";hi\\u0085\"}]"
+    for sample in [leading, nnbsp, ideo, nel] {
+        let p = import_plan(import_items(sample).items, true, "")
+        assert p.ready == 0 && p.skipped == 1 && p.triggers == 0
+    }
+
+    // Alfred snippets share the same check.
+    let alfred = "ALFRED\n{\"alfredsnippet\":{\"name\":\"Hi\",\"snippet\":\"Hello\",\"keyword\":\";hi\\u00a0\"}}\n"
+    let ap = import_plan(import_items(alfred).items, true, "")
+    assert ap.ready == 0 && ap.skipped == 1 && ap.triggers == 0
+}
+
+test "Quicklink import generates unique keywords past 98 links from one host" {
+    for count in [99u64, 100u64] {
+        let csv = std.bytes.Bytes.with_capacity(count * 40)
+        csv.push_str("name,url\n")
+        for i: u64 in 1..(count + 1) {
+            csv.push_str("Doc $i,https://example.org/$i\n")
+        }
+        let batch = import_csv_decode(bytes_into_str(csv), "links.csv")
+        assert batch.issue.len() == 0 && batch.items.len() == count
+        let plan = import_plan(batch.items, false, "")
+        assert plan.ready == count && plan.skipped == 0
+        assert plan.after.contains("example99\tDoc 99\thttps://example.org/99\tglobe")
+        if count == 100 {
+            assert plan.after.contains("example100\tDoc 100\thttps://example.org/100\tglobe")
+        }
+    }
+    // Explicitly supplied duplicate keywords still conflict and skip.
+    let dup = import_csv_decode("name,keyword,url\nOne,dup,https://example.org/1\nTwo,dup,https://example.org/2\n", "dup.csv")
+    let dp = import_plan(dup.items, false, "")
+    assert dp.ready == 1 && dp.skipped == 1 && dp.review.contains("Keyword already in use")
+}

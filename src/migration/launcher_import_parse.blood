@@ -97,8 +97,14 @@ priv fn launcher_import_parse_json_bytes(data: [u8], cap: u64) -> Option<str> {
     .Some(text)
 }
 
-/// Decode a raw framed import buffer prefixed with `"J\n"` (JSON) or `"A\n"` (Alfred ZIP).
-/// Returns `"ERROR"` when the frame header is invalid or the payload fails validation.
+/// Internal NUL-delimited tags returned by `launcher_import_decode_framed` so `import_items`
+/// preserves `.csv`/`.tsv` extension hints without colliding with any NUL-free `T\n` payload.
+priv const LAUNCHER_IMPORT_CSV_TAG: str = "CSV\0"
+priv const LAUNCHER_IMPORT_TSV_TAG: str = "TSV\0"
+
+/// Decode a raw framed import buffer prefixed with `"J\n"` (JSON), `"A\n"` (Alfred ZIP),
+/// `"C\n"` (CSV), `"V\n"` (TSV), or `"T\n"` (other NUL-free UTF-8 text export such as Espanso YAML
+/// or XML plist). Returns `"ERROR"` when the frame header is invalid or the payload fails validation.
 priv fn launcher_import_decode_framed(raw: [u8]) -> str {
     if raw.len() <= LAUNCHER_IMPORT_PREFIX_BYTES || raw[1] != '\n' { return "ERROR" }
     let payload = raw[LAUNCHER_IMPORT_PREFIX_BYTES..raw.len()]
@@ -108,6 +114,17 @@ priv fn launcher_import_decode_framed(raw: [u8]) -> str {
     } else if raw[0] == 'A' {
         if payload.len() > LAUNCHER_IMPORT_MAX_INPUT_BYTES { return "ERROR" }
         launcher_import_parse_alfred_zip_bytes(payload, LAUNCHER_IMPORT_MAX_OUT_BYTES) ?? "ERROR"
+    } else if raw[0] == 'T' || raw[0] == 'C' || raw[0] == 'V' {
+        if payload.len() == 0 || payload.len() > MIGRATION_MAX_RAW_BYTES { return "ERROR" }
+        if std.bytes.find_byte(payload, 0, payload.len(), 0) < payload.len() { return "ERROR" }
+        let text = (try std.bytes.to_str(payload)).ok() ?? return "ERROR"
+        if raw[0] == 'C' {
+            "$LAUNCHER_IMPORT_CSV_TAG$text"
+        } else if raw[0] == 'V' {
+            "$LAUNCHER_IMPORT_TSV_TAG$text"
+        } else {
+            text
+        }
     } else {
         "ERROR"
     }

@@ -10,8 +10,11 @@ priv const PROC_MIN_PORT_QUERY: u64 = 1000
 /// The largest TCP port, shared by every port form.
 priv const PROC_MAX_PORT: u64 = 65535
 
-/// Local OpenCode server port (`127.0.0.1:4096`), protected from accidental launcher kill.
+/// Legacy local OpenCode server port (`127.0.0.1:4096`), protected from accidental launcher kill.
 priv const PROC_OPENCODE_PORT: u16 = 4096
+
+/// Default OpenCode v2 local service port (`127.0.0.1:49374`), also protected from accidental kill.
+priv const PROC_OPENCODE_V2_PORT: u16 = 49374
 
 /// One running process as the native libproc collector reports it.
 pub struct ProcessEntry {
@@ -331,10 +334,10 @@ priv fn proc_title(p: ProcessEntry) -> str {
     if p.port > 0 { "${p.name}  :${p.port}" } else { p.name.clone() }
 }
 
-/// True when `p` is the local OpenCode server (`opencode*` listening on port 4096).
+/// True when `p` is the local OpenCode server (`opencode*` listening on port 4096 or 49374).
 priv fn proc_is_opencode_server(p: ProcessEntry) -> bool {
     let low = if p.name_lower.len() > 0 { p.name_lower.clone() } else { std.text.lower(p.name) }
-    p.port == PROC_OPENCODE_PORT && std.text.starts_with(low, "opencode")
+    (p.port == PROC_OPENCODE_PORT || p.port == PROC_OPENCODE_V2_PORT) && std.text.starts_with(low, "opencode")
 }
 
 /// True when `p` is a critical process Switchblade refuses to signal (`pid <= 1` or the local
@@ -349,5 +352,32 @@ priv fn proc_protected_toast(p: ProcessEntry) -> str {
         "Protected process (OpenCode server)"
     } else {
         "Protected system process"
+    }
+}
+
+/// Identity of a pending two-step confirmation for terminating a listening-port process.
+@derive(Eq, Copy)
+pub struct PendingPortKill {
+    pub pid: u32 = 0
+    pub port: u16 = 0
+    pub force: bool = false
+}
+
+/// Process name for `pid` in the latest snapshot, or `""` when absent.
+priv fn proc_name_for_pid(procs: Vec<ProcessEntry>, pid: u32) -> str {
+    for p in procs {
+        if p.pid == pid { return p.name.clone() }
+    }
+    ""
+}
+
+/// The second-press toast for terminating a process listening on `port`.
+priv fn proc_kill_confirm_toast(name: str, pid: u32, port: u16, force: bool, platform: Platform) -> str {
+    let target = if name.len() > 0 { "$name :$port (PID $pid)" } else { ":$port (PID $pid)" }
+    if force {
+        let key = if platform.is_macos() { "⌘↵" } else { "Ctrl+↵" }
+        "Press $key again to force kill $target"
+    } else {
+        "Press ↵ or click again to quit $target"
     }
 }

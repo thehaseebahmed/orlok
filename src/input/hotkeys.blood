@@ -175,11 +175,22 @@ priv fn normalize_hotkey_label(label: str) -> str {
 }
 
 /// Persist the portable modifier mask. Only use the star when the configured
-/// remap is active and can actually generate this chord.
+/// remap is active and can actually generate this chord; when Hyper includes
+/// Shift, fold `✦⇧` into `✦` so Shift is not shown twice.
+/// Callers must pass a canonical (stored/raw) label, never a prior result of this function.
 priv fn app_hotkey_label(st: LauncherState, label: str) -> str {
     let normalized = normalize_hotkey_label(label)
-    if st.platform.is_macos() && normalized.starts_with("✦") && (!st.overrides.hyperkey.enabled || st.panel.hyperkey_status != HyperkeyStatus.Active || (st.overrides.hyperkey.shift && !normalized.starts_with("✦⇧"))) {
-        return "⌃⌥⌘${normalized[3..normalized.len()]}"
+    if st.platform.is_macos() && normalized.starts_with("✦") {
+        let active = st.overrides.hyperkey.enabled && st.panel.hyperkey_status == HyperkeyStatus.Active
+        if !active {
+            return "⌃⌥⌘${normalized[3..normalized.len()]}"
+        }
+        if st.overrides.hyperkey.shift {
+            if normalized.starts_with("✦⇧") {
+                return "✦${normalized[6..normalized.len()]}"
+            }
+            return "⌃⌥⌘${normalized[3..normalized.len()]}"
+        }
     }
     normalized
 }

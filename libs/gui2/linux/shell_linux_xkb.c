@@ -2,6 +2,7 @@
 // XKB wire requests are sent through <xcb/xcbext.h> (matching os_linux_wm.c) so only libxcb is needed.
 #define _GNU_SOURCE
 #include "shell_linux_internal.h"
+#include "shell_linux_hotkeys.h"
 #include <linux/input-event-codes.h>
 #include <stdlib.h>
 #include <string.h>
@@ -244,7 +245,8 @@ static int32_t named_keysym_code(xkb_keysym_t sym) {
 void sb_sh_push_xkb_key(LinuxShell *s, uint32_t kc_xkb, uint32_t override_mods, bool use_override) {
     if (!s->xkb_st) return;
     xkb_keysym_t sym = xkb_state_key_get_one_sym(s->xkb_st, kc_xkb);
-    uint32_t mods = sb_sh_normalize_mods(use_override ? override_mods : sb_sh_xkb_mods(s->xkb_st));
+    uint32_t raw_mods = use_override ? override_mods : sb_sh_xkb_mods(s->xkb_st);
+    uint32_t mods = s->hk_recording ? sb_hk_recorder_mods(raw_mods) : sb_sh_normalize_mods(raw_mods);
     uint64_t ts = sb_sh_mono_ns();
 
     struct xkb_keymap *map = s->xkb_map ? s->xkb_map : xkb_state_get_keymap(s->xkb_st);
@@ -269,7 +271,8 @@ void sb_sh_push_xkb_key(LinuxShell *s, uint32_t kc_xkb, uint32_t override_mods, 
     int32_t named = named_keysym_code(sym);
     if (named != 0) {
         sb_sh_xkb_compose_reset(s);
-        sb_sh_push_ev(s, (HostEvent){ .kind = GUI2_EV_KEY, .mods = mods, .a = named, .t_ns = ts });
+        uint32_t mac_kc = sb_hk_mac_keycode_for_sym(sym, 0u);
+        sb_sh_push_ev(s, (HostEvent){ .kind = GUI2_EV_KEY, .mods = mods, .a = named, .b = (int32_t)mac_kc, .t_ns = ts });
         return;
     }
 
@@ -277,7 +280,14 @@ void sb_sh_push_xkb_key(LinuxShell *s, uint32_t kc_xkb, uint32_t override_mods, 
         uint32_t cp = resolve_shortcut_cp(map, s->xkb_st, kc_xkb, sym);
         if (cp > 0u && cp < 127u) {
             sb_sh_xkb_compose_reset(s);
-            sb_sh_push_ev(s, (HostEvent){ .kind = GUI2_EV_KEY, .mods = mods, .a = (int32_t)cp, .t_ns = ts });
+            uint32_t mac_kc = sb_hk_mac_keycode_for_sym(sym, cp);
+            if (mac_kc == SB_HK_KEYCODE_NONE && map) {
+                xkb_layout_index_t lay = xkb_state_key_get_layout(s->xkb_st, kc_xkb);
+                if (lay != XKB_LAYOUT_INVALID) {
+                    mac_kc = sb_hk_mac_keycode_for_sym(XKB_KEY_NoSymbol, keymap_level_ascii(map, kc_xkb, lay, 0));
+                }
+            }
+            sb_sh_push_ev(s, (HostEvent){ .kind = GUI2_EV_KEY, .mods = mods, .a = (int32_t)cp, .b = (int32_t)mac_kc, .t_ns = ts });
         }
         return;
     }
@@ -360,6 +370,7 @@ void sb_sh_xcb_xkb_reload(LinuxShell *s, bool force) {
                 xkb_state_update_mask(s->xkb_st, 0, 0, 0, 0, 0, s->xcb_xkb_group);
             }
             sb_sh_xkb_compose_reset(s);
+            sb_hk_x11_regrab(s->hk, s->xcb_conn, s->xcb_root, s->xkb_map);
         } else {
             xkb_keymap_unref(new_map);
         }

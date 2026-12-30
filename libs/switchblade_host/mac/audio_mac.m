@@ -1,19 +1,29 @@
 // CoreAudio output and input switching, system volume and mute for Switchblade (libs/switchblade_host/mac/audio_mac.m):
-// - one TSV snapshot of the default devices, volume, mute, streams per direction and optional opaque UID hash
-// - switching the default output or input on the system object (no permissions, under 1 ms)
-// - volume through the virtual main volume, falling back to the main element or channels 1 and 2
+// - all CoreAudio HAL calls run on a dedicated serial background queue so a stalled coreaudiod never hangs the main thread
+// - reads return the latest cached TSV snapshot immediately, coalesce background refreshes, and post SWITCHBLADE_MENU_AUDIO_READY on change
+// - setters run on the same serial queue with a bounded wait (skipped when stalled) and refresh the cache right after writing
 // Blood never calls the setters in demo, headless or test runs.
 #import <Foundation/Foundation.h>
 #import <CoreAudio/CoreAudio.h>
 #import <AudioToolbox/AudioToolbox.h>
 #include <CommonCrypto/CommonDigest.h>
+#include <dispatch/dispatch.h>
+#include <os/lock.h>
+#include <time.h>
 #include "switchblade_abi.h"
+#include "switchblade_internal.h"
 #include "switchblade_mac_util.h"
 
 #define AUDIO_MAX_DEVICES 64u
 #define AUDIO_NAME_MAX_BYTES 159u
 #define AUDIO_UID_HASH_BYTES 16u
 #define AUDIO_UID_HASH_HEX 32u
+// Minimum gap between read-triggered refreshes so draining a freshly posted
+// SWITCHBLADE_MENU_AUDIO_READY snapshot does not immediately re-probe CoreAudio.
+#define AUDIO_REFRESH_COOLDOWN_NS (50uLL * NSEC_PER_MSEC)
+// Upper bound a setter waits for the serial audio queue when CoreAudio is responsive;
+// reads never wait, and setters return 0 immediately once an operation is stalled.
+#define AUDIO_WRITE_WAIT_NS (100uLL * NSEC_PER_MSEC)
 
 static AudioObjectPropertyAddress audio_addr(AudioObjectPropertySelector sel, AudioObjectPropertyScope scope, AudioObjectPropertyElement el) {
     AudioObjectPropertyAddress a = { sel, scope, el };
@@ -83,8 +93,31 @@ typedef struct {
     char uid_hash[AUDIO_UID_HASH_HEX + 1u];
 } AudioSeenDev;
 
+// Accessed exclusively on audio_queue().
 static AudioSeenDev g_audio_seen[AUDIO_MAX_DEVICES];
 static UInt32 g_audio_seen_count = 0u;
+static Float32 g_audio_pre_mute_vol = 0.5f;
+
+// Protects the cached snapshot and scheduling flags only; never held across CoreAudio IPC,
+// dispatch_async, or host notifications.
+static os_unfair_lock g_audio_lock = OS_UNFAIR_LOCK_INIT;
+static NSData *g_audio_cache = nil;
+static uint64_t g_audio_cache_ns = 0uLL;
+static uint64_t g_audio_op_started_ns = 0uLL;
+static bool g_audio_in_flight = false;
+static bool g_audio_pending = false;
+static bool g_audio_dirty = true;
+static bool g_audio_write_queued = false;
+static bool g_audio_stalled = false;
+
+static dispatch_queue_t audio_queue(void) {
+    static dispatch_queue_t q = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        q = g2_serial_queue("anomaly.switchblade.audio", QOS_CLASS_USER_INITIATED);
+    });
+    return q;
+}
 
 // Reject recycled AudioObjectIDs (e.g. after coreaudiod restarts inside the cache TTL) so Blood
 // reloads and re-resolves by UID hash instead of switching a different device.
@@ -193,8 +226,8 @@ static void audio_append_dev(NSMutableString *out, AudioObjectID dev, bool input
     audio_append_dev_with_uid(out, dev, input, def, transport, name, NULL);
 }
 
-uint64_t switchblade_mac_audio_read(uint8_t *buf, uint64_t cap) {
-    if (!buf || cap == 0) return 0;
+// Runs exclusively on audio_queue().
+static NSData *audio_probe_snapshot(void) {
     @autoreleasepool {
         AudioObjectID def_out = audio_default_device(false);
         AudioObjectID def_in = audio_default_device(true);
@@ -241,44 +274,175 @@ uint64_t switchblade_mac_audio_read(uint8_t *buf, uint64_t cap) {
             }
         }
         NSData *d = g2_utf8_data_lossy(out);
-        if (!d || d.length == 0) return 0;
-        size_t out_n = g2_utf8_floor_rows((const uint8_t *)d.bytes, (size_t)d.length, (size_t)cap, true);
-        if (out_n > 0) memcpy(buf, d.bytes, out_n);
-        return (uint64_t)out_n;
+        if (!d || d.length == 0) return nil;
+        return [d copy];
     }
+}
+
+static void audio_notify_ready(void) {
+    uint64_t live = switchblade_desktop_live_host(0uLL);
+    if (live != 0uLL) switchblade_desktop_notify_host(live, SWITCHBLADE_MENU_AUDIO_READY);
+}
+
+static bool audio_publish_snapshot(NSData *snap, bool from_refresh, bool *out_rerun) {
+    uint64_t now_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    bool changed = false;
+    bool rerun = false;
+    os_unfair_lock_lock(&g_audio_lock);
+    if (snap && snap.length > 0) {
+        changed = !g_audio_cache || ![g_audio_cache isEqualToData:snap];
+        g_audio_cache = snap;
+        g_audio_cache_ns = now_ns;
+    }
+    g_audio_op_started_ns = 0uLL;
+    g_audio_stalled = false;
+    if (from_refresh) {
+        if (g_audio_pending) {
+            g_audio_pending = false;
+            rerun = true;
+        } else {
+            g_audio_in_flight = false;
+        }
+    }
+    os_unfair_lock_unlock(&g_audio_lock);
+    if (out_rerun) *out_rerun = rerun;
+    return changed;
+}
+
+static void audio_run_refresh(void) {
+    uint64_t start_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    os_unfair_lock_lock(&g_audio_lock);
+    g_audio_dirty = false;
+    g_audio_op_started_ns = start_ns;
+    os_unfair_lock_unlock(&g_audio_lock);
+
+    NSData *snap = audio_probe_snapshot();
+    bool rerun = false;
+    bool changed = audio_publish_snapshot(snap, true, &rerun);
+    if (changed) audio_notify_ready();
+    if (rerun) {
+        dispatch_async(audio_queue(), ^{
+            audio_run_refresh();
+        });
+    }
+}
+
+static bool audio_schedule_refresh_locked(uint64_t now_ns) {
+    bool stale = g_audio_dirty || !g_audio_cache ||
+        (now_ns >= g_audio_cache_ns && (now_ns - g_audio_cache_ns) >= AUDIO_REFRESH_COOLDOWN_NS);
+    if (!stale) return false;
+    if (g_audio_in_flight) {
+        g_audio_pending = true;
+        return false;
+    }
+    g_audio_in_flight = true;
+    g_audio_pending = false;
+    return true;
+}
+
+static uint64_t audio_run_write(uint64_t (^op)(void)) {
+    uint64_t now_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    os_unfair_lock_lock(&g_audio_lock);
+    bool busy_stalled = g_audio_stalled ||
+        (g_audio_op_started_ns != 0uLL && now_ns >= g_audio_op_started_ns &&
+         (now_ns - g_audio_op_started_ns) >= AUDIO_WRITE_WAIT_NS);
+    if (g_audio_write_queued || busy_stalled) {
+        os_unfair_lock_unlock(&g_audio_lock);
+        return 0;
+    }
+    g_audio_write_queued = true;
+    g_audio_dirty = true;
+    os_unfair_lock_unlock(&g_audio_lock);
+
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block uint64_t result = 0;
+    dispatch_async(audio_queue(), ^{
+        uint64_t start_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        os_unfair_lock_lock(&g_audio_lock);
+        g_audio_dirty = false;
+        g_audio_op_started_ns = start_ns;
+        os_unfair_lock_unlock(&g_audio_lock);
+
+        uint64_t ok = op();
+        NSData *snap = audio_probe_snapshot();
+        bool changed = audio_publish_snapshot(snap, false, NULL);
+
+        os_unfair_lock_lock(&g_audio_lock);
+        g_audio_write_queued = false;
+        os_unfair_lock_unlock(&g_audio_lock);
+
+        result = ok;
+        dispatch_semaphore_signal(done);
+        if (changed) audio_notify_ready();
+    });
+
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)AUDIO_WRITE_WAIT_NS)) != 0) {
+        os_unfair_lock_lock(&g_audio_lock);
+        if (g_audio_write_queued) g_audio_stalled = true;
+        os_unfair_lock_unlock(&g_audio_lock);
+        return 0;
+    }
+    return result;
+}
+
+uint64_t switchblade_mac_audio_read(uint8_t *buf, uint64_t cap) {
+    if (!buf || cap == 0) return 0;
+    uint64_t now_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    NSData *snap = nil;
+    bool should_dispatch = false;
+    os_unfair_lock_lock(&g_audio_lock);
+    snap = g_audio_cache;
+    should_dispatch = audio_schedule_refresh_locked(now_ns);
+    os_unfair_lock_unlock(&g_audio_lock);
+
+    if (should_dispatch) {
+        dispatch_async(audio_queue(), ^{
+            audio_run_refresh();
+        });
+    }
+    if (!snap || snap.length == 0) return 0;
+    size_t out_n = g2_utf8_floor_rows((const uint8_t *)snap.bytes, (size_t)snap.length, (size_t)cap, true);
+    if (out_n > 0) memcpy(buf, snap.bytes, out_n);
+    return (uint64_t)out_n;
 }
 
 uint64_t switchblade_mac_audio_set_default(uint64_t device_id, uint64_t is_input) {
     if (device_id == 0 || device_id > UINT32_MAX) return 0;
     AudioObjectID dev = (AudioObjectID)device_id;
     bool input = is_input != 0;
-    if (!audio_has_streams(dev, input ? kAudioObjectPropertyScopeInput : kAudioObjectPropertyScopeOutput)) return 0;
-    if (!audio_seen_uid_matches(dev)) return 0;
-    AudioObjectPropertyAddress a = audio_addr(
-        input ? kAudioHardwarePropertyDefaultInputDevice : kAudioHardwarePropertyDefaultOutputDevice,
-        kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain);
-    return AudioObjectSetPropertyData(kAudioObjectSystemObject, &a, 0, NULL, sizeof(dev), &dev) == noErr ? 1uLL : 0uLL;
+    return audio_run_write(^uint64_t {
+        if (!audio_has_streams(dev, input ? kAudioObjectPropertyScopeInput : kAudioObjectPropertyScopeOutput)) return 0;
+        if (!audio_seen_uid_matches(dev)) return 0;
+        AudioObjectPropertyAddress a = audio_addr(
+            input ? kAudioHardwarePropertyDefaultInputDevice : kAudioHardwarePropertyDefaultOutputDevice,
+            kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain);
+        AudioObjectID target = dev;
+        return AudioObjectSetPropertyData(kAudioObjectSystemObject, &a, 0, NULL, sizeof(target), &target) == noErr ? 1uLL : 0uLL;
+    });
 }
 
 uint64_t switchblade_mac_audio_set_volume(uint64_t pct_0_100) {
-    AudioObjectID dev = audio_default_device(false);
-    if (dev == kAudioObjectUnknown) return 0;
     uint64_t pct = pct_0_100 > 100 ? 100 : pct_0_100;
-    bool ok = audio_set_volume_scalar(dev, (Float32)pct / 100.0f);
-    if (ok && pct > 0) (void)audio_set_mute_flag(dev, false);
-    return ok ? 1uLL : 0uLL;
+    return audio_run_write(^uint64_t {
+        AudioObjectID dev = audio_default_device(false);
+        if (dev == kAudioObjectUnknown) return 0;
+        bool ok = audio_set_volume_scalar(dev, (Float32)pct / 100.0f);
+        if (ok && pct > 0) (void)audio_set_mute_flag(dev, false);
+        return ok ? 1uLL : 0uLL;
+    });
 }
 
-static Float32 g_audio_pre_mute_vol = 0.5f;
-
 uint64_t switchblade_mac_audio_set_mute(uint64_t muted) {
-    AudioObjectID dev = audio_default_device(false);
-    if (dev == kAudioObjectUnknown) return 0;
-    if (audio_set_mute_flag(dev, muted != 0)) return 1;
-    if (muted != 0) {
-        Float32 cur = 0.0f;
-        if (audio_get_volume(dev, &cur) && cur > 0.01f) g_audio_pre_mute_vol = cur;
-        return audio_set_volume_scalar(dev, 0.0f) ? 1uLL : 0uLL;
-    }
-    return audio_set_volume_scalar(dev, g_audio_pre_mute_vol > 0.01f ? g_audio_pre_mute_vol : 0.5f) ? 1uLL : 0uLL;
+    bool want_muted = muted != 0;
+    return audio_run_write(^uint64_t {
+        AudioObjectID dev = audio_default_device(false);
+        if (dev == kAudioObjectUnknown) return 0;
+        if (audio_set_mute_flag(dev, want_muted)) return 1uLL;
+        if (want_muted) {
+            Float32 cur = 0.0f;
+            if (audio_get_volume(dev, &cur) && cur > 0.01f) g_audio_pre_mute_vol = cur;
+            return audio_set_volume_scalar(dev, 0.0f) ? 1uLL : 0uLL;
+        }
+        return audio_set_volume_scalar(dev, g_audio_pre_mute_vol > 0.01f ? g_audio_pre_mute_vol : 0.5f) ? 1uLL : 0uLL;
+    });
 }

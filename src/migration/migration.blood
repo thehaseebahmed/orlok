@@ -47,6 +47,7 @@ pub struct MigrationBatch {
     pub items: Vec<MigrationItem> = []
     pub rejected: u64 = 0
     pub skips: Vec<str> = []
+    pub warnings: Vec<str> = []
     pub issue: str = ""
 }
 
@@ -193,6 +194,25 @@ priv fn mig_clean_keyword(opt: MigOptStr) -> Option<str> {
     }
 }
 
+/// Trim leading and trailing Unicode `White_Space` (matching macOS `whitespaceAndNewlineCharacterSet`,
+/// unlike `std.text.trim` which only strips ASCII whitespace).
+priv fn mig_trim_ws(s: str) -> str {
+    let start: u64 = 0
+    while start < s.len() {
+        let d = std.text.decode_char(s, start)
+        if !std.text.is_whitespace(d.c) { break () }
+        start = start + d.len
+    }
+    let end: u64 = start
+    let pos: u64 = start
+    while pos < s.len() {
+        let d = std.text.decode_char(s, pos)
+        pos = pos + d.len
+        if !std.text.is_whitespace(d.c) { end = pos }
+    }
+    s[start..end].clone()
+}
+
 priv fn mig_build_snippet(name: str, keyword: str, raw_text: str) -> Option<MigrationItem> {
     if raw_text.len() > MIGRATION_MAX_SNIPPET_BYTES || mig_has_snippet_ctrl(raw_text) {
         return Option<MigrationItem>.None
@@ -201,7 +221,8 @@ priv fn mig_build_snippet(name: str, keyword: str, raw_text: str) -> Option<Migr
     let warnings: Vec<str> = []
     let value: str = mig_rewrite_snippet(raw_text, mut warnings)
     if value.len() > MIGRATION_MAX_SNIPPET_BYTES { return Option<MigrationItem>.None }
-    if keyword != std.text.trim(keyword) {
+    let trimmed_kw = mig_trim_ws(keyword)
+    if keyword != trimmed_kw {
         mig_push_warning(mut warnings, "Keyword begins or ends with whitespace")
     } else {
         mig_warn_keyword(mut warnings, keyword, false)
@@ -209,7 +230,7 @@ priv fn mig_build_snippet(name: str, keyword: str, raw_text: str) -> Option<Migr
     Option<MigrationItem>.Some(MigrationItem {
             kind: MigrationKind.Snippet,
             name: name.clone(),
-            keyword: std.text.trim(keyword),
+            keyword: trimmed_kw,
             value,
             warning: mig_join_warnings(warnings),
         })
@@ -247,9 +268,27 @@ priv fn mig_parse_quicklink_keyword(obj: std.json.Value) -> Option<str> {
     Option<str>.Some(if key.len() > 0 { key } else { std.text.trim(al) })
 }
 
-priv fn mig_parse_raycast_quicklink(obj: std.json.Value, raw_link: str) -> Option<MigrationItem> {
-    let name: str = mig_clean_name(mig_pick_str(obj, "name", "title")) ?? return Option<MigrationItem>.None
-    let keyword: str = mig_parse_quicklink_keyword(obj) ?? return Option<MigrationItem>.None
+/// Derive a display name for formats without an explicit title/label field (preferring the trimmed
+/// keyword, then the first non-empty line of the body capped at 64 UTF-8 bytes).
+priv fn mig_derive_name(keyword: str, raw_text: str) -> Option<str> {
+    let kw = mig_trim_ws(keyword)
+    if kw.len() > 0 && kw.len() <= MIGRATION_MAX_NAME_BYTES && !mig_has_ctrl(kw) {
+        return .Some(kw)
+    }
+    for raw_line in std.text.split(raw_text, "\n") {
+        let flat = std.text.replace(std.text.replace(raw_line, "\r", ""), "\t", " ")
+        let line = mig_trim_ws(flat)
+        if line.len() == 0 { continue }
+        if mig_has_ctrl(line) { return .None }
+        if line.len() > 64 {
+            return .Some(line[0..utf8_floor(line, 64)].clone())
+        }
+        return .Some(line)
+    }
+    .None
+}
+
+priv fn mig_build_quicklink(name: str, keyword: str, raw_link: str, raw_app: MigOptStr) -> Option<MigrationItem> {
     if raw_link.len() > MIGRATION_MAX_URL_BYTES || mig_has_ctrl(raw_link) {
         return Option<MigrationItem>.None
     }
@@ -257,7 +296,7 @@ priv fn mig_parse_raycast_quicklink(obj: std.json.Value, raw_link: str) -> Optio
     let rewritten: str = mig_rewrite_quicklink(std.text.trim(raw_link), mut warnings)
     let safe_url: str = mig_url_safe(rewritten) ?? return Option<MigrationItem>.None
     mig_warn_keyword(mut warnings, keyword, true)
-    let app = match mig_opt_str(obj, "openWith") {
+    let app = match raw_app {
         MigOptStr.Missing => ""
         MigOptStr.Present { value: s } => {
             if s.len() > MIGRATION_MAX_NAME_BYTES || mig_has_ctrl(s) || s.contains("/") || s.contains("\\") || !quicklink_app_allowed(std.text.trim(s)) {
@@ -272,12 +311,18 @@ priv fn mig_parse_raycast_quicklink(obj: std.json.Value, raw_link: str) -> Optio
     }
     Option<MigrationItem>.Some(MigrationItem {
             kind: MigrationKind.Quicklink,
-            name,
-            keyword,
+            name: name.clone(),
+            keyword: keyword.clone(),
             value: safe_url,
             app,
             warning: mig_join_warnings(warnings),
         })
+}
+
+priv fn mig_parse_raycast_quicklink(obj: std.json.Value, raw_link: str) -> Option<MigrationItem> {
+    let name: str = mig_clean_name(mig_pick_str(obj, "name", "title")) ?? return Option<MigrationItem>.None
+    let keyword: str = mig_parse_quicklink_keyword(obj) ?? return Option<MigrationItem>.None
+    mig_build_quicklink(name, keyword, raw_link, mig_opt_str(obj, "openWith"))
 }
 
 priv fn mig_checked_snippet(obj: std.json.Value, move item: Option<MigrationItem>, mut skips: Vec<str>) -> Option<MigrationItem> {

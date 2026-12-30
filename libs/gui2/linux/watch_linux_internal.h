@@ -12,18 +12,22 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/types.h>
 
-#define WL_PATH_CAP          1024
-#define WL_DEBOUNCE_MS       300
-#define WL_MAX_FILE_WATCHES  2048
-#define WL_WATCH_DEPTH       6      /* deepest directory watched; its children are depth 7 */
-#define WL_ENT_CAP           (WL_MAX_FILE_WATCHES + 64)
+#define WL_PATH_CAP             1024
+#define WL_DEBOUNCE_MS          300
+#define WL_MAX_FILE_WATCHES     2048
+#define WL_MAX_APP_SUB_WATCHES  128
+#define WL_WATCH_DEPTH          6      /* deepest directory watched; its children are depth 7 */
+#define WL_APP_WATCH_DEPTH      8      /* matches OS_LIN_APP_SCAN_MAX_DEPTH */
+#define WL_ENT_CAP              (WL_MAX_FILE_WATCHES + WL_MAX_APP_SUB_WATCHES + 64)
 #define WL_WD_MAP_CAP        65536
 #define WL_APPS_TSV_CAP      (256u * 1024u)
 #define WL_FILES_TSV_CAP     (128u * 1024u)
 #define WL_PENDING_CAP       (64u * 1024u)
 #define WL_EVICT_PATHS       256
-#define WL_APP_DIRS          5
+#define WL_APP_DIRS          GUI2_LINUX_MAX_APP_DIRS
+_Static_assert(WL_APP_DIRS <= 32, "app_anc_for is a 32-bit bitmask");
 #define WL_NEW_DIR_CHILDREN  256
 
 #define WL_CTL_STOP 1u
@@ -33,6 +37,7 @@ enum {
     WATCH_APP_DIR      = 0,
     WATCH_APP_ANCESTOR = 1,
     WATCH_FILE_DIR     = 2,
+    WATCH_APP_SUBDIR   = 3,
 };
 
 typedef struct {
@@ -42,6 +47,8 @@ typedef struct {
     uint32_t app_anc_for; // bitmask of app dirs waiting on this ancestor to appear
     uint32_t mask;        // union of every role's inotify mask (one wd per inode)
     int      depth;
+    dev_t    dev;
+    ino_t    ino;
     char     path[WL_PATH_CAP];
 } WatchEnt;
 
@@ -54,7 +61,8 @@ typedef struct {
 
     uint64_t  host;
     char      home[WL_PATH_CAP];
-    char      root[WL_PATH_CAP];
+    char    **roots;
+    int       root_count;
     char      cache_path[WL_PATH_CAP];
 
     char      app_dir[WL_APP_DIRS][WL_PATH_CAP];
@@ -66,6 +74,7 @@ typedef struct {
     int       ent_cap;
     int      *wd_map;
     int       live_file_watches;
+    int       live_app_sub_watches;
 
     pthread_mutex_t mu;
     uint8_t  *apps_buf;      /* accumulated catalog TSV, drained on the main thread */
@@ -92,5 +101,7 @@ typedef struct {
 
 void sb_watch_app_dirs_init(LinuxWatch *w);
 void sb_watch_app_attach(LinuxWatch *w, int i);
+bool sb_watch_set_roots(LinuxWatch *w, const uint8_t *custom_root, uint64_t root_len);
+void sb_watch_free_roots(LinuxWatch *w);
 void sb_watch_walk_root(LinuxWatch *w);
 void sb_watch_read_events(LinuxWatch *w);

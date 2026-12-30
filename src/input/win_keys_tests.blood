@@ -16,7 +16,7 @@ priv fn wk_cmd(cmds: Vec<SystemCmd>, want: SystemAction) -> Option<SystemCmd> {
 test "Windows exposes the tray icon, summon chord, screen share, app switcher and Hyperkey controls" {
     let p = Platform.Windows
     assert SettingRow.MenuBarIcon.support() == PlatformSupport.MacAndWindows
-    assert SettingRow.SummonHotkey.support() == PlatformSupport.MacAndWindows
+    assert SettingRow.SummonHotkey.support() == PlatformSupport.All
     assert SettingRow.ScreenShare.support() == PlatformSupport.MacAndWindows
     assert SettingRow.CmdTabSwitcher.support() == PlatformSupport.MacAndWindows
     assert SettingRow.Hyperkey.support() == PlatformSupport.MacAndWindows
@@ -96,7 +96,7 @@ test "Windows offscreen settings keep Hyperkey and the app switcher without touc
             st.platform = Platform.Windows
             st.catalog.cmds = builtin_commands_for(Platform.Windows)
             st.panel.ax_trusted = false
-            st.panel.active_hotkey_is_cmd = false
+            st.panel.active_summon_hotkey = SummonHotkey.OptSpace
             st.overrides.hyperkey = HyperkeyConfig { enabled: true, key: HyperkeyKey.RightCmd, quick: HyperkeyQuick.Escape }
             app_hyperkey_boot(mut st, host)
             assert st.panel.hyperkey_status == HyperkeyStatus.Active
@@ -114,10 +114,10 @@ test "Windows offscreen settings keep Hyperkey and the app switcher without touc
 
             app_toggle_summon_hotkey(mut st, host, 3000)
             assert st.overlay.toast == "Summon hotkey set to Ctrl+Space"
-            assert st.panel.active_hotkey_is_cmd
+            assert st.panel.active_summon_hotkey == SummonHotkey.CmdSpace
             assert st.overrides.summon_hotkey == SummonHotkey.CmdSpace
             app_toggle_summon_hotkey(mut st, host, 4000)
-            assert !st.panel.active_hotkey_is_cmd && st.overrides.summon_hotkey == SummonHotkey.OptSpace
+            assert st.panel.active_summon_hotkey == SummonHotkey.OptSpace && st.overrides.summon_hotkey == SummonHotkey.OptSpace
             assert st.overlay.toast == "Summon hotkey set to Alt+Space"
         }
     }

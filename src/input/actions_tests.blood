@@ -9,20 +9,20 @@ test "entry actions specialize cleanly for apps, folders, and files" {
     assert app_acts[0].symbol == "arrow.up.forward.app"
 
     let dir_acts = build_entry_actions(EntryKind.Dir)
-    assert dir_acts.len() == 7
+    assert dir_acts.len() == 8
     assert dir_acts[1].kind is RowActionKind.QuickLook
     assert dir_acts[3].kind is RowActionKind.OpenInTerminal
-    assert dir_acts[4].kind is RowActionKind.CopyFile && dir_acts[4].shortcut == "⌘C"
-    assert dir_acts[5].kind is RowActionKind.CopyPath && dir_acts[5].shortcut == "⌘⇧C"
+    assert dir_acts[4].kind is RowActionKind.CopyFile && dir_acts[4].shortcut == "⌘C" && dir_acts[5].kind is RowActionKind.PasteFile
+    assert dir_acts[6].kind is RowActionKind.CopyPath && dir_acts[6].shortcut == "⌘⇧C"
 
     let file_acts = build_entry_actions(EntryKind.Code)
-    assert file_acts.len() == 7
+    assert file_acts.len() == 8
     assert file_acts[0].symbol == "arrow.up.right.square"
     assert file_acts[1].kind is RowActionKind.OpenWith && file_acts[1].title == "Open In…" && file_acts[1].shortcut == "⌘O"
     assert file_acts[1].symbol == "arrow.up.forward.app" && !file_acts[1].divider_before
     assert file_acts[2].kind is RowActionKind.QuickLook
-    assert file_acts[4].kind is RowActionKind.CopyFile && file_acts[4].shortcut == "⌘C"
-    assert file_acts[5].kind is RowActionKind.CopyPath && file_acts[5].shortcut == "⌘⇧C"
+    assert file_acts[4].kind is RowActionKind.CopyFile && file_acts[4].shortcut == "⌘C" && file_acts[5].kind is RowActionKind.PasteFile
+    assert file_acts[6].kind is RowActionKind.CopyPath && file_acts[6].shortcut == "⌘⇧C"
     for a in dir_acts { assert !(a.kind is RowActionKind.OpenWith) && a.shortcut != "⌘O" }
 }
 
@@ -101,7 +101,7 @@ test "copy, color, quicklink, process, command, camera, and clipboard rows offer
 
 test "action filter preserves order on empty query and ranks matches" {
     let items = build_entry_actions(EntryKind.Dir)
-    assert filter_actions(items, "").len() == 7
+    assert filter_actions(items, "").len() == 8
     let open_hits = filter_actions(items, "open")
     assert open_hits.len() == 2
     assert open_hits[0].title == "Open Folder"
@@ -122,9 +122,9 @@ test "actions menu state opens, filters, clamps selection, and closes" {
 
     ActionsMenuState.open_with(mut m, build_entry_actions(EntryKind.Dir))
     assert m.open
-    assert m.filtered.len() == 7
+    assert m.filtered.len() == 8
     ActionsMenuState.move_selection(mut m, 99)
-    assert m.selected == 6
+    assert m.selected == 7
     ActionsMenuState.move_selection(mut m, -99)
     assert m.selected == 0
 
@@ -225,7 +225,7 @@ test "closing the actions menu keeps its rows, query and selection for the fade-
     m.query_sel_all = true
     ActionsMenuState.close(mut m)
     assert !m.open && !m.query_sel_all
-    assert m.all_items.len() == 7
+    assert m.all_items.len() == 8
     assert m.filtered.len() == 3
     assert m.selected == 1
     assert m.query == "copy"
@@ -757,28 +757,26 @@ test "DisplayRowKind.Entry exposes Copy File on ⌘C and Copy Path on ⌘⇧C wh
 
 test "schedule actions name Outlook and use Ctrl shortcuts on Windows" {
     let sc = ScheduleState.demo(1700000000, 0)
-    let mac_title = ""
-    let mac_shortcut = ""
-    for a in build_schedule_actions(sc, 0, Platform.MacOS) {
-        if a.kind is RowActionKind.ScheduleOpenCalendar {
-            mac_title = a.title.clone()
-            mac_shortcut = a.shortcut.clone()
-        }
-    }
-    assert mac_title == "Open Calendar App" && mac_shortcut == "⌘O"
+    let mac = build_schedule_actions(sc, 0, Platform.MacOS)
+    let win = build_schedule_actions(sc, 0, Platform.Windows)
+    assert mac.any(|a: RowAction| -> bool { a.kind is RowActionKind.ScheduleOpenCalendar && a.title == "Open Calendar App" && a.shortcut == "⌘O" })
+    assert win.any(|a: RowAction| -> bool { a.kind is RowActionKind.ScheduleOpenCalendar && a.title == "Open Outlook Calendar" && a.shortcut == "Ctrl+O" })
+    assert win.any(|a: RowAction| -> bool { a.kind is RowActionKind.ScheduleRefresh && a.shortcut == "Ctrl+R" })
+}
 
-    let win_title = ""
-    let win_shortcut = ""
-    let refresh_shortcut = ""
-    for a in build_schedule_actions(sc, 0, Platform.Windows) {
-        if a.kind is RowActionKind.ScheduleOpenCalendar {
-            win_title = a.title.clone()
-            win_shortcut = a.shortcut.clone()
+test "Windows hides OS-reserved Win (⌃) shortcut hints on app, file, and command actions" {
+    let idx = SearchIndex.from_entries([])
+    let usage = UsageStore.new()
+    let ov = OverrideStore.new()
+    for (k, uri) in [(DisplayRowKind.App, "app:C:\\a.exe"), (DisplayRowKind.Entry, "file:C:\\a.txt"), (DisplayRowKind.Command, "cmd:clipboard")] {
+        UsageStore.record_launch(mut usage, uri, "ap", 100)
+        let row = DisplayRow { kind: k, title: "Item", subtitle: "", kind_label: "Item", copy_text: "C:\\a.exe", uri_key: uri.clone() }
+        for a in build_actions_for_row(row, idx, usage, ov, "ap", 100, Platform.Windows) {
+            if act_shortcut_visible(a.shortcut, true) { assert !a.shortcut.contains("⌃") && !a.shortcut.contains("Win") }
         }
-        if a.kind is RowActionKind.ScheduleRefresh { refresh_shortcut = a.shortcut.clone() }
     }
-    assert win_title == "Open Outlook Calendar" && win_shortcut == "Ctrl+O"
-    assert refresh_shortcut == "Ctrl+R"
+    assert !act_shortcut_visible("⌃X", true) && !act_shortcut_visible("⌥⌃X", true) && !act_shortcut_visible("⌃⌫", true)
+    assert act_shortcut_visible("⌃X", false) && act_shortcut_visible("⌘P", true) && !act_shortcut_visible("", false)
 }
 
 test "Run as Administrator shows only on Windows for local drive-absolute exe/lnk/msc/cpl apps" {

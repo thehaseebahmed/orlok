@@ -319,10 +319,20 @@ pub fn SnippetStore.changed_tsv(st: SnippetStore, change: SnippetChange) -> Opti
 /// lowercased, else `snip`), with a number appended until no snippet uses it.
 pub fn SnippetStore.fresh_keyword(st: SnippetStore, text: str) -> str {
     let base: str = ";"
-    let i = 0
-    while i < text.len() && !std.text.is_ascii_alnum(text.byte(i)) { i = i + 1 }
+    let i: u64 = 0
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        if std.text.is_alphanumeric(d.c) { break () }
+        i = i + d.len
+    }
     let start = i
-    while i < text.len() && i - start < 12 && std.text.is_ascii_alnum(text.byte(i)) { i = i + 1 }
+    let count: u64 = 0
+    while i < text.len() && count < 12 {
+        let d = std.text.decode_char(text, i)
+        if !std.text.is_alphanumeric(d.c) { break () }
+        i = i + d.len
+        count = count + 1
+    }
     base.push(if i > start { std.text.lower(text[start..i]) } else { "snip" })
     let base_taken = for s in st.items { if s.keyword_lower == base { break true } } else { false }
     if !base_taken { return base }

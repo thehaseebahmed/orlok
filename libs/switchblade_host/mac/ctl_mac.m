@@ -308,6 +308,11 @@ bool switchblade_ctl_has_pending_url(void) {
     return any;
 }
 
+static bool ctl_set_cloexec(int fd) {
+    int flags = fcntl(fd, F_GETFD, 0);
+    return flags >= 0 && fcntl(fd, F_SETFD, flags | FD_CLOEXEC) == 0;
+}
+
 static bool ctl_write_all(int fd, const char *buf, size_t len) {
     size_t off = 0;
     while (off < len) {
@@ -475,6 +480,10 @@ static void *ctl_accept_thread(void *arg) {
             if (errno == EINTR || errno == EAGAIN) continue;
             break;
         }
+        if (!ctl_set_cloexec(cfd)) {
+            close(cfd);
+            continue;
+        }
         pthread_mutex_lock(&g_ctl_mu);
         if (!g_ctl_running || g_ctl_inflight >= CTL_MAX_INFLIGHT) {
             pthread_mutex_unlock(&g_ctl_mu);
@@ -530,6 +539,7 @@ uint64_t switchblade_mac_ctl_start(uint64_t host, const uint8_t *path, uint64_t 
             if (!S_ISSOCK(sock_st.st_mode)) return 0;
             int pfd = socket(AF_UNIX, SOCK_STREAM, 0);
             if (pfd < 0) return 0;
+            (void)ctl_set_cloexec(pfd);
             int pflags = fcntl(pfd, F_GETFL, 0);
             if (pflags >= 0) (void)fcntl(pfd, F_SETFL, pflags | O_NONBLOCK);
             int cr = connect(pfd, (struct sockaddr *)&addr, sizeof(addr));
@@ -545,6 +555,7 @@ uint64_t switchblade_mac_ctl_start(uint64_t host, const uint8_t *path, uint64_t 
 
         int lfd = socket(AF_UNIX, SOCK_STREAM, 0);
         if (lfd < 0) return 0;
+        if (!ctl_set_cloexec(lfd)) { close(lfd); return 0; }
         (void)fchmod(lfd, 0600);
         if (bind(lfd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
             close(lfd);
@@ -559,6 +570,8 @@ uint64_t switchblade_mac_ctl_start(uint64_t host, const uint8_t *path, uint64_t 
 
         int wpipe[2] = { -1, -1 };
         if (pipe(wpipe) == 0) {
+            (void)ctl_set_cloexec(wpipe[0]);
+            (void)ctl_set_cloexec(wpipe[1]);
             int rfl = fcntl(wpipe[0], F_GETFL, 0);
             int wfl = fcntl(wpipe[1], F_GETFL, 0);
             if (rfl >= 0) (void)fcntl(wpipe[0], F_SETFL, rfl | O_NONBLOCK);
@@ -685,6 +698,8 @@ uint64_t switchblade_mac_ctl_stop(uint64_t host) {
     pthread_mutex_unlock(&g_ctl_mu);
     if (was_running) {
         pthread_join(th, NULL);
+        // Unlink while still holding the listening fd so we never remove a replacement socket.
+        if (sock_path[0] != '\0') unlink(sock_path);
         if (close_lfd >= 0) close(close_lfd);
         if (wake_r >= 0) close(wake_r);
         if (wake_w >= 0) close(wake_w);
@@ -703,7 +718,6 @@ uint64_t switchblade_mac_ctl_stop(uint64_t host) {
         }
         g_ctl_queued_urls = 0;
         pthread_mutex_unlock(&g_ctl_mu);
-        if (sock_path[0] != '\0') unlink(sock_path);
     }
     return 1uLL;
 }
@@ -723,6 +737,7 @@ uint64_t switchblade_mac_ctl_call(
 
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return 0;
+    (void)ctl_set_cloexec(fd);
     int one = 1;
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
     struct timeval tv = { .tv_sec = 5, .tv_usec = 0 };

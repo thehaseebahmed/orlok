@@ -36,10 +36,10 @@ priv fn root_chord_action(key: u32, mods: KeyMods, mode: ViewMode, row_kind: Opt
     else { .None }
 }
 
-/// Visible Root row count (matches `root_viewport(st).count` without allocating sections).
+/// Visible Root item count (tile count in the Screenshots grid; row count otherwise).
 @budget(max_heap_allocs: 0)
 priv fn root_visible_count(st: LauncherState) -> u64 {
-    if focused_compact(st) { focused_compact_pin_count(st.rows) } else { st.rows.len() }
+    if focused_compact(st) { 0 } else { st.rows.len() }
 }
 
 /// True when `⌃⌫` in Root should hide the selected row instead of editing the query.
@@ -67,7 +67,7 @@ priv fn app_copy_shortcut_action(st: LauncherState, shift: bool) -> Option<RowAc
                     DisplayRowKind.Emoji => .Some(if shift { RowActionKind.CopyName } else { RowActionKind.CopyEmoji })
                     DisplayRowKind.Entry => .Some(if shift { RowActionKind.CopyPath } else { RowActionKind.CopyFile })
                     DisplayRowKind.App | DisplayRowKind.Script => act_when(shift, RowActionKind.CopyPath)
-                    DisplayRowKind.Quicklink | DisplayRowKind.Pane => act_when(shift, RowActionKind.CopyUrl)
+                    DisplayRowKind.Quicklink | DisplayRowKind.Bookmark | DisplayRowKind.Pane => act_when(shift, RowActionKind.CopyUrl)
                     DisplayRowKind.Process => act_when(shift, RowActionKind.CopyPid)
                     DisplayRowKind.Calc | DisplayRowKind.Convert | DisplayRowKind.Stock | DisplayRowKind.Color
                         | DisplayRowKind.DateTime | DisplayRowKind.Dictionary | DisplayRowKind.Timer
@@ -122,12 +122,14 @@ priv fn actions_cmd_letter(key: u32) -> str {
     match key {
         'n' => "⌘N"
         'e' => "⌘E"
+        'g' => "⌘G"
         's' => "⌘S"
         'j' => "⌘J"
         'r' => "⌘R"
         'l' => "⌘L"
         'm' => "⌘M"
         'o' => "⌘O"
+        'p' => "⌘P"
         'h' => "⌘H"
         'w' => "⌘W"
         _ => ""
@@ -183,13 +185,18 @@ priv fn app_handle_actions_key(mut st: LauncherState, mut vs: LauncherViewState,
         actions_close_dispatch(mut st, mut vs, host, act.kind, act.payload_idx, now_ns)
     } else if !win && mods.ctrl && !mods.cmd && !mods.alt && !mods.shift && key == KEY_BACKSPACE && st.overlay.actions.query.len() == 0 && actions_find_shortcut(st.overlay.actions, "⌃⌫") is .Some(act) {
         actions_close_dispatch(mut st, mut vs, host, act.kind, act.payload_idx, now_ns)
+    } else if mods.cmd && mods.shift && !mods.alt && !mods.ctrl && (key == KEY_UP || key == KEY_DOWN) && actions_find_shortcut(st.overlay.actions, if key == KEY_UP { "⌘⇧↑" } else { "⌘⇧↓" }) is .Some(act) {
+        actions_close_dispatch(mut st, mut vs, host, act.kind, act.payload_idx, now_ns)
     } else if mods.only_cmd() && cmd_letter.len() > 0 {
         if actions_find_shortcut(st.overlay.actions, cmd_letter) is .Some(act) {
             actions_close_dispatch(mut st, mut vs, host, act.kind, act.payload_idx, now_ns)
         }
     } else if key == KEY_BACKSPACE && st.overlay.actions.query.len() > 0 {
         let nq = if st.overlay.actions.query_sel_all || (mods.cmd && !win) { "" }
-            else if (mods.cmd && win) || mods.alt || (mods.ctrl && !win) { pop_last_word(st.overlay.actions.query) }
+            else if (mods.cmd && win) || mods.alt || (mods.ctrl && !win) {
+                let end = ti_prev_word(st.overlay.actions.query, st.overlay.actions.query.len())
+                st.overlay.actions.query[0..end].clone()
+            }
             else { pop_last_utf8_char(st.overlay.actions.query) }
         app_set_actions_query(mut st, host, nq)
     } else if NavStep.for_key_on(key, mods, st.platform) is .Some(step) {
@@ -245,6 +252,10 @@ priv fn app_dispatch_picked_action(mut st: LauncherState, mut vs: LauncherViewSt
         app_edit_price(mut st, mut vs, host)
         return ()
     }
+    if act_kind is RowActionKind.ToggleScreenshotsView {
+        app_set_screenshots_grid(mut st, mut vs, host, !st.overrides.screenshots_grid)
+        return ()
+    }
     if act_kind is RowActionKind.RefreshQuote && price_focused(st) {
         app_price_refresh(mut st, host, now_ns)
         return ()
@@ -277,7 +288,7 @@ priv fn app_dispatch_picked_action(mut st: LauncherState, mut vs: LauncherViewSt
         ViewMode.Bluetooth => app_exec_bluetooth_action(mut st, host, act_kind, now_ns)
         ViewMode.Snippets => app_exec_snippet_action(mut st, host, act_kind, now_ns)
         ViewMode.Quicklinks => app_exec_quicklink_action(mut st, mut vs, host, act_kind, now_ns)
-        ViewMode.Settings => app_exec_list_binding_action(mut st, mut vs, host, act_kind, now_ns)
+        ViewMode.Settings => if act_kind is RowActionKind.SummonRecord { app_open_summon_recorder(mut st, host) } else { app_exec_settings_action(mut st, mut vs, host, act_kind, now_ns) }
         ViewMode.MenuItems => if act_kind is RowActionKind.MenuItemsRefresh { app_refresh_menu_items(mut st, host) }
         ViewMode.AppIcon => app_exec_studio3d_action(mut st, host, act_kind, now_ns)
         ViewMode.Widgets | ViewMode.Onboarding => ()

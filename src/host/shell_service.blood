@@ -7,7 +7,7 @@ pub service Shell {
     fn open_url(url: str) -> bool
     fn open_path(path: str, reveal: bool) -> bool
     fn open_in_editor(path: str)
-    fn open_in_terminal(path: str)
+    fn open_in_terminal(path: str) -> bool
     fn run_process(prog: str, proc_args: Vec<str>) -> bool
     fn run_process_timeout(program: str, arguments: Vec<str>, timeout_ms: u64) -> bool
     fn quicklook(host: HostHandle, path: str) -> bool
@@ -50,6 +50,38 @@ priv fn shell_open_app_url_ok(path: str) -> bool needs { switchblade_host.Deskto
     switchblade_host.DesktopHost.open_app_url(b.view_of()) != 0
 }
 
+/// POSIX `/bin/sh` body for Linux "Open in Terminal". Expects the target file or folder in `$1`.
+/// Splits `$TERMINAL` strictly via default `IFS` with globbing disabled (`set -f`, no `eval`),
+/// checks that the resolved binary is a real executable file (not a shell builtin), falls back to
+/// common terminals when `$TERMINAL` is unset or invalid, and exits 1 when none can be launched.
+priv fn linux_open_in_terminal_script() -> str {
+    let d = "$"
+    "unset ARGV0 APPIMAGE APPDIR OWD; dir=\"${d}1\"; [ -d \"${d}dir\" ] || dir=\"${d}(dirname -- \"${d}dir\")\"; cd -- \"${d}dir\" || exit 1; is_exec() { case \"${d}1\" in */*) [ -f \"${d}1\" ] && [ -x \"${d}1\" ] ;; *) return 1 ;; esac; }; unset IFS; set -f; if [ -n \"${d}{TERMINAL:-}\" ]; then if bin=\"${d}(command -v -- \"${d}TERMINAL\" 2>/dev/null)\" && is_exec \"${d}bin\"; then nohup \"${d}bin\" >/dev/null 2>&1 </dev/null & exit 0; fi; set -- ${d}TERMINAL; if [ \"${d}#\" -gt 0 ] && bin=\"${d}(command -v -- \"${d}1\" 2>/dev/null)\" && is_exec \"${d}bin\"; then shift; nohup \"${d}bin\" \"${d}@\" >/dev/null 2>&1 </dev/null & exit 0; fi; fi; for t in xdg-terminal-exec ghostty kitty alacritty foot wezterm konsole gnome-terminal xterm; do if bin=\"${d}(command -v -- \"${d}t\" 2>/dev/null)\" && is_exec \"${d}bin\"; then nohup \"${d}bin\" >/dev/null 2>&1 </dev/null & exit 0; fi; done; exit 1"
+}
+
+/// POSIX `sh` check returning 0 iff `x-scheme-handler/opencode` has a registered default handler.
+priv fn oc_linux_scheme_handler_script() -> str {
+    let d = "$"
+    "if command -v xdg-mime >/dev/null 2>&1; then h=\"${d}(xdg-mime query default x-scheme-handler/opencode 2>/dev/null)\"; [ -n \"${d}h\" ] && exit 0; fi; if command -v gio >/dev/null 2>&1; then case \"${d}(LC_ALL=C gio mime x-scheme-handler/opencode 2>/dev/null)\" in *\"Default application for\"*) exit 0 ;; esac; fi; exit 1"
+}
+
+/// POSIX `sh` launcher taking `sid` as `$1`: starts `opencode --session "$1"` detached in a terminal,
+/// exiting 0 only when both an executable `opencode` binary and a terminal emulator are found.
+priv fn oc_linux_term_launch_script() -> str {
+    let d = "$"
+    "unset ARGV0 APPIMAGE APPDIR OWD; sid=\"${d}1\"; bin=\"${d}(command -v opencode 2>/dev/null || true)\"; if [ -z \"${d}bin\" ] || [ ! -x \"${d}bin\" ]; then bin=\"\"; if [ -n \"${d}HOME\" ]; then for c in \"${d}HOME/.opencode/bin/opencode\" \"${d}HOME/.local/bin/opencode\"; do if [ -x \"${d}c\" ]; then bin=\"${d}c\"; break; fi; done; fi; fi; if [ -z \"${d}bin\" ]; then for c in /usr/local/bin/opencode /usr/bin/opencode; do if [ -x \"${d}c\" ]; then bin=\"${d}c\"; break; fi; done; fi; [ -n \"${d}bin\" ] || exit 1; for t in \"${d}TERMINAL\" xdg-terminal-exec ghostty kitty alacritty foot wezterm konsole gnome-terminal x-terminal-emulator xterm; do [ -n \"${d}t\" ] && command -v \"${d}t\" >/dev/null 2>&1 || continue; case \"${d}{t##*/}\" in xdg-terminal-exec|foot) nohup \"${d}t\" \"${d}bin\" --session \"${d}sid\" </dev/null >/dev/null 2>&1 & ;; wezterm) nohup \"${d}t\" start -- \"${d}bin\" --session \"${d}sid\" </dev/null >/dev/null 2>&1 & ;; gnome-terminal) nohup \"${d}t\" -- \"${d}bin\" --session \"${d}sid\" </dev/null >/dev/null 2>&1 & ;; *) nohup \"${d}t\" -e \"${d}bin\" --session \"${d}sid\" </dev/null >/dev/null 2>&1 & ;; esac; exit 0; done; exit 1"
+}
+
+/// Open an OpenCode session on Linux: use `opencode://` only when a handler is registered, and
+/// otherwise fall back to launching `opencode --session <sid>` in the user's terminal emulator.
+priv fn oc_open_session_linux(sid: str) -> bool needs { Shell } {
+    if !oc_sid_is_valid(sid) { return false }
+    if Shell.run_process("/bin/sh", ["-c", oc_linux_scheme_handler_script()]) &&
+        open_url_opened("opencode://session/$sid") {
+        return true
+    }
+    Shell.run_process("/bin/sh", ["-c", oc_linux_term_launch_script(), "_", sid.clone()])
+}
 /// `Shell` backed by `DesktopHost`, `std.sys.Fs`, and `std.sys.Process`.
 pub layer Shell.Live: Shell needs { switchblade_host.DesktopHost, std.sys.Fs, std.sys.Process } {
     fn open_url(url: str) -> bool {
@@ -86,25 +118,22 @@ pub layer Shell.Live: Shell needs { switchblade_host.DesktopHost, std.sys.Fs, st
         }
         if host_is_linux() {
             let d = "$"
-            let sh = "ed=\"${d}{VISUAL:-${d}EDITOR}\"; if [ -n \"${d}ed\" ]; then bin=\"${d}{ed%% *}\"; base=\"${d}{bin##*/}\"; case \"${d}base\" in nvim|vim|vi|hx|helix|nano|micro|kak|ne) if [ -n \"${d}TERMINAL\" ] && command -v \"${d}TERMINAL\" >/dev/null 2>&1; then nohup \"${d}TERMINAL\" -e ${d}ed \"${d}1\" >/dev/null 2>&1 & exit 0; fi; for t in xdg-terminal-exec ghostty kitty alacritty foot wezterm konsole gnome-terminal xterm; do if command -v \"${d}t\" >/dev/null 2>&1; then case \"${d}t\" in xdg-terminal-exec|foot) nohup \"${d}t\" ${d}ed \"${d}1\" >/dev/null 2>&1 & ;; wezterm) nohup \"${d}t\" start -- ${d}ed \"${d}1\" >/dev/null 2>&1 & ;; gnome-terminal) nohup \"${d}t\" -- ${d}ed \"${d}1\" >/dev/null 2>&1 & ;; *) nohup \"${d}t\" -e ${d}ed \"${d}1\" >/dev/null 2>&1 & ;; esac; exit 0; fi; done ;; *) if command -v \"${d}bin\" >/dev/null 2>&1; then nohup ${d}ed \"${d}1\" >/dev/null 2>&1 & exit 0; fi ;; esac; fi; nohup xdg-open \"${d}1\" >/dev/null 2>&1 &"
+            let sh = "unset ARGV0 APPIMAGE APPDIR OWD; file=\"${d}1\"; unset IFS; set -f; is_exec() { case \"${d}1\" in */*) [ -f \"${d}1\" ] && [ -x \"${d}1\" ] ;; *) return 1 ;; esac; }; run_term() { tb=\"${d}1\"; shift; case \"${d}{tb##*/}\" in xdg-terminal-exec|foot) nohup \"${d}tb\" \"${d}@\" ${d}ed \"${d}file\" >/dev/null 2>&1 </dev/null & ;; wezterm) nohup \"${d}tb\" \"${d}@\" start -- ${d}ed \"${d}file\" >/dev/null 2>&1 </dev/null & ;; gnome-terminal) nohup \"${d}tb\" \"${d}@\" -- ${d}ed \"${d}file\" >/dev/null 2>&1 </dev/null & ;; *) nohup \"${d}tb\" \"${d}@\" -e ${d}ed \"${d}file\" >/dev/null 2>&1 </dev/null & ;; esac; }; ed=\"${d}{VISUAL:-${d}EDITOR}\"; if [ -n \"${d}ed\" ]; then bin=\"${d}{ed%% *}\"; base=\"${d}{bin##*/}\"; case \"${d}base\" in nvim|vim|vi|hx|helix|nano|micro|kak|ne) if [ -n \"${d}{TERMINAL:-}\" ]; then if tb=\"${d}(command -v -- \"${d}TERMINAL\" 2>/dev/null)\" && is_exec \"${d}tb\"; then run_term \"${d}tb\"; exit 0; fi; set -- ${d}TERMINAL; if [ \"${d}#\" -gt 0 ] && tb=\"${d}(command -v -- \"${d}1\" 2>/dev/null)\" && is_exec \"${d}tb\"; then shift; run_term \"${d}tb\" \"${d}@\"; exit 0; fi; fi; for t in xdg-terminal-exec ghostty kitty alacritty foot wezterm konsole gnome-terminal xterm; do if tb=\"${d}(command -v -- \"${d}t\" 2>/dev/null)\" && is_exec \"${d}tb\"; then run_term \"${d}tb\"; exit 0; fi; done ;; *) if command -v -- \"${d}bin\" >/dev/null 2>&1; then nohup ${d}ed \"${d}file\" >/dev/null 2>&1 </dev/null & exit 0; fi ;; esac; fi; nohup xdg-open \"${d}file\" >/dev/null 2>&1 </dev/null &"
             let _ = shell_exec_ok("/bin/sh", ["-c", sh, "_", path.clone()])
         } else {
             let _ = shell_exec_ok("/usr/bin/open", ["-t", path.clone()])
         }
     }
 
-    fn open_in_terminal(path: str) {
-        if !editor_or_terminal_path_ok(path) { return () }
+    fn open_in_terminal(path: str) -> bool {
+        if !editor_or_terminal_path_ok(path) { return false }
         if std.os.windows() {
-            let _ = shell_open_file_with(path, WIN_FILE_ACTION_TERMINAL)
-            return ()
+            return shell_open_file_with(path, WIN_FILE_ACTION_TERMINAL)
         }
         if host_is_linux() {
-            let d = "$"
-            let sh = "dir=\"${d}1\"; [ -d \"${d}dir\" ] || dir=\"${d}(dirname \"${d}dir\")\"; cd \"${d}dir\" && if [ -n \"${d}TERMINAL\" ]; then nohup \"${d}TERMINAL\" >/dev/null 2>&1 & else for t in xdg-terminal-exec ghostty kitty alacritty foot wezterm konsole gnome-terminal xterm; do if command -v \"${d}t\" >/dev/null 2>&1; then nohup \"${d}t\" >/dev/null 2>&1 & break; fi; done; fi"
-            let _ = shell_exec_ok("/bin/sh", ["-c", sh, "_", path.clone()])
+            shell_exec_ok("/bin/sh", ["-c", linux_open_in_terminal_script(), "_", path.clone()])
         } else {
-            let _ = shell_exec_ok("/usr/bin/open", ["-a", "Terminal", path.clone()])
+            shell_exec_ok("/usr/bin/open", ["-a", "Terminal", path.clone()])
         }
     }
 
@@ -176,7 +205,7 @@ pub layer Shell.Demo: Shell {
     fn open_url(url: str) -> bool { let _ = url; true }
     fn open_path(path: str, reveal: bool) -> bool { let _ = path; let _ = reveal; true }
     fn open_in_editor(path: str) { let _ = path }
-    fn open_in_terminal(path: str) { let _ = path }
+    fn open_in_terminal(path: str) -> bool { let _ = path; true }
     fn run_process(prog: str, proc_args: Vec<str>) -> bool { let _ = prog; let _ = proc_args; true }
     fn run_process_timeout(program: str, arguments: Vec<str>, timeout_ms: u64) -> bool { let _ = program; let _ = arguments; let _ = timeout_ms; true }
     fn quicklook(host: HostHandle, path: str) -> bool { let _ = host; let _ = path; true }

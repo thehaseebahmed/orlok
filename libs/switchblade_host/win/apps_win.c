@@ -797,19 +797,49 @@ static bool sb_resolve_lnk(const wchar_t *lnk_path, SbLink *out) {
     return true;
 }
 
-static void sb_shell_display_name(const wchar_t *path, wchar_t *out, size_t cap) {
+// 1-entry cache of the last scanned directory's desktop.ini presence (links are sorted by path, so
+// siblings are adjacent). Avoids spinning up SHCreateItemFromParsingName + shell extensions for
+// every unlocalized .lnk/.url/.appref-ms shortcut during cold scans.
+typedef struct {
+    wchar_t dir[SB_WPATH];
+    wchar_t ini[SB_WPATH];
+    bool has_ini;
+} SbIniCache;
+
+static void sb_shell_display_name(const wchar_t *path, const wchar_t *parent, SbIniCache *ic, wchar_t *out, size_t cap) {
     if (!out || cap == 0u) return;
     out[0] = 0;
-    IShellItem *item = NULL;
-    if (SUCCEEDED(SHCreateItemFromParsingName(path, NULL, &IID_IShellItem, (void **)&item)) && item) {
-        LPWSTR disp = NULL;
-        if (SUCCEEDED(IShellItem_GetDisplayName(item, SIGDN_NORMALDISPLAY, &disp)) && disp && disp[0]) {
-            sb_copy_w(out, cap, disp);
-            CoTaskMemFree(disp);
-        } else if (disp) {
-            CoTaskMemFree(disp);
+    if (parent && parent[0] && ic) {
+        if (_wcsicmp(ic->dir, parent) != 0) {
+            sb_copy_w(ic->dir, SB_WPATH, parent);
+            ic->has_ini = sb_join_w(ic->ini, SB_WPATH, parent, L"desktop.ini") && sb_path_exists_w(ic->ini);
         }
-        IShellItem_Release(item);
+        if (ic->has_ini) {
+            const wchar_t *base = sb_base_w(path);
+            wchar_t res[SB_WPATH] = {0};
+            if (base && base[0] &&
+                GetPrivateProfileStringW(L"LocalizedFileNames", base, L"", res, SB_WPATH, ic->ini) > 0u &&
+                res[0]) {
+                if (res[0] == L'@') {
+                    if (FAILED(SHLoadIndirectString(res, out, (UINT)cap, NULL))) out[0] = 0;
+                } else {
+                    sb_copy_w(out, cap, res);
+                }
+                if (!out[0]) {
+                    IShellItem *item = NULL;
+                    if (SUCCEEDED(SHCreateItemFromParsingName(path, NULL, &IID_IShellItem, (void **)&item)) && item) {
+                        LPWSTR disp = NULL;
+                        if (SUCCEEDED(IShellItem_GetDisplayName(item, SIGDN_NORMALDISPLAY, &disp)) && disp && disp[0]) {
+                            sb_copy_w(out, cap, disp);
+                            CoTaskMemFree(disp);
+                        } else if (disp) {
+                            CoTaskMemFree(disp);
+                        }
+                        IShellItem_Release(item);
+                    }
+                }
+            }
+        }
     }
     sb_trim_w(out);
     if (out[0]) {
@@ -934,7 +964,27 @@ static void sb_scan_seen_free(SbScanSeen *s) {
     sb_wlist_free(&s->titles);
 }
 
-static void sb_collect_links(const wchar_t *dir, int depth, int max_depth, bool url_only, SbWList *out) {
+static uint64_t sb_fnv1a_bytes(uint64_t h, const void *data, size_t n) {
+    const uint8_t *p = (const uint8_t *)data;
+    for (size_t i = 0; i < n; i++) {
+        h ^= (uint64_t)p[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+static uint64_t sb_fnv1a_find(uint64_t h, const wchar_t *full, const WIN32_FIND_DATAW *fd) {
+    // Mix an order-independent per-file hash into the caller's XOR/sum accumulator so NTFS/FAT
+    // enumeration order never causes spurious cache misses.
+    uint64_t fh = 14695981039346656037ull;
+    fh = sb_fnv1a_bytes(fh, full, wcslen(full) * sizeof(wchar_t));
+    fh = sb_fnv1a_bytes(fh, &fd->ftLastWriteTime, sizeof(fd->ftLastWriteTime));
+    fh = sb_fnv1a_bytes(fh, &fd->nFileSizeLow, sizeof(fd->nFileSizeLow));
+    fh = sb_fnv1a_bytes(fh, &fd->nFileSizeHigh, sizeof(fd->nFileSizeHigh));
+    return h ^ fh;
+}
+
+static void sb_collect_links(const wchar_t *dir, int depth, int max_depth, bool url_only, SbWList *out, uint64_t *fp) {
     if (!dir || !dir[0] || depth > max_depth || out->n >= 4096u) return;
     wchar_t pat[SB_WPATH];
     if (!sb_join_w(pat, SB_WPATH, dir, L"*")) return;
@@ -951,12 +1001,18 @@ static void sb_collect_links(const wchar_t *dir, int depth, int max_depth, bool 
         if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
             if (depth >= max_depth) continue;
             if (_wcsicmp(fd.cFileName, L"Startup") == 0) continue;
-            sb_collect_links(full, depth + 1, max_depth, url_only, out);
+            sb_collect_links(full, depth + 1, max_depth, url_only, out, fp);
+        } else if (fp && _wcsicmp(fd.cFileName, L"desktop.ini") == 0) {
+            *fp = sb_fnv1a_find(*fp, full, &fd);
         } else if (url_only) {
-            if (sb_ends_i(fd.cFileName, L".url")) (void)sb_wlist_push(out, full, wcslen(full));
+            if (sb_ends_i(fd.cFileName, L".url")) {
+                if (fp) *fp = sb_fnv1a_find(*fp, full, &fd);
+                (void)sb_wlist_push(out, full, wcslen(full));
+            }
         } else if (sb_ends_i(fd.cFileName, L".lnk") ||
                    sb_ends_i(fd.cFileName, L".appref-ms") ||
                    sb_ends_i(fd.cFileName, L".url")) {
+            if (fp) *fp = sb_fnv1a_find(*fp, full, &fd);
             (void)sb_wlist_push(out, full, wcslen(full));
         }
     } while (FindNextFileW(h, &fd));
@@ -1338,11 +1394,17 @@ static const SbSysTool g_sys_tools[] = {
     { L"System Properties",         L"sysdm.cpl",                    L"sysdm",                     L"computer name domain hardware sysdm", false },
 };
 
-static const SbSysTool *sb_match_sys_tool(const wchar_t *target, const wchar_t *args) {
+static const SbSysTool *sb_match_sys_tool(const wchar_t *target, const wchar_t *args, const wchar_t *aumid) {
     const wchar_t *base = (target && target[0]) ? sb_base_w(target) : L"";
+    bool has_args = args && args[0];
+    // Parameterized generic-host shortcuts (e.g. Administrative Tools.lnk ->
+    // `control.exe /name Microsoft.AdministrativeTools`) must not inherit Control Panel's alts/kws.
+    bool host_with_args = has_args && base[0] && sb_is_generic_host_exe(base);
+    bool is_cpl_aumid = aumid && _wcsicmp(aumid, L"Microsoft.Windows.ControlPanel") == 0;
     for (size_t i = 0; i < sizeof(g_sys_tools) / sizeof(g_sys_tools[0]); i++) {
-        if (base[0] && _wcsicmp(base, g_sys_tools[i].file) == 0) return &g_sys_tools[i];
-        if (args && args[0] && _wcsicmp(base, L"mmc.exe") == 0 &&
+        if (is_cpl_aumid && _wcsicmp(g_sys_tools[i].file, L"control.exe") == 0) return &g_sys_tools[i];
+        if (base[0] && !host_with_args && _wcsicmp(base, g_sys_tools[i].file) == 0) return &g_sys_tools[i];
+        if (has_args && _wcsicmp(base, L"mmc.exe") == 0 &&
             sb_contains_i(args, g_sys_tools[i].file)) return &g_sys_tools[i];
     }
     return NULL;
@@ -1371,17 +1433,15 @@ static void sb_cat_row(
     sb_u8_ch(b, '\n');
 }
 
-static void sb_scan_links_root(
-    SbU8 *b, const wchar_t *root, int max_depth, bool url_only,
-    int prio, const SbRunSet *run, SbScanSeen *seen, size_t *found
+static void sb_scan_links_list(
+    SbU8 *b, SbWList *links, int prio, const SbRunSet *run,
+    SbScanSeen *seen, SbIniCache *ic, size_t *found
 ) {
-    SbWList links;
-    memset(&links, 0, sizeof(links));
-    sb_collect_links(root, 0, max_depth, url_only, &links);
-    if (links.n > 1u) qsort(links.v, links.n, sizeof(wchar_t *), sb_wcmp_qsort);
-    for (size_t i = 0; i < links.n; i++) {
+    if (!links || links->n == 0u) return;
+    if (links->n > 1u) qsort(links->v, links->n, sizeof(wchar_t *), sb_wcmp_qsort);
+    for (size_t i = 0; i < links->n; i++) {
         if (b->len + 4096u > (size_t)0x4000000u) break; // 64 MB safety cap
-        const wchar_t *lnk = links.v[i];
+        const wchar_t *lnk = links->v[i];
         if (sb_wlist_has_i(&seen->links, lnk)) continue;
         sb_wlist_add_unique_i(&seen->links, lnk);
 
@@ -1396,7 +1456,7 @@ static void sb_scan_links_root(
             const wchar_t *game_kw = sb_game_url_launcher(url);
             if (!game_kw) continue;
             wchar_t title[SB_WNAME];
-            sb_shell_display_name(lnk, title, SB_WNAME);
+            sb_shell_display_name(lnk, parent, ic, title, SB_WNAME);
             if (!title[0] || sb_name_is_junk(title)) continue;
             wchar_t canon_lc[SB_WPATH], bid_lc[SB_WPATH];
             sb_copy_lower_w(canon_lc, SB_WPATH, lnk);
@@ -1412,7 +1472,7 @@ static void sb_scan_links_root(
         // ClickOnce .appref-ms shortcuts.
         if (sb_ends_i(lnk, L".appref-ms")) {
             wchar_t title[SB_WNAME];
-            sb_shell_display_name(lnk, title, SB_WNAME);
+            sb_shell_display_name(lnk, parent, ic, title, SB_WNAME);
             if (!title[0] || sb_name_is_junk(title)) continue;
             wchar_t canon_lc[SB_WPATH];
             sb_copy_lower_w(canon_lc, SB_WPATH, lnk);
@@ -1435,7 +1495,7 @@ static void sb_scan_links_root(
         if (!target[0]) target = lnk;
 
         wchar_t title[SB_WNAME];
-        sb_shell_display_name(lnk, title, SB_WNAME);
+        sb_shell_display_name(lnk, parent, ic, title, SB_WNAME);
         if (!title[0] || sb_name_is_junk(title)) continue;
 
         wchar_t stem[SB_WNAME];
@@ -1479,7 +1539,7 @@ static void sb_scan_links_root(
         if (vi.description[0] && sb_is_crisp_alt(vi.description, title)) {
             sb_append_pipe_unique(alts, 512u, vi.description, title);
         }
-        const SbSysTool *tool = sb_match_sys_tool(target, link.args);
+        const SbSysTool *tool = sb_match_sys_tool(target, link.args, link.aumid);
         if (tool) {
             if (tool->alts[0]) sb_append_pipe_unique(alts, 512u, tool->alts, title);
             if (tool->kws[0]) sb_append_space_kw(kws, 512u, tool->kws);
@@ -1522,7 +1582,6 @@ static void sb_scan_links_root(
                    prio, has_icon, running, sb_file_mtime(lnk));
         (*found)++;
     }
-    sb_wlist_free(&links);
 }
 
 static void sb_scan_apps_folder(SbU8 *b, const SbRunSet *run, SbScanSeen *seen, size_t *found) {
@@ -1546,43 +1605,49 @@ static void sb_scan_apps_folder(SbU8 *b, const SbRunSet *run, SbScanSeen *seen, 
             }
             IShellItem2_Release(item2);
         }
-        wchar_t title[SB_WNAME];
-        title[0] = 0;
-        LPWSTR disp = NULL;
-        if (SUCCEEDED(IShellItem_GetDisplayName(child, SIGDN_NORMALDISPLAY, &disp)) && disp) {
-            sb_copy_w(title, SB_WNAME, disp);
-            CoTaskMemFree(disp);
-        }
-        // The AppsFolder also lists desktop apps (as CLSIDs/parsing names); only packaged AUMIDs are
-        // new entries here, so the Start Menu scan above does not double-list them.
-        if (aumid[0] && sb_looks_like_aumid(aumid) && title[0] && !sb_contains_phrase_i(title, L"uninstall")) {
-            wchar_t full[SB_WPATH];
-            full[0] = 0;
-            sb_copy_w(full, SB_WPATH, L"shell:AppsFolder\\");
-            size_t cur = wcslen(full);
-            sb_copy_w(full + cur, SB_WPATH - cur, aumid);
-
-            // Publisher + package tokens as search keywords: Microsoft.WindowsCalculator_8wekyb3d8bbwe!App
-            wchar_t kws[SB_WNAME];
-            kws[0] = 0;
-            size_t kw = 0;
-            for (const wchar_t *q = aumid; *q && kw + 2u < SB_WNAME; q++) {
-                if (*q == L'!' || *q == L'_') break;
-                wchar_t c = (*q == L'.') ? L' ' : *q;
-                if (c == L' ' && (kw == 0u || kws[kw - 1u] == L' ')) continue;
-                kws[kw++] = c;
-            }
-            kws[kw] = 0;
-
-            wchar_t canon_lc[SB_WPATH];
-            wchar_t bid_lc[SB_WNAME];
-            sb_copy_lower_w(canon_lc, SB_WPATH, full);
+        // The AppsFolder also lists desktop apps (as CLSIDs/parsing names); filter to unseen
+        // packaged AUMIDs before calling GetDisplayName so desktop shortcuts are skipped cheaply
+        // and Start Menu .lnk shortcuts sharing the exact same AUMID are not duplicated.
+        wchar_t bid_lc[SB_WNAME];
+        bid_lc[0] = 0;
+        if (aumid[0] && sb_looks_like_aumid(aumid)) {
             sb_copy_lower_w(bid_lc, SB_WNAME, aumid);
-            sb_wlist_add_unique_i(&seen->bids, bid_lc);
-            sb_wlist_add_unique_i(&seen->titles, title);
-            sb_cat_row(b, full, canon_lc, L"Apps", bid_lc, title, L"", kws, 2, 1,
-                       run && sb_runset_has_aumid(run, aumid) ? 1 : 0, 0);
-            (*found)++;
+        }
+        if (bid_lc[0] && !sb_wlist_has_i(&seen->bids, bid_lc)) {
+            wchar_t title[SB_WNAME];
+            title[0] = 0;
+            LPWSTR disp = NULL;
+            if (SUCCEEDED(IShellItem_GetDisplayName(child, SIGDN_NORMALDISPLAY, &disp)) && disp) {
+                sb_copy_w(title, SB_WNAME, disp);
+                CoTaskMemFree(disp);
+            }
+            if (title[0] && !sb_contains_phrase_i(title, L"uninstall")) {
+                wchar_t full[SB_WPATH];
+                full[0] = 0;
+                sb_copy_w(full, SB_WPATH, L"shell:AppsFolder\\");
+                size_t cur = wcslen(full);
+                sb_copy_w(full + cur, SB_WPATH - cur, aumid);
+
+                // Publisher + package tokens as search keywords: Microsoft.WindowsCalculator_8wekyb3d8bbwe!App
+                wchar_t kws[SB_WNAME];
+                kws[0] = 0;
+                size_t kw = 0;
+                for (const wchar_t *q = aumid; *q && kw + 2u < SB_WNAME; q++) {
+                    if (*q == L'!' || *q == L'_') break;
+                    wchar_t c = (*q == L'.') ? L' ' : *q;
+                    if (c == L' ' && (kw == 0u || kws[kw - 1u] == L' ')) continue;
+                    kws[kw++] = c;
+                }
+                kws[kw] = 0;
+
+                wchar_t canon_lc[SB_WPATH];
+                sb_copy_lower_w(canon_lc, SB_WPATH, full);
+                sb_wlist_add_unique_i(&seen->bids, bid_lc);
+                sb_wlist_add_unique_i(&seen->titles, title);
+                sb_cat_row(b, full, canon_lc, L"Apps", bid_lc, title, L"", kws, 2, 1,
+                           run && sb_runset_has_aumid(run, aumid) ? 1 : 0, 0);
+                (*found)++;
+            }
         }
         IShellItem_Release(child);
         child = NULL;
@@ -1718,48 +1783,224 @@ static bool sb_known_folder_w(const KNOWNFOLDERID *id, wchar_t *out, size_t cap)
     return false;
 }
 
+#define SB_CAT_CACHE_MAGIC "#SB_WIN_CAT_V1\t"
+#define SB_CAT_CACHE_MAX   (16u * 1024u * 1024u)
+
+static uint64_t sb_fp_reg_key(uint64_t h, HKEY root, const wchar_t *subkey) {
+    HKEY hk = NULL;
+    DWORD subkeys = 0u;
+    FILETIME ft = {0};
+    if (RegOpenKeyExW(root, subkey, 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS && hk) {
+        (void)RegQueryInfoKeyW(hk, NULL, NULL, NULL, &subkeys, NULL, NULL, NULL, NULL, NULL, NULL, &ft);
+        RegCloseKey(hk);
+    }
+    h = sb_fnv1a_bytes(h, &subkeys, sizeof(subkeys));
+    return sb_fnv1a_bytes(h, &ft, sizeof(ft));
+}
+
+static uint64_t sb_scan_extra_fingerprint(uint64_t link_xor, size_t total_links) {
+    uint64_t h = 14695981039346656037ull;
+    h = sb_fnv1a_bytes(h, &link_xor, sizeof(link_xor));
+    uint64_t cnt = (uint64_t)total_links;
+    h = sb_fnv1a_bytes(h, &cnt, sizeof(cnt));
+    LANGID lang = GetUserDefaultUILanguage();
+    h = sb_fnv1a_bytes(h, &lang, sizeof(lang));
+    h = sb_fp_reg_key(h, HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths");
+    h = sb_fp_reg_key(h, HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths");
+    h = sb_fp_reg_key(h, HKEY_CURRENT_USER,
+                      L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages");
+    wchar_t lad[SB_WPATH] = {0}, pkgs[SB_WPATH] = {0};
+    DWORD ln = GetEnvironmentVariableW(L"LOCALAPPDATA", lad, SB_WPATH);
+    if (ln > 0u && ln < SB_WPATH && sb_join_w(pkgs, SB_WPATH, lad, L"Packages")) {
+        WIN32_FILE_ATTRIBUTE_DATA fad;
+        if (GetFileAttributesExW(pkgs, GetFileExInfoStandard, &fad)) {
+            h = sb_fnv1a_bytes(h, &fad.ftLastWriteTime, sizeof(fad.ftLastWriteTime));
+        }
+    }
+    return h;
+}
+
+static bool sb_u8_slice_running(const SbRunSet *run, const uint8_t *canon, size_t clen,
+                                const uint8_t *bid, size_t blen) {
+    if (!run) return false;
+    wchar_t w[SB_WPATH];
+    if (clen > 0u && clen < SB_WPATH) {
+        int wn = MultiByteToWideChar(CP_UTF8, 0, (const char *)canon, (int)clen, w, SB_WPATH - 1);
+        if (wn > 0) {
+            w[wn] = 0;
+            if (sb_runset_has_path(run, w)) return true;
+        }
+    }
+    if (blen > 0u && blen < SB_WPATH) {
+        int wn = MultiByteToWideChar(CP_UTF8, 0, (const char *)bid, (int)blen, w, SB_WPATH - 1);
+        if (wn > 0) {
+            w[wn] = 0;
+            if (sb_runset_has_aumid(run, w)) return true;
+        }
+    }
+    return false;
+}
+
+// Read a cached catalog TSV when its version and fingerprint match, refreshing column 9 (running)
+// against the live process snapshot so running dots never go stale.
+static bool sb_cat_cache_read(const wchar_t *cpath, uint64_t want_fp, const SbRunSet *run, SbU8 *out) {
+    if (!cpath || !cpath[0]) return false;
+    HANDLE hf = CreateFileW(cpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    if (hf == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER fsz;
+    if (!GetFileSizeEx(hf, &fsz) || fsz.QuadPart <= 0 || (uint64_t)fsz.QuadPart > SB_CAT_CACHE_MAX) {
+        CloseHandle(hf);
+        return false;
+    }
+    size_t sz = (size_t)fsz.QuadPart;
+    uint8_t *raw = (uint8_t *)malloc(sz);
+    if (!raw) { CloseHandle(hf); return false; }
+    DWORD got = 0u;
+    BOOL ok = ReadFile(hf, raw, (DWORD)sz, &got, NULL);
+    CloseHandle(hf);
+    if (!ok || (size_t)got != sz) { free(raw); return false; }
+
+    char hdr[48];
+    int hlen = snprintf(hdr, sizeof(hdr), "%s%016llx\n", SB_CAT_CACHE_MAGIC, (unsigned long long)want_fp);
+    if (hlen <= 0 || sz < (size_t)hlen || memcmp(raw, hdr, (size_t)hlen) != 0) {
+        free(raw);
+        return false;
+    }
+    if (!sb_u8_reserve(out, sz - (size_t)hlen)) { free(raw); return false; }
+
+    const uint8_t *p = raw + (size_t)hlen;
+    const uint8_t *end = raw + sz;
+    while (p < end) {
+        const uint8_t *nl = (const uint8_t *)memchr(p, '\n', (size_t)(end - p));
+        if (!nl) { out->len = 0u; free(raw); return false; }
+        const uint8_t *tabs[10];
+        int tc = 0;
+        for (const uint8_t *q = p; q < nl; q++) {
+            if (*q == (uint8_t)'\t') {
+                if (tc >= 10) { tc = 11; break; }
+                tabs[tc++] = q;
+            }
+        }
+        if (tc != 10) { out->len = 0u; free(raw); return false; }
+        const uint8_t *canon = tabs[0] + 1;
+        size_t clen = (size_t)(tabs[1] - canon);
+        const uint8_t *bid = tabs[2] + 1;
+        size_t blen = (size_t)(tabs[3] - bid);
+        bool running = sb_u8_slice_running(run, canon, clen, bid, blen);
+        // Copy cols 0..8 including tab before col 9, write fresh running flag, then tab + col 10 + '\n'.
+        sb_u8_raw(out, p, (size_t)(tabs[8] - p) + 1u);
+        sb_u8_ch(out, running ? '1' : '0');
+        sb_u8_raw(out, tabs[9], (size_t)(nl - tabs[9]) + 1u);
+        p = nl + 1;
+    }
+    free(raw);
+    return true;
+}
+
+static void sb_cat_cache_write(const wchar_t *cpath, uint64_t fp, const SbU8 *body) {
+    if (!cpath || !cpath[0] || !body || body->len == 0u || body->len > SB_CAT_CACHE_MAX) return;
+    wchar_t parent[SB_WPATH];
+    sb_dir_w(cpath, parent, SB_WPATH);
+    if (parent[0] && !sb_path_isdir_w(parent)) {
+        (void)SHCreateDirectoryExW(NULL, parent, NULL);
+    }
+    wchar_t tmp[SB_WPATH];
+    int tn = swprintf(tmp, SB_WPATH, L"%ls.tmp.%lu", cpath, (unsigned long)GetCurrentProcessId());
+    if (tn <= 0 || tn >= SB_WPATH) return;
+    HANDLE hf = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hf == INVALID_HANDLE_VALUE) return;
+    char hdr[48];
+    int hlen = snprintf(hdr, sizeof(hdr), "%s%016llx\n", SB_CAT_CACHE_MAGIC, (unsigned long long)fp);
+    DWORD w1 = 0u, w2 = 0u;
+    BOOL ok = hlen > 0 &&
+              WriteFile(hf, hdr, (DWORD)hlen, &w1, NULL) && w1 == (DWORD)hlen &&
+              WriteFile(hf, body->p, (DWORD)body->len, &w2, NULL) && w2 == (DWORD)body->len;
+    CloseHandle(hf);
+    if (ok) {
+        if (!MoveFileExW(tmp, cpath, MOVEFILE_REPLACE_EXISTING)) (void)DeleteFileW(tmp);
+    } else {
+        (void)DeleteFileW(tmp);
+    }
+}
+
 uint64_t switchblade_mac_scan_apps(const uint8_t *cache_path, uint64_t cache_len, uint8_t *buf, uint64_t cap) {
-    (void)cache_path;
-    (void)cache_len;
     sb_export_known_folders_once();
     if (!buf || cap == 0u) return 0u;
-    SbCom com;
-    sb_com_enter(&com);
+
+    static const struct {
+        const KNOWNFOLDERID *id;
+        int max_depth;
+        bool url_only;
+        int prio;
+    } roots[6] = {
+        { &FOLDERID_CommonPrograms,  5, false, 2 },
+        { &FOLDERID_Programs,        5, false, 3 },
+        { &FOLDERID_CommonStartMenu, 0, false, 2 },
+        { &FOLDERID_StartMenu,       0, false, 3 },
+        // Desktop: only allowlisted game .url shortcuts (Steam/Epic/etc.) to avoid user clutter.
+        { &FOLDERID_Desktop,         0, true,  2 },
+        { &FOLDERID_PublicDesktop,   0, true,  2 },
+    };
+
+    wchar_t *cpath = (cache_path && cache_len > 0u && cache_len < 4096u)
+        ? sb_wide_alloc(cache_path, cache_len)
+        : NULL;
+    if (cpath) sb_normalize_slashes(cpath);
+
+    SbWList lists[6];
+    memset(lists, 0, sizeof(lists));
+    uint64_t link_xor = 0u;
+    size_t total_links = 0u;
+    wchar_t dir[SB_WPATH];
+    for (size_t r = 0; r < 6u; r++) {
+        if (sb_known_folder_w(roots[r].id, dir, SB_WPATH)) {
+            sb_collect_links(dir, 0, roots[r].max_depth, roots[r].url_only, &lists[r], cpath ? &link_xor : NULL);
+            total_links += lists[r].n;
+        }
+    }
+
     SbRunSet run;
     sb_running_set(&run);
 
     SbU8 b;
     memset(&b, 0, sizeof(b));
+    uint64_t fp = cpath ? sb_scan_extra_fingerprint(link_xor, total_links) : 0u;
+    if (cpath && sb_cat_cache_read(cpath, fp, &run, &b)) {
+        uint64_t n = sb_u8_flush(&b, buf, cap);
+        free(b.p);
+        for (size_t r = 0; r < 6u; r++) sb_wlist_free(&lists[r]);
+        sb_runset_free(&run);
+        free(cpath);
+        return n;
+    }
+
+    SbCom com;
+    sb_com_enter(&com);
     SbScanSeen seen;
     memset(&seen, 0, sizeof(seen));
+    SbIniCache ic;
+    memset(&ic, 0, sizeof(ic));
     size_t found = 0;
 
-    wchar_t dir[SB_WPATH];
-    if (sb_known_folder_w(&FOLDERID_CommonPrograms, dir, SB_WPATH))
-        sb_scan_links_root(&b, dir, 5, false, 2, &run, &seen, &found);
-    if (sb_known_folder_w(&FOLDERID_Programs, dir, SB_WPATH))
-        sb_scan_links_root(&b, dir, 5, false, 3, &run, &seen, &found);
-    if (sb_known_folder_w(&FOLDERID_CommonStartMenu, dir, SB_WPATH))
-        sb_scan_links_root(&b, dir, 0, false, 2, &run, &seen, &found);
-    if (sb_known_folder_w(&FOLDERID_StartMenu, dir, SB_WPATH))
-        sb_scan_links_root(&b, dir, 0, false, 3, &run, &seen, &found);
-    // Desktop: only allowlisted game .url shortcuts (Steam/Epic/etc.) to avoid user clutter.
-    if (sb_known_folder_w(&FOLDERID_Desktop, dir, SB_WPATH))
-        sb_scan_links_root(&b, dir, 0, true, 2, &run, &seen, &found);
-    if (sb_known_folder_w(&FOLDERID_PublicDesktop, dir, SB_WPATH))
-        sb_scan_links_root(&b, dir, 0, true, 2, &run, &seen, &found);
+    for (size_t r = 0; r < 6u; r++) {
+        sb_scan_links_list(&b, &lists[r], roots[r].prio, &run, &seen, &ic, &found);
+        sb_wlist_free(&lists[r]);
+    }
 
     sb_scan_apps_folder(&b, &run, &seen, &found);
     sb_scan_system_tools(&b, &run, &seen, &found);
     sb_scan_app_paths_hive(&b, HKEY_CURRENT_USER, &run, &seen, &found);
     sb_scan_app_paths_hive(&b, HKEY_LOCAL_MACHINE, &run, &seen, &found);
 
+    if (cpath && found > 0u) sb_cat_cache_write(cpath, fp, &b);
+
     uint64_t n = sb_u8_flush(&b, buf, cap);
     free(b.p);
     sb_scan_seen_free(&seen);
     sb_runset_free(&run);
     sb_com_leave(&com);
-    (void)found;
+    free(cpath);
     return n;
 }
 
@@ -2086,14 +2327,20 @@ static bool sb_shell_exec_ex(
     ei.cbSize = sizeof(ei);
     // UI-thread calls use SEE_MASK_ASYNCOK so a slow shell handler cannot stall the launcher;
     // short-lived worker threads pass sync=true (SEE_MASK_NOASYNC) before exiting.
-    ei.fMask = sync ? SEE_MASK_NOASYNC : SEE_MASK_ASYNCOK;
+    ei.fMask = (sync ? SEE_MASK_NOASYNC : SEE_MASK_ASYNCOK) | SEE_MASK_NOCLOSEPROCESS;
     if (!runas) ei.fMask |= SEE_MASK_FLAG_NO_UI;
     ei.lpVerb = runas ? L"runas" : (verb ? verb : L"open");
     ei.lpFile = file;
     ei.lpParameters = params;
     ei.lpDirectory = use_dir;
     ei.nShow = SW_SHOWNORMAL;
-    return ShellExecuteExW(&ei) != FALSE;
+    if (!ShellExecuteExW(&ei)) return false;
+    if (ei.hProcess) {
+        DWORD pid = GetProcessId(ei.hProcess);
+        if (pid != 0u) (void)AllowSetForegroundWindow(pid);
+        CloseHandle(ei.hProcess);
+    }
+    return true;
 }
 
 static bool sb_shell_exec_in(const wchar_t *file, const wchar_t *params, const wchar_t *verb, const wchar_t *dir) {
@@ -2150,8 +2397,12 @@ static bool sb_activate_aumid(const wchar_t *aumid, bool sync) {
     IApplicationActivationManager *aam = NULL;
     if (SUCCEEDED(CoCreateInstance(&CLSID_ApplicationActivationManager, NULL, CLSCTX_LOCAL_SERVER,
                                    &IID_IApplicationActivationManager, (void **)&aam)) && aam) {
+        // Delegate foreground activation rights across the out-of-proc AAM COM broker before
+        // activating, then also grant the returned target PID directly.
+        (void)CoAllowSetForegroundWindow((IUnknown *)aam, NULL);
         DWORD pid = 0u;
         ok = SUCCEEDED(IApplicationActivationManager_ActivateApplication(aam, aumid, NULL, AO_NONE, &pid));
+        if (ok && pid != 0u) (void)AllowSetForegroundWindow(pid);
         IApplicationActivationManager_Release(aam);
     }
     sb_com_leave(&com);
@@ -2193,12 +2444,22 @@ static bool sb_launch_spec(const wchar_t *spec) {
 }
 
 #ifdef SB_APPS_OWNS_LAUNCHERS
-// Defined by panel_win.c; weak so standalone host_win_test and apps_win_test link without it.
-extern void switchblade_win_suppress_focus_restore(void) __attribute__((weak));
+#ifdef APPS_WIN_TEST_HOOKS
+static void sb_suppress_focus_restore(void) {}
+static void sb_clear_focus_restore_suppression(void) {}
+#else
+// Defined by panel_win.c; plain strong externs so COFF/lld-link never resolves a weak-extern NULL.
+extern void switchblade_win_suppress_focus_restore(void);
+extern void switchblade_win_clear_focus_restore_suppression(void);
 
 static void sb_suppress_focus_restore(void) {
-    if (switchblade_win_suppress_focus_restore) switchblade_win_suppress_focus_restore();
+    switchblade_win_suppress_focus_restore();
 }
+
+static void sb_clear_focus_restore_suppression(void) {
+    switchblade_win_clear_focus_restore_suppression();
+}
+#endif
 
 // Trusted catalog/action entry point (untrusted URLs go through switchblade_mac_open_url, which
 // rejects switchblade-runas: via sb_scheme_denied). In src/host/host_desktop.blood,
@@ -2214,13 +2475,16 @@ uint64_t switchblade_mac_open_app_url(const uint8_t *path, uint64_t path_len) {
         wchar_t *target = w + 18;
         sb_normalize_slashes(target);
         if (sb_is_runas_target_allowed(target)) {
+            sb_suppress_focus_restore();
             ok = sb_shell_exec_ex(target, NULL, NULL, NULL, true, false) ? 1u : 0u;
+            if (!ok) sb_clear_focus_restore_suppression();
         }
     } else {
         sb_normalize_slashes(w);
+        sb_suppress_focus_restore();
         ok = sb_launch_spec(w) ? 1u : 0u;
+        if (!ok) sb_clear_focus_restore_suppression();
     }
-    if (ok) sb_suppress_focus_restore();
     free(w);
     return ok;
 }
@@ -2295,8 +2559,11 @@ uint64_t switchblade_mac_open_url(const uint8_t *url, uint64_t url_len) {
     wchar_t *w = sb_wide_alloc(url, url_len);
     if (!w) return 0u;
     uint64_t ok = 0u;
-    if (!sb_scheme_denied(w)) ok = sb_shell_exec(w, NULL, L"open", false) ? 1u : 0u;
-    if (ok) sb_suppress_focus_restore();
+    if (!sb_scheme_denied(w)) {
+        sb_suppress_focus_restore();
+        ok = sb_shell_exec(w, NULL, L"open", false) ? 1u : 0u;
+        if (!ok) sb_clear_focus_restore_suppression();
+    }
     free(w);
     return ok;
 }
@@ -2663,13 +2930,14 @@ uint64_t switchblade_mac_open_file_with(const uint8_t *file_path, uint64_t file_
     sb_normalize_slashes(a);
 
     // Internal verbs are never sent to the shell as executable names.
+    sb_suppress_focus_restore();
     uint64_t result;
     if (_wcsicmp(a, L"switchblade:reveal") == 0) result = switchblade_win_reveal_file(f);
     else if (_wcsicmp(a, L"switchblade:edit") == 0) result = switchblade_win_edit_file(f);
     else if (_wcsicmp(a, L"switchblade:terminal") == 0) result = switchblade_win_open_terminal(f);
     else if (sb_http_url_w(f)) result = switchblade_win_open_url_with_app(f, a);
     else result = sb_open_document(f, a);
-    if (result) sb_suppress_focus_restore();
+    if (!result) sb_clear_focus_restore_suppression();
     free(f);
     free(a);
     return result;
@@ -3978,6 +4246,10 @@ void sb_apps_win_test_compute_bid(const wchar_t *target, const wchar_t *args, co
 bool sb_apps_win_test_is_game_url(const wchar_t *url) { return sb_game_url_launcher(url) != NULL; }
 bool sb_apps_win_test_is_crisp_alt(const wchar_t *s, const wchar_t *title) { return sb_is_crisp_alt(s, title); }
 bool sb_apps_win_test_is_generic_host(const wchar_t *exe) { return sb_is_generic_host_exe(exe); }
+const wchar_t *sb_apps_win_test_match_sys_tool_title(const wchar_t *target, const wchar_t *args, const wchar_t *aumid) {
+    const SbSysTool *t = sb_match_sys_tool(target, args, aumid);
+    return t ? t->title : NULL;
+}
 bool sb_apps_win_test_is_protected_proc(const wchar_t *exe) { return sb_is_protected_process_name(exe); }
 bool sb_apps_win_test_is_runas_allowed(const wchar_t *path) { return sb_is_runas_target_allowed(path); }
 bool sb_apps_win_test_split_uninstall_cmd(const wchar_t *cmd, wchar_t *exe, size_t ecap, wchar_t *params, size_t pcap) {

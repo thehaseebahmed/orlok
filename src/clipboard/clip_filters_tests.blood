@@ -172,3 +172,68 @@ test "clipboard empty state explains unknown type and conflicting date filters" 
     let plain = clip_query_empty_state("zzqqxx")
     assert plain.headline == "No matching clips"
 }
+
+priv layer CfNewYork2024Clock: std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } {
+        let secs = t.ns / 1_000_000_000
+        // America/New_York 2024 DST: 2024-03-10 07:00 UTC .. 2024-11-03 06:00 UTC.
+        if secs >= 1_710_054_000 && secs < 1_730_613_600 { -14400 } else { -18000 }
+    }
+    fn sleep(_d: std.time.Duration) { () }
+}
+
+priv fn cf_local_day_hits(copied: i64, now: i64, offset: i64, query: str) -> u64 needs { std.sys.Clock } {
+    let h = ClipboardHistory.new()
+    ClipboardHistory.set_recording(mut h, true)
+    let _ = ClipboardHistory.record(mut h, "sample", copied)
+    assert ClipboardHistory.filter_by_local(h, "sample", ClipFilter.All, now, offset).len() == 1
+    ClipboardHistory.filter_by_local(h, query, ClipFilter.All, now, offset).len()
+}
+
+test "clipboard today and yesterday use each clip's own local DST offset across clock changes" {
+    provide { CfNewYork2024Clock } {
+        // Spring forward (2024-03-10): 23:30 EST (prev day) searched at 12:00 EDT.
+        assert cf_local_day_hits(1_710_045_000, 1_710_086_400, -14400, "today") == 0
+        assert cf_local_day_hits(1_710_045_000, 1_710_086_400, -14400, "yesterday") == 1
+        assert cf_local_day_hits(1_710_041_400, 1_710_086_400, -14400, "yesterday") == 1
+
+        // Fall back (2024-11-03): 00:30 EDT (same day) searched at 12:00 EST.
+        assert cf_local_day_hits(1_730_608_200, 1_730_653_200, -18000, "today") == 1
+        assert cf_local_day_hits(1_730_608_200, 1_730_653_200, -18000, "yesterday") == 0
+        assert cf_local_day_hits(1_730_611_800, 1_730_653_200, -18000, "today") == 1
+
+        // Synthetic caller offset differing from Clock.zone_offset(now) stays honored as a fixed offset.
+        assert cf_local_day_hits(1_700_000_000, 1_700_030_000, 7200, "today") == 1
+        assert cf_local_day_hits(1_700_000_000, 1_700_030_000, 0, "yesterday") == 1
+    }
+}
+
+test "link preview eviction keeps per-clip DST offsets for today search" {
+    provide { AppTest, CfNewYork2024Clock } {
+        let now_s: i64 = 1_710_086_400
+        let st = test_launcher(ViewMode.Clipboard, true)
+        st.rt.tz_offset_s = -14400
+        st.query = "today"
+        ClipboardHistory.set_recording(mut st.clipboard, true)
+        assert ClipboardHistory.record(mut st.clipboard, "previous evening", 1_710_045_000)
+        let url = "https://example.com/report"
+        assert ClipboardHistory.record(mut st.clipboard, url, 1_710_086_390)
+        st.clipboard.items[0].link_meta.status = LinkPreviewStatus.Pending
+        let host = HostHandle { raw: 0 }
+        app_refresh_clip_keep_local(mut st, .None, now_s)
+        assert st.input.clip_indices.len() == 1
+
+        st.live.http.lp.jobs.push(lp_test_job(1, 1, url))
+        for i in 1..LP_MAX_CONCURRENT {
+            st.live.http.lp.jobs.push(lp_test_job(i + 1, i + 1, "https://example.com/page$i"))
+        }
+        assert lp_net_evict_oldest(mut st.live.http, host) == Option<str>.Some(url.clone())
+        let errs = lp_net_drain_pending_errs(mut st.live.http)
+        app_apply_lp_errs_at(mut st, errs, now_s)
+        assert st.clipboard.items[0].link_meta.status == LinkPreviewStatus.Failed
+        assert st.input.clip_indices.len() == 1
+        assert st.clipboard.items[st.input.clip_indices[0]].text == url
+    }
+}

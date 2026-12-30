@@ -12,6 +12,24 @@ test "uninstall_format_bytes formats B, KB, MB, and GB cleanly" {
     assert uninstall_format_bytes(1_450_000_000) == "1.5 GB"
 }
 
+test "storage size labels round whole KB and MB directly without double rounding" {
+    let s = StorageState { request: 1 }
+    assert s.accept("1\tdone\t100450304\t1\t0\t0\t1\nrow\t100450304\t0\tExample\n", "")
+    assert s.page.total == 100_450_304
+    assert storage_digits(s.page.total, .Total) == "100 MB"
+    assert storage_digits(s.page.rows[0].item.bytes, .Row) == "100 MB"
+    assert storage_digits(100_446_208, .Row) == "100 MB"
+    assert storage_digits(100_499_999, .Row) == "100 MB"
+    assert storage_digits(100_500_000, .Row) == "101 MB"
+    assert storage_digits(99_949_999, .Row) == "99.9 MB"
+    assert storage_digits(99_950_000, .Row) == "100 MB"
+    assert storage_digits(106_496, .Row) == "106 KB"
+    assert storage_digits(106_500, .Row) == "107 KB"
+    assert storage_digits(102_400, .Row) == "102 KB"
+    assert storage_digits(99_949, .Row) == "99.9 KB"
+    assert storage_digits(99_950, .Row) == "100 KB"
+}
+
 test "app_path_is_protected_for_uninstall blocks /System, /usr, non-apps, and Switchblade itself" {
     assert !app_path_is_protected_for_uninstall("/Applications/Figma.app", "Figma")
     assert !app_path_is_protected_for_uninstall("/Users/demo/Applications/Custom.app", "Custom")

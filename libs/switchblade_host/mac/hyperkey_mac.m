@@ -407,6 +407,7 @@ static uint64_t hk_run(uint64_t generation, uint64_t config, NSString *marker, N
         if (!hk_restore() || !hk_acquire(marker)) return g_hk_failure;
     }
     if (!AXIsProcessTrusted()) return SWITCHBLADE_HYPERKEY_NEEDS_AX;
+    if (!switchblade_session_on_console()) return SWITCHBLADE_HYPERKEY_FAILED;
     switchblade_summon_keys_request_hyper(true);
     uint64_t until = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 500 * NSEC_PER_MSEC;
     while (!hk_tap_live() && hk_latest(generation) && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < until) usleep(10000);
@@ -435,11 +436,11 @@ static uint64_t hk_run(uint64_t generation, uint64_t config, NSString *marker, N
         g_hk_restore = restore;
         hk_guard_start(restore, marker);
     }
-    if (!hk_latest(generation) || !hk_tap_live() || !hk_set_mapping(apply)) return g_hk_failure;
+    if (!hk_latest(generation) || !switchblade_session_on_console() || !hk_tap_live() || !hk_set_mapping(apply)) return g_hk_failure;
     bool shift = (config & SWITCHBLADE_HYPERKEY_SHIFT) != 0uLL;
     uint32_t quick = (uint32_t)((config >> 2) & 3uLL);
     if (!AXIsProcessTrusted()) return SWITCHBLADE_HYPERKEY_NEEDS_AX;
-    if (!hk_latest(generation) || !hk_tap_live()) return SWITCHBLADE_HYPERKEY_FAILED;
+    if (!hk_latest(generation) || !switchblade_session_on_console() || !hk_tap_live()) return SWITCHBLADE_HYPERKEY_FAILED;
     atomic_store(&g_hk_consuming, true);
     if (!switchblade_summon_keys_set_hyper(true, shift, quick)) return SWITCHBLADE_HYPERKEY_FAILED;
     g_hk_key = key;
@@ -474,6 +475,16 @@ void switchblade_hyperkey_on_tap(bool live) {
     }
 }
 
+void switchblade_hyperkey_on_console(bool on_console) {
+    if (!on_console) {
+        switchblade_hyperkey_on_tap(false);
+        return;
+    }
+    os_unfair_lock_lock(&g_hk_lock);
+    g_hk_next_check = 0;
+    os_unfair_lock_unlock(&g_hk_lock);
+}
+
 void switchblade_hyperkey_shutdown(void) {
     os_unfair_lock_lock(&g_hk_lock);
     g_hk_generation++;
@@ -504,7 +515,9 @@ static void hk_toggle_caps_lock(void) {
 }
 
 void switchblade_hyperkey_toggle_caps_lock(void) {
-    dispatch_async(hk_queue(), ^{ hk_toggle_caps_lock(); });
+    dispatch_async(hk_queue(), ^{
+        if (switchblade_session_on_console()) hk_toggle_caps_lock();
+    });
 }
 
 uint64_t switchblade_mac_hyperkey_set(uint64_t host, uint64_t config, const uint8_t *apply, uint64_t apply_len,
@@ -518,6 +531,7 @@ uint64_t switchblade_mac_hyperkey_set(uint64_t host, uint64_t config, const uint
         os_unfair_lock_lock(&g_hk_lock);
         prior = g_hk_status;
         bool check = !g_hk_busy && prior != SWITCHBLADE_HYPERKEY_READY && prior != 0 &&
+                     (!(config & SWITCHBLADE_HYPERKEY_ON) || switchblade_session_on_console()) &&
                      clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= g_hk_next_check;
         os_unfair_lock_unlock(&g_hk_lock);
         if (prior == SWITCHBLADE_HYPERKEY_ACTIVE && (!hk_tap_live() || !atomic_load(&g_hk_consuming)))

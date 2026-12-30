@@ -27,6 +27,8 @@ pub struct RootRowFlip {
     pub sec_fade_in: Vec<bool> = []
     /// Headers the new list dropped (the last unpin's), which fade out where they were.
     pub gone: Vec<(str, f32)> = []
+    /// The moved row was dropped from a drag: its raised card settles onto the list as it lands.
+    pub held: bool = false
     /// The longest distance anything travels, in points; a fading header counts as `FLIP_FADE_PT`.
     pub max_delta: f32 = 0.0
 }
@@ -40,6 +42,22 @@ priv const FLIP_MAX_S: f32 = 0.8
 @budget(max_heap_allocs: 0)
 priv fn flip_dt_s(t0_ns: u64, t_ns: u64) -> f32 {
     if t_ns <= t0_ns { 0.0 } else { ((t_ns - t0_ns).to_f64() / 1000000000.0).to_f32() }
+}
+
+/// Land a dropped row: its card settles even when it was let go right over its place, or everything
+/// is already there under Reduce Motion.
+pub fn RootRowFlip.hold(mut fl: RootRowFlip, reduced_motion: bool, t_ns: u64) {
+    if reduced_motion {
+        fl = RootRowFlip {}
+        return ()
+    }
+    fl.held = true
+    fl.max_delta = std.num.max(fl.max_delta, FLIP_FADE_PT)
+    if !fl.active {
+        fl.active = true
+        fl.t0_ns = t_ns
+        fl.seg = spring_segment(Spring.smooth(), 1.0, 0.0, 0.0)
+    }
 }
 
 /// The glide factor at `t_ns` without settling it: 1 where the rows were, 0 where they rest.
@@ -235,7 +253,7 @@ priv fn root_pin_reflow(mut st: LauncherState, mut vs: LauncherViewState, key: s
         st.selected = hi
         st.scroll_y = root_viewport(st).reveal(st.scroll_y, hi)
     }
-    vs.row_flip = start_root_flip(snap, root_viewport(st), st.rows, st.scroll_y, hero, now_ns)
+    vs.row_flip = if st.panel.reduced_motion { RootRowFlip {} } else { start_root_flip(snap, root_viewport(st), st.rows, st.scroll_y, hero, now_ns) }
 }
 
 /// Root's section headers mid-glide at factor `f`: each at its sprung offset, a new one fading in

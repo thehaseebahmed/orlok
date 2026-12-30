@@ -2,6 +2,7 @@
 //   tests/ax_selection_mac.m -o .build/test-ax && .build/test-ax
 #import "../libs/switchblade_host/mac/ax_selection.h"
 #include <assert.h>
+#include <unistd.h>
 
 @implementation SBAXSelection
 @end
@@ -48,8 +49,22 @@ static SBAXSelection *probe_capture(NSMutableDictionary *tree, SBAXSelection *pr
         assert(![*value isEqual:@"forbidden"]); // forbidden content read
         return *value ? kAXErrorSuccess : kAXErrorAttributeUnsupported;
     };
+    AxIsSettable is_settable = ^AXError(id node, CFStringRef attr, bool *settable) {
+        *settable = false;
+        assert(tree[node] && ++reads < 500);
+        NSString *key = [(__bridge NSString *)attr stringByAppendingString:@"Settable"];
+        id explicitVal = tree[node][key];
+        if (explicitVal == NSNull.null) return kAXErrorCannotComplete;
+        if (explicitVal) {
+            *settable = [explicitVal boolValue];
+            return kAXErrorSuccess;
+        }
+        NSString *role = tree[node][@"AXRole"];
+        *settable = [role isKindOfClass:NSString.class] && ax_field(role);
+        return kAXErrorSuccess;
+    };
     SBAXSelection *result = nil;
-    AxResult actual = ax_capture_selection(read, @"app", prior, 128, ^bool{
+    AxResult actual = ax_capture_selection(read, is_settable, @"app", prior, 128, ^bool{
         assert(++warmups == 1 && !prior.bytes);
         return cold;
     }, ^bool(unsigned ms) {
@@ -190,12 +205,278 @@ static void focus_recovery(void) {
     puts("AX focus handoff, delayed first editor, system-only hotkey, paste and cancellation: PASS");
 }
 
+static void activation_checks(void) {
+    assert(CFEqual(ax_activation_attribute(@"com.tinyspeck.slackmacgap"), CFSTR("AXManualAccessibility")));
+    assert(CFEqual(ax_activation_attribute(@"ai.opencode.desktop"), CFSTR("AXManualAccessibility")));
+    assert(CFEqual(ax_activation_attribute(@"ai.opencode.desktop.dev"), CFSTR("AXManualAccessibility")));
+    assert(CFEqual(ax_activation_attribute(@"ai.opencode.desktop.beta"), CFSTR("AXManualAccessibility")));
+    assert(!ax_activation_attribute(@"ai.opencode.desktopfake"));
+    for (NSString *bid in @[@"com.google.Chrome", @"com.google.Chrome.canary", @"com.brave.Browser",
+                            @"com.microsoft.edgemac", @"company.thebrowser.Browser",
+                            @"company.thebrowser.dia", @"org.chromium.Chromium", @"com.vivaldi.Vivaldi"]) {
+        assert(CFEqual(ax_activation_attribute(bid), CFSTR("AXEnhancedUserInterface")));
+    }
+    assert(!ax_activation_attribute(@"com.apple.TextEdit"));
+    assert(!ax_activation_attribute(@"com.tdesktop.Telegram"));
+    assert(!ax_activation_attribute(nil));
+    assert(CFEqual(ax_activation_attribute_for_app(@"com.example.ElectronApp", true), CFSTR("AXManualAccessibility")));
+    assert(CFEqual(ax_activation_attribute_for_app(nil, true), CFSTR("AXManualAccessibility")));
+    assert(!ax_activation_attribute_for_app(@"com.example.ElectronApp", false));
+
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSURL *tmp = [fm.temporaryDirectory URLByAppendingPathComponent:
+                  [NSString stringWithFormat:@"sb-ax-test-%d", getpid()]];
+    NSURL *elec = [tmp URLByAppendingPathComponent:@"FakeElectron.app"];
+    NSURL *elecFw = [elec URLByAppendingPathComponent:@"Contents/Frameworks/Electron Framework.framework"];
+    NSURL *fileApp = [tmp URLByAppendingPathComponent:@"FakeFile.app"];
+    NSURL *fileFwDir = [fileApp URLByAppendingPathComponent:@"Contents/Frameworks"];
+    NSURL *nativeApp = [tmp URLByAppendingPathComponent:@"FakeNative.app"];
+    assert([fm createDirectoryAtURL:elecFw withIntermediateDirectories:YES attributes:nil error:nil]);
+    assert([fm createDirectoryAtURL:fileFwDir withIntermediateDirectories:YES attributes:nil error:nil]);
+    assert([fm createFileAtPath:[fileFwDir URLByAppendingPathComponent:@"Electron Framework.framework"].path
+                       contents:[NSData data] attributes:nil]);
+    assert([fm createDirectoryAtURL:[nativeApp URLByAppendingPathComponent:@"Contents/Frameworks"]
+        withIntermediateDirectories:YES attributes:nil error:nil]);
+    assert(ax_is_electron_app_url(elec));
+    assert(!ax_is_electron_app_url(fileApp));
+    assert(!ax_is_electron_app_url(nativeApp));
+    assert(!ax_is_electron_app_url(nil));
+    assert(!ax_is_electron_app_url([NSURL URLWithString:@"https://example.com/App.app"]));
+    [fm removeItemAtURL:tmp error:nil];
+}
+
+static NSString *add_group_chain(NSMutableDictionary *tree, NSString *prefix, NSString *root, int count) {
+    NSString *parent = root;
+    for (int i = 0; i < count; i++) {
+        NSString *name = [NSString stringWithFormat:@"%@%d", prefix, i];
+        tree[name] = @{@"AXRole": @"AXGroup", @"AXParent": parent};
+        parent = name;
+    }
+    return parent;
+}
+
+static void readonly_selection_checks(void) {
+    NSString *msg = @"Assistant reply snippet";
+    NSData *msgBytes = [msg dataUsingEncoding:NSUTF8StringEncoding];
+    id collapsed = range_at(0, 0);
+
+    // Deep AXWebArea message tree (18 wrapper groups, well past the old 10-node cap)
+    // where AXSelectedText is empty and selection lives in AXSelectedTextMarkerRange.
+    NSMutableDictionary *tree = [@{
+        @"w": @{@"AXRole": @"AXWindow"},
+        @"web": @{@"AXRole": @"AXWebArea", @"AXWindow": @"w",
+                  @"AXSelectedTextRange": collapsed, @"AXSelectedText": @"",
+                  @"AXSelectedTextMarkerRange": markers_at(1, 9),
+                  @"AXUIElementForTextMarker": @"start", @"end": @"end",
+                  @"AXStringForTextMarkerRange": msg},
+        @"stub": @{@"AXRole": @"AXGroup", @"AXParent": @"w", @"AXWindow": @"w",
+                   @"AXSelectedTextRange": collapsed, @"AXSelectedText": @""},
+        @"app": @{@"AXFocusedWindow": @"w", @"AXFocusedUIElement": @"stub"},
+    } mutableCopy];
+    NSString *deep = add_group_chain(tree, @"g", @"web", 18);
+    tree[@"start"] = @{@"AXRole": @"AXStaticText", @"AXParent": deep};
+    tree[@"end"] = @{@"AXRole": @"AXStaticText", @"AXParent": deep};
+
+    // Cold Electron stub returns empty AXGroup, triggers warmup once, then resolves
+    // to the newly materialized deep AXWebArea with field == false.
+    SBAXSelection *pin = capture(tree, nil, AxReady, true, ^(unsigned elapsed) {
+        if (elapsed >= 2000) tree[@"app"] = @{@"AXFocusedWindow": @"w", @"AXFocusedUIElement": @"web"};
+    });
+    assert([pin.bytes isEqual:msgBytes] && [pin.editor isEqual:@"web"] && !pin.field);
+
+    // Focused deep leaf inside AXWebArea resolves up to AXWebArea (same-node markers).
+    NSMutableDictionary *sameNodeWeb = [tree[@"web"] mutableCopy];
+    sameNodeWeb[@"end"] = @"start";
+    tree[@"web"] = sameNodeWeb;
+    tree[@"app"] = @{@"AXFocusedWindow": @"w", @"AXFocusedUIElement": @"start"};
+    pin = capture(tree, nil, AxReady, false, nil);
+    assert([pin.bytes isEqual:msgBytes] && [pin.editor isEqual:@"web"] &&
+           [pin.documentFocus isEqual:@"start"] && !pin.field);
+
+    // A secure ancestor deep inside the marker path still fails closed before reading text.
+    tree[@"app"] = @{@"AXFocusedWindow": @"w", @"AXFocusedUIElement": @"web"};
+    NSMutableDictionary *forbiddenWeb = [sameNodeWeb mutableCopy];
+    forbiddenWeb[@"AXStringForTextMarkerRange"] = @"forbidden";
+    tree[@"web"] = forbiddenWeb;
+    tree[@"g12"] = @{@"AXRole": @"AXTextField", @"AXSubrole": @"AXSecureTextField", @"AXParent": @"g11"};
+    capture(tree, nil, AxSecure, false, nil);
+    // Self-cycle in AXParent terminates cleanly as unsupported/empty (never hangs).
+    tree[@"g12"] = @{@"AXRole": @"AXGroup", @"AXParent": @"g12"};
+    capture(tree, nil, AxEmpty, false, nil);
+
+    // Focused leaf inside AXWebArea exposing AXSelectedText when AXWebArea has none.
+    NSMutableDictionary *leafWeb = [@{
+        @"w": @{@"AXRole": @"AXWindow"},
+        @"web": @{@"AXRole": @"AXWebArea", @"AXWindow": @"w"},
+        @"leaf": @{@"AXRole": @"AXStaticText", @"AXParent": @"web", @"AXSelectedText": msg},
+        @"sibling": @{@"AXRole": @"AXStaticText", @"AXParent": @"web", @"AXSelectedText": @"forbidden"},
+        @"app": @{@"AXFocusedWindow": @"w", @"AXFocusedUIElement": @"leaf"},
+    } mutableCopy];
+    pin = capture(leafWeb, nil, AxReady, false, nil);
+    assert([pin.bytes isEqual:msgBytes] && [pin.selectionOwner isEqual:@"leaf"] && !pin.field);
+    leafWeb[@"app"] = @{@"AXFocusedWindow": @"w", @"AXFocusedUIElement": @"sibling"};
+    capture(leafWeb, pin, AxChanged, false, nil);
+    // When AXWebArea itself owned the pinned read, emptying it must not read the leaf.
+    leafWeb[@"web"] = @{@"AXRole": @"AXWebArea", @"AXWindow": @"w", @"AXSelectedText": msg};
+    leafWeb[@"leaf"] = @{@"AXRole": @"AXStaticText", @"AXParent": @"web", @"AXSelectedText": @"forbidden"};
+    leafWeb[@"app"] = @{@"AXFocusedWindow": @"w", @"AXFocusedUIElement": @"leaf"};
+    pin = capture(leafWeb, nil, AxReady, false, nil);
+    assert(!pin.selectionOwner && !pin.field);
+    leafWeb[@"web"] = @{@"AXRole": @"AXWebArea", @"AXWindow": @"w", @"AXSelectedText": @""};
+    capture(leafWeb, pin, AxChanged, false, nil);
+
+    // Native read-only AXStaticText nested 14 levels below AXWindow with its own selection.
+    NSMutableDictionary *native = [@{@"w": @{@"AXRole": @"AXWindow"}} mutableCopy];
+    NSString *nparent = add_group_chain(native, @"n", @"w", 14);
+    native[@"txt"] = @{@"AXRole": @"AXStaticText", @"AXParent": nparent, @"AXWindow": @"w",
+                       @"AXSelectedText": msg};
+    native[@"app"] = @{@"AXFocusedWindow": @"w", @"AXFocusedUIElement": @"txt"};
+    pin = capture(native, nil, AxReady, false, nil);
+    assert([pin.bytes isEqual:msgBytes] && [pin.editor isEqual:@"txt"] && !pin.field);
+
+    // Native read-only leaf whose ancestor AXScrollArea / AXList owns AXSelectedText or markers.
+    NSMutableDictionary *cont = [@{
+        @"w": @{@"AXRole": @"AXWindow"},
+        @"scroll": @{@"AXRole": @"AXScrollArea", @"AXParent": @"w", @"AXSelectedText": msg},
+        @"scroll2": @{@"AXRole": @"AXScrollArea", @"AXParent": @"w", @"AXSelectedText": @"forbidden"},
+        @"list": @{@"AXRole": @"AXList", @"AXParent": @"scroll"},
+        @"row": @{@"AXRole": @"AXGroup", @"AXParent": @"list"},
+        @"leaf": @{@"AXRole": @"AXStaticText", @"AXParent": @"row", @"AXWindow": @"w"},
+        @"app": @{@"AXFocusedWindow": @"w", @"AXFocusedUIElement": @"leaf"},
+    } mutableCopy];
+    pin = capture(cont, nil, AxReady, false, nil);
+    assert([pin.bytes isEqual:msgBytes] && [pin.editor isEqual:@"leaf"] &&
+           [pin.selectionOwner isEqual:@"scroll"] && !pin.field);
+    // Reparenting under a different container fails closed without reading its content.
+    cont[@"list"] = @{@"AXRole": @"AXList", @"AXParent": @"scroll2"};
+    capture(cont, pin, AxChanged, false, nil);
+    // Ancestor AXList exposing AXSelectedTextMarkerRange (endpoints verified inside list).
+    cont[@"list"] = @{@"AXRole": @"AXList", @"AXParent": @"w",
+                      @"AXSelectedTextMarkerRange": markers_at(2, 9),
+                      @"AXUIElementForTextMarker": @"leaf", @"end": @"leaf",
+                      @"AXStringForTextMarkerRange": msg};
+    pin = capture(cont, nil, AxReady, false, nil);
+    assert([pin.bytes isEqual:msgBytes] && [pin.selectionOwner isEqual:@"list"] && !pin.field);
+    // An empty editable field must never fall back to an ancestor container's selection.
+    cont[@"input"] = @{@"AXRole": @"AXTextArea", @"AXParent": @"scroll2", @"AXWindow": @"w",
+                       @"AXSelectedTextRange": collapsed, @"AXSelectedText": @""};
+    cont[@"app"] = @{@"AXFocusedWindow": @"w", @"AXFocusedUIElement": @"input"};
+    capture(cont, nil, AxEmpty, false, nil);
+    puts("AX activation and read-only message selection: PASS");
+}
+
+static void grid_range_selection_checks(void) {
+    // Ghostty-style terminal surface: AXTextArea whose AXValue and AXSelectedText
+    // are non-settable, returning flattened grid-cell offsets for AXSelectedTextRange
+    // (and an unrelated/mismatched AXStringForRange slice that must not be read).
+    NSString *sel = @"echo hi\nworld";
+    NSData *selBytes = [sel dataUsingEncoding:NSUTF8StringEncoding];
+    id gridRange = range_at(120, 85); // 85 grid cells != 13 UTF-16 units
+    NSMutableDictionary *tree = [@{
+        @"w": @{@"AXRole": @"AXWindow"},
+        @"term": @{@"AXRole": @"AXTextArea", @"AXWindow": @"w",
+                   @"AXValueSettable": @NO, @"AXSelectedTextSettable": @NO,
+                   @"AXSelectedTextRange": gridRange, @"AXSelectedText": sel,
+                   @"AXStringForRange": @"forbidden"},
+        @"app": @{@"AXFocusedWindow": @"w", @"AXFocusedUIElement": @"term"},
+    } mutableCopy];
+    SBAXSelection *pin = capture(tree, nil, AxReady, false, nil);
+    assert([pin.bytes isEqual:selBytes] && [pin.editor isEqual:@"term"]);
+    assert(!pin.field && pin.rangeMismatch && !ax_can_replace_selection(pin));
+    assert(!ax_can_replace_selection(nil));
+
+    // Also works when grid-cell range is shorter than UTF-16 length (e.g. emoji/ZWJ).
+    NSString *wide = @"ok 👩🏽‍💻";
+    tree[@"term"] = @{@"AXRole": @"AXTextArea", @"AXWindow": @"w",
+                      @"AXValueSettable": @NO, @"AXSelectedTextSettable": @NO,
+                      @"AXSelectedTextRange": range_at(0, 5), @"AXSelectedText": wide};
+    SBAXSelection *widePin = capture(tree, nil, AxReady, false, nil);
+    assert([widePin.bytes isEqual:[wide dataUsingEncoding:NSUTF8StringEncoding]]);
+    assert(widePin.rangeMismatch && !ax_can_replace_selection(widePin));
+
+    // Changing text between the two fresh reads is still rejected as AxChanged.
+    tree[@"term"] = @{@"AXRole": @"AXTextArea", @"AXWindow": @"w",
+                      @"AXValueSettable": @NO, @"AXSelectedTextSettable": @NO,
+                      @"AXSelectedTextRange": gridRange, @"AXSelectedText": sel};
+    capture(tree, nil, AxChanged, false, ^(unsigned ms) {
+        (void)ms;
+        tree[@"term"] = @{@"AXRole": @"AXTextArea", @"AXWindow": @"w",
+                          @"AXValueSettable": @NO, @"AXSelectedTextSettable": @NO,
+                          @"AXSelectedTextRange": gridRange, @"AXSelectedText": @"echo hi\nother"};
+    });
+
+    // Multi-range selections stay rejected even on a non-settable terminal view.
+    tree[@"term"] = @{@"AXRole": @"AXTextArea", @"AXWindow": @"w",
+                      @"AXValueSettable": @NO, @"AXSelectedTextSettable": @NO,
+                      @"AXSelectedTextRanges": @[gridRange, range_at(240, 4)],
+                      @"AXSelectedText": @"forbidden"};
+    capture(tree, nil, AxIncomplete, false, nil);
+
+    // Parameterized AXStringForRange fallback mismatch stays rejected (not direct AXSelectedText).
+    tree[@"term"] = @{@"AXRole": @"AXTextArea", @"AXWindow": @"w",
+                      @"AXValueSettable": @NO, @"AXSelectedTextSettable": @NO,
+                      @"AXSelectedTextRange": gridRange, @"AXSelectedText": @"",
+                      @"AXStringForRange": sel};
+    capture(tree, nil, AxIncomplete, false, nil);
+
+    // Editable if either AXValue or AXSelectedText is settable: mismatch stays AxIncomplete.
+    tree[@"term"] = @{@"AXRole": @"AXTextArea", @"AXWindow": @"w",
+                      @"AXValueSettable": @YES, @"AXSelectedTextSettable": @NO,
+                      @"AXSelectedTextRange": gridRange, @"AXSelectedText": sel};
+    capture(tree, nil, AxIncomplete, false, nil);
+    tree[@"term"] = @{@"AXRole": @"AXTextArea", @"AXWindow": @"w",
+                      @"AXValueSettable": @NO, @"AXSelectedTextSettable": @YES,
+                      @"AXSelectedTextRange": gridRange, @"AXSelectedText": sel};
+    capture(tree, nil, AxIncomplete, false, nil);
+
+    // Settable query timeout fails closed as AxTimeout instead of assuming read-only.
+    tree[@"term"] = @{@"AXRole": @"AXTextArea", @"AXWindow": @"w",
+                      @"AXValueSettable": NSNull.null, @"AXSelectedTextSettable": @NO,
+                      @"AXSelectedTextRange": gridRange, @"AXSelectedText": sel};
+    capture(tree, nil, AxTimeout, false, nil);
+
+    // Secure text fields remain blocked before reading selection or settability.
+    tree[@"term"] = @{@"AXRole": @"AXTextArea", @"AXSubrole": @"AXSecureTextField",
+                      @"AXWindow": @"w", @"AXValueSettable": @NO, @"AXSelectedTextSettable": @NO,
+                      @"AXSelectedTextRange": gridRange, @"AXSelectedText": @"forbidden"};
+    capture(tree, nil, AxSecure, false, nil);
+
+    // A matching UTF-16 range on an editable field remains replaceable in place.
+    tree[@"term"] = @{@"AXRole": @"AXTextArea", @"AXWindow": @"w",
+                      @"AXSelectedTextRange": range_at(2, (CFIndex)sel.length), @"AXSelectedText": sel};
+    SBAXSelection *exactPin = capture(tree, nil, AxReady, false, nil);
+    assert(exactPin.field && !exactPin.rangeMismatch && ax_can_replace_selection(exactPin));
+
+    // A nil is_settable callback fails closed as AxIncomplete on range mismatch.
+    SBAXSelection *nilOut = nil;
+    AxProbe probe = {0};
+    AxRead roRead = ^AXError(id node, CFStringRef attr, id param, id *value) {
+        (void)param;
+        NSString *k = (__bridge NSString *)attr;
+        if ([node isEqual:@"app"]) {
+            if ([k isEqual:@"AXFocusedWindow"]) { *value = @"w"; return kAXErrorSuccess; }
+            if ([k isEqual:@"AXFocusedUIElement"]) { *value = @"term"; return kAXErrorSuccess; }
+            return kAXErrorAttributeUnsupported;
+        }
+        if ([node isEqual:@"term"]) {
+            if ([k isEqual:@"AXRole"]) { *value = @"AXTextArea"; return kAXErrorSuccess; }
+            if ([k isEqual:@"AXWindow"]) { *value = @"w"; return kAXErrorSuccess; }
+            if ([k isEqual:@"AXSelectedTextRange"]) { *value = gridRange; return kAXErrorSuccess; }
+            if ([k isEqual:@"AXSelectedText"]) { *value = sel; return kAXErrorSuccess; }
+        }
+        return kAXErrorAttributeUnsupported;
+    };
+    assert(ax_capture_selection(roRead, nil, @"app", nil, 128, nil, ^bool(unsigned ms) { (void)ms; return true; }, &probe, &nilOut) == AxIncomplete);
+    assert(!nilOut);
+    puts("AX non-settable grid-cell range selection: PASS");
+}
+
 int main(void) {
     @autoreleasepool {
         focus_recovery();
-        assert(CFEqual(ax_activation_attribute(@"com.tinyspeck.slackmacgap"), CFSTR("AXManualAccessibility")));
-        assert(CFEqual(ax_activation_attribute(@"com.google.Chrome"), CFSTR("AXEnhancedUserInterface")));
-        assert(!ax_activation_attribute(@"com.apple.TextEdit"));
+        activation_checks();
+        readonly_selection_checks();
+        grid_range_selection_checks();
         NSString *exact = @"  don't 👩🏽‍💻\nI’m\tready!  ";
         NSAttributedString *rich = [[NSAttributedString alloc] initWithString:exact attributes:@{@"link": @"fixture"}];
         NSData *expected = [exact dataUsingEncoding:NSUTF8StringEncoding];

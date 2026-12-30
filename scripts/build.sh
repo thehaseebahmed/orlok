@@ -112,7 +112,7 @@ BUNDLE_CHANNEL="${ORLOK_BUILD_CHANNEL:-${SWITCHBLADE_BUILD_CHANNEL:-local}}"
 BUNDLE_BUILD="${ORLOK_BUILD_NUMBER:-${SWITCHBLADE_BUILD_NUMBER:-1}}"
 
 # Keep src/build_info.blood and Info.plist stamped from the same single source of truth.
-"$ROOT/scripts/write-build-info.sh" "$BUNDLE_VER" "$BUNDLE_CHANNEL"
+"$ROOT/scripts/write-build-info.sh" "$BUNDLE_VER" "$BUNDLE_CHANNEL" "$URL_SCHEME"
 
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
 # The pinned Blood toolchain synchronizes changed sources during build and test.

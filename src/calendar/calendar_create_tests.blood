@@ -239,8 +239,20 @@ test "other recurrence forms and pack_recur bit layout" {
 
     let draft = CalendarDraft { title: "x", year: 2027, month: 3, day: 15, hour: 9, minute: 0, duration_min: 60, recurrence: CalendarRecurrence.Weekly, weekday_mask: 0x3e }
     assert CalendarDraft.pack_recur(draft) == 2u64 | (0x3eu64 << 8)
-    let allday = CalendarDraft { title: "x", year: 2027, month: 3, day: 15, hour: 0, minute: 0, duration_min: 60, all_day: true }
+    let allday = CalendarDraft { title: "x", year: 2027, month: 3, day: 15, hour: 0, minute: 0, duration_min: 60, all_day: true, wall_clock_end: true }
     assert CalendarDraft.pack_recur(allday) == (1u64 << 16)
+
+    let range = cal_draft("Shift 2027-03-28 01:30-03:30")
+    assert range.wall_clock_end && range.duration_min == 120
+    assert CalendarDraft.pack_recur(range) == (1u64 << 17)
+    let weekly_range = cal_draft("Shift 2027-03-28 01:30-03:30 weekly")
+    assert weekly_range.wall_clock_end
+    assert CalendarDraft.pack_recur(weekly_range) == (2u64 | (1u64 << 8) | (1u64 << 17))
+    let fixed = cal_draft("Shift 2027-03-28 01:30 for 2h")
+    assert !fixed.wall_clock_end && fixed.duration_min == 120
+    assert CalendarDraft.pack_recur(fixed) == 0
+    let def = cal_draft("Shift 2027-03-28 01:30")
+    assert !def.wall_clock_end && CalendarDraft.pack_recur(def) == 0
 }
 
 test "weekday lists take commas and conjunctions but leave a trailing conjunction in the title" {
@@ -333,4 +345,93 @@ test "backwards or zero-length time ranges set invalid_time on CalSpans" {
         assert cal_parse_input(q, now, 0, mut spans) is .None
         assert spans.invalid_time && !spans.invalid_date
     }
+}
+
+test "spaced bare-hour time ranges borrow the end meridiem" {
+    for q in ["Review tomorrow 3 to 4pm", "Review tomorrow 3 - 4pm", "Review tomorrow 3 – 4pm", "Review tomorrow 3 until 4pm", "Review tomorrow 3 till 4pm", "Review tomorrow 3 to 4 pm"] {
+        let d = cal_draft(q)
+        assert d.title == "Review" && d.hour == 15 && d.minute == 0 && d.duration_min == 60
+    }
+    let brunch = cal_draft("Brunch tomorrow 11 to 1pm")
+    assert brunch.title == "Brunch" && brunch.hour == 11 && brunch.minute == 0 && brunch.duration_min == 120
+    let standup = cal_draft("Standup tomorrow 9 to 9:30am")
+    assert standup.title == "Standup" && standup.hour == 9 && standup.minute == 0 && standup.duration_min == 30
+    let dinner = cal_draft("dinner for 2 tomorrow 7pm")
+    assert dinner.title == "dinner for 2" && dinner.hour == 19 && dinner.duration_min == 60
+    assert cal_rejects("Party tomorrow 11 to 1am")
+}
+
+test "matching weekday prefix keeps the explicit calendar date" {
+    for q in ["Review January 1 2030 10am", "Review Tue, Jan 1, 2030 10am", "Review Tuesday January 1 2030 10am", "Review on Tue, 1 Jan 2030 10am", "Review Tue 2030-01-01 10am"] {
+        let d = cal_draft(q)
+        assert d.title == "Review" && d.year == 2030 && d.month == 1 && d.day == 1
+        assert d.hour == 10 && d.minute == 0
+    }
+    let raw = "Review Tue, Jan 1, 2030 10am"
+    let spans = CalSpans {}
+    assert cal_parse_input(raw, cal_test_now(), 0, mut spans) is .Some
+    assert raw[spans.date.start..spans.date.end] == "Tue, Jan 1, 2030"
+
+    let rel = cal_draft("Review Tuesday 10am")
+    assert rel.title == "Review" && rel.year == 2027 && rel.month == 3 && rel.day == 16
+
+    let bad_spans = CalSpans {}
+    assert cal_parse_input("Review Wed, Jan 1, 2030 10am", cal_test_now(), 0, mut bad_spans) is .None
+    assert bad_spans.invalid_date
+}
+
+test "hyphenated time range consumes a trailing separate am/pm word" {
+    let now = cal_test_now()
+    let want = calendar_draft_row(cal_draft("Review tomorrow 3:00-5:00pm"), now, 0, false)
+    for q in ["Review tomorrow 3:00-5:00 pm", "Review tomorrow 3:00-5:00pm", "Review tomorrow 3:00 - 5:00 pm"] {
+        let d = cal_draft(q)
+        assert d.title == "Review" && d.hour == 15 && d.minute == 0 && d.duration_min == 120
+        let row = calendar_draft_row(d, now, 0, false)
+        assert row.title == want.title && row.subtitle == want.subtitle && row.copy_text == want.copy_text
+    }
+    if parse_calendar_root_query("cal Review tomorrow 3:00-5:00 pm", now, 0) is .Some(rd) {
+        assert rd.title == "Review" && rd.hour == 15 && rd.minute == 0 && rd.duration_min == 120
+    } else {
+        assert false
+    }
+    let raw = "Review tomorrow 3:00-5:00 pm"
+    let spans = CalSpans {}
+    assert cal_parse_input(raw, now, 0, mut spans) is .Some
+    assert raw[spans.time.start..spans.time.end] == "3:00-5:00 pm"
+
+    let morning = cal_draft("Review tomorrow 3:00-5:00")
+    assert morning.title == "Review" && morning.hour == 3 && morning.minute == 0 && morning.duration_min == 120
+
+    let bare = cal_draft("Review tomorrow 3-5 pm")
+    assert bare.title == "Review" && bare.hour == 15 && bare.minute == 0 && bare.duration_min == 120
+
+    let brunch = cal_draft("Brunch tomorrow 11-1 pm")
+    assert brunch.title == "Brunch" && brunch.hour == 11 && brunch.minute == 0 && brunch.duration_min == 120
+
+    assert cal_rejects("Party tomorrow 11:00-1:00 am")
+}
+
+test "calendar root query strips only the leading trigger and keeps trigger-like titles" {
+    let now = cal_test_now()
+    let ctx = RootQueryContext { now_s: now, tz_offset_s: 0, limit: 12, platform: Platform.MacOS }
+    for (title_first, time_first, want_title) in [
+        ("cal New Event Planning tomorrow 9am", "cal tomorrow 9am New Event Planning", "New Event Planning"),
+        ("cal Cal Club tomorrow 9am", "cal tomorrow 9am Cal Club", "Cal Club"),
+        ("create event Add Event Sync tomorrow 9am", "create event tomorrow 9am Add Event Sync", "Add Event Sync"),
+    ] {
+        let a = parse_calendar_root_query(title_first, now, 0)
+        let b = parse_calendar_root_query(time_first, now, 0)
+        assert a is .Some(da) && da.title == want_title && da.hour == 9 && da.duration_min == 60
+        assert b is .Some(db) && db.title == want_title && db.hour == 9 && db.duration_min == 60
+        let ra = build_root_rows(CatalogIndex.new(), SearchIndex.from_entries([]), builtin_commands(), [], [], [], [], [], UsageStore.new(), OverrideStore.new(), title_first, SearchScope.Root, ctx)
+        let rb = build_root_rows(CatalogIndex.new(), SearchIndex.from_entries([]), builtin_commands(), [], [], [], [], [], UsageStore.new(), OverrideStore.new(), time_first, SearchScope.Root, ctx)
+        assert ra.len() >= 1 && rb.len() >= 1
+        assert ra[0].kind is DisplayRowKind.CalendarCreate && rb[0].kind is DisplayRowKind.CalendarCreate
+        assert ra[0].title == rb[0].title && ra[0].copy_text == rb[0].copy_text
+    }
+    // Staged draft input (already stripped once) also keeps the full title and span.
+    let staged = "New Event Planning tomorrow 9am"
+    let spans = CalSpans {}
+    assert cal_parse_input(staged, now, 0, mut spans) is .Some(sd) && sd.title == "New Event Planning"
+    assert staged[spans.title.start..spans.title.end] == "New Event Planning"
 }

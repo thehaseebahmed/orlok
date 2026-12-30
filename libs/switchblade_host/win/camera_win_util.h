@@ -67,9 +67,31 @@ static inline bool sbcam_frame_size(uint32_t w, uint32_t h, uint32_t stride, siz
     return true;
 }
 
-/// Copy a Media Foundation RGB32 buffer into a tightly packed, top-down BGRA8 frame and force
-/// alpha to 255 (webcam samples leave alpha at 0, which would make a PNG snapshot transparent).
-/// A positive Windows RGB stride means a bottom-up DIB; a negative stride is already top-down.
+/// Decode a Media Foundation RGB32 stride into an unsigned row pitch and vertical orientation.
+/// Unlike GDI BITMAPINFOHEADER.biHeight, MF_MT_DEFAULT_STRIDE is a signed INT32 stored in a UINT32
+/// attribute where positive is top-down and negative is bottom-up. When the attribute is absent,
+/// callers pass the stride from MFGetStrideForBitmapInfoHeader (negative for MFVideoFormat_RGB32).
+static inline bool sbcam_resolve_rgb32_stride(
+    uint32_t w, bool has_attr, uint32_t attr_bits, int32_t fallback_stride,
+    uint32_t *out_abs_stride, bool *out_bottom_up
+) {
+    if (!out_abs_stride || !out_bottom_up || w == 0u || w > 0x1fffffffu) return false;
+    int32_t signed_stride = has_attr ? (int32_t)attr_bits : fallback_stride;
+    if (signed_stride == 0) signed_stride = -(int32_t)(w * 4u);
+    int64_t abs_stride = signed_stride < 0 ? -(int64_t)signed_stride : (int64_t)signed_stride;
+    int64_t min_stride = (int64_t)w * 4;
+    if (abs_stride < min_stride) abs_stride = min_stride;
+    if (abs_stride > (int64_t)UINT32_MAX) return false;
+    *out_abs_stride = (uint32_t)abs_stride;
+    *out_bottom_up = signed_stride < 0;
+    return true;
+}
+
+/// Copy a contiguous Media Foundation RGB32 buffer (from IMFMediaBuffer::Lock, where `src` is the
+/// lowest address in memory) into a tightly packed, top-down BGRA8 frame and force alpha to 255
+/// (webcam samples leave alpha at 0, which would make a PNG snapshot transparent).
+/// In Media Foundation, a negative default stride is bottom-up (`bottom_up == true`, so `src`
+/// points to the bottom row); a positive default stride is top-down (`bottom_up == false`).
 static inline bool sbcam_normalize_bgra(
     uint8_t *dst, size_t dst_cap, uint32_t dst_stride,
     const uint8_t *src, int32_t src_stride,
@@ -86,6 +108,30 @@ static inline bool sbcam_normalize_bgra(
     for (uint32_t y = 0u; y < h; y++) {
         size_t sy = bottom_up ? (size_t)(h - 1u - y) : (size_t)y;
         const uint8_t *s = src + (ptrdiff_t)sy * (ptrdiff_t)stride;
+        uint8_t *d = dst + (size_t)y * (size_t)dst_stride;
+        memcpy(d, s, row_bytes);
+        for (uint32_t x = 0u; x < w; x++) d[(size_t)x * 4u + 3u] = 255u;
+    }
+    return true;
+}
+
+/// Copy an IMF2DBuffer::Lock2D RGB32 surface into a tightly packed, top-down BGRA8 frame with alpha
+/// forced to 255. `scanline0` always points to the top displayed row; `pitch` is signed and may be
+/// negative for bottom-up surfaces (stepping backwards in memory toward the bottom row).
+static inline bool sbcam_normalize_bgra_scanline0(
+    uint8_t *dst, size_t dst_cap, uint32_t dst_stride,
+    const uint8_t *scanline0, int32_t pitch,
+    uint32_t w, uint32_t h
+) {
+    if (!dst || !scanline0 || w == 0u || h == 0u) return false;
+    size_t row_bytes = (size_t)w * 4u;
+    if ((size_t)dst_stride < row_bytes) return false;
+    size_t need = 0u;
+    if (!sbcam_frame_size(w, h, dst_stride, &need) || need > dst_cap) return false;
+    int64_t abs_pitch = pitch < 0 ? -(int64_t)pitch : (int64_t)pitch;
+    if ((uint64_t)abs_pitch < (uint64_t)row_bytes) return false;
+    for (uint32_t y = 0u; y < h; y++) {
+        const uint8_t *s = scanline0 + (ptrdiff_t)y * (ptrdiff_t)pitch;
         uint8_t *d = dst + (size_t)y * (size_t)dst_stride;
         memcpy(d, s, row_bytes);
         for (uint32_t x = 0u; x < w; x++) d[(size_t)x * 4u + 3u] = 255u;

@@ -715,3 +715,79 @@ test "opencode defers delete, unrestrict, and graduate until create/prompt finis
         assert oct_count_sends(flushed, "PATCH", "/api/session/$sid_f") == 1
     }
 }
+test "opencode omits local directory on remote servers and keeps it on loopback" {
+    provide { std.sys.Host } {
+        let local_home = "/Users/example"
+        let local_proj = "/Users/example/proj"
+        let env = OcEnv { home: local_home.clone() }
+        let s = OcNetState {}
+        s.sse_connected = true
+        s.sse_op_id = 1
+
+        // Default loopback keeps explicit dir, falls back to env.home, and omits empty dir.
+        let (_, _, lb_ask) = oct_send(oc_net_ask(mut s, OcPrompt { sid: "ses_switchblade_quick_lb1", dir: local_proj.clone(), prompt: "hi", model: "" }, env), "/api/session")
+        assert lb_ask.contains("\"location\":{\"directory\":\"/Users/example/proj\"}") && (json_parse(lb_ask) is .Some)
+        let (_, _, lb_home) = oct_send(oc_net_ask(mut s, OcPrompt { sid: "ses_switchblade_quick_lb2", dir: "", prompt: "hi", model: "" }, env), "/api/session")
+        assert lb_home.contains("\"location\":{\"directory\":\"/Users/example\"}") && (json_parse(lb_home) is .Some)
+        let (_, _, lb_empty) = oct_send(oc_net_ask(mut s, OcPrompt { sid: "ses_switchblade_quick_lb3", dir: "", prompt: "hi", model: "" }, OcEnv {}), "/api/session")
+        assert !lb_empty.contains("\"location\"") && (json_parse(lb_empty) is .Some)
+        let (_, _, lb_ai) = oct_send(oc_net_prompt(mut s, OcPrompt { sid: "ses_switchblade_quick_ai_lb", dir: local_home.clone(), prompt: "fix", model: "" }, env), "/api/session")
+        assert lb_ai.contains("\"location\":{\"directory\":\"/Users/example\"}")
+        let (_, _, lb_tr) = oct_send(oc_net_prompt(mut s, OcPrompt { sid: "ses_switchblade_quick_tr_lb", dir: local_home.clone(), prompt: "hola", model: "" }, env), "/api/session")
+        assert lb_tr.contains("\"location\":{\"directory\":\"/Users/example\"}")
+
+        // Custom loopback URL (localhost) also keeps the local directory.
+        let (ok_lh, _) = oc_net_set_url(mut s, "http://localhost:4096", env, 10)
+        assert ok_lh
+        s.sse_connected = true
+        s.sse_op_id = 2
+        let (_, _, lh_body) = oct_send(oc_net_ask(mut s, OcPrompt { sid: "ses_switchblade_quick_lh", dir: local_proj.clone(), prompt: "hi", model: "" }, env), "/api/session")
+        assert lh_body.contains("\"location\":{\"directory\":\"/Users/example/proj\"}")
+
+        // Remote custom URL omits `location` for Ask AI, env.home fallback, AI Commands, and Translate.
+        let (ok_rm, _) = oc_net_set_url(mut s, "https://box.example.com:4096", env, 20)
+        assert ok_rm
+        s.sse_connected = true
+        s.sse_op_id = 3
+        let (_, _, rm_ask) = oct_send(oc_net_ask(mut s, OcPrompt { sid: "ses_switchblade_quick_rm1", dir: local_proj.clone(), prompt: "hi", model: "" }, env), "/api/session")
+        assert !rm_ask.contains("\"location\"") && !rm_ask.contains(local_home) && rm_ask.contains("\"permissions\":") && (json_parse(rm_ask) is .Some)
+        let (_, _, rm_home) = oct_send(oc_net_ask(mut s, OcPrompt { sid: "ses_switchblade_quick_rm2", dir: "", prompt: "hi", model: "" }, env), "/api/session")
+        assert !rm_home.contains("\"location\"") && !rm_home.contains(local_home) && (json_parse(rm_home) is .Some)
+        let (_, _, rm_ai) = oct_send(oc_net_prompt(mut s, OcPrompt { sid: "ses_switchblade_quick_ai_rm", dir: local_home.clone(), prompt: "fix", model: "acme/alpha-1" }, env), "/api/session")
+        assert !rm_ai.contains("\"location\"") && !rm_ai.contains(local_home) && rm_ai.contains("\"model\":") && (json_parse(rm_ai) is .Some)
+        let (_, _, rm_tr) = oct_send(oc_net_prompt(mut s, OcPrompt { sid: "ses_switchblade_quick_tr_rm", dir: local_home.clone(), prompt: "hola", model: "" }, env), "/api/session")
+        assert !rm_tr.contains("\"location\"") && !rm_tr.contains(local_home) && (json_parse(rm_tr) is .Some)
+
+        // 404 recreate retry on a remote server also omits `location`.
+        let rsid = "ses_switchblade_quick_rm404"
+        s.created_sids.push(rsid.clone())
+        let (rp, _, _) = oct_send(oc_net_ask(mut s, OcPrompt { sid: rsid, dir: local_proj.clone(), prompt: "yo", model: "" }, env), "/prompt")
+        let (_, _, rm_retry) = oct_send(oc_net_on_http(mut s, rp, oct_resp(rp, 404, "", ""), env, 30), "/api/session")
+        assert !rm_retry.contains("\"location\"") && !rm_retry.contains(local_home) && (json_parse(rm_retry) is .Some)
+
+        // Graduating on a remote server skips POST /move to the local directory.
+        let gsid = "ses_switchblade_quick_rmg"
+        s.sse_dec.streaming = false
+        let (gp, _, _) = oct_send(oc_net_graduate(mut s, gsid, "Remote note", local_proj, env), "/api/session/$gsid")
+        let gdone = oc_net_on_http(mut s, gp, oct_resp(gp, 200, "{}", ""), env, 40)
+        assert (oct_find_send(gdone, "/move") is .None) && oct_has_launch(gdone, gsid)
+        let gevs = oct_graduated(oct_emits(gdone))
+        assert gevs.len() == 1
+        let (gs, gt, gb) = gevs[0]
+        assert gs == gsid && gt == "Remote note" && gb == ""
+
+        // Clearing the custom URL restores loopback `location`; remote OPENCODE_URL omits it too.
+        let (ok_clr, _) = oc_net_set_url(mut s, "", env, 50)
+        assert ok_clr
+        s.sse_connected = true
+        s.sse_op_id = 4
+        let (_, _, back_lb) = oct_send(oc_net_ask(mut s, OcPrompt { sid: "ses_switchblade_quick_back", dir: local_proj.clone(), prompt: "hi", model: "" }, env), "/api/session")
+        assert back_lb.contains("\"location\":{\"directory\":\"/Users/example/proj\"}")
+        let env_rm = OcEnv { home: local_home.clone(), opencode_url: "https://env.example.com:8443" }
+        let s_env = OcNetState {}
+        s_env.sse_connected = true
+        s_env.sse_op_id = 5
+        let (_, _, env_body) = oct_send(oc_net_ask(mut s_env, OcPrompt { sid: "ses_switchblade_quick_env", dir: local_proj.clone(), prompt: "hi", model: "" }, env_rm), "/api/session")
+        assert !env_body.contains("\"location\"") && !env_body.contains(local_home) && (json_parse(env_body) is .Some)
+    }
+}
