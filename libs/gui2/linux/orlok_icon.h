@@ -2,7 +2,7 @@
 
 // Orlok's app icon as shapes, so the walkthrough shows it from any binary with no file to find.
 // The same drawing as assets/icons/vamp.png and velvet.png, tile margin included, in 1024 units.
-#include <cairo.h>
+#include <cairo/cairo.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -61,16 +61,20 @@ static inline void orlok_icon_shape(cairo_t *cr, const int16_t (*p)[2], size_t n
     cairo_fill(cr);
 }
 
-// Draw `orlok-icon:vamp` (black hand on red) or `orlok-icon:velvet` (red hand on black); false for any other name.
-static inline bool orlok_icon_draw(cairo_t *cr, const char *name, uint32_t w, uint32_t h) {
-    if (strncmp(name, ORLOK_ICON_PREFIX, sizeof(ORLOK_ICON_PREFIX) - 1u) != 0) return false;
-    const char *slug = name + sizeof(ORLOK_ICON_PREFIX) - 1u;
-    const bool velvet = strcmp(slug, "velvet") == 0;
-    if (!velvet && strcmp(slug, "vamp") != 0) return false;
+#define ORLOK_ICON_VAMP ORLOK_ICON_PREFIX "vamp"     // black hand on red
+#define ORLOK_ICON_VELVET ORLOK_ICON_PREFIX "velvet" // red hand on black
+
+static inline bool orlok_icon_known(const char *name) {
+    return strcmp(name, ORLOK_ICON_VAMP) == 0 || strcmp(name, ORLOK_ICON_VELVET) == 0;
+}
+
+// Draw a known icon, px wide and high, at the origin.
+static inline void orlok_icon_draw(cairo_t *cr, const char *name, uint32_t px) {
+    const bool velvet = strcmp(name, ORLOK_ICON_VELVET) == 0;
     const uint32_t red = 0xDC1F3Au, ink = 0x0D0D0Du;
-    const double pi = 3.141592653589793, r = 230.0, s = (double)(w < h ? w : h) / 1024.0 * 0.8047;
+    const double pi = 3.141592653589793, r = 230.0, s = (double)px / 1024.0 * 0.8047;
     cairo_save(cr);
-    cairo_translate(cr, (double)w * 0.5, (double)h * 0.5);
+    cairo_translate(cr, (double)px * 0.5, (double)px * 0.5);
     cairo_scale(cr, s, s);
     cairo_translate(cr, -512.0, -512.0);
     cairo_new_sub_path(cr);
@@ -89,5 +93,4 @@ static inline bool orlok_icon_draw(cairo_t *cr, const char *name, uint32_t w, ui
     ORLOK_SHAPE(orlok_icon_hand, velvet ? red : ink);
 #undef ORLOK_SHAPE
     cairo_restore(cr);
-    return true;
 }

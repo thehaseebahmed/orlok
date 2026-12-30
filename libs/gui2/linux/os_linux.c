@@ -1,6 +1,7 @@
 // Core Linux process/spawn utilities, thread-safe string rings, private file I/O, and macOS stubs.
 #define _GNU_SOURCE
 #include "os_linux_internal.h"
+#include "orlok_icon.h"
 #include "os_linux_motion.h"
 #include "os_linux_theme.h"
 
@@ -715,8 +716,8 @@ uint64_t switchblade_mac_set_app_icon(const uint8_t *slug, uint64_t len) { (void
 // so Linux has no Thread variants, and the caller falls back to the plain ones.
 uint64_t switchblade_mac_app_icon_path(const uint8_t *slug, uint64_t slug_len, uint8_t *out, uint64_t out_cap) {
     const char *name = NULL;
-    if (slug_len == 4u && memcmp(slug, "vamp", 4u) == 0) name = "orlok-icon:vamp";
-    if (slug_len == 6u && memcmp(slug, "velvet", 6u) == 0) name = "orlok-icon:velvet";
+    if (slug_len == 4u && memcmp(slug, "vamp", 4u) == 0) name = ORLOK_ICON_VAMP;
+    if (slug_len == 6u && memcmp(slug, "velvet", 6u) == 0) name = ORLOK_ICON_VELVET;
     size_t n = name ? strlen(name) : 0u;
     if (n == 0u || n > out_cap) return 0u;
     memcpy(out, name, n);

@@ -6,6 +6,7 @@
 #endif
 
 #include "image_linux.h"
+#include "orlok_icon.h"
 #include "image_linux_pixbuf.h"
 #include "switchblade_abi.h"
 
@@ -191,6 +192,20 @@ static uint8_t *surface_to_straight_rgba(cairo_surface_t *surf, uint16_t pw, uin
     return rgba;
 }
 
+// Orlok's own icon (orlok_icon.h) as a square picture, or NULL when `spec` names anything else.
+static cairo_surface_t *own_icon_surface(const uint8_t *spec, size_t spec_len, uint32_t px) {
+    char name[32];
+    if (!spec || spec_len >= sizeof(name) || px == 0u || px > 4096u) return NULL;
+    memcpy(name, spec, spec_len);
+    name[spec_len] = '\0';
+    if (!orlok_icon_known(name)) return NULL;
+    cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, (int)px, (int)px);
+    cairo_t *cr = cairo_create(surf);
+    orlok_icon_draw(cr, name, px);
+    cairo_destroy(cr);
+    return surf;
+}
+
 uint8_t *sb_image_decode_thumb_rgba(
     uint64_t kind, const uint8_t *spec, size_t spec_len,
     uint16_t req_pw, uint16_t req_ph, uint16_t rad_milli, float scale,
@@ -207,11 +222,13 @@ uint8_t *sb_image_decode_thumb_rgba(
                     : ((kind == SWITCHBLADE_THUMB_CARD) ? 512u : 128u);
 
     size_t file_len = 0u;
-    uint8_t *file_buf = read_regular_file_capped(spec, spec_len, &file_len);
-    if (!file_buf) return NULL;
+    cairo_surface_t *src = own_icon_surface(spec, spec_len, req_pw > req_ph ? req_pw : req_ph);
+    uint8_t *file_buf = src ? NULL : read_regular_file_capped(spec, spec_len, &file_len);
+    if (!src && !file_buf) return NULL;
 
-    cairo_surface_t *src = NULL;
-    if (is_png_bytes(file_buf, file_len)) {
+    if (src) {
+        // Drawn at the size asked for.
+    } else if (is_png_bytes(file_buf, file_len)) {
         src = decode_png_surface(file_buf, file_len);
     } else if (is_pixbuf_raster_bytes(file_buf, file_len)) {
         src = sb_image_decode_pixbuf(file_buf, file_len, max_px);

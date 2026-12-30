@@ -1,7 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "text_linux_atlas.h"
 #include "icon_linux_internal.h"
-#include "orlok_icon.h"
 #include <fontconfig/fontconfig.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -463,8 +462,7 @@ static IconEntry *atlas_get_or_raster(
         cairo_fill(cr);
     } else if (base_kind == GUI2_ICON_THUMB) {
         double r_pt = (size_milli > 0u) ? ((double)size_milli / 16.0) : 8.0;
-        if (!orlok_icon_draw(cr, nbuf, px_w, px_h) &&
-            !sb_icon_draw_thumb_png_cover(cr, nbuf, px_w, px_h, r_pt * (double)scale)) {
+        if (!sb_icon_draw_thumb_png_cover(cr, nbuf, px_w, px_h, r_pt * (double)scale)) {
             cairo_destroy(cr);
             cairo_surface_destroy(surf);
             return NULL;

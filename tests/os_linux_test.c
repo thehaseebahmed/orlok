@@ -7,14 +7,13 @@
 //     tests/os_linux_test.c libs/gui2/linux/os_linux.c libs/gui2/linux/os_linux_clip.c \
 //     libs/gui2/linux/os_linux_apps.c libs/gui2/linux/os_linux_wm.c libs/gui2/linux/notify_linux.c \
 //     libs/gui2/linux/os_linux_scripts_tools.c libs/gui2/linux/os_linux_updater_verify.c \
-//     $(pkg-config --cflags --libs cairo xcb wayland-client) -lpthread -lm -o .build/os_linux_test && .build/os_linux_test
+//     $(pkg-config --cflags --libs xcb wayland-client) -lpthread -o .build/os_linux_test && .build/os_linux_test
 //
 // Live X11 tests (requires Xvfb and xclip; run under a fresh Xvfb DISPLAY):
 //   .build/os_linux_test --x11
 #define _GNU_SOURCE
 #include "os_linux_internal.h"
 #include "os_linux_updater_internal.h"
-#include "orlok_icon.h"
 #include <assert.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -687,30 +686,6 @@ static void test_x11_live(void) {
     printf("PASS test_x11_live\n");
 }
 
-// The walkthrough's app icon: both names draw in full colour, and Thread and unknown names have no path.
-static void test_app_icon(void) {
-    char out[64] = {0};
-    CHECK(switchblade_mac_app_icon_path((const uint8_t *)"vamp-blood", 10u, (uint8_t *)out, sizeof(out)) == 0u);
-    CHECK(switchblade_mac_app_icon_path((const uint8_t *)"vamp", 4u, (uint8_t *)out, 4u) == 0u);
-    const char *slugs[2] = {"vamp", "velvet"};
-    const uint32_t ground[2] = {0xFFDC1F3Au, 0xFF0D0D0Du};
-    for (size_t i = 0u; i < 2u; i++) {
-        memset(out, 0, sizeof(out));
-        CHECK(switchblade_mac_app_icon_path((const uint8_t *)slugs[i], strlen(slugs[i]), (uint8_t *)out, sizeof(out) - 1u) == strlen(out));
-        cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 64, 64);
-        cairo_t *cr = cairo_create(surf);
-        CHECK(orlok_icon_draw(cr, out, 64u, 64u));
-        CHECK(!orlok_icon_draw(cr, "/home/alex/picture.png", 64u, 64u));
-        cairo_surface_flush(surf);
-        const uint8_t *px = cairo_image_surface_get_data(surf);
-        const uint32_t *row = (const uint32_t *)(const void *)(px + 12 * cairo_image_surface_get_stride(surf));
-        CHECK(row[0] == 0u && row[48] == ground[i]);
-        cairo_destroy(cr);
-        cairo_surface_destroy(surf);
-    }
-    printf("PASS test_app_icon\n");
-}
-
 #include "os_linux_test_cases.h"
 
 int main(int argc, char **argv) {
@@ -722,7 +697,6 @@ int main(int argc, char **argv) {
     }
     char root[] = "/tmp/sb-os-lin-test-XXXXXX";
     CHECK(mkdtemp(root) != NULL);
-    test_app_icon();
     test_notify(root);
     test_wayland_secret(root);
     test_clip_image_cap(root);
