@@ -49,7 +49,7 @@ priv fn snap_demo_state() -> LauncherState {
     st.dict.entry = dict_demo_lookup("serendipity")
     let ctx = RootQueryContext { now_s: SNAP_NOW_S, tz_offset_s: 0, limit: MAX_RESULTS }
     st.rows = build_root_rows(st.catalog.cat, st.idx, st.catalog.cmds, st.catalog.emojis, st.catalog.quicklinks, st.catalog.snippets.items, st.catalog.scripts.items, st.live.procs, st.catalog.usage, st.overrides, "", SearchScope.Root, ctx)
-    st.live.root_widgets = build_active_root_widgets(st.live, st.weather, st.clipboard, st.chat, st.catalog.cat, SNAP_NOW_S, 0)
+    st.live.root_widgets = build_active_root_widgets(st.live, st.weather, st.clipboard, st.chat, st.catalog.cat, st.overrides, SNAP_NOW_S, 0)
     st
 }
 
@@ -111,7 +111,7 @@ test "all ViewModes emit valid JSON snapshots, exact hit-test rects, and zero la
     let snap_g = snap_render(mut st_g, ViewMode.Settings)
     assert snap_g.audit_warnings.len() == 0 && snap_find(snap_g, "setting:login_item") is .Some && snap_find(snap_g, "setting:dock_icon") is .Some && snap_find(snap_g, "tab:general") is .Some(UiElement { selected: true, .. })
     if snap_find(snap_s, "swatch:copper") is .Some(sw) {
-        let ry = settings_list_viewport(8).row_y(0.0, 1)
+        let ry = settings_list_viewport(7).row_y(0.0, 2)
         assert hit_test_accent_swatch(ry, sw.rect.x + sw.rect.w * 0.5, sw.rect.y + sw.rect.h * 0.5) == Option<AccentPreset>.Some(AccentPreset.Copper)
     } else { assert false }
 

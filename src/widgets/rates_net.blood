@@ -59,22 +59,43 @@ priv fn rates_day_is_safe(day: str) -> bool {
     true
 }
 
-/// Format `FIAT\tYYYY-MM-DD\tCODE=units_per_usd\t...\n`. USD (index 0) is never sent and never
-/// counts as a usable rate, so a USD-only payload returns `None` and triggers the fallback source.
+/// Format `FIAT\tYYYY-MM-DD\tCODE=units_per_usd\t...\n`. The 15 non-USD core codes come first in
+/// `RATES_FIAT_CODES` order, followed by all other valid `[A-Z]{3}` codes sorted, deduplicated, and
+/// capped so total fiat entries (including USD) stay within `RATES_FIAT_MAX`. USD (index 0) is never
+/// sent and never counts as a usable rate, so a USD-only payload returns `None` and triggers fallback.
 priv fn rates_fiat_tsv(rates: std.json.Value, day: str) -> Option<str> {
     if !rates_day_is_safe(day) { return .None }
-    let out = std.bytes.Bytes.with_capacity(256)
+    let std.json.Value.Object { keys, values } = rates else { return .None }
+    let out = std.bytes.Bytes.with_capacity(512)
     out.push_str("FIAT\t")
     out.push_str(day)
     let n: u64 = 0
-    for i in 1..14 {
+    for i in 1..RATES_FIAT_CODES.len() {
         let code = rates_fiat_code(i)
         let val = json_get(rates, code) ?? continue
         let d = rates_json_positive_f64(val) ?? continue
+        if !rates_is_usable_fiat_rate(d) { continue }
         out.push_byte('\t')
         out.push_str(code)
         out.push_byte('=')
         rates_push_f64(mut out, d)
+        n = n + 1
+    }
+    let extras: Vec<ExtraFiatRate> = []
+    let count = std.num.min(keys.len(), values.len())
+    for i: u64 in 0..count {
+        let code = keys[i]
+        if !rates_is_fiat_code(code) || rates_core_fiat_index(code) is .Some { continue }
+        let d = rates_json_positive_f64(values[i]) ?? continue
+        if !rates_is_usable_fiat_rate(d) { continue }
+        let _ = rates_set_extra_fiat(mut extras, code, d)
+    }
+    rates_sort_extra_fiat(mut extras)
+    for i: u64 in 0..extras.len() {
+        out.push_byte('\t')
+        out.push_str(extras[i].code)
+        out.push_byte('=')
+        rates_push_f64(mut out, extras[i].usd_per)
         n = n + 1
     }
     if n == 0 { return .None }

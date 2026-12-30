@@ -151,7 +151,14 @@ test "Screen OCR records parse to copied text, empty or cancelled" {
     if screen_ocr_parse("OK\tHello\nWorld") is ScreenOcrResult.Copied { text } {
         assert text == "Hello\nWorld"
     }
-    assert screen_ocr_parse("ERROR") is ScreenOcrResult.Failed
+    assert screen_ocr_parse("ERROR") is ScreenOcrResult.Failed { .. }
+    if screen_ocr_parse("ERROR\n") is ScreenOcrResult.Failed { reason } {
+        assert reason == ""
+    }
+    assert screen_ocr_parse("ERROR\tInstall tesseract to use Screen OCR") is ScreenOcrResult.Failed { .. }
+    if screen_ocr_parse("ERROR\tInstall tesseract to use Screen OCR\n") is ScreenOcrResult.Failed { reason } {
+        assert reason == "Install tesseract to use Screen OCR"
+    }
     assert screen_ocr_parse("EMPTY\n") is ScreenOcrResult.Empty
     assert screen_ocr_parse("CANCEL\n") is ScreenOcrResult.Cancelled
     assert screen_ocr_parse("") is ScreenOcrResult.Cancelled
@@ -268,6 +275,27 @@ test "Audio click glides, drag follows sub-percent motion without rewriting, and
             app_dispatch_event(mut st, mut vs, host, ui.HostEvent { kind: 7, a: 'k', mods: MOD_CMD, ..host_event_zero() }, 109)
             app_dispatch_event(mut st, mut vs, host, drag, 110)
             assert st.overlay.actions.open && st.live.audio.volume_pct == 50
+        }
+    }
+}
+
+test "live app_audio_reload and app_audio_on_ready ignore an empty not-yet-ready snapshot" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let st = test_launcher(ViewMode.Root, false)
+            assert st.is_live() && !st.live.audio.loaded
+            st.dirty = false
+            app_audio_reload(mut st)
+            assert !st.live.audio.loaded && st.live.audio.devices.len() == 0 && !st.dirty
+
+            AudioState.parse_tsv(mut st.live.audio, "VOL\t42\t0\t1\nDEV\t71\tout\t1\tusb\tStudio Display Speakers\n")
+            st.dirty = false
+            app_audio_reload(mut st)
+            assert st.live.audio.loaded && st.live.audio.volume_pct == 42 && st.live.audio.devices.len() == 1 && !st.dirty
+
+            app_audio_on_ready(mut st, host)
+            assert st.live.audio.loaded && st.live.audio.volume_pct == 42 && st.live.audio.devices.len() == 1 && !st.dirty
         }
     }
 }

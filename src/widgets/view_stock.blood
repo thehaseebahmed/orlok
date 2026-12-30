@@ -128,7 +128,7 @@ priv fn stock_qbez(p0x: f32, p0y: f32, p1x: f32, p1y: f32, p2x: f32, p2y: f32, t
 
 /// Render one key metric cell inside the bottom 4-column stats footer.
 priv fn stock_emit_stat_cell(mut vs: LauncherViewState, x: f32, y: f32, w: f32, label: str, value: str, clip: ui.Rect) {
-    view_ink_text(mut vs, ui.Rect { x, y, w, h: 14.0 }, clip, label, TYPE_MICRO, 2, 0, Ink.Faint, State.Rest)
+    view_ink_text(mut vs, ui.Rect { x, y, w, h: 15.0 }, clip, label, TYPE_MICRO, 2, 0, Ink.Faint, State.Rest)
     view_ink_text(mut vs, ui.Rect { x, y: y + 16.0, w, h: 18.0 }, clip, value, TYPE_LABEL, WEIGHT_TABULAR_MEDIUM, 0, Ink.Text, State.Selected)
 }
 
@@ -253,7 +253,7 @@ priv fn view_emit_stock_card(
         let yvs: [i64; 3] = [max_v, mid_v, min_v]
         for gi: u64 in 0..3 {
             view_rule(mut vs, ui.Rect { x: plot.x, y: ys[gi], w: plot.w, h: RULE_W }, clip, grid_col)
-            view_ink_text(mut vs, ui.Rect { x: plot.right() + 8.0, y: ys[gi] - 7.0, w: 62.0, h: 14.0 }, clip, stock_fmt_price(yvs[gi], q.currency), TYPE_MICRO, WEIGHT_TABULAR, 2, Ink.Faint, State.Rest)
+            view_ink_text(mut vs, ui.Rect { x: plot.right() + 8.0, y: ys[gi] - 7.5, w: 62.0, h: 15.0 }, clip, stock_fmt_price(yvs[gi], q.currency), TYPE_MICRO, WEIGHT_TABULAR, 2, Ink.Faint, State.Rest)
         }
 
         let xs: Vec<f32> = Vec.with_capacity(n_pts)
@@ -312,7 +312,7 @@ priv fn view_emit_stock_card(
             let frac = xi.to_f32() / 3.0
             let align: u8 = if xi == 0 { 0 } else if xi == 3 { 2 } else { 1 }
             let tx = if xi == 0 { plot.x } else if xi == 3 { plot.right() - 56.0 } else { plot.x + plot.w * frac - 28.0 }
-            view_ink_text(mut vs, ui.Rect { x: tx, y: plot.bottom() + 7.0, w: 56.0, h: 14.0 }, clip, x_lbls[xi], TYPE_MICRO, WEIGHT_TABULAR, align, Ink.Faint, State.Rest)
+            view_ink_text(mut vs, ui.Rect { x: tx, y: plot.bottom() + 6.0, w: 56.0, h: 15.0 }, clip, x_lbls[xi], TYPE_MICRO, WEIGHT_TABULAR, align, Ink.Faint, State.Rest)
         }
     } else {
         let msg = if q.status is StockStatus.Error {

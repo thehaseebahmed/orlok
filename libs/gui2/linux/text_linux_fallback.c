@@ -8,7 +8,32 @@
 #include <stdio.h>
 #include <string.h>
 
-bool sb_text_fc_find_for_cp(uint32_t cp, char *out, size_t out_sz) {
+// Read FC_INDEX from a matched Fontconfig pattern (for .ttc collections and variable-font
+// named instances), defaulting to 0 and clamping negative values so FT_New_Face opens a face.
+int sb_text_fc_read_face_index(const FcPattern *pat) {
+    int idx = 0;
+    if (!pat || FcPatternGetInteger(pat, FC_INDEX, 0, &idx) != FcResultMatch || idx < 0) return 0;
+    return idx;
+}
+
+// Intern a (path, face_index) fallback face into a fixed-capacity table, returning its slot or -1.
+int8_t sb_text_dyn_fb_intern(char (*paths)[512], int *indices, uint32_t *io_count, uint32_t cap,
+                             const char *path, int face_index) {
+    if (!paths || !indices || !io_count || !path || !path[0] || cap > 127u) return -1;
+    if (face_index < 0) face_index = 0;
+    uint32_t n = *io_count;
+    for (uint32_t i = 0; i < n; i++) {
+        if (indices[i] == face_index && strcmp(paths[i], path) == 0) return (int8_t)i;
+    }
+    if (n >= cap) return -1;
+    snprintf(paths[n], sizeof(paths[n]), "%s", path);
+    indices[n] = face_index;
+    *io_count = n + 1u;
+    return (int8_t)n;
+}
+
+bool sb_text_fc_find_for_cp(uint32_t cp, char *out, size_t out_sz, int *out_face_index) {
+    if (out_face_index) *out_face_index = 0;
     if (!out || out_sz == 0 || cp < 0x20u || cp > 0x10FFFFu) return false;
     FcPattern *pat = FcPatternCreate();
     FcCharSet *cs = FcCharSetCreate();
@@ -33,6 +58,7 @@ bool sb_text_fc_find_for_cp(uint32_t cp, char *out, size_t out_sz) {
             FcCharSetHasChar(mcs, (FcChar32)cp) &&
             FcPatternGetString(m, FC_FILE, 0, &file) == FcResultMatch && file) {
             snprintf(out, out_sz, "%s", (const char *)file);
+            if (out_face_index) *out_face_index = sb_text_fc_read_face_index(m);
             ok = true;
         }
         FcPatternDestroy(m);

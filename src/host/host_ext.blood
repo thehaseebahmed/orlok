@@ -63,14 +63,16 @@ priv fn host_ext_run_argv(
 /// local-file, code-execution, and network-mount schemes.
 priv fn ext_url_allowed(url: str) -> bool {
     let s = std.text.trim(url)
-    if s.len() < 4 || s.len() > 4096 { return false }
+    // Match switchblade_mac_open_url on macOS, Windows, and Linux (max 4095 bytes).
+    if s.len() < 4 || s.len() >= 4096 { return false }
     for i: u64 in 0..s.len() {
         let b = s.byte(i)
         if b <= 0x20 || b == 0x7f { return false }
     }
     let colon = (try std.text.find(s, ":")).ok() ?? return false
-    // Reject single-letter schemes so Windows drive-letter paths (e.g. `C:\...`) cannot pass.
-    if colon < 2 || colon > 64 { return false }
+    // Reject single-letter schemes so Windows drive-letter paths (e.g. `C:\...`) cannot pass,
+    // and require a non-empty body that does not start with a backslash.
+    if colon < 2 || colon > 64 || colon + 1 >= s.len() || s.byte(colon + 1) == '\\' { return false }
     let first = std.text.ascii_lower(s.byte(0))
     if first < 'a' || first > 'z' { return false }
     for i: u64 in 1..colon {
@@ -79,6 +81,11 @@ priv fn ext_url_allowed(url: str) -> bool {
         if !ok { return false }
     }
     let scheme = std.text.lower(s[0..colon])
+    if (scheme == "http" || scheme == "https")
+        && (s.len() <= colon + 3 || s.byte(colon + 1) != '/' || s.byte(colon + 2) != '/')
+    {
+        return false
+    }
     if scheme.starts_with("ms-") || scheme.starts_with("microsoft-edge") {
         return false
     }
@@ -86,12 +93,13 @@ priv fn ext_url_allowed(url: str) -> bool {
         "file" | "javascript" | "data" | "vbscript" | "jscript" | "livescript" | "mocha"
         | "ssh" | "sftp" | "ftp" | "telnet" | "gopher" | "ldap" | "ldaps"
         | "smb" | "cifs" | "afp" | "nfs" | "dav" | "davs" | "webdav" | "webdavs"
-        | "vnc" | "rdp" | "jar" | "blob" | "about" | "view-source" | "filesystem"
+        | "vnc" | "rdp" | "jar" | "jnlp" | "blob" | "about" | "view-source" | "filesystem"
         | "shell" | "search" | "search-ms" | "mhtml" | "mk" | "its" | "hcp" | "res"
         | "net.tcp" | "net.pipe" | "ie.http" | "ie.https" | "ieframe"
         | "chrome" | "chrome-extension" | "edge" | "moz-extension"
         | "cmd" | "powershell" | "pwsh" | "wsl" | "mshta" | "hta"
-        | "wscript" | "cscript" | "rundll32" | "applescript" | "osascript" | "x-man-page" => false
+        | "wscript" | "cscript" | "rundll32" | "applescript" | "osascript" | "x-man-page"
+        | "orlok" | "switchblade" | "switchblade-runas" => false
         _ => true
     }
 }

@@ -70,6 +70,11 @@ test "eval_cron pads numeric clock fields while keeping wildcards, steps, and ra
     assert eval_cron("0 0 */2 */3 *") is .Some
     assert eval_cron("0 0 * * 0") is .Some
     assert eval_cron("0 0 * * 7") is .Some
+    assert eval_cron("0 0-23 1 */2 1") is .Some(DevToolAnswer { title: "At 0-23:00 (dom 1, mon */2, dow 1)", .. })
+    assert eval_cron("0 9 1 */2 1") is .Some(DevToolAnswer { title: "At 9:00 AM (dom 1, mon */2, dow 1)", .. })
+    assert eval_cron("0 9 */2 1 1") is .Some(DevToolAnswer { title: "At 9:00 AM (dom */2, mon 1, dow 1)", .. })
+    assert eval_cron("0 9 1 1 */2") is .Some(DevToolAnswer { title: "At 9:00 AM (dom 1, mon 1, dow */2)", .. })
+    assert eval_cron("0 9 1 1 1") is .None
 }
 
 test "JWT decoder extracts subject and expiry status offline" {
@@ -84,6 +89,24 @@ test "JWT decoder extracts subject and expiry status offline" {
             assert a.subtitle.contains("Expires in 3h")
             assert a.copy_text.contains("\"sub\":\"kit\"")
         }
+        // RFC 7519 NumericDate permits fractional and exponent JSON numbers.
+        let frac_exp = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1IiwiZXhwIjoxNzAwMDAwMDAwLjV9.c2ln"
+        let frac_past = eval_devtools(frac_exp, 1700003600)
+        if frac_past is .Some(a) { assert a.subtitle.contains("Expired 1h ago") } else { assert false }
+        let frac_fut_pay = base64_encode_str("{\"sub\":\"u\",\"exp\":1700007200.5}")
+        if eval_devtools("$hdr.$frac_fut_pay.sig", 1700000000) is .Some(a) { assert a.subtitle.contains("Expires in 2h") } else { assert false }
+        let zero_frac_pay = base64_encode_str("{\"sub\":\"u\",\"exp\":1699996400.0}")
+        if eval_devtools("$hdr.$zero_frac_pay.sig", 1700000000) is .Some(a) { assert a.subtitle.contains("Expired 1h ago") } else { assert false }
+        let no_exp_pay = base64_encode_str("{\"sub\":\"u\"}")
+        if eval_devtools("$hdr.$no_exp_pay.sig", 1700000000) is .Some(a) { assert a.subtitle.contains("No exp claim") } else { assert false }
+        assert parse_numeric_date_i64("1.7e9") == Option<i64>.Some(1700000000)
+        assert parse_numeric_date_i64("0.5") == Option<i64>.Some(0)
+        assert parse_numeric_date_i64("-0.0") == Option<i64>.Some(0)
+        assert parse_numeric_date_i64("9223372036854775807.9") == Option<i64>.Some(9223372036854775807)
+        assert parse_numeric_date_i64("9223372036854775808") is .None
+        assert parse_numeric_date_i64("1e30") is .None
+        assert parse_numeric_date_i64("-1") is .None
+        assert parse_numeric_date_i64("1700.") is .None
     }
 }
 
@@ -224,4 +247,79 @@ test "CSPRNG password and UUIDv4 generators have zero modulo bias, same-now_s un
             assert st.onboarding.answer.title != onb_pw1 && dt_in_password_charset(st.onboarding.answer.title)
         }
     }
+}
+
+test "pasting a generated password in live mode uses concealed paste-back and never writes plain text" {
+    let host = HostHandle { raw: 0 }
+    provide { std.sys.Host, ClipboardSimStore, AppTest } { provide { Clipboard.Sim } {
+        let vs = LauncherViewState.new()
+        let st = LauncherState { visible: true, demo: false, headless: false, ..test_launcher(ViewMode.Root, false) }
+        ClipboardHistory.set_recording(mut st.clipboard, true)
+        app_commit_query_edit(mut st, mut vs, host, ("password", 8, 8))
+        assert st.rows.len() >= 1 && st.rows[0].sensitive
+        let pw = st.rows[0].copy_text.clone()
+
+        // Ctrl+Enter / Cmd+Enter (PasteClip) uses start_paste_secret, hides, and skips history.
+        app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.PasteClip, 1000)
+        let ws1 = ClipboardSimControl.writes()
+        assert ws1.len() == 1 && ws1[0].tag == "paste_secret" && ws1[0].secret && ws1[0].value == pw
+        assert !st.visible && st.clipboard.items.len() == 0
+
+        // When paste-back is unavailable, fallback still writes concealed (never standard text).
+        st.visible = true
+        ClipboardSimControl.set_reject_pastes(true)
+        app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.PasteClip, 2000)
+        let ws2 = ClipboardSimControl.writes()
+        assert ws2.len() == 2 && ws2[1].tag == "text" && ws2[1].secret && ws2[1].value == pw
+        assert st.overlay.toast == "Copied password" && !std.text.contains(st.overlay.toast, pw)
+
+        // When concealed writes are also refused, nothing is written and a safe error toast shows.
+        ClipboardSimControl.set_reject_writes(true)
+        app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.PasteClip, 3000)
+        assert ClipboardSimControl.writes().len() == 2
+        assert std.text.starts_with(st.overlay.toast, "Couldn't copy password safely")
+        assert !std.text.contains(st.overlay.toast, pw)
+
+        // Non-sensitive UUID paste-back still takes the normal paste path.
+        ClipboardSimControl.set_reject_writes(false)
+        ClipboardSimControl.set_reject_pastes(false)
+        app_commit_query_edit(mut st, mut vs, host, ("uuid", 4, 4))
+        assert st.rows.len() >= 1 && !st.rows[0].sensitive
+        app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.PasteClip, 4000)
+        let ws3 = ClipboardSimControl.writes()
+        assert ws3.len() == 3 && ws3[2].tag == "paste" && !ws3[2].secret
+    } }
+}
+
+test "url decode and url encode yield to explicit inline transforms while plain url still encodes" {
+    assert eval_devtools_memo("url decode a%20b", 1700000000, DevToolMemo {}) is .None
+    assert eval_devtools_memo("url encode a b", 1700000000, DevToolMemo {}) is .None
+    assert eval_devtools_memo("URL  DECODE  a%20b", 1700000000, DevToolMemo {}) is .None
+    assert eval_devtools_memo("url a b", 1700000000, DevToolMemo {}) is .Some(DevToolAnswer { copy_text: "a%20b", .. })
+    assert eval_devtools_memo("url decode", 1700000000, DevToolMemo {}) is .Some(DevToolAnswer { copy_text: "decode", .. })
+
+    let ctx1 = RootQueryContext { now_s: 1700000000, limit: 1 }
+    let dec = build_root_rows(CatalogIndex.new(), SearchIndex.from_entries([]), [], [], [], [], [], [], UsageStore.new(), OverrideStore.new(), "url decode a%20b", SearchScope.Root, ctx1)
+    assert dec.len() == 1 && dec[0].copy_text == "a b"
+
+    let enc = build_root_rows(CatalogIndex.new(), SearchIndex.from_entries([]), [], [], [], [], [], [], UsageStore.new(), OverrideStore.new(), "url encode a b", SearchScope.Root, RootQueryContext { now_s: 1700000000, limit: 1 })
+    assert enc.len() == 1 && enc[0].copy_text == "a%20b"
+
+    let plain = build_root_rows(CatalogIndex.new(), SearchIndex.from_entries([]), [], [], [], [], [], [], UsageStore.new(), OverrideStore.new(), "url a b", SearchScope.Root, RootQueryContext { now_s: 1700000000, limit: 1 })
+    assert plain.len() == 1 && plain[0].copy_text == "a%20b"
+}
+
+test "JSON search preview preserves spaces inside quoted strings and collapses outer whitespace" {
+    let a = eval_devtools_memo("{\"a b\":1,\"a  b\":2}", 1700000000, DevToolMemo {})
+    let b = eval_devtools_memo("{\"a  b\":1,\"a b\":2}", 1700000000, DevToolMemo {})
+    assert a is .Some(DevToolAnswer { title: "{\"a b\":1,\"a  b\":2}", .. })
+    assert b is .Some(DevToolAnswer { title: "{\"a  b\":1,\"a b\":2}", .. })
+
+    let spaced = eval_devtools_memo("{\n  \"a  b\" :  1,\n  \"c\\\"  d\": \"x   y\",\n  \"e\\\\\":   2\n}", 1700000000, DevToolMemo {})
+    assert spaced is .Some(DevToolAnswer { title: "{ \"a  b\" : 1, \"c\\\"  d\": \"x   y\", \"e\\\\\": 2 }", .. })
+
+    let long_val = std.text.repeat("é", 80)
+    let long_prev = json_make_preview("{\"k\":\"$long_val\"}")
+    assert long_prev.len() <= CLIP_PREVIEW_MAX_BYTES && long_prev.ends_with("…")
+    assert std.bytes.is_valid_utf8(long_prev)
 }

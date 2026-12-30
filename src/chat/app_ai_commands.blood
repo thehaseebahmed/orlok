@@ -19,6 +19,7 @@ priv fn app_ai_notify(mut st: LauncherState, host: HostHandle, msg: str, ttl_ms:
 /// Run prompt command `cmd` (`ExtExec.Prompt`) with inline argument `arg`.
 priv fn app_ai_launch(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, cmd: ExtCmd, arg: str, now_ns: u64) needs { AppServices, std.sys.Clock } {
     st.live.ai.awaiting = .None
+    st.live.translator.pending_open_seq = 0
     let hidden = st.is_live() && !st.visible
     let need_target = st.platform.is_windows() && ai_run_mode(cmd.mode) is AiRunMode.Paste
     let capture = (hidden && need_target) ||
@@ -253,7 +254,11 @@ priv fn app_ai_paste_result(mut st: LauncherState, host: HostHandle, now_ns: u64
         app_set_toast(mut st, "No answer to paste", now_ns)
     } else {
         app_paste_back_text(mut st, host, txt, "answer", false, now_ns)
-        app_ai_dismiss_result(mut st, host, AiRunEnd.Pasted)
+        if st.overlay.card is PanelCard.AxPrimer { .. } { return () }
+        if !st.visible || !st.is_live() {
+            st.panel.reset_to_root_on_show = true
+            app_ai_dismiss_result(mut st, host, AiRunEnd.Pasted)
+        }
     }
 }
 

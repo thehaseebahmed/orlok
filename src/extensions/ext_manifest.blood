@@ -89,6 +89,37 @@ priv fn toml_is_key_byte(b: u8) -> bool {
     std.text.is_ascii_alnum(b) || b == '_' || b == '-'
 }
 
+priv fn toml_skip_hspace(mut c: TomlCursor) {
+    while c.pos < c.src.len() && (c.src.byte(c.pos) == ' ' || c.src.byte(c.pos) == '\t') {
+        c.pos = c.pos + 1
+    }
+}
+
+/// Consume a TOML multiline basic string line-ending backslash and following whitespace/newlines.
+priv fn toml_skip_line_continuation(mut c: TomlCursor) -> bool {
+    let j = c.pos + 1
+    while j < c.src.len() && (c.src.byte(j) == ' ' || c.src.byte(j) == '\t') { j = j + 1 }
+    let at_nl = j < c.src.len() && (c.src.byte(j) == '\n'
+        || (c.src.byte(j) == '\r' && j + 1 < c.src.len() && c.src.byte(j + 1) == '\n'))
+    if !at_nl { return false }
+    while j < c.src.len() {
+        let b = c.src.byte(j)
+        if b == ' ' || b == '\t' {
+            j = j + 1
+        } else if b == '\n' {
+            j = j + 1
+            c.line = c.line + 1
+        } else if b == '\r' && j + 1 < c.src.len() && c.src.byte(j + 1) == '\n' {
+            j = j + 2
+            c.line = c.line + 1
+        } else {
+            break ()
+        }
+    }
+    c.pos = j
+    true
+}
+
 priv fn toml_parse_string(mut c: TomlCursor, mut diags: Vec<ExtDiagnostic>) -> Option<str> {
     let q = c.src.byte(c.pos)
     let start_line = c.line
@@ -109,16 +140,18 @@ priv fn toml_parse_string(mut c: TomlCursor, mut diags: Vec<ExtDiagnostic>) -> O
         let b = c.src.byte(c.pos)
         if triple {
             if b == q && c.pos + 2 < c.src.len() && c.src.byte(c.pos + 1) == q && c.src.byte(c.pos + 2) == q {
-                c.pos = c.pos + 3
+                let extra: u64 = 0
+                while extra < 2 && c.pos + 3 + extra < c.src.len() && c.src.byte(c.pos + 3 + extra) == q {
+                    buf.push_byte(q)
+                    extra = extra + 1
+                }
+                c.pos = c.pos + 3 + extra
                 return .Some(bytes_into_str(buf))
             }
             if b == '\n' { c.line = c.line + 1 }
             if !literal && b == '\\' && c.pos + 1 < c.src.len() {
-                let esc = c.src.byte(c.pos + 1)
-                if esc == '"' || esc == '\\' || esc == '/' { buf.push_byte(esc); c.pos = c.pos + 2; continue }
-                if esc == 'n' { buf.push_byte('\n'); c.pos = c.pos + 2; continue }
-                if esc == 'r' { buf.push_byte('\r'); c.pos = c.pos + 2; continue }
-                if esc == 't' { buf.push_byte('\t'); c.pos = c.pos + 2; continue }
+                if toml_parse_escape(mut c, mut buf, mut diags, c.line) { continue }
+                if toml_skip_line_continuation(mut c) { continue }
             }
             if b != '\r' { buf.push_byte(b) }
             c.pos = c.pos + 1
@@ -136,11 +169,7 @@ priv fn toml_parse_string(mut c: TomlCursor, mut diags: Vec<ExtDiagnostic>) -> O
                     ext_push_err(mut diags, start_line, "ext.manifest.syntax", "trailing escape in string")
                     return .None
                 }
-                let esc = c.src.byte(c.pos + 1)
-                if esc == '"' || esc == '\\' || esc == '/' { buf.push_byte(esc); c.pos = c.pos + 2; continue }
-                if esc == 'n' { buf.push_byte('\n'); c.pos = c.pos + 2; continue }
-                if esc == 'r' { buf.push_byte('\r'); c.pos = c.pos + 2; continue }
-                if esc == 't' { buf.push_byte('\t'); c.pos = c.pos + 2; continue }
+                if toml_parse_escape(mut c, mut buf, mut diags, start_line) { continue }
                 ext_push_err(mut diags, start_line, "ext.manifest.syntax", "unsupported string escape")
                 c.pos = c.pos + 2
                 continue
@@ -151,6 +180,48 @@ priv fn toml_parse_string(mut c: TomlCursor, mut diags: Vec<ExtDiagnostic>) -> O
     }
     ext_push_err(mut diags, start_line, "ext.manifest.syntax", "unterminated string literal")
     .None
+}
+
+/// Parse a TOML dotted table-header key (bare or single-line quoted segments) up to `]`.
+priv fn toml_parse_header_key(mut c: TomlCursor, line: u32, mut diags: Vec<ExtDiagnostic>) -> Option<Vec<str>> {
+    let parts: Vec<str> = []
+    while true {
+        toml_skip_hspace(mut c)
+        if c.pos >= c.src.len() {
+            ext_push_err(mut diags, line, "ext.manifest.syntax", "malformed section header")
+            return .None
+        }
+        let b = c.src.byte(c.pos)
+        if b == '"' || b == '\'' {
+            if c.pos + 2 < c.src.len() && c.src.byte(c.pos + 1) == b && c.src.byte(c.pos + 2) == b {
+                ext_push_err(mut diags, line, "ext.manifest.syntax", "malformed section header")
+                return .None
+            }
+            let seg = toml_parse_string(mut c, mut diags) ?? return .None
+            parts.push(seg)
+        } else {
+            let start = c.pos
+            while c.pos < c.src.len() && toml_is_key_byte(c.src.byte(c.pos)) { c.pos = c.pos + 1 }
+            if c.pos == start {
+                ext_push_err(mut diags, line, "ext.manifest.syntax", "malformed section header")
+                return .None
+            }
+            parts.push(c.src[start..c.pos].clone())
+        }
+        toml_skip_hspace(mut c)
+        if c.pos < c.src.len() && c.src.byte(c.pos) == '.' {
+            c.pos = c.pos + 1
+            continue
+        }
+        break ()
+    }
+    .Some(parts)
+}
+
+priv fn toml_header_canon(parts: Vec<str>) -> str {
+    let out: str = ""
+    for p in parts { out.push("${p.len()}:$p") }
+    out
 }
 
 priv fn toml_parse_value(mut c: TomlCursor, mut diags: Vec<ExtDiagnostic>) -> TomlVal {
@@ -270,6 +341,7 @@ priv fn ext_mode_parse(raw: str) -> Option<ScriptMode> {
 
 priv fn ext_apply_root_kv(mut m: ExtManifest, mut seen: ExtV2Seen, key: str, val: TomlVal, line: u32, strict: bool, mut diags: Vec<ExtDiagnostic>) {
     if key == "schema" {
+        seen.has_schema = true
         match val {
             TomlVal.Int { v } => {
                 m.schema = if v > std.u32.MAX.to_u64() { std.u32.MAX } else { v.to_u32() }
@@ -575,8 +647,9 @@ priv fn parse_ext_manifest(raw_src: str, strict: bool) -> ExtParseResult {
             let is_array = c.pos + 1 < c.src.len() && c.src.byte(c.pos + 1) == '['
             c.pos = c.pos + (if is_array { 2 } else { 1 })
             let h_start = c.pos
-            while c.pos < c.src.len() && c.src.byte(c.pos) != ']' && c.src.byte(c.pos) != '\n' && c.src.byte(c.pos) != '\r' {
-                c.pos = c.pos + 1
+            let parts = match toml_parse_header_key(mut c, line, mut diags) {
+                .Some(ps) => ps
+                .None => { toml_skip_to_eol(mut c); continue }
             }
             let hdr = std.text.trim(c.src[h_start..c.pos])
             let closed_ok = if is_array {
@@ -596,12 +669,13 @@ priv fn parse_ext_manifest(raw_src: str, strict: bool) -> ExtParseResult {
             }
             toml_skip_to_eol(mut c)
             seen_keys = Map.new()
+            let single = if parts.len() == 1 { parts[0].clone() } else { "" }
             if is_array {
                 section_scope = "[[$hdr]]"
-                if hdr == "commands" {
+                if single == "commands" {
                     m.commands.push(ExtCommandSpec { line })
                     section = TomlSection.Command
-                } else if hdr == "commands.arguments" || hdr == "commands.args" {
+                } else if parts.len() == 2 && parts[0] == "commands" && (parts[1] == "arguments" || parts[1] == "args") {
                     if m.commands.len() == 0 {
                         ext_push_err(mut diags, line, "ext.manifest.orphan_argument", "[[commands.arguments]] must follow a [[commands]] table")
                         section = TomlSection.Unknown
@@ -610,7 +684,7 @@ priv fn parse_ext_manifest(raw_src: str, strict: bool) -> ExtParseResult {
                         m.commands[ci].args.push(ExtArgSpec {})
                         section = TomlSection.CommandArg
                     }
-                } else if hdr == "widgets" {
+                } else if single == "widgets" {
                     m.widgets.push(ExtWidgetSpec { line })
                     section = TomlSection.Widget
                 } else {
@@ -619,20 +693,22 @@ priv fn parse_ext_manifest(raw_src: str, strict: bool) -> ExtParseResult {
                 }
             } else {
                 section_scope = "[$hdr]"
-                if seen_tables.contains(hdr) {
+                let tbl_key = toml_header_canon(parts)
+                if seen_tables.contains(tbl_key) {
                     ext_push_err(mut diags, line, "ext.manifest.duplicate_table", "duplicate table '[$hdr]'")
                 } else {
-                    seen_tables.insert(hdr.clone(), true)
+                    seen_tables.insert(tbl_key, true)
                 }
-                if hdr == "capabilities" {
+                if single == "capabilities" {
                     section = TomlSection.Capabilities
-                } else if hdr == "budget" {
+                } else if single == "budget" {
                     seen_v2.has_budget = true
                     seen_v2.budget_line = line
                     section = TomlSection.Budget
-                } else if hdr == "extension" {
+                } else if single == "extension" {
+                    seen_v2.has_legacy_ext = true
                     section = TomlSection.Root
-                } else if hdr == "provider" {
+                } else if single == "provider" {
                     section = TomlSection.Provider
                 } else {
                     ext_push_unknown_key(mut diags, strict, line, "manifest", "[$hdr]")

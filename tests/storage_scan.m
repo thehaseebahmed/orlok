@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/attr.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/vnode.h>
 #include <unistd.h>
@@ -17,13 +18,41 @@
 
 // Pre-included system headers above keep storage_directory.h isolated to hooks in this test unit.
 static bool test_clobber_close, test_clobber_closedir, test_clobber_free;
-static int test_readdir_err;
+static bool test_fail_getiopolicy, test_fail_setiopolicy;
+static int test_readdir_err, test_readdir_calls, test_open_calls, test_close_calls, test_setiopolicy_calls;
+static uint32_t test_fstatat_flags, test_lstat_flags, test_fstat_flags;
 static int (*test_bulk_fn)(int, void *, void *, size_t, uint64_t);
 
-static int test_close(int fd) { int rc = close(fd); if (test_clobber_close) errno = EACCES; return rc; }
+static int test_close(int fd) { test_close_calls++; int rc = close(fd); if (test_clobber_close) errno = EACCES; return rc; }
 static int test_closedir(DIR *dir) { int rc = closedir(dir); if (test_clobber_closedir) errno = EACCES; return rc; }
 static void test_free(void *ptr) { free(ptr); if (test_clobber_free) errno = EACCES; }
+static int test_open(const char *path, int flags) { test_open_calls++; return open(path, flags); }
+static int test_lstat(const char *path, struct stat *st) {
+    int rc = lstat(path, st);
+    if (rc == 0) st->st_flags |= test_lstat_flags;
+    return rc;
+}
+static int test_fstat(int fd, struct stat *st) {
+    int rc = fstat(fd, st);
+    if (rc == 0) st->st_flags |= test_fstat_flags;
+    return rc;
+}
+static int test_fstatat(int fd, const char *name, struct stat *st, int flags) {
+    int rc = fstatat(fd, name, st, flags);
+    if (rc == 0) st->st_flags |= test_fstatat_flags;
+    return rc;
+}
+static int test_getiopolicy_np(int iotype, int scope) {
+    if (test_fail_getiopolicy) { errno = EINVAL; return -1; }
+    return getiopolicy_np(iotype, scope);
+}
+static int test_setiopolicy_np(int iotype, int scope, int policy) {
+    test_setiopolicy_calls++;
+    if (test_fail_setiopolicy) { errno = EINVAL; return -1; }
+    return setiopolicy_np(iotype, scope, policy);
+}
 static struct dirent *test_readdir(DIR *dir) {
+    test_readdir_calls++;
     if (test_readdir_err) { errno = test_readdir_err; return NULL; }
     return readdir(dir);
 }
@@ -35,12 +64,24 @@ static int test_getattrlistbulk(int fd, void *req, void *buf, size_t cap, uint64
 #define close test_close
 #define closedir test_closedir
 #define free test_free
+#define open test_open
+#define lstat test_lstat
+#define fstat test_fstat
+#define fstatat test_fstatat
+#define getiopolicy_np test_getiopolicy_np
+#define setiopolicy_np test_setiopolicy_np
 #define readdir test_readdir
 #define getattrlistbulk test_getattrlistbulk
 #include "storage_directory.h"
 #undef close
 #undef closedir
 #undef free
+#undef open
+#undef lstat
+#undef fstat
+#undef fstatat
+#undef getiopolicy_np
+#undef setiopolicy_np
 #undef readdir
 #undef getattrlistbulk
 
@@ -264,6 +305,172 @@ static void check_errno(NSString *base, NSFileManager *fm) {
     }
 }
 
+static int bulk_deadlk(int fd, void *req, void *buf, size_t cap, uint64_t opts) {
+    (void)fd; (void)req; (void)buf; (void)cap; (void)opts;
+    errno = EDEADLK;
+    return -1;
+}
+
+static size_t pack_leaf_record(uint8_t *buf, size_t cap, const char *name, uint32_t type,
+                               uint32_t flags, off_t bytes) {
+    memset(buf, 0, cap);
+    attribute_set_t attrs = {
+        .commonattr = ATTR_CMN_NAME | ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE | ATTR_CMN_FLAGS | ATTR_CMN_FILEID,
+        .dirattr = type == VDIR ? (ATTR_DIR_MOUNTSTATUS | ATTR_DIR_ALLOCSIZE) : 0,
+        .fileattr = type == VDIR ? 0 : (ATTR_FILE_LINKCOUNT | ATTR_FILE_ALLOCSIZE),
+    };
+    uint8_t *p = buf;
+    memcpy(p, &attrs, sizeof(attrs)); p += sizeof(attrs);
+    uint8_t *ref_pos = p;
+    p += sizeof(attrreference_t);
+    dev_t dev = 7;
+    uint64_t ino = 42;
+    uint32_t extra = type == VDIR ? 0 : 1;
+    memcpy(p, &dev, sizeof(dev)); p += sizeof(dev);
+    memcpy(p, &type, sizeof(type)); p += sizeof(type);
+    memcpy(p, &flags, sizeof(flags)); p += sizeof(flags);
+    memcpy(p, &ino, sizeof(ino)); p += sizeof(ino);
+    memcpy(p, &extra, sizeof(extra)); p += sizeof(extra);
+    memcpy(p, &bytes, sizeof(bytes)); p += sizeof(bytes);
+    size_t nlen = strlen(name) + 1;
+    assert((size_t)(p - buf) + nlen <= cap);
+    attrreference_t ref = { .attr_dataoffset = (int32_t)(p - ref_pos), .attr_length = (uint32_t)nlen };
+    memcpy(ref_pos, &ref, sizeof(ref));
+    memcpy(p, name, nlen);
+    return (size_t)(p - buf) + nlen;
+}
+
+static void check_policy_roundtrip(int proc_before) {
+    int orig = getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD);
+    assert(orig >= 0);
+    const int policies[] = {
+        IOPOL_MATERIALIZE_DATALESS_FILES_DEFAULT,
+        IOPOL_MATERIALIZE_DATALESS_FILES_ON,
+        IOPOL_MATERIALIZE_DATALESS_FILES_OFF,
+    };
+    for (size_t i = 0; i < sizeof(policies) / sizeof(policies[0]); i++) {
+        assert(setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, policies[i]) == 0);
+        StorageDatalessGuard g = storage_dataless_enter();
+        assert(getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD) ==
+               IOPOL_MATERIALIZE_DATALESS_FILES_OFF);
+        assert(getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS) == proc_before);
+        errno = EDEADLK;
+        storage_dataless_leave(g);
+        assert(errno == EDEADLK);
+        assert(getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD) == policies[i]);
+        assert(getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS) == proc_before);
+    }
+    assert(setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, orig) == 0);
+}
+
+static void check_dataless(NSString *base, NSFileManager *fm) {
+    NSString *dir = [base stringByAppendingPathComponent:@"dl"];
+    NSString *sub = [dir stringByAppendingPathComponent:@"sub"];
+    NSString *file = [dir stringByAppendingPathComponent:@"note"];
+    assert([fm createDirectoryAtPath:sub withIntermediateDirectories:YES attributes:nil error:nil]);
+    assert([fm createFileAtPath:file contents:nil attributes:nil]);
+    int dir_fd = open(dir.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    assert(dir_fd >= 0);
+
+    // Bulk attribute decoding preserves SF_DATALESS and only skips dataless folders.
+    uint8_t rec[128];
+    StorageLeaf leaf;
+    size_t n = pack_leaf_record(rec, sizeof(rec), "plain", VDIR, 0, 0);
+    assert(storage_decode_leaf(dir_fd, rec, rec + n, &leaf));
+    assert(leaf.folder && !leaf.dataless && !storage_leaf_skip_dataless(&leaf));
+
+    n = pack_leaf_record(rec, sizeof(rec), "cloud", VDIR, SF_DATALESS, 0);
+    assert(storage_decode_leaf(dir_fd, rec, rec + n, &leaf));
+    assert(leaf.folder && leaf.dataless && storage_leaf_skip_dataless(&leaf));
+
+    n = pack_leaf_record(rec, sizeof(rec), "stub", VREG, SF_DATALESS, 0);
+    assert(storage_decode_leaf(dir_fd, rec, rec + n, &leaf));
+    assert(leaf.regular && !leaf.folder && leaf.dataless && leaf.bytes == 0 && !storage_leaf_skip_dataless(&leaf));
+
+    n = pack_leaf_record(rec, sizeof(rec), "partial", VREG, SF_DATALESS, 4096);
+    assert(storage_decode_leaf(dir_fd, rec, rec + n, &leaf));
+    assert(leaf.regular && leaf.dataless && leaf.bytes == 4096 && !storage_leaf_skip_dataless(&leaf));
+
+    // fstatat fallback matches bulk decoding for normal and dataless entries.
+    test_fstatat_flags = 0;
+    assert(storage_stat_leaf(dir_fd, "sub", &leaf) && leaf.folder && !leaf.dataless && !storage_leaf_skip_dataless(&leaf));
+    test_fstatat_flags = SF_DATALESS;
+    assert(storage_stat_leaf(dir_fd, "sub", &leaf) && leaf.folder && leaf.dataless && storage_leaf_skip_dataless(&leaf));
+    assert(storage_stat_leaf(dir_fd, "note", &leaf) && leaf.regular && leaf.dataless && !storage_leaf_skip_dataless(&leaf));
+    test_fstatat_flags = 0;
+
+    // Root open rejects a dataless folder before open(), and again on an fstat() race.
+    const int flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+    struct stat st;
+    test_open_calls = 0;
+    test_lstat_flags = SF_DATALESS;
+    errno = EACCES;
+    assert(storage_open_root(sub.fileSystemRepresentation, flags, &st) < 0 && errno == EDEADLK);
+    assert(test_open_calls == 0);
+    test_lstat_flags = 0;
+
+    test_open_calls = 0;
+    test_close_calls = 0;
+    test_clobber_close = true;
+    test_fstat_flags = SF_DATALESS;
+    assert(storage_open_root(sub.fileSystemRepresentation, flags, &st) < 0 && errno == EDEADLK);
+    assert(test_open_calls == 1 && test_close_calls == 1);
+    test_fstat_flags = 0;
+    test_clobber_close = false;
+
+    int ok_fd = storage_open_root(sub.fileSystemRepresentation, flags, &st);
+    assert(ok_fd >= 0);
+    close(ok_fd);
+
+    // EDEADLK from getattrlistbulk must fail cleanly without falling back to readdir.
+    test_bulk_fn = bulk_deadlk;
+    test_readdir_calls = 0;
+    test_clobber_free = true;
+    errno = EACCES;
+    assert(!storage_read_directory(dir_fd, ^bool(const StorageLeaf *l) { (void)l; return true; }) && errno == EDEADLK);
+    assert(test_readdir_calls == 0);
+    test_bulk_fn = bulk_notsup;
+    test_readdir_err = EDEADLK;
+    assert(!storage_read_directory(dir_fd, ^bool(const StorageLeaf *l) { (void)l; return true; }) && errno == EDEADLK);
+    test_readdir_err = 0;
+    test_clobber_free = false;
+    test_bulk_fn = NULL;
+    close(dir_fd);
+
+    // Thread-scoped materialization guard sets OFF and restores exact prior policy
+    // on both the calling thread and a GCD worker without touching process scope.
+    int proc_before = getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS);
+    assert(proc_before >= 0);
+    check_policy_roundtrip(proc_before);
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        check_policy_roundtrip(proc_before);
+        dispatch_semaphore_signal(done);
+    });
+    assert(!dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)));
+
+    // Failed getiopolicy_np or setiopolicy_np must never trigger a bogus restore.
+    test_setiopolicy_calls = 0;
+    test_fail_getiopolicy = true;
+    StorageDatalessGuard g = storage_dataless_enter();
+    assert(!g.restore && test_setiopolicy_calls == 0);
+    storage_dataless_leave(g);
+    assert(test_setiopolicy_calls == 0);
+    test_fail_getiopolicy = false;
+
+    int orig = getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD);
+    assert(setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD,
+                          IOPOL_MATERIALIZE_DATALESS_FILES_ON) == 0);
+    test_setiopolicy_calls = 0;
+    test_fail_setiopolicy = true;
+    g = storage_dataless_enter();
+    assert(!g.restore && test_setiopolicy_calls == 1);
+    storage_dataless_leave(g);
+    assert(test_setiopolicy_calls == 1);
+    test_fail_setiopolicy = false;
+    assert(setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, orig) == 0);
+}
+
 int main(void) {
     @autoreleasepool {
         wake = dispatch_semaphore_create(0);
@@ -347,6 +554,7 @@ int main(void) {
         NSString *bad_res = result(seq);
         assert([bad_res containsString:@"\terror\t"] && [bad_res hasSuffix:@"\t0:1:0\n"]);
         check_errno(base, fm);
+        check_dataless(base, fm);
         check_cleanup(base, fm);
         assert([fm removeItemAtPath:base error:nil]);
         puts("storage: allocated bytes, hard links, symlinks, escaped names, nested parallel totals, sparse files, size ranking, bounded rows and cancellation passed");

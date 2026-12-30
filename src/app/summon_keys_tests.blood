@@ -19,17 +19,25 @@ test "the summon key tap stays out of secure input, ignores Switchblade's own ev
         for needle in [
             "IsSecureEventInputEnabled()",
             "SWITCHBLADE_SYNTH_EVENT_TAG",
-            "AXIsProcessTrusted()",
+            "atomic_load(&g_sk_trusted)",
+            "switchblade_session_on_console()",
             "switchblade_desktop_is_headless()",
             "kCGEventTapDisabledByTimeout",
-            "CGEventTapEnable(g_sk_tap, true)",
-            "CGEventTapEnable(g_sk_tap, false)",
+            "tap_retry_deadline(",
+            "CGEventTapEnable(tap, false)",
+            "QOS_CLASS_USER_INTERACTIVE",
             "CGEventCreateCopy(event)",
             "windowNumber:win.windowNumber",
             "[NSApp postEvent:ne atStart:NO]",
             "bool active = NSApp.isActive || (nonactivating && panel_key);",
         ] {
             assert m.contains(needle)
+        }
+        let start = m.find("static CGEventRef sk_tap_cb(")?
+        let end = m.find("static bool sk_needed(")?
+        let callback = m[start..end].clone()
+        for forbidden in ["IsSecureEventInputEnabled(", "CGEventPost(", "CGEventSourceKeyState(", "CGEventTapEnable(", "CGSessionCopyCurrentDictionary(", "dispatch_sync(", "AXIsProcessTrusted(", "os_log("] {
+            assert !callback.contains(forbidden)
         }
         assert !m.contains("printf") && !m.contains("NSLog") && !m.contains("CGEventKeyboardGetUnicodeString")
         assert !m.contains("%{public}c") && !m.contains("%{public}d keycode")
@@ -47,14 +55,9 @@ test "summon hotkey constants are disjoint, null-host registration stays safe, a
 
     provide { std.sys.Host, AppTest } {
         let host = HostHandle { raw: 0 }
-        // On macOS and Windows a null host rejects registration before touching the event tap;
-        // Linux's stub accepts registration and `set_summon_keys` is a no-op.
+        // A null host rejects registration on every platform before touching the event tap or display.
         let reg = provide { ui.WindowHost, switchblade_host.DesktopHost, Input.Live } { host_register_summon_hotkey(host, KEYCODE_SPACE, MOD_CMD) }
-        if Platform.detect().is_macos() || Platform.detect().is_windows() {
-            assert !reg
-        } else {
-            assert reg
-        }
+        assert !reg
 
         // Keep the seam check that `Input.Live` registration and unregistration drive `set_summon_keys`.
         let surface: str = std.sys.Fs.read_text("src/host/input_service.blood")?

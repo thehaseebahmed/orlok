@@ -5,12 +5,14 @@ namespace switchblade
 /// No-op `Panel` layer returning safe defaults matching `HostHandle { raw: 0 }` behavior.
 pub layer Panel.None: Panel {
     fn set_visible(host: HostHandle, visible: bool) { let _ = host; let _ = visible }
+    fn set_window_level(host: HostHandle, level: ui.WindowLevel) -> bool { let _ = host; let _ = level; false }
     fn set_height(host: HostHandle, h_pt: u64, sync_tx: bool) { let _ = host; let _ = h_pt; let _ = sync_tx }
     fn poll(host: HostHandle, wait_ms: u64, mut ev_buf: [ui.HostEvent]) -> u64 { let _ = host; let _ = wait_ms; let _ = ev_buf.len(); 0 }
     fn should_suppress_blur(host: HostHandle) -> bool { let _ = host; false }
     fn has_key_focus(host: HostHandle) -> bool { let _ = host; true }
     fn reassert_key(host: HostHandle) -> bool { let _ = host; true }
     fn start_drag(host: HostHandle) -> bool { let _ = host; false }
+    fn reset_position(host: HostHandle) -> bool { let _ = host; false }
     fn present_icons(host: HostHandle, mut fb: ui.FrameBuffers, mut icons: Vec<ui.IconRun>, mut text: std.bytes.Bytes, flags: u64) {
         let _ = host; let _ = fb.quads.len(); let _ = icons.len(); let _ = text.len(); let _ = flags
     }
@@ -26,6 +28,7 @@ pub layer Panel.None: Panel {
     fn reload_ui_shaders(host: HostHandle, msl_src: str) -> bool { let _ = host; let _ = msl_src; false }
     fn ui_shader_reload_status(host: HostHandle) -> ShaderReloadStatus { let _ = host; ShaderReloadStatus {} }
     fn measure_pt(host: HostHandle, text: str, size_milli: u64, weight: u64) -> f32 { let _ = host; let _ = text; let _ = size_milli; let _ = weight; 0.0 }
+    fn a11y_update(host: HostHandle, nodes: [ui.slab.A11yNode], removed: [u64], text_bytes: [u8]) -> bool { let _ = host; let _ = nodes.len(); let _ = removed.len(); let _ = text_bytes.len(); false }
     fn ime_cursor(host: HostHandle, cursor: ui.ImeCursor) { let _ = host; let _ = cursor }
     fn ime_text(host: HostHandle, commit: bool, marked_len: u32) -> str { let _ = host; let _ = commit; let _ = marked_len; "" }
     fn confetti_viewport(host: HostHandle) -> (f32, f32) { let _ = host; (PANEL_W, PANEL_H) }

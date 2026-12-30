@@ -356,6 +356,22 @@ const art = {
     spot(c, 58, 62, 19, 'rgba(255,255,255,.42)')
     c.beginPath(); c.arc(58, 62, 19, 0, 7); c.strokeStyle = '#5B5F67'; c.lineWidth = 5.5; c.stroke()
   },
+  Dax(c) {
+    c.fillStyle = shade(c, '#F0E2CE', '#CBB08F'); c.fillRect(0, 0, 100, 100)
+    const skin = shade(c, '#C98C60', '#8F5535', 10, 80)
+    for (const x of [21.5, 78.5]) { c.fillStyle = '#A5653F'; c.beginPath(); c.ellipse(x, 53, 6, 10, 0, 0, 7); c.fill() }
+    c.fillStyle = skin; c.fill(path('M50 8C68 8 77.5 21 77.5 40C77.5 62 70 86 50 86S22.5 62 22.5 40C22.5 21 32 8 50 8Z'))
+    c.save(); c.translate(38, 20); c.rotate(-.5); c.scale(1.7, 1); spot(c, 0, 0, 5.2, 'rgba(255,244,228,.5)'); c.restore()
+    c.fillStyle = shade(c, '#1C1512', '#0B0807', 50, 98); c.fill(path('M22 46C25 47 27 52 29 58C34 63 39 59.5 44 57.5Q50 55.5 56 57.5C61 59.5 66 63 71 58C73 52 75 47 78 46C80 66 74 96 50 96S20 66 22 46Z'))
+    c.fillStyle = '#B9685A'; c.fill(path('M41 70Q50 67 59 70Q50 77.5 41 70Z'))
+    line(c, 'M28.5 34.5Q36 30.5 44 34.5M71.5 34.5Q64 30.5 56 34.5', '#120D0B', 6)
+    for (const x of [36.5, 63.5]) {
+      c.fillStyle = '#F4ECE2'; c.beginPath(); c.ellipse(x, 43.5, 6.4, 4.2, 0, 0, 7); c.fill()
+      spot(c, x, 43.5, 3.7, '#1B0F0A'); spot(c, x - 1.2, 42.2, 1.1, '#fff')
+    }
+    line(c, 'M50 37V50', 'rgba(255,226,196,.22)', 6)
+    line(c, 'M44 53.5Q50 57.5 56 53.5', '#7A4529', 3.4)
+  },
   Browser(c) {
     c.fillStyle = shade(c, '#FFFFFF', '#E9E9EB'); c.fillRect(0, 0, 100, 100)
     spot(c, 50, 50, 39, '#2A94F4')

@@ -101,7 +101,8 @@ priv fn app_launch_ext_argv(mut st: LauncherState, mut vs: LauncherViewState, ho
         app_set_toast(mut st, "Ran ${cmd.title}", now_ns)
     } else {
         let plan = app_bg_prepare_launch(mut st, host, cmd.mode, cmd.mode is ScriptMode.Paste)
-        let started = host_ext_run_argv(host, cmd.uri_key, argv, plan.mode_code, ExtRunContext { stdin_text: "", cwd: cwd.clone(), selection: sel.clone(), app_path: cmd.app_path.clone() })
+        let mode_code = plan.mode_code | (if cmd.mode is ScriptMode.FullOutput { SCRIPT_COPY_BACK_BIT } else { 0 })
+        let started = host_ext_run_argv(host, cmd.uri_key, argv, mode_code, ExtRunContext { stdin_text: "", cwd: cwd.clone(), selection: sel.clone(), app_path: cmd.app_path.clone() })
         app_bg_exec_finish(mut st, mut vs, host, cmd.title, plan, started, now_ns)
     }
 }
@@ -130,10 +131,19 @@ priv fn app_launch_ext_cmd(
         if OverrideStore.ext_allows(st.overrides, SPEEDTEST_URI) { app_run_speedtest(mut st, mut vs, host, now_ns) }
         return ()
     }
-    // Prompt and WASM commands resolve only their declared inputs.
-    let skip_ctx = cmd.exec is ExtExec.Prompt { .. } || cmd.exec is ExtExec.Wasm { .. }
-    let sel = if skip_ctx { "" } else { app_script_selection(st) }
-    let clip = if skip_ctx { "" } else { app_read_clipboard_context(st, host) }
+    // Prompt and WASM commands resolve only their declared inputs. Argv/AppleScript keep selection
+    // for SWITCHBLADE_SELECTION; clipboard is only read when an unshadowed {clipboard} is present.
+    let needs_sel = match cmd.exec {
+        ExtExec.Argv { .. } | ExtExec.AppleScript { .. } => true
+        ExtExec.Url { .. } => ext_exec_uses_token(cmd.exec, cmd.arg_name, ExtToken.Selection)
+        ExtExec.Prompt { .. } | ExtExec.Wasm { .. } => false
+    }
+    let sel = if needs_sel { app_script_selection(st) } else { "" }
+    let clip = if ext_exec_uses_token(cmd.exec, cmd.arg_name, ExtToken.Clipboard) {
+        app_read_clipboard_context(st, host)
+    } else {
+        ""
+    }
     let subst = ExtSubstContext {
         arg: arg.clone(),
         arg_name: cmd.arg_name.clone(),
@@ -158,10 +168,11 @@ priv fn app_launch_ext_cmd(
                 app_set_toast(mut st, "Blocked unsafe URL in ${cmd.title}", now_ns)
             } else if !st.is_live() {
                 app_set_toast(mut st, "Opened ${cmd.title}", now_ns)
-            } else {
+            } else if host_open_ext_url(url) {
                 st.panel.reset_to_root_on_show = true
                 app_hide(mut st, host)
-                let _ = host_open_ext_url(url)
+            } else {
+                app_set_toast(mut st, "Couldn't open ${cmd.title}", now_ns)
             }
         }
         ExtExec.Argv { argv } => {

@@ -5,7 +5,7 @@ const GLIDE = .28          // seconds for a thrown window to lose about two thir
 const FASTEST = 4200       // px/s
 const DRAG = 130           // px/s lost every second, so a slow slide stops instead of creeping
 const EDGE = { w: 34, z: .34 }, EASED = { w: 26, z: 1 }
-const SNAP = { w: 15, z: .78 }
+const SNAP = { w: 15, z: .78 }, SHAKE = { w: 36, z: .13 }
 const TILT = { w: 17, z: .46 }, LIFT = { w: 24, z: .72 }, DENT = { w: 38, z: .38 }
 const OPEN = { w: 17, z: .6 }, SHUT = { w: 27, z: 1 }, TUCK = { w: 17, z: 1 }
 
@@ -33,11 +33,12 @@ export function flick(trail, now) {
   return [vx * k, vy * k]
 }
 
-/** The state one window needs. */
+/** The state one window needs. `drift` is what its contents can feel. */
 export const weight = () => ({
   x: 0, y: 0, vx: 0, vy: 0, turn: 0, spin: 0, lift: 0, liftV: 0, dent: 0, dentV: 0, flat: 0,
   p: 1, pv: 0, open: true, shut: SHUT, away: { x: 0, y: 0, scale: 1, turn: 0, fade: [0, 1] },
   held: false, grip: { x: 0, y: 0 }, goal: null, struck: false, softX: false, softY: false, still: true,
+  drift: { vx: 0, vy: 0, turn: 0 },
 })
 
 /** `room(w)` returns the window's size and the range its corner may rest in, `quiet` turns motion off,
@@ -88,6 +89,7 @@ export function motion({ room, quiet, draw, gone }) {
   function advance(w, dt) {
     const { width, height, left, right, top, bottom } = room(w)
     const steps = Math.max(1, Math.ceil(dt / .004)), h = dt / steps
+    const wasX = w.x, wasY = w.y
     if (w.held) {
       // The pointer owns the position. Only its speed is worked out here, for the tilt.
       const k = 1 - Math.exp(-dt / .035)
@@ -102,13 +104,16 @@ export function motion({ room, quiet, draw, gone }) {
         if (w.x >= left && w.x <= right && w.y >= top && w.y <= bottom) w.struck = false
       }
       // The body trails the hand, so it swings about the point where it was picked up.
-      const swing = (w.grip.x * w.vy - w.grip.y * w.vx) / reach * .0032
+      const swing = w.goal?.w === SHAKE.w ? w.vx * .0022 : (w.grip.x * w.vy - w.grip.y * w.vx) / reach * .0032
       w.spin += pull(w.turn, w.spin, 3.4 * Math.tanh(swing / 3.4), TILT) * h; w.turn += w.spin * h
       w.liftV += pull(w.lift, w.liftV, w.held ? 1 : 0, LIFT) * h; w.lift += w.liftV * h
       w.dentV += pull(w.dent, w.dentV, 0, DENT) * h; w.dent += w.dentV * h
       w.pv += pull(w.p, w.pv, w.open ? 1 : 0, w.open ? OPEN : w.shut) * h; w.p += w.pv * h
     }
     w.fromX = w.x; w.fromY = w.y
+    w.drift.vx = w.held ? w.vx : (w.x - wasX) / dt
+    w.drift.vy = w.held ? w.vy : (w.y - wasY) / dt
+    w.drift.turn = w.turn
     const inside = w.x >= left - .4 && w.x <= right + .4 && w.y >= top - .4 && w.y <= bottom + .4
     const there = w.goal ? Math.abs(w.x - w.goal.x) + Math.abs(w.y - w.goal.y) < .4 : inside || w.held
     return !(Math.hypot(w.vx, w.vy) < (w.held ? 1 : 5) && there && Math.abs(w.turn) < .03 && Math.abs(w.spin) < .4 &&
@@ -123,6 +128,7 @@ export function motion({ room, quiet, draw, gone }) {
     if (w.goal) { w.x = w.goal.x; w.y = w.goal.y }
     if (!w.held) { w.x = Math.round(clamp(w.x, left, right)); w.y = Math.round(clamp(w.y, top, bottom)) }
     Object.assign(w, { vx: 0, vy: 0, turn: 0, spin: 0, lift: w.held && !quiet() ? 1 : 0, liftV: 0, dent: 0, dentV: 0, p: w.open ? 1 : 0, pv: 0, goal: null, softX: false, softY: false, struck: false, still: true })
+    w.drift.vx = w.drift.vy = w.drift.turn = 0
     if (w.open) draw(w, pose(w))
     else gone(w)
   }
@@ -158,6 +164,13 @@ export function motion({ room, quiet, draw, gone }) {
       const { left, right, top, bottom } = room(w)
       if (w.held) return
       w.goal = { x: Math.round(clamp(x, left, right)), y: Math.round(clamp(y, top, bottom)), ...SNAP }
+      wake(w)
+    },
+    /** Shakes a window in place. */
+    shake(w) {
+      if (w.held || quiet()) return
+      w.goal = { x: Math.round(w.goal?.x ?? w.x), y: Math.round(w.goal?.y ?? w.y), ...SHAKE }
+      w.vx += 1900; w.vy -= 420
       wake(w)
     },
     /** Picks a window up at a point measured from its center. It stops dead under the hand. */

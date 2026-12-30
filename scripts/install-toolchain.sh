@@ -3,7 +3,7 @@
 # the public anomalyco/blood GitHub release into a versioned directory with its std-store.
 #
 # Usage:
-#   scripts/install-toolchain.sh [macos-arm64|linux-x86_64|windows-x86_64] [--dest ROOT_DIR] [--tarball FILE]
+#   scripts/install-toolchain.sh [macos-arm64|linux-x86_64|linux-arm64|windows-x86_64] [--dest ROOT_DIR] [--tarball FILE]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -15,7 +15,7 @@ LOCAL_TARBALL=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    macos-arm64|linux-x86_64|windows-x86_64)
+    macos-arm64|linux-x86_64|linux-arm64|windows-x86_64)
       ARCH="$1"
       shift
       ;;
@@ -30,7 +30,7 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     *)
-      echo "usage: scripts/install-toolchain.sh [macos-arm64|linux-x86_64|windows-x86_64] [--dest DIR] [--tarball FILE]" >&2
+      echo "usage: scripts/install-toolchain.sh [macos-arm64|linux-x86_64|linux-arm64|windows-x86_64] [--dest DIR] [--tarball FILE]" >&2
       exit 2
       ;;
   esac
@@ -40,9 +40,10 @@ if [ -z "$ARCH" ]; then
   case "$(uname -s)/$(uname -m)" in
     Darwin/arm64) ARCH="macos-arm64" ;;
     Linux/x86_64) ARCH="linux-x86_64" ;;
+    Linux/aarch64|Linux/arm64) ARCH="linux-arm64" ;;
     MINGW*/x86_64|MSYS*/x86_64|CYGWIN*/x86_64) ARCH="windows-x86_64" ;;
     *)
-      echo "install-toolchain.sh: unsupported host $(uname -s)/$(uname -m); specify macos-arm64, linux-x86_64, or windows-x86_64" >&2
+      echo "install-toolchain.sh: unsupported host $(uname -s)/$(uname -m); specify macos-arm64, linux-x86_64, linux-arm64, or windows-x86_64" >&2
       exit 2
       ;;
   esac
@@ -55,6 +56,10 @@ case "$ARCH" in
     ;;
   linux-x86_64)
     EXPECTED_SHA256="$BLOOD_LINUX_TAR_SHA256"
+    TAR_NAME="blood-$BLOOD_TAG-$ARCH.tar.gz"
+    ;;
+  linux-arm64)
+    EXPECTED_SHA256="$BLOOD_LINUX_ARM64_TAR_SHA256"
     TAR_NAME="blood-$BLOOD_TAG-$ARCH.tar.gz"
     ;;
   windows-x86_64)

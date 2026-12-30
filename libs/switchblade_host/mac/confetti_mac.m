@@ -340,26 +340,45 @@ static SwitchbladeConfettiGPU  *g_confetti_gpu;
 }
 
 - (void)stopTicking {
-    if (_link) {
-        [_link invalidate];
-        _link = nil;
+    @autoreleasepool {
+        if (_link) {
+            [_link invalidate];
+            _link = nil;
+        }
+        [[[NSWorkspace sharedWorkspace] notificationCenter] removeObserver:self];
+        [[NSNotificationCenter defaultCenter] removeObserver:self];
+        [_panel orderOut:nil];
     }
-    [[[NSWorkspace sharedWorkspace] notificationCenter] removeObserver:self];
-    [[NSNotificationCenter defaultCenter] removeObserver:self];
-    [_panel orderOut:nil];
 }
 
 - (void)releaseWindow {
-    [_panel close];
-    _panel = nil;
-    _layer = nil;
-    _instances = nil;
-    _fieldPass = nil;
-    _screenPass = nil;
-    _queue = nil;
-    _count = 0;
-    _start = 0.0;
-    _elapsed = 0.0f;
+    @autoreleasepool {
+        CAMetalLayer *layer = _layer;
+        _layer = nil;
+        NSView *view = _panel.contentView;
+        _panel.contentView = nil;
+        if (layer) {
+            // Drop the drawable pool right away even if AppKit or CoreAnimation briefly retains
+            // the panel, view, or layer across a transaction.
+            layer.contents = nil;
+            layer.drawableSize = CGSizeMake(1.0, 1.0);
+            layer.device = nil;
+            [layer removeFromSuperlayer];
+        }
+        if (view) {
+            view.wantsLayer = NO;
+            view.layer = nil;
+        }
+        [_panel close];
+        _panel = nil;
+        _instances = nil;
+        _fieldPass = nil;
+        _screenPass = nil;
+        _queue = nil;
+        _count = 0;
+        _start = 0.0;
+        _elapsed = 0.0f;
+    }
 }
 
 // The flood is over: stop ticking now, and release the window on the next main-queue turn, because
@@ -368,9 +387,11 @@ static SwitchbladeConfettiGPU  *g_confetti_gpu;
     [self stopTicking];
     uint64_t gen = _gen;
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (self->_gen != gen || self->_link) return;
-        [self releaseWindow];
-        if (g_confetti_live == self) g_confetti_live = nil;
+        @autoreleasepool {
+            if (self->_gen != gen || self->_link) return;
+            [self releaseWindow];
+            if (g_confetti_live == self) g_confetti_live = nil;
+        }
     });
 }
 
@@ -398,14 +419,18 @@ static NSScreen *confetti_target_screen(uint64_t host) {
 }
 
 static void confetti_fire_live(uint64_t host, NSData *particles, ConfettiUniforms u) {
-    if (!g_confetti_gpu) {
-        g_confetti_gpu = [[SwitchbladeConfettiGPU alloc] initWithDevice:MTLCreateSystemDefaultDevice()];
-        if (!g_confetti_gpu) return;
-    }
-    if (!g_confetti_live) g_confetti_live = [[SwitchbladeConfettiCtrl alloc] init];
-    if (![g_confetti_live startOnScreen:confetti_target_screen(host) particles:particles uniforms:u]) {
-        [g_confetti_live stopNow];
-        g_confetti_live = nil;
+    // Commands can run outside the event poll's autorelease pool; drain AppKit's temporary
+    // references here so the panel, view, and Metal layer can be freed once the flood ends.
+    @autoreleasepool {
+        if (!g_confetti_gpu) {
+            g_confetti_gpu = [[SwitchbladeConfettiGPU alloc] initWithDevice:MTLCreateSystemDefaultDevice()];
+            if (!g_confetti_gpu) return;
+        }
+        if (!g_confetti_live) g_confetti_live = [[SwitchbladeConfettiCtrl alloc] init];
+        if (![g_confetti_live startOnScreen:confetti_target_screen(host) particles:particles uniforms:u]) {
+            [g_confetti_live stopNow];
+            g_confetti_live = nil;
+        }
     }
 }
 
@@ -482,42 +507,48 @@ uint64_t switchblade_mac_confetti_fire(
     if (!(u.viewport_w > 1.0f) || !(u.viewport_h > 1.0f) || !(u.total_s > 0.0f)) return 0;
     if (u.total_s > CONFETTI_MAX_TOTAL_S) u.total_s = CONFETTI_MAX_TOTAL_S;
     if (particle_count > CONFETTI_MAX_INSTANCES) particle_count = CONFETTI_MAX_INSTANCES;
-    NSData *copy = [NSData dataWithBytes:particles length:(NSUInteger)particle_count * sizeof(ConfettiParticle)];
-    if (!copy) return 0;
+    @autoreleasepool {
+        NSData *copy = [NSData dataWithBytes:particles length:(NSUInteger)particle_count * sizeof(ConfettiParticle)];
+        if (!copy) return 0;
 
-    if ((u.flags & CONFETTI_PROOF_FLAG) != 0u) {
-        // A frozen frame over the offscreen target: only ever in a headless run, never a window.
-        if (!switchblade_desktop_is_headless() || switchblade_desktop_attached_host(host) == 0) return 0;
-        confetti_disarm_proof();
-        g_proof_particles = copy;
-        g_proof_u = u;
-        g_proof_host = host;
-        g_proof_armed = true;
-        blood_mac_set_post_pass(host, confetti_headless_post_pass, NULL);
+        if ((u.flags & CONFETTI_PROOF_FLAG) != 0u) {
+            // A frozen frame over the offscreen target: only ever in a headless run, never a window.
+            if (!switchblade_desktop_is_headless() || switchblade_desktop_attached_host(host) == 0) return 0;
+            confetti_disarm_proof();
+            g_proof_particles = copy;
+            g_proof_u = u;
+            g_proof_host = host;
+            g_proof_armed = true;
+            blood_mac_set_post_pass(host, confetti_headless_post_pass, NULL);
+            return 1;
+        }
+
+        if (switchblade_desktop_live_host(host) == 0) return 0;
+        if ([NSThread isMainThread]) {
+            confetti_fire_live(host, copy, u);
+            return g_confetti_live ? 1 : 0;
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (switchblade_desktop_live_host(host) != 0) confetti_fire_live(host, copy, u);
+        });
         return 1;
     }
-
-    if (switchblade_desktop_live_host(host) == 0) return 0;
-    if ([NSThread isMainThread]) {
-        confetti_fire_live(host, copy, u);
-        return g_confetti_live ? 1 : 0;
-    }
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (switchblade_desktop_live_host(host) != 0) confetti_fire_live(host, copy, u);
-    });
-    return 1;
 }
 
 void switchblade_confetti_shutdown(uint64_t host) {
-    if (g_proof_armed && g_proof_host == host) confetti_disarm_proof();
-    void (^stop)(void) = ^{
-        SwitchbladeConfettiCtrl *live = g_confetti_live;
-        g_confetti_live = nil;
-        [live stopNow];
-    };
-    if ([NSThread isMainThread]) {
-        stop();
-    } else {
-        dispatch_async(dispatch_get_main_queue(), stop);
+    @autoreleasepool {
+        if (g_proof_armed && g_proof_host == host) confetti_disarm_proof();
+        void (^stop)(void) = ^{
+            @autoreleasepool {
+                SwitchbladeConfettiCtrl *live = g_confetti_live;
+                g_confetti_live = nil;
+                [live stopNow];
+            }
+        };
+        if ([NSThread isMainThread]) {
+            stop();
+        } else {
+            dispatch_async(dispatch_get_main_queue(), stop);
+        }
     }
 }

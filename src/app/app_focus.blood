@@ -1,12 +1,29 @@
 /// Panel show and next-turn key-focus check (#74), driving `FocusRetry` against the host.
 namespace switchblade
 
+/// Stacking level for `mode`: onboarding sits at normal level so other windows can come in front
+/// of it while it stays open; other modes float above normal windows (status level on macOS).
+@budget(max_heap_allocs: 0)
+priv fn app_panel_window_level(mode: ViewMode, platform: Platform) -> ui.WindowLevel {
+    if mode is ViewMode.Onboarding { ui.WindowLevel.Normal }
+    else if platform.is_macos() { ui.WindowLevel.Status }
+    else { ui.WindowLevel.Floating }
+}
+
+/// Push the active mode's stacking level to the native panel.
+priv fn app_sync_window_level(st: LauncherState, host: HostHandle) needs { Panel } {
+    if st.headless { return () }
+    let _ = host_set_window_level(host, app_panel_window_level(st.mode, st.platform))
+}
+
 /// Show the panel and arm the next-turn key check. Only a live macOS or Windows panel is checked:
 /// demo, headless and Linux runs have no key window to lose.
 priv fn app_show_panel(mut st: LauncherState, host: HostHandle) needs { AppServices, std.sys.Clock } {
     app_refresh_reduced_motion(mut st)
     FocusRetry.arm(mut st.panel.focus_retry, st.is_live() && focus_retry_supported(st.platform), std.sys.Clock.now())
     host_set_visible(host, true)
+    // macOS on_set_visible restores NSStatusWindowLevel; re-apply normal level for onboarding.
+    if st.mode is ViewMode.Onboarding { app_sync_window_level(st, host) }
 }
 
 /// Whether the current show still owes its focus check: focus loss waits for it (a `Blur` is
@@ -19,6 +36,7 @@ priv fn app_focus_check_owed(st: LauncherState) -> bool needs { std.sys.Clock } 
 priv fn app_on_focus_check_with(mut st: LauncherState, host: HostHandle, is_key: bool) -> bool needs { Panel } {
     if !app_focus_check_wants_retry(mut st, is_key) { return false }
     app_focus_retry_finished(mut st, host_reassert_panel_key(host))
+    if st.mode is ViewMode.Onboarding { app_sync_window_level(st, host) }
     true
 }
 

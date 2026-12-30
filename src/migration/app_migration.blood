@@ -5,7 +5,7 @@ priv fn import_actions(st: LauncherState, mut acts: Vec<RowAction>) {
     if !st.platform.is_macos() || st.overlay.ql_editor.editing { return () }
     let snippets = st.mode is ViewMode.Snippets
     let label = if snippets { "Import Snippets…" } else { "Import Quicklinks…" }
-    acts.push(act_make_kw(RowActionKind.ImportExport, ActionSpec { title: label.clone(), symbol: "square.and.arrow.down", shortcut: "", keywords: "raycast alfred json migrate" }))
+    acts.push(act_make_kw(RowActionKind.ImportExport, ActionSpec { title: label.clone(), symbol: "square.and.arrow.down", shortcut: "", keywords: "raycast alfred espanso csv tsv plist textexpander json migrate" }))
     let file = if snippets { "snippets.tsv" } else { "quicklinks.tsv" }
     if st.catalog.last_import.file == file {
         acts.push(act_make(RowActionKind.UndoImport, "Undo Last Import", "arrow.uturn.backward", ""))
@@ -57,6 +57,10 @@ priv fn app_import(mut st: LauncherState, mut vs: LauncherViewState, host: HostH
         SnippetStore.encode_tsv(st.catalog.snippets)
     } else { "" }
     let plan = import_plan(batch.items, snippets, before)
+    if batch.warnings.len() > 0 {
+        let head = std.text.join(batch.warnings, "\n")
+        plan.review = if plan.review.len() > 0 { "$head\n\n${plan.review}" } else { head }
+    }
     if batch.rejected > 0 {
         plan.skipped += batch.rejected
         let details = batch.skips.clone()

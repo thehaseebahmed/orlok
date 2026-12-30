@@ -10,6 +10,15 @@ priv const OC_STALE_MSG_SLOTS: u64 = 16
 /// SSE subscription path with repeated `types=` query parameters.
 priv const OC_SSE_PATH: str = "/api/event?types=session.text.delta&types=session.text.ended&types=session.reasoning.delta&types=session.step.first-token&types=session.execution.succeeded&types=session.execution.failed&types=session.execution.interrupted&types=session.idle&types=session.status&types=session.retry.scheduled&types=session.model.selected&types=session.tool.input.started&types=session.tool.called&types=session.tool.success&types=session.tool.failed&types=permission.asked&types=permission.replied"
 
+/// Outcome of a stateless OpenCode text generation request (`POST /api/experimental/generate/text`).
+@derive(Eq)
+pub enum OcGenerateOutcome {
+    Text { text: str },
+    /// Neither `/api/experimental/generate/text` nor `/api/experimental/generate` exists on the server.
+    Unsupported,
+    Failed,
+}
+
 /// Typed OpenCode event emitted by the SSE decoder and REST client state machine.
 @derive(Eq)
 pub enum OcEvent {
@@ -27,6 +36,7 @@ pub enum OcEvent {
     Graduated { sid: str, title: str, dir_base: str },
     GraduateFailed { sid: str, msg: str },
     ServerStatus { status: OcServerStatus },
+    GenerateResult { seq: u64, outcome: OcGenerateOutcome },
 }
 
 /// Incremental SSE `data:` line buffer capped at `OC_SSE_LINE_MAX` bytes per partial line.
@@ -51,6 +61,9 @@ pub struct OcSseDecoder {
     pub stale_msg_ids: Vec<str> = []
     pub prompt_pending: bool = false
     pub streaming: bool = false
+    /// Set when interrupting or replacing a live turn on the same session so trailing idle or
+    /// interrupted events from the prior turn do not end the new turn before fresh text arrives.
+    pub await_fresh_turn: bool = false
     pub tools: Vec<OcToolSlot> = []
     pub tool_cursor: u64 = 0
     pub graduated_sids: Vec<str> = []
@@ -161,6 +174,7 @@ priv fn oc_push_stale_msg(mut ids: Vec<str>, msg_id: str) {
 priv fn oc_sse_begin_turn(mut dec: OcSseDecoder, sid: str, prompt_pending: bool) {
     let clipped = sid[0..utf8_floor(sid, 127)].clone()
     if dec.active_sid == clipped {
+        if dec.streaming && !dec.prompt_pending { dec.await_fresh_turn = true }
         if dec.active_msg_id.len() > 0 {
             let prev = dec.active_msg_id.clone()
             oc_push_stale_msg(mut dec.stale_msg_ids, prev)
@@ -169,6 +183,7 @@ priv fn oc_sse_begin_turn(mut dec: OcSseDecoder, sid: str, prompt_pending: bool)
     } else {
         dec.active_msg_id = ""
         dec.stale_msg_ids.clear()
+        dec.await_fresh_turn = false
     }
     dec.active_sid = clipped
     dec.active_turn = dec.active_turn + 1
@@ -234,7 +249,7 @@ priv fn ocs_status_type(data: std.json.Value) -> str {
 }
 
 priv fn ocs_finish_turn(mut dec: OcSseDecoder, mut out: Vec<OcEvent>) {
-    if !dec.prompt_pending && dec.streaming {
+    if !dec.prompt_pending && dec.streaming && !dec.await_fresh_turn {
         dec.streaming = false
         out.push(OcEvent.Idle)
     }
@@ -261,7 +276,8 @@ priv fn oc_event_is_shared(ev: OcEvent) -> bool {
         | OcEvent.ModelSelected { .. }
         | OcEvent.Graduated { .. }
         | OcEvent.GraduateFailed { .. }
-        | OcEvent.ServerStatus { .. } => true
+        | OcEvent.ServerStatus { .. }
+        | OcEvent.GenerateResult { .. } => true
         _ => false
     }
 }
@@ -344,6 +360,7 @@ priv fn oc_decode_sse_json(mut dec: OcSseDecoder, payload: str) -> Vec<OcEvent> 
             if delta.len() == 0 { return out }
             let raw_ord = oc_json_i64(data, "ordinal", 0)
             let ordinal: u32 = if raw_ord >= 0 { raw_ord.to_u32() } else { 0 }
+            if msg_id.len() > 0 || ordinal == 0 { dec.await_fresh_turn = false }
             out.push(OcEvent.TextDelta { msg_id, ordinal, text: delta })
         }
         "session.text.ended" => {
@@ -353,6 +370,7 @@ priv fn oc_decode_sse_json(mut dec: OcSseDecoder, payload: str) -> Vec<OcEvent> 
             if full.len() > 0 {
                 let raw_ord = oc_json_i64(data, "ordinal", 0)
                 let ordinal: u32 = if raw_ord >= 0 { raw_ord.to_u32() } else { 0 }
+                if msg_id.len() > 0 { dec.await_fresh_turn = false }
                 out.push(OcEvent.TextEnded { msg_id, ordinal, text: full })
             }
         }
@@ -395,7 +413,7 @@ priv fn oc_decode_sse_json(mut dec: OcSseDecoder, payload: str) -> Vec<OcEvent> 
         }
         "session.execution.interrupted" => {
             if oc_sse_is_single_use_prompt(ev_sid) {
-                if dec.streaming {
+                if dec.streaming && !dec.await_fresh_turn {
                     dec.streaming = false
                     out.push(OcEvent.Error { code: 0, msg: "OpenCode request interrupted" })
                 }
@@ -425,6 +443,7 @@ priv fn oc_decode_sse_json(mut dec: OcSseDecoder, payload: str) -> Vec<OcEvent> 
         }
         "session.execution.failed" => {
             dec.streaming = false
+            dec.await_fresh_turn = false
             let err_obj = json_get(data, "error") ?? std.json.Value.Null
             let raw_code = oc_json_i64(err_obj, "status", 500)
             let code: u64 = if raw_code >= 0 { raw_code.to_u64() } else { 500 }

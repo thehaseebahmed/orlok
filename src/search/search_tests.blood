@@ -140,3 +140,42 @@ test "3-char single-term Root search skips full-path scans while preserving file
     assert r_slash_mac.hits.len() == 1
     assert SearchIndex.entry(idx, r_slash_mac.hits[0].id).name == "guide.md"
 }
+
+test "multi-term fuzzy file search finds a file when a directory term precedes the fuzzy filename" {
+    let es: Vec<FileEntry> = [
+        srch_test_entry("main.blood", "/Users/alex/code/open-source/switchblade/src", "~/code/open-source/switchblade/src", false, 4),
+        srch_test_entry("README.md", "/Users/alex/code/open-source/switchblade", "~/code/open-source/switchblade", false, 2),
+        srch_test_entry("shell_mac.m", "/Users/alex/code/open-source/switchblade/libs/ui/mac", "~/code/open-source/switchblade/libs/ui/mac", false, 5),
+    ]
+    let idx = SearchIndex.from_entries(es)
+
+    for q in ["smac", "libs smac", "smac libs", "switchblade smac", "smac switchblade", "switchblade shell_mac.m", "u smac"] {
+        let r = search_files_two_phase(idx, split_query_terms(q), false, 0, 5)
+        assert r.hits.len() >= 1
+        assert SearchIndex.entry(idx, r.hits[0].id).name == "shell_mac.m"
+    }
+
+    let miss = search_files_two_phase(idx, split_query_terms("nonexistent smac"), false, 0, 5)
+    assert miss.hits.len() == 0
+}
+
+test "3-char single-term Root search does not leak folder-only matches through Stage-2 fuzzy" {
+    let idx = SearchIndex.from_entries(demo_file_entries())
+    let r_bla = search_files_two_phase(idx, split_query_terms("bla"), false, 1, 10)
+    assert r_bla.hits.len() == 0
+
+    let r_blad = search_files_two_phase(idx, split_query_terms("blad"), false, 1, 10)
+    assert r_blad.hits.len() == 4
+    assert SearchIndex.entry(idx, r_blad.hits[0].id).name == "README.md"
+    assert SearchIndex.entry(idx, r_blad.hits[1].id).name == "main.blood"
+    assert SearchIndex.entry(idx, r_blad.hits[2].id).name == "matcher.blood"
+    assert SearchIndex.entry(idx, r_blad.hits[3].id).name == "shell_mac.m"
+
+    let r_mat = search_files_two_phase(idx, split_query_terms("mat"), false, 1, 10)
+    assert r_mat.hits.len() == 1
+    assert SearchIndex.entry(idx, r_mat.hits[0].id).name == "matcher.blood"
+
+    // Files scope still allows 3-char folder matches.
+    let r_files_bla = search_files_two_phase(idx, split_query_terms("bla"), true, 0, 10)
+    assert r_files_bla.hits.len() == 4
+}

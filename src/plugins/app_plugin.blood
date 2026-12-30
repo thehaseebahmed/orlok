@@ -33,16 +33,6 @@ priv fn plugin_make_turn(st: LauncherState, host: HostHandle, now_ns: u64) -> pl
     }
 }
 
-priv fn plugin_load_kv(path: str) -> plugin.host.PluginKv needs { Store } {
-    if path.len() == 0 { return plugin.host.PluginKv.new() }
-    let raw = Store.read_private(path)
-    if raw.len() == 0 { return plugin.host.PluginKv.new() }
-    match plugin.host.PluginKv.decode_text(raw, plugin.MAX_STORE_BYTES) {
-        .Ok(kv) => kv
-        .Err(_) => plugin.host.PluginKv.new()
-    }
-}
-
 priv fn plugin_log_level_tag(level: plugin.LogLevel) -> str {
     match level {
         .Debug => "DEBUG"
@@ -150,16 +140,12 @@ priv fn app_plugin_suspend(mut st: LauncherState, host: HostHandle, now_ns: u64)
     match res {
         .Ok(outcome) => {
             if st.live.plugin.slug.len() > 0 {
+                let slug = st.live.plugin.slug.clone()
+                let instance_id = st.live.plugin.instance_id
                 for eff in outcome.effects {
                     match eff {
-                        .StoreDirty => {
-                            let p = plugin_kv_path(st.home, st.live.plugin.slug)
-                            if p.len() > 0 { let _ = Store.write_private(p, inst.kv_text()) }
-                        }
-                        .SecretsDirty => {
-                            let p = plugin_secrets_path(st.home, st.live.plugin.slug)
-                            if p.len() > 0 { let _ = Store.write_private(p, inst.secrets_text()) }
-                        }
+                        .StoreDirty => plugin_persist_kv(mut st, slug, instance_id, inst, false)
+                        .SecretsDirty => plugin_persist_kv(mut st, slug, instance_id, inst, true)
                         _ => ()
                     }
                 }
@@ -348,21 +334,6 @@ priv fn app_plugin_no_view_idle(st: LauncherState) -> bool {
         && app_plugin_in_flight(st) == 0
         && !st.live.plugin.yield_pending
         && st.live.plugin.next_timer_ms is .None
-}
-
-priv fn app_plugin_persist_store(mut st: LauncherState, is_secrets: bool) needs { Store } {
-    if st.home.len() == 0 || st.live.plugin.slug.len() == 0 { return () }
-    let path = if is_secrets {
-        plugin_secrets_path(st.home, st.live.plugin.slug)
-    } else {
-        plugin_kv_path(st.home, st.live.plugin.slug)
-    }
-    if path.len() == 0 { return () }
-    let text = match st.live.plugin.inst {
-        .Some(inst) => if is_secrets { inst.secrets_text() } else { inst.kv_text() }
-        .None => return ()
-    }
-    let _ = Store.write_private(path, text)
 }
 
 /// Execute every `HostEffect` from a plugin turn and deliver queued follow-up events (depth-bounded).
@@ -719,6 +690,8 @@ priv fn app_plugin_dispatch_action(
             let sec_p = plugin_secrets_path(st.home, slug)
             if kv_p.len() > 0 { Store.unlink(kv_p) }
             if sec_p.len() > 0 { Store.unlink(sec_p) }
+            plugin_sync_live_kv(mut st, slug, 0, plugin.host.PluginKv.new(), false)
+            plugin_sync_live_kv(mut st, slug, 0, plugin.host.PluginKv.new(), true)
             if st.live.plugin.wasm_path.len() > 0 {
                 app_plugin_reload(mut st, mut vs, host, now_ns)
             } else {

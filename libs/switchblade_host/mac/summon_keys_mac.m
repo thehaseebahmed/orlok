@@ -4,12 +4,12 @@
 // - an active keyboard event tap at the HID level, on its own thread with its own run loop, so a
 //   busy main thread never delays it. It needs Accessibility trust; without it, or in headless
 //   mode, nothing is installed and the hotkey works as before;
-// - held events are retained CGEvents. The main thread delivers them to the panel by posting them
-//   to NSApp as NSEvents, so they take the normal key path (input methods, key equivalents), or
-//   posts them back to the system tagged SWITCHBLADE_SYNTH_EVENT_TAG so no tap takes them twice;
-// - it never logs which keys were typed, only counts and timings;
+// - held events are copied CGEvents. Main delivers them to the panel via NSApp's normal key path
+//   (input methods, key equivalents). A serial worker returns unclaimed events to the system
+//   tagged SWITCHBLADE_SYNTH_EVENT_TAG so no tap takes them twice;
+// - it never logs which keys were typed;
 // - Hyperkey rides the same tap: while its F18 is held the tap adds ⌃⌥⌘ (⇧) to each event's flags
-//   before anything else sees it, and a quick press posts Escape or flips Caps Lock. Installing the
+//   before anything else sees it, and a quick press posts Escape, flips Caps Lock, or toggles Switchblade. Installing the
 //   tap publishes a heartbeat; the HID worker verifies the keyboard mapping before arming F18.
 #if !__has_feature(objc_arc)
 #error "libs/switchblade_host/mac requires -fobjc-arc"
@@ -19,7 +19,7 @@
 #import <ApplicationServices/ApplicationServices.h>
 #include <dispatch/dispatch.h>
 #include <mach/mach_time.h>
-#include <os/log.h>
+#include <pthread/qos.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -27,13 +27,16 @@
 
 #include "desktop_internal.h"
 #include "summon_keys_core.h"
+#include "tap_guard.h"
 #include "../../ui/mac/shortcut_mac.h"
 
 static pthread_mutex_t    g_sk_mu = PTHREAD_MUTEX_INITIALIZER;
 static SkCore             g_sk = { .hot_key = SK_NO_KEY };
 // The detached tap thread alone owns the port. Lifecycle requests never wait on
 // WindowServer or join a thread that may itself be waiting for the main queue.
-static CFMachPortRef      g_sk_tap = NULL;
+static _Atomic uint64_t   g_sk_retry;
+static _Atomic bool       g_sk_trusted;
+static id                 g_sk_click_obs;
 static _Atomic bool       g_sk_running = false;
 static _Atomic bool       g_sk_live = false;
 static _Atomic bool       g_sk_visible = false;
@@ -44,29 +47,10 @@ static id                 g_sk_active_obs = nil;
 static _Atomic bool       g_sk_pump_queued = false;
 static _Atomic uint16_t   g_sk_hot_key = SK_NO_KEY;
 static _Atomic bool       g_sk_cmd_tab_on = false;
-static _Atomic bool       g_sk_hyper_on = false;
-// CGEventSourceKeyState reported F18 down at a Hyperkey press, so it can also tell a release the tap missed.
-static _Atomic bool       g_sk_hyper_state_ok = false;
 static _Atomic uint64_t   g_sk_recorder = 0uLL;
 static _Atomic uint64_t   g_sk_host = 0uLL;
-static mach_timebase_info_data_t g_sk_tb;
-
 static uint64_t sk_now_ns(void) {
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        if (mach_timebase_info(&g_sk_tb) != KERN_SUCCESS || g_sk_tb.numer == 0 || g_sk_tb.denom == 0) {
-            g_sk_tb.numer = 1;
-            g_sk_tb.denom = 1;
-        }
-    });
-    return mach_absolute_time() * g_sk_tb.numer / g_sk_tb.denom;
-}
-
-static os_log_t sk_log(void) {
-    static os_log_t log;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ log = os_log_create("com.anomaly.switchblade", "summon-keys"); });
-    return log;
+    return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 }
 
 static uint32_t sk_mods(CGEventFlags flags) {
@@ -95,24 +79,87 @@ static void sk_post_escape(void) {
     }
 }
 
-static void sk_release_all_locked(void) {
-    uintptr_t p;
-    while (sk_take(&g_sk, &p)) CFRelease((CGEventRef)p);
-}
-
 // Move ownership while locked, but never call WindowServer or AppKit with the
-// tap mutex held. Events are still posted before returning to the run loop.
+// tap mutex held.
 static size_t sk_drain_locked(uintptr_t events[SK_CAP]) {
     size_t n = 0;
     while (n < SK_CAP && sk_take(&g_sk, &events[n])) n++;
     return n;
 }
 
-static void sk_log_finish_locked(const char *how) {
-    uint64_t first = g_sk.first_delivery_ns ? (g_sk.first_delivery_ns - g_sk.start_ns) / 1000000uLL : 0uLL;
-    os_log(sk_log(), "summon %llu: %{public}s, %u held, first delivery %llu ms after the hotkey, finished %llu ms after it",
-           (unsigned long long)g_sk.gen, how, g_sk.held_total, (unsigned long long)first,
-           (unsigned long long)((sk_now_ns() - g_sk.start_ns) / 1000000uLL));
+// Carbon and physical-key queries may cross process boundaries. Sample them
+// independently; if the worker stalls, stop intercepting keys. Secure Event
+// Input also suppresses keyboard delivery at the OS boundary.
+static _Atomic uint64_t g_sk_safe_until;
+static _Atomic uint64_t g_sk_session;
+static uint64_t g_sk_confirmed_down;
+static uint64_t g_sk_missed_release;
+
+static void sk_sample_input(uint64_t session) {
+    if (session != atomic_load(&g_sk_session)) return;
+    uint64_t now = sk_now_ns();
+    bool secure = IsSecureEventInputEnabled();
+    pthread_mutex_lock(&g_sk_mu);
+    uint64_t press = g_sk.hyper_held ? g_sk.hyper_down_ns : 0;
+    pthread_mutex_unlock(&g_sk_mu);
+    bool down = press && CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, SK_KEY_F18);
+    if (session != atomic_load(&g_sk_session)) return;
+    if (press) {
+        pthread_mutex_lock(&g_sk_mu);
+        if (down) g_sk_confirmed_down = press;
+        else if (g_sk_confirmed_down == press) g_sk_missed_release = press;
+        pthread_mutex_unlock(&g_sk_mu);
+    }
+    atomic_store(&g_sk_safe_until, secure ? 0 : now + 500 * NSEC_PER_MSEC);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (press ? 50 : 200) * NSEC_PER_MSEC),
+                   dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        sk_sample_input(session);
+    });
+}
+
+// Transfer ownership to one serial queue. Even the buffer-full path must
+// never post recursively into the HID stream from inside its callback.
+typedef struct {
+    uintptr_t events[SK_CAP + 1];
+    size_t count;
+} SkBatch;
+
+static dispatch_queue_t g_sk_output;
+
+static void sk_finish_batch(SkBatch batch, bool repost) {
+    if (!batch.count) return;
+    dispatch_async(g_sk_output, ^{
+        bool send = repost && atomic_load(&g_sk_trusted) && switchblade_session_on_console() &&
+                    !atomic_load(&g_sk_shutdown) && !IsSecureEventInputEnabled();
+        for (size_t i = 0; i < batch.count; i++) {
+            CGEventRef ev = (CGEventRef)batch.events[i];
+            if (send) sk_repost(ev);
+            else CFRelease(ev);
+        }
+    });
+}
+
+static void sk_post_summon(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!atomic_load(&g_sk_trusted) || !switchblade_session_on_console() ||
+            atomic_load(&g_sk_shutdown) || IsSecureEventInputEnabled()) return;
+        SwitchbladeDesktop *d = desktop_current();
+        uint64_t host = (d && !d->headless) ? d->host : 0uLL;
+        if (host) (void)blood_ui_post_event(host, SWITCHBLADE_EV_HOTKEY, 0u, 1, 0);
+    });
+}
+
+static void sk_request_quick(SkQuick quick) {
+    if (quick == SK_QUICK_SUMMON) {
+        sk_post_summon();
+        return;
+    }
+    dispatch_async(g_sk_output, ^{
+        if (!atomic_load(&g_sk_trusted) || !switchblade_session_on_console() ||
+            atomic_load(&g_sk_shutdown) || IsSecureEventInputEnabled()) return;
+        if (quick == SK_QUICK_ESCAPE) sk_post_escape();
+        if (quick == SK_QUICK_CAPS_LOCK) switchblade_hyperkey_toggle_caps_lock();
+    });
 }
 
 // Wraps a held HID CGEvent into an NSEvent bound to `win` so `blood_ui_poll`'s window-keyed
@@ -137,6 +184,7 @@ static NSEvent *sk_nsevent_for_window(CGEventRef ev, NSWindow *win) {
 }
 
 static void sk_request_pump(void);
+static void sk_drop_capture(void);
 
 // Main thread: decide what happens to the held keys now.
 static void sk_pump_main(void) {
@@ -145,6 +193,10 @@ static void sk_pump_main(void) {
         return;
     }
     atomic_store(&g_sk_pump_queued, false);
+    if (!switchblade_session_on_console()) {
+        sk_drop_capture();
+        return;
+    }
     @autoreleasepool {
         SwitchbladeDesktop *d = desktop_current();
         NSWindow *win = d ? desktop_window(d) : nil;
@@ -157,21 +209,19 @@ static void sk_pump_main(void) {
 
         pthread_mutex_lock(&g_sk_mu);
         SkPlan plan = sk_plan(&g_sk, sk_now_ns(), shown, panel_key, active);
-        uintptr_t events[SK_CAP];
         bool deliver = plan == SK_PLAN_DELIVER || plan == SK_PLAN_DELIVER_FINISH;
-        size_t count = deliver || plan == SK_PLAN_REPOST_FINISH ? sk_drain_locked(events) : 0;
-        if (plan == SK_PLAN_DELIVER_FINISH) sk_log_finish_locked("delivered");
-        if (plan == SK_PLAN_REPOST_FINISH) sk_log_finish_locked("posted back");
+        SkBatch batch;
+        batch.count = deliver || plan == SK_PLAN_REPOST_FINISH ? sk_drain_locked(batch.events) : 0;
         pthread_mutex_unlock(&g_sk_mu);
-        for (size_t i = 0; i < count; i++) {
-            CGEventRef ev = (CGEventRef)events[i];
-            if (deliver) {
-                NSEvent *ne = sk_nsevent_for_window(ev, win);
-                if (ne) [NSApp postEvent:ne atStart:NO];
-                CFRelease(ev);
-            } else {
-                sk_repost(ev);
-            }
+        if (!deliver) {
+            sk_finish_batch(batch, true);
+            return;
+        }
+        for (size_t i = 0; i < batch.count; i++) {
+            CGEventRef ev = (CGEventRef)batch.events[i];
+            NSEvent *ne = sk_nsevent_for_window(ev, win);
+            if (ne) [NSApp postEvent:ne atStart:NO];
+            CFRelease(ev);
         }
     }
 }
@@ -185,7 +235,8 @@ static void sk_pump_after(uint64_t ns) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)ns), dispatch_get_main_queue(), ^{ sk_pump_main(); });
 }
 
-// Tap thread. Keep it short: macOS switches off a tap whose callback is slow.
+// Only local CGEvent fields, the core's leaf lock and asynchronous handoff.
+// No WindowServer posts, TCC, AppKit, driver reads or logging here.
 static CGEventRef sk_tap_cb(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *refcon) {
     (void)proxy;
     (void)refcon;
@@ -193,11 +244,10 @@ static CGEventRef sk_tap_cb(CGEventTapProxy proxy, CGEventType type, CGEventRef 
     switch (type) {
     case kCGEventTapDisabledByTimeout:
     case kCGEventTapDisabledByUserInput:
-        in.kind = SK_IN_TAP_DISABLED;
         atomic_store(&g_sk_live, false);
-        switchblade_hyperkey_on_tap(false);
-        if (g_sk_tap && !atomic_load(&g_sk_shutdown)) CGEventTapEnable(g_sk_tap, true);
-        break;
+        atomic_store(&g_sk_retry, tap_retry_deadline(atomic_load(&g_sk_retry), in.t_ns,
+                                                    type == kCGEventTapDisabledByTimeout));
+        return event;
     case kCGEventKeyDown: in.kind = SK_IN_KEY_DOWN; break;
     case kCGEventKeyUp: in.kind = SK_IN_KEY_UP; break;
     case kCGEventFlagsChanged: in.kind = SK_IN_FLAGS; break;
@@ -206,80 +256,65 @@ static CGEventRef sk_tap_cb(CGEventTapProxy proxy, CGEventType type, CGEventRef 
     case kCGEventOtherMouseDown:
         in.kind = SK_IN_MOUSE_DOWN;
         break;
-    default:
-        return event;
+    default: return event;
     }
-    if (event && in.kind != SK_IN_TAP_DISABLED) {
-        in.synthetic = (uint64_t)CGEventGetIntegerValueField(event, kCGEventSourceUserData) == SWITCHBLADE_SYNTH_EVENT_TAG;
-        in.mods = sk_mods(CGEventGetFlags(event));
-        if (in.kind == SK_IN_KEY_DOWN || in.kind == SK_IN_KEY_UP || in.kind == SK_IN_FLAGS) {
-            int64_t kc = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
-            in.keycode = (kc >= 0 && kc < 128) ? (uint16_t)kc : (uint16_t)SK_NO_KEY;
-            in.autorepeat = in.kind == SK_IN_KEY_DOWN && CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat) != 0;
-            // A remapped modifier can arrive as flagsChanged rather than down/up.
-            if (!in.synthetic && in.kind == SK_IN_FLAGS && in.keycode == SK_KEY_F18 && atomic_load(&g_sk_hyper_on)) {
-                in.hyper_down = CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, SK_KEY_F18);
-            }
-        }
+    if (!event || !atomic_load(&g_sk_live) || !atomic_load(&g_sk_trusted) ||
+        !switchblade_session_on_console() || atomic_load(&g_sk_shutdown)) return event;
+    if ((uint64_t)CGEventGetIntegerValueField(event, kCGEventSourceUserData) == SWITCHBLADE_SYNTH_EVENT_TAG) return event;
+    in.mods = sk_mods(CGEventGetFlags(event));
+    if (in.kind != SK_IN_MOUSE_DOWN) {
+        int64_t kc = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+        in.keycode = (kc >= 0 && kc < 128) ? (uint16_t)kc : (uint16_t)SK_NO_KEY;
+        in.autorepeat = in.kind == SK_IN_KEY_DOWN && CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat) != 0;
     }
-    if (atomic_load(&g_sk_shutdown)) return event;
     bool visible = atomic_load(&g_sk_visible);
-    // Avoid Carbon IPC on every system keystroke: only check secure input when the summon hotkey
-    // or an enabled Cmd+Tab / Cmd+` chord is pressed.
-    bool maybe_hotkey = in.kind == SK_IN_KEY_DOWN && !in.synthetic && !in.autorepeat
-        && in.keycode == atomic_load(&g_sk_hot_key);
-    bool maybe_cmd_tab = atomic_load(&g_sk_cmd_tab_on) && in.kind == SK_IN_KEY_DOWN && !in.synthetic
-        && (in.mods & SK_MOD_CMD) != 0u && (in.keycode == SK_KEY_TAB || in.keycode == SK_KEY_GRAVE);
-    bool maybe_hyper = atomic_load(&g_sk_hyper_on) && (in.kind == SK_IN_KEY_DOWN || in.hyper_down) && !in.synthetic && !in.autorepeat
-        && in.keycode == SK_KEY_F18;
-    bool secure = (maybe_hotkey || maybe_cmd_tab || maybe_hyper) && IsSecureEventInputEnabled();
-    if (maybe_hyper && !secure) {
-        atomic_store(&g_sk_hyper_state_ok, CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, (CGKeyCode)SK_KEY_F18));
-    }
-
     uint32_t fx = SK_FX_NONE;
     SkQuick quick = SK_QUICK_NONE;
-    if (in.kind == SK_IN_KEY_DOWN && in.keycode != SK_KEY_F18 && !in.synthetic && atomic_load(&g_sk_hyper_state_ok)) {
-        in.hyper_released = !CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, SK_KEY_F18);
-    }
-    if (in.keycode == SK_KEY_F18 && (in.kind == SK_IN_KEY_UP || (in.kind == SK_IN_FLAGS && !in.hyper_down))) atomic_store(&g_sk_hyper_state_ok, false);
     pthread_mutex_lock(&g_sk_mu);
     bool was_held = g_sk.hyper_held;
     if (g_sk.hyper_on && !switchblade_hyperkey_consuming()) sk_set_hyper(&g_sk, false, false, SK_QUICK_NONE);
-    SkVerdict v = sk_on_input(&g_sk, &in, visible, secure, 0u, &fx);
-    // Before any copy below, so held and spilled events carry the Hyper flags too.
-    if ((fx & SK_FX_HYPER_MODS) && event) CGEventSetFlags(event, CGEventGetFlags(event) | ui_shortcut_flags(sk_hyper_mods(&g_sk)));
+    if (in.t_ns >= atomic_load(&g_sk_safe_until) || !switchblade_session_on_console()) {
+        sk_hyper_reset(&g_sk);
+        sk_cmd_tab_reset(&g_sk);
+        sk_cancel(&g_sk);
+        SkBatch drop;
+        drop.count = sk_drain_locked(drop.events);
+        pthread_mutex_unlock(&g_sk_mu);
+        sk_finish_batch(drop, false);
+        return event;
+    }
+    // A remapped modifier can arrive as alternating flagsChanged edges.
+    in.hyper_down = !g_sk.hyper_held;
+    in.hyper_released = g_sk.hyper_held && g_sk_missed_release == g_sk.hyper_down_ns;
+    SkVerdict v = sk_on_input(&g_sk, &in, visible, false, 0u, &fx);
+    if (fx & SK_FX_HYPER_MODS) CGEventSetFlags(event, CGEventGetFlags(event) | ui_shortcut_flags(sk_hyper_mods(&g_sk)));
     uint64_t recorder = visible ? atomic_load(&g_sk_recorder) : 0;
     uint32_t held_mods = 0;
     bool edge = recorder && sk_recorder_edge(&g_sk, was_held, &in, &held_mods);
     if (!recorder && (fx & SK_FX_HYPER_QUICK)) quick = g_sk.hyper_quick;
-    if (fx & SK_FX_CANCELED) {
-        sk_release_all_locked();
-        sk_log_finish_locked("dismissed by the hotkey");
-    }
-    if (fx & SK_FX_SPILL) {
-        uintptr_t events[SK_CAP];
-        size_t count = sk_drain_locked(events);
-        sk_log_finish_locked("posted back by the tap");
-        pthread_mutex_unlock(&g_sk_mu);
-        for (size_t i = 0; i < count; i++) sk_repost((CGEventRef)events[i]);
-        CGEventRef copy = CGEventCreateCopy(event);
-        if (copy) sk_repost(copy);
-        return NULL;
+    SkBatch batch;
+    batch.count = 0;
+    if (fx & (SK_FX_SPILL | SK_FX_CANCELED)) {
+        batch.count = sk_drain_locked(batch.events);
+        if (fx & SK_FX_SPILL) {
+            CGEventRef copy = CGEventCreateCopy(event);
+            if (copy) batch.events[batch.count++] = (uintptr_t)copy;
+            else v = SK_PASS;
+        }
     } else if (sk_queued_payload(v, fx)) {
-        // Copy rather than CFRetain: WindowServer may reuse or mutate the live tap event once we
-        // return NULL.
         CGEventRef copy = CGEventCreateCopy(event);
-        if (copy) {
-            sk_set_last_payload(&g_sk, (uintptr_t)copy);
-        } else {
+        if (copy) sk_set_last_payload(&g_sk, (uintptr_t)copy);
+        else {
             sk_drop_last(&g_sk);
             v = SK_PASS;
         }
     }
     pthread_mutex_unlock(&g_sk_mu);
-
-    if (edge) (void)blood_ui_post_event(recorder, SWITCHBLADE_EV_MODS, held_mods, 0, 0);
+    if (batch.count) sk_finish_batch(batch, (fx & SK_FX_SPILL) != 0);
+    if (edge) dispatch_async(dispatch_get_main_queue(), ^{
+        if (atomic_load(&g_sk_recorder) == recorder && !atomic_load(&g_sk_shutdown))
+            (void)blood_ui_post_event(recorder, SWITCHBLADE_EV_MODS, held_mods, 0, 0);
+    });
     uint64_t target_host = atomic_load(&g_sk_host);
     // No desktop pointer crosses shutdown; the main queue resolves the host.
     if (target_host && (fx & (SK_FX_CMD_TAB_SWALLOW | SK_FX_CMD_TAB_COMMIT))) dispatch_async(dispatch_get_main_queue(), ^{
@@ -291,19 +326,28 @@ static CGEventRef sk_tap_cb(CGEventTapProxy proxy, CGEventType type, CGEventRef 
         if (fx & SK_FX_CMD_TAB_CANCEL)   switchblade_desktop_notify_host(target_host, SWITCHBLADE_MENU_CMD_TAB_CANCEL);
     });
 
-    if (fx & SK_FX_STARTED) {
+    if (fx & SK_FX_STARTED) dispatch_async(dispatch_get_main_queue(), ^{
         sk_pump_after(SK_SOFT_NS);
         sk_pump_after(SK_HARD_NS);
-    }
+    });
     if (fx & SK_FX_PUMP) sk_request_pump();
-    if (quick == SK_QUICK_ESCAPE) sk_post_escape();
-    if (quick == SK_QUICK_CAPS_LOCK) switchblade_hyperkey_toggle_caps_lock();
+    if (quick != SK_QUICK_NONE) sk_request_quick(quick);
     return v == SK_SWALLOW ? NULL : event;
 }
 
 static bool sk_needed(void) {
-    if (atomic_load(&g_sk_shutdown)) return false;
+    if (atomic_load(&g_sk_shutdown) || !atomic_load(&g_sk_trusted) ||
+        !switchblade_session_on_console() || sk_now_ns() < atomic_load(&g_sk_retry)) return false;
     return atomic_load(&g_sk_hot_key) != SK_NO_KEY || atomic_load(&g_sk_cmd_tab_on) || atomic_load(&g_sk_hyper_requested);
+}
+
+static CGEventMask sk_event_mask(bool hyper) {
+    CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp);
+    // Only the switcher and Hyperkey need modifier edges. Summon observes clicks passively.
+    if (hyper || atomic_load(&g_sk_cmd_tab_on)) mask |= CGEventMaskBit(kCGEventFlagsChanged);
+    if (hyper) mask |= CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventRightMouseDown) |
+                       CGEventMaskBit(kCGEventOtherMouseDown);
+    return mask;
 }
 
 static void sk_start(void);
@@ -311,50 +355,64 @@ static void sk_start(void);
 static void *sk_thread_main(void *arg) {
     (void)arg;
     pthread_setname_np("switchblade.summon-keys");
-    if (!AXIsProcessTrusted() || !sk_needed()) {
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    if (!sk_needed()) {
         atomic_store(&g_sk_running, false);
+        sk_start();
         return NULL;
     }
-    CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp) |
-                       CGEventMaskBit(kCGEventFlagsChanged) | CGEventMaskBit(kCGEventLeftMouseDown) |
-                       CGEventMaskBit(kCGEventRightMouseDown) | CGEventMaskBit(kCGEventOtherMouseDown);
+    bool hyper = atomic_load(&g_sk_hyper_requested);
+    CGEventMask mask = sk_event_mask(hyper);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        g_sk_output = g2_serial_queue("com.anomaly.switchblade.key-output", QOS_CLASS_USER_INITIATED);
+    });
     // The HID tap sees the hotkey before macOS dispatches it; a session tap is the fallback.
     CFMachPortRef tap = CGEventTapCreate(kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, sk_tap_cb, NULL);
     if (!tap) tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, sk_tap_cb, NULL);
     CFRunLoopSourceRef src = tap ? CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) : NULL;
-    if (tap && !src) {
-        CFMachPortInvalidate(tap);
-        CFRelease(tap);
-        tap = NULL;
-    }
-    if (!tap) {
+    if (!src) {
+        if (tap) { CFMachPortInvalidate(tap); CFRelease(tap); }
         atomic_store(&g_sk_running, false);
-        os_log(sk_log(), "summon key capture unavailable: event tap refused");
         return NULL;
     }
-    g_sk_tap = tap;
+    uint64_t session = atomic_fetch_add(&g_sk_session, 1) + 1;
+    atomic_store(&g_sk_safe_until, 0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ sk_sample_input(session); });
     CFRunLoopAddSource(CFRunLoopGetCurrent(), src, kCFRunLoopCommonModes);
-    CGEventTapEnable(g_sk_tap, true);
-    while (sk_needed() && CFMachPortIsValid(tap) && CGEventTapIsEnabled(tap)) {
-        atomic_store(&g_sk_live, true);
-        switchblade_hyperkey_on_tap(true);
-        CFRunLoopRunResult res;
-        @autoreleasepool {
-            res = CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.5, false);
+    atomic_store(&g_sk_live, true);
+    bool reconfigure = false;
+    while (atomic_load(&g_sk_live) && CFMachPortIsValid(tap)) {
+        if (!sk_needed() || mask != sk_event_mask(atomic_load(&g_sk_hyper_requested))) {
+            reconfigure = true;
+            break;
         }
-        if (res == kCFRunLoopRunFinished) break;
+        if (hyper) switchblade_hyperkey_on_tap(true);
+        @autoreleasepool {
+            if (CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.2, false) == kCFRunLoopRunFinished) break;
+        }
     }
-    bool stopped = !sk_needed();
     atomic_store(&g_sk_live, false);
+    atomic_fetch_add(&g_sk_session, 1);
     switchblade_hyperkey_on_tap(false);
-    CGEventTapEnable(g_sk_tap, false);
+    CGEventTapEnable(tap, false);
     CFRunLoopRemoveSource(CFRunLoopGetCurrent(), src, kCFRunLoopCommonModes);
     CFRelease(src);
     CFMachPortInvalidate(tap);
     CFRelease(tap);
-    g_sk_tap = NULL;
+    uint32_t fx;
+    pthread_mutex_lock(&g_sk_mu);
+    sk_on_input(&g_sk, &(SkInput){ .kind = SK_IN_TAP_DISABLED }, false, false, 0, &fx);
+    pthread_mutex_unlock(&g_sk_mu);
+    if (fx & SK_FX_PUMP) sk_request_pump();
+
+    uint64_t retry = atomic_load(&g_sk_retry);
     atomic_store(&g_sk_running, false);
-    if (stopped) sk_start(); // A new request may have landed during teardown.
+    if (retry == UINT64_MAX) return NULL;
+    uint64_t now = sk_now_ns();
+    if (retry > now) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(retry - now)), dispatch_get_main_queue(), ^{ sk_start(); });
+    } else if (reconfigure) sk_start();
     return NULL;
 }
 
@@ -365,20 +423,38 @@ static void sk_start(void) {
     else atomic_store(&g_sk_running, false);
 }
 
+static void sk_drop_capture(void) {
+    uintptr_t events[SK_CAP];
+    pthread_mutex_lock(&g_sk_mu);
+    sk_cmd_tab_reset(&g_sk);
+    sk_cancel(&g_sk);
+    size_t n = sk_drain_locked(events);
+    pthread_mutex_unlock(&g_sk_mu);
+    for (size_t i = 0; i < n; i++) CFRelease((CGEventRef)events[i]);
+}
+
 static void sk_uninstall_on_main(void) {
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
     if (g_sk_key_obs) { [nc removeObserver:g_sk_key_obs]; g_sk_key_obs = nil; }
     if (g_sk_active_obs) { [nc removeObserver:g_sk_active_obs]; g_sk_active_obs = nil; }
-    pthread_mutex_lock(&g_sk_mu);
-    if (sk_cancel(&g_sk)) sk_log_finish_locked("dropped: capture uninstalled");
-    sk_release_all_locked();
-    pthread_mutex_unlock(&g_sk_mu);
+    if (g_sk_click_obs) { [NSEvent removeMonitor:g_sk_click_obs]; g_sk_click_obs = nil; }
+    sk_drop_capture();
 }
 
 static void sk_install_on_main(void) {
     if (switchblade_desktop_is_headless() || !sk_needed()) return;
     sk_start();
     if (g_sk_key_obs) return;
+    NSEventMask clicks = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown;
+    g_sk_click_obs = [NSEvent addGlobalMonitorForEventsMatchingMask:clicks handler:^(NSEvent *ev) {
+        (void)ev;
+        pthread_mutex_lock(&g_sk_mu);
+        sk_cmd_tab_reset(&g_sk);
+        bool pump = g_sk.capturing;
+        if (pump) g_sk.click = true;
+        pthread_mutex_unlock(&g_sk_mu);
+        if (pump) sk_pump_main();
+    }];
     // `queue:nil` delivers synchronously on the main thread inside `makeKeyAndOrderFront:` so held
     // keys land in NSApp's queue before the next `blood_ui_poll` without an extra runloop hop.
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
@@ -443,7 +519,7 @@ uint64_t switchblade_mac_set_cmd_tab_switcher(uint64_t host, uint64_t enabled) {
     @autoreleasepool {
         sk_on_main(^{
             sk_sync_tap_on_main();
-            live = on && (atomic_load(&g_sk_live) || (atomic_load(&g_sk_running) && AXIsProcessTrusted()));
+            live = on && (atomic_load(&g_sk_live) || (atomic_load(&g_sk_running) && atomic_load(&g_sk_trusted)));
         });
     }
     return live ? 1uLL : 0uLL;
@@ -455,13 +531,40 @@ void switchblade_summon_keys_request_hyper(bool on) {
 }
 
 bool switchblade_summon_keys_set_hyper(bool on, bool shift, uint32_t quick) {
-    on = on && atomic_load(&g_sk_live) && !atomic_load(&g_sk_shutdown);
-    if (!on) atomic_store(&g_sk_hyper_state_ok, false);
-    atomic_store(&g_sk_hyper_on, on);
+    on = on && atomic_load(&g_sk_live) && switchblade_session_on_console() && !atomic_load(&g_sk_shutdown);
     pthread_mutex_lock(&g_sk_mu);
-    sk_set_hyper(&g_sk, on, shift, quick <= (uint32_t)SK_QUICK_CAPS_LOCK ? (SkQuick)quick : SK_QUICK_NONE);
+    sk_set_hyper(&g_sk, on, shift, quick <= (uint32_t)SK_QUICK_SUMMON ? (SkQuick)quick : SK_QUICK_NONE);
     pthread_mutex_unlock(&g_sk_mu);
     return on;
+}
+
+void switchblade_summon_keys_on_console(bool on_console) {
+    if (!on_console) {
+        pthread_mutex_lock(&g_sk_mu);
+        sk_hyper_reset(&g_sk);
+        pthread_mutex_unlock(&g_sk_mu);
+        sk_uninstall_on_main();
+        return;
+    }
+    if (!atomic_load(&g_sk_trusted)) return;
+    SwitchbladeDesktop *d = desktop_current();
+    bool visible = d && atomic_load(&d->visible);
+    atomic_store(&g_sk_visible, visible);
+    if (!visible || atomic_load(&g_sk_cmd_tab_on) || atomic_load(&g_sk_hyper_requested)) sk_install_on_main();
+}
+
+void switchblade_summon_keys_on_trust(bool trusted) {
+    atomic_store(&g_sk_trusted, trusted);
+    if (!trusted) {
+        sk_uninstall_on_main();
+        return;
+    }
+    // Summon capture is useful only while hidden. A first grant during
+    // onboarding need not install an active tap until the panel goes away.
+    SwitchbladeDesktop *d = desktop_current();
+    bool visible = d && atomic_load(&d->visible);
+    atomic_store(&g_sk_visible, visible);
+    if (!visible || atomic_load(&g_sk_cmd_tab_on) || atomic_load(&g_sk_hyper_requested)) sk_install_on_main();
 }
 
 void switchblade_summon_keys_on_visible(bool visible) {
@@ -473,11 +576,7 @@ void switchblade_summon_keys_on_visible(bool visible) {
         sk_request_pump();
         return;
     }
-    pthread_mutex_lock(&g_sk_mu);
-    sk_cmd_tab_reset(&g_sk);
-    if (sk_cancel(&g_sk)) sk_log_finish_locked("dropped: panel hid first");
-    sk_release_all_locked();
-    pthread_mutex_unlock(&g_sk_mu);
+    sk_drop_capture();
     // Accessibility may have been granted since boot.
     sk_install_on_main();
 }

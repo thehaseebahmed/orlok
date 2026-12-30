@@ -357,3 +357,48 @@ test "quicklink_is_builtin matches every built-in keyword and rejects unknowns" 
         assert !quicklink_is_builtin(bad)
     }
 }
+
+test "saved colon quicklink keyword ranks first without a trailing space while unassigned shortcodes stay emoji" {
+    let links = builtin_quicklinks()
+    let (links1, err1) = quicklinks_upsert(links, "", QuicklinkInput { keyword: ":zxqv", name: "Handbook", url: "https://example.test/guide", symbol: "globe", app: "" })
+    assert err1 == ""
+    let (links2, err2) = quicklinks_upsert(links1, "", QuicklinkInput { keyword: "zxqv", name: "Control", url: "https://example.test/control", symbol: "globe", app: "" })
+    assert err2 == ""
+    let (links3, err3) = quicklinks_upsert(links2, "", QuicklinkInput { keyword: ":zq", name: "Docs", url: "https://example.test/search?q={query}", symbol: "globe", app: "" })
+    assert err3 == ""
+    let emojis = builtin_emojis()
+    let ctx = RootQueryContext { now_s: 1795608000, tz_offset_s: 0, limit: 12 }
+    for q in [":zxqv", ":ZXQV", ":zxqv "] {
+        let rows = build_root_rows(CatalogIndex.new(), SearchIndex.from_entries([]), [], emojis, links3, [], [], [], UsageStore.new(), OverrideStore.new(), q, SearchScope.Root, ctx)
+        assert rows.len() >= 1 && rows[0].kind is DisplayRowKind.Quicklink
+        assert rows[0].title == "Handbook" && rows[0].url == "https://example.test/guide"
+    }
+    let ctrl = build_root_rows(CatalogIndex.new(), SearchIndex.from_entries([]), [], emojis, links3, [], [], [], UsageStore.new(), OverrideStore.new(), "zxqv", SearchScope.Root, ctx)
+    assert ctrl.len() >= 1 && ctrl[0].title == "Control" && ctrl[0].url == "https://example.test/control"
+    let qlink = build_root_rows(CatalogIndex.new(), SearchIndex.from_entries([]), [], emojis, links3, [], [], [], UsageStore.new(), OverrideStore.new(), ":zq", SearchScope.Root, ctx)
+    assert qlink.len() >= 1 && qlink[0].uri_key == "ql::zq"
+    let fire = build_root_rows(CatalogIndex.new(), SearchIndex.from_entries([]), [], emojis, links3, [], [], [], UsageStore.new(), OverrideStore.new(), ":fire", SearchScope.Root, ctx)
+    assert fire.len() >= 1 && fire[0].kind is DisplayRowKind.Emoji
+
+    // Hiding the colon quicklink restores the emoji-shortcode early return.
+    let ov = OverrideStore.new()
+    assert OverrideStore.hide(mut ov, "ql::zxqv")
+    let hidden = build_root_rows(CatalogIndex.new(), SearchIndex.from_entries([]), [], emojis, links3, [], [], [], UsageStore.new(), ov, ":zxqv", SearchScope.Root, ctx)
+    assert hidden.len() == 0
+}
+
+test "quicklinks_normalize_url does not wrap non-http URI schemes or paths in https://" {
+    for ok in ["mailto:a@example.com", "MAILTO:a@example.com", "tel:+1.555.0100", "tel:123.456", "~/notes.txt", "/tmp/a.txt"] {
+        assert quicklinks_normalize_url(ok) == ok
+        assert quicklink_validate(QuicklinkInput { keyword: "mail1", name: "Mail", url: ok.clone(), symbol: "link", app: "" }) == ""
+    }
+    for bad in ["javascript:void(0.0)", "data:text/plain,a.b", "file:/tmp/a.txt", "./rel.txt", "../rel.txt", "//evil.example/a.txt", "~other/a.txt", "C:rel.txt"] {
+        assert quicklinks_normalize_url(bad) == bad
+        let err = quicklink_validate(QuicklinkInput { keyword: "mail1", name: "Mail", url: bad.clone(), symbol: "link", app: "" })
+        assert err == QUICKLINK_INVALID_TARGET_ERR
+    }
+    assert quicklinks_normalize_url("example.com/docs") == "https://example.com/docs"
+    assert quicklinks_normalize_url("example.com:8080/docs") == "https://example.com:8080/docs"
+    assert quicklinks_normalize_url("localhost:3000/index.html") == "https://localhost:3000/index.html"
+    assert quicklinks_normalize_url("example.com/a:b") == "https://example.com/a:b"
+}

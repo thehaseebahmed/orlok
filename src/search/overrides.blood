@@ -17,20 +17,22 @@ pub struct UserHotkey {
     pub label: str
 }
 
-/// Preferred global summon chord (`overrides.tsv` `K\tcmd+space` / `K\topt+space`; `H\t` is already
+/// Preferred global summon chord (`overrides.tsv` `K\t<slug>`; `H\t` is already
 /// taken by per-item `UserHotkey` rows, and `Auto` omits the `K\t` row).
 @derive(Eq, Copy)
 pub enum SummonHotkey {
     Auto,
     CmdSpace,
     OptSpace,
+    CtrlSpace,
+    Custom { mac_keycode: u32, mods: u32, key_ascii: u32 = 0 },
 }
 
-/// Windows has no Spotlight, so its normal default is Alt+Space; an explicit Ctrl+Space preference
-/// still wins. Every other platform keeps the `Auto` choice.
+/// Windows and Linux have no Spotlight, so their normal default is Alt+Space; an explicit
+/// preference still wins. macOS keeps the `Auto` choice.
 @budget(max_heap_allocs: 0)
 priv fn startup_summon_pref(platform: Platform, pref: SummonHotkey) -> SummonHotkey {
-    if platform.is_windows() && pref is SummonHotkey.Auto { SummonHotkey.OptSpace } else { pref }
+    if !platform.is_macos() && pref is SummonHotkey.Auto { SummonHotkey.OptSpace } else { pref }
 }
 
 /// True when startup should register `⌘Space` rather than `⌥Space`: never when `OptSpace` was
@@ -38,7 +40,7 @@ priv fn startup_summon_pref(platform: Platform, pref: SummonHotkey) -> SummonHot
 @budget(max_heap_allocs: 0)
 priv fn resolve_summon_hotkey(pref: SummonHotkey, spotlight_active: bool) -> bool {
     match pref {
-        SummonHotkey.OptSpace => false
+        SummonHotkey.OptSpace | SummonHotkey.CtrlSpace | SummonHotkey.Custom { .. } => false
         SummonHotkey.Auto | SummonHotkey.CmdSpace => !spotlight_active
     }
 }
@@ -100,6 +102,8 @@ pub struct OverrideStore {
     pub hidden: Vec<str>
     pub pin_keys: Map<str, u64> = Map.new()
     pub hidden_keys: Map<str, bool> = Map.new()
+    /// Cached paths (without the `file:` prefix) from `hidden` for zero-alloc recursive folder checks.
+    pub hidden_file_paths: Vec<str> = []
     pub hotkeys: Vec<UserHotkey> = []
     pub summon_hotkey: SummonHotkey = SummonHotkey.Auto
     pub show_dock_icon: bool = false
@@ -133,8 +137,14 @@ pub struct OverrideStore {
     pub cmd_tab_switcher_set: bool = false
     /// Hyperkey: a key held as ⌃⌥⌘ (`HK` row once changed from the defaults).
     pub hyperkey: HyperkeyConfig = HyperkeyConfig {}
+    /// Hide the frontmost app when pressing its global hotkey again (`HV` row only when true).
+    pub hotkey_toggle_visibility: bool = false
     /// Window Gaps preset (0 / 4 / 8 / 12 / 16 / 24 pt) for window management tiling.
     pub window_gaps_pt: u64 = 0
+    /// Almost Maximize size preset (60 / 70 / 80 / 90 percent of the visible display).
+    pub almost_maximize_pct: u64 = WIN_ALMOST_MAX_DEFAULT_PCT
+    /// What repeating a half-window command does (sizes / displays / none).
+    pub window_cycling: WinHalfCycle = WinHalfCycle.Sizes
     /// Keep the panel out of screen shares and recordings (`NSWindowSharingNone`).
     pub screen_share_private: bool = false
     /// Download and install signed release updates automatically when idle.
@@ -146,6 +156,12 @@ pub struct OverrideStore {
     /// Include retained clips in Root search, independently of recording and the Latest Clip widget.
     pub clip_in_search: bool = true
     pub clip_in_search_set: bool = false
+    /// Include files and folders in Root search (`FS` row). Search Files always shows them.
+    pub files_in_search: bool = true
+    /// The fiat code money converts to when a query names no target (`DC` row once changed from USD).
+    pub default_currency: str = DEFAULT_CURRENCY
+    /// Default Fitzpatrick skin tone for emoji that support one (`ET` row once changed from Default).
+    pub emoji_skin_tone: EmojiSkinTone = EmojiSkinTone.Default
     /// Whether selecting a link in Clipboard fetches remote preview metadata (`LP` row; defaults to true).
     pub link_previews: bool = true
     pub link_previews_set: bool = false
@@ -161,6 +177,12 @@ pub struct OverrideStore {
     pub ignored_apps_custom: bool = false
     /// User-defined wildcard/substring patterns skipped while recording text clips (`J\t` rows).
     pub ignored_patterns: Vec<str> = []
+    /// User-defined extra folders indexed alongside home (`FI\t` rows).
+    pub file_include_folders: Vec<str> = []
+    /// User-defined glob patterns excluded from file search (`FG\t` rows), separate from clipboard.
+    pub file_ignore_patterns: Vec<str> = []
+    /// Skip high-confidence API keys, tokens, and private keys while recording (`IS` row only when false).
+    pub ignore_secrets: bool = true
     /// Panel startup and Labs flags (`F` = compact panel on open, `L` = spring expand; both default false).
     pub labs_focused_search: bool = false
     pub labs_focused_search_set: bool = false
@@ -179,8 +201,10 @@ pub struct OverrideStore {
     /// Whether the Contacts mode has ever been opened (`CO` flag; zero contact data is persisted).
     pub contacts_opened: bool = false
     pub contacts_opened_set: bool = false
+    /// Last-used Search Screenshots layout (`SG\t1` for grid, omitted for list).
+    pub screenshots_grid: bool = false
     pub ext_off: Vec<str> = []
-    /// Settings › General › Fallback Commands, in order (`FB` rows once changed from Google, GitHub).
+    /// Settings › Search › Fallback Commands, in order (`FB` rows once changed from the default).
     pub fallbacks: Vec<str> = []
     pub fallbacks_set: bool = false
 }
@@ -280,6 +304,22 @@ pub fn OverrideStore.toggle_pin(mut o: OverrideStore, key: str) -> bool {
     }
 }
 
+/// Put `key` right after the pin `prev`, or first when `prev` is "", pinning it if it wasn't. Pins that
+/// Root doesn't show keep their places. True when the order changed.
+pub fn OverrideStore.place_pin(mut o: OverrideStore, key: str, prev: str) -> bool {
+    if key.len() == 0 || key == prev || (prev.len() > 0 && !OverrideStore.is_pinned(o, prev)) { return false }
+    let next: Vec<str> = if prev.len() == 0 { [key.clone()] } else { [] }
+    for p in o.pins {
+        if p != key { next.push(p.clone()) }
+        if p == prev { next.push(key.clone()) }
+    }
+    if next == o.pins { return false }
+    o.pin_keys = Map.new()
+    for i: u64 in 0..next.len() { o.pin_keys.insert(next[i].clone(), i) }
+    o.pins = next
+    true
+}
+
 @budget(max_heap_allocs: 0)
 /// Root leaves `key` out: the user hid it, or it belongs to a Labs feature that is switched off.
 pub fn OverrideStore.is_hidden(o: OverrideStore, key: str) -> bool {
@@ -298,6 +338,9 @@ pub fn OverrideStore.hide(mut o: OverrideStore, key: str) -> bool {
     } else {
         o.hidden_keys.insert(key.clone(), true)
         o.hidden.push(key.clone())
+        if std.text.starts_with(key, "file:") && key.len() > 5 {
+            o.hidden_file_paths.push(key[5..key.len()].clone())
+        }
         true
     }
 }
@@ -306,6 +349,7 @@ pub fn OverrideStore.unhide_all(mut o: OverrideStore) -> u64 {
     let n = o.hidden.len()
     o.hidden = []
     o.hidden_keys = Map.new()
+    o.hidden_file_paths = []
     n
 }
 
@@ -431,7 +475,7 @@ priv fn override_lookup_migration(key: str, pairs: Vec<(str, str)>) -> Option<st
     .None
 }
 
-/// Migrate pins, hidden items, aliases, and hotkeys across `(legacy_key, canonical_key)` pairs.
+/// Migrate pins, hidden items, aliases, hotkeys, and Root fallbacks across `(legacy_key, canonical_key)` pairs.
 pub fn OverrideStore.migrate_legacy_keys(mut o: OverrideStore, pairs: Vec<(str, str)>) -> bool {
     if pairs.len() == 0 { return false }
     let changed = false
@@ -470,6 +514,7 @@ pub fn OverrideStore.migrate_legacy_keys(mut o: OverrideStore, pairs: Vec<(str, 
     }
     o.hidden = next_hid
     o.hidden_keys = next_hid_keys
+    ov_rebuild_hidden_file_paths(mut o)
 
     let seen_alias_keys: Map<str, bool> = Map.new()
     for item in o.aliases {
@@ -512,6 +557,24 @@ pub fn OverrideStore.migrate_legacy_keys(mut o: OverrideStore, pairs: Vec<(str, 
         }
     }
     o.hotkeys = next_hks
+
+    let cur_fb = OverrideStore.fallback_keys(o)
+    let next_fb: Vec<str> = []
+    let fb_changed = false
+    for fk in cur_fb {
+        let k = match override_lookup_migration(fk, pairs) {
+            .Some(nk) => {
+                fb_changed = true
+                nk
+            }
+            .None => fk.clone()
+        }
+        if !fallback_has(next_fb, k) { next_fb.push(k) }
+    }
+    if fb_changed {
+        OverrideStore.set_fallback_keys(mut o, next_fb)
+        changed = true
+    }
     changed
 }
 

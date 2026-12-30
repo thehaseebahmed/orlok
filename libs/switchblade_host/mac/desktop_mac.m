@@ -94,7 +94,7 @@ static void desktop_schedule_focus_check(SwitchbladeDesktop *d) {
     });
 }
 
-static void position_panel_on_active_screen(SwitchbladeDesktop *d) {
+void desktop_position_panel_on_active_screen(SwitchbladeDesktop *d) {
     NSWindow *win = desktop_window(d);
     if (!win) return;
     NSPoint mouse = [NSEvent mouseLocation];
@@ -157,7 +157,8 @@ uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_q4, 
     switchblade_url_attach(host);
 
     @autoreleasepool {
-        ax_init_global_timeout();
+        dispatch_async(ax_serial_queue(), ^{ ax_init_global_timeout(); });
+        ax_access_watch(d);
         d->pb_last_change_count = [NSPasteboard generalPasteboard].changeCount;
 
         NSRect wf = win.frame;
@@ -171,7 +172,7 @@ uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_q4, 
         win.canHide = NO;
         win.animationBehavior = NSWindowAnimationBehaviorNone;
         win.movableByWindowBackground = NO;
-        position_panel_on_active_screen(d);
+        desktop_position_panel_on_active_screen(d);
 
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
         d->screen_obs = [nc addObserverForName:NSApplicationDidChangeScreenParametersNotification
@@ -180,7 +181,7 @@ uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_q4, 
                                     usingBlock:^(NSNotification * _Nonnull note) {
             (void)note;
             if (desktop_current() != d || d->headless || !atomic_load(&d->visible)) return;
-            position_panel_on_active_screen(d);
+            desktop_position_panel_on_active_screen(d);
             if (d->knobs_want_open && d->knobs_ctrl) {
                 gui2_knobs_set_visible(d->knobs_ctrl, true, launcher_card_screen_rect(d));
             }
@@ -190,6 +191,7 @@ uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_q4, 
                                       queue:[NSOperationQueue mainQueue]
                                  usingBlock:^(NSNotification * _Nonnull note) {
             (void)note;
+            ax_access_on_key();
             atomic_store(&g_ax_perm_prompt_active, false);
             if (desktop_current() == d && !d->headless && atomic_load(&d->visible)) {
                 switchblade_contacts_on_focus(d->host);
@@ -268,7 +270,7 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
             if (win) {
                 win.level = NSStatusWindowLevel;
                 if (!was_vis || !win.isVisible) {
-                    position_panel_on_active_screen(d);
+                    desktop_position_panel_on_active_screen(d);
                     desktop_begin_summon_lift(d, win);
                 } else {
                     desktop_cancel_summon_motion(win, true);
@@ -377,6 +379,8 @@ uint64_t switchblade_mac_detach_panel(uint64_t host) {
     if (atomic_load(&g_active_host) == d->host) atomic_store(&g_active_host, 0uLL);
 
     if (!d->headless) {
+        switchblade_clip_watch_shutdown(d);
+        ax_access_unwatch(d);
         switchblade_url_detach(host);
         @autoreleasepool {
             (void)switchblade_mac_set_menu_bar_visible(host, 0uLL);
@@ -439,7 +443,7 @@ uint64_t switchblade_mac_should_suppress_blur(uint64_t host) {
     if (gui2_sys_schedule_perm_prompt_active() || gui2_notify_perm_prompt_active() || gui2_contacts_perm_prompt_active()) return 1uLL;
     if (gui2_bluetooth_perm_prompt_active() || gui2_tabs_perm_prompt_active()) return 1uLL;
     if (atomic_load(&g_ax_perm_prompt_active)) {
-        if (!AXIsProcessTrusted()) return 1uLL;
+        if (!switchblade_mac_ax_is_trusted()) return 1uLL;
         atomic_store(&g_ax_perm_prompt_active, false);
     }
     uint64_t now = desktop_now_ns(d);
@@ -518,23 +522,25 @@ static NSInteger g_paste_written_cc  = -1;
 // - Short single-line text paste-back / snippet expansion checks pasteboard_has_lazy_promises(pb)
 //   up front and injects Unicode directly via CGEventKeyboardSetUnicodeString so promised Finder
 //   or design-tool clipboards remain completely untouched.
-// - When NSPasteboard must be used (images or multi-line blocks) and the existing pasteboard holds
-//   any promised or > 32 MiB UTI, g_paste_saved_skip_restore is latched and pasteboard_restore_if_unchanged
-//   skips destructive clearContents + partial writeObjects: so it never wipes the clipboard blank
-//   or writes back a corrupted item stripped of its promised/large representations.
+// - When NSPasteboard must be used (images or multi-line blocks) and the existing pasteboard cannot be
+//   read (nil pasteboardItems/types/data) or holds any promised or > 32 MiB UTI, g_paste_saved_skip_restore
+//   is latched and pasteboard_restore_if_unchanged skips destructive clearContents + partial writeObjects:
+//   so it never wipes the clipboard blank or writes back a corrupted item stripped of its representations.
 static NSArray<NSArray<NSArray *> *> *pasteboard_snapshot_items(NSPasteboard *pb) {
     g_paste_saved_skip_restore = false;
     NSArray<NSPasteboardItem *> *items = pb.pasteboardItems;
-    if (!items || items.count == 0) return @[];
-    if (pasteboard_has_lazy_promises(pb)) {
+    // AppKit returns nil on a retrieval error and @[] for a genuinely empty pasteboard.
+    if (!items || pasteboard_items_have_lazy_promises(items)) {
         g_paste_saved_skip_restore = true;
         return @[];
     }
+    if (items.count == 0) return @[];
     NSMutableArray<NSArray<NSArray *> *> *saved = [NSMutableArray arrayWithCapacity:items.count];
     size_t total_bytes = 0;
     for (NSPasteboardItem *item in items) {
         NSArray<NSPasteboardType> *types = item.types;
-        if (!types || types.count == 0) continue;
+        if (!types) { g_paste_saved_skip_restore = true; return @[]; }
+        if (types.count == 0) continue;
         NSMutableArray<NSArray *> *pairs = [NSMutableArray arrayWithCapacity:types.count];
         for (NSPasteboardType type in types) {
             NSData *data = [item dataForType:type];
@@ -612,9 +618,8 @@ bool desktop_prepare_paste_target(
         fprintf(stderr, BRAND_CLI ": paste_back skipped (secure_event_input=1)\n");
         return false;
     }
-    if (!AXIsProcessTrusted() || !CGPreflightPostEventAccess()) {
-        fprintf(stderr, BRAND_CLI ": paste_back skipped (ax=%d post_event=%d)\n",
-                AXIsProcessTrusted() ? 1 : 0, CGPreflightPostEventAccess() ? 1 : 0);
+    if (!ax_can_post_events()) {
+        fprintf(stderr, BRAND_CLI ": paste_back skipped (posting unavailable)\n");
         return false;
     }
 
@@ -757,7 +762,7 @@ bool desktop_paste_tx_write(SwitchbladeDesktop *d, bool restore_on_fail, NSInteg
     bool skip_restore = g_paste_saved_skip_restore;
     bool ok = write_pb(pb);
     if (!ok && !restore_on_fail) {
-        g_paste_saved_skip_restore = false;
+        if (!reuse_saved) g_paste_saved_skip_restore = false;
         pthread_mutex_unlock(&g_paste_tx_mu);
         if (out_written_cc) *out_written_cc = -1;
         return false;

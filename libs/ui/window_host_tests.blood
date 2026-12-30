@@ -709,6 +709,7 @@ test "Retina backing-scale sync_next_present, same-size live_relayout_cb Paint, 
         let wh: str = std.sys.Fs.read_text("libs/ui/window_shell.blood")?
         let mac_m: str = std.sys.Fs.read_text("libs/ui/mac/shell_mac.m")?
         let lin_c: str = std.sys.Fs.read_text("libs/gui2/linux/shell_linux.c")?
+        let lin_h: str = std.sys.Fs.read_text("libs/gui2/linux/shell_linux_internal.h")?
 
         // 1. live_relayout_cb runs FrameKind.Paint (not Idle) when rw == st.vw && rh == st.vh.
         let cb_ix = wh.find("fn live_relayout_cb(") ?? 0
@@ -729,11 +730,11 @@ test "Retina backing-scale sync_next_present, same-size live_relayout_cb Paint, 
         let disp_pos = b_body.find("dispatch_live_modal_event(") ?? 0
         assert sync_pos > 0 && disp_pos > sync_pos
 
-        // 3. Linux push_locked coalesces consecutive EV_RESIZE entries and blood_ui_poll_live clamps <= 16384.0f.
-        let p_ix = lin_c.find("static void push_ev_locked(") ?? 0
-        let p_end = lin_c.find("static void push_ev(") ?? 0
+        // 3. Linux sb_sh_inbox_push_locked coalesces consecutive EV_RESIZE entries and blood_ui_poll_live clamps <= 16384.0f.
+        let p_ix = lin_h.find("static inline bool sb_sh_inbox_push_locked(") ?? 0
+        let p_end = lin_h.find("static inline uint64_t sb_sh_mono_ns(") ?? 0
         assert p_ix > 0 && p_end > p_ix
-        let p_body: str = lin_c[p_ix..p_end].clone()
+        let p_body: str = lin_h[p_ix..p_end].clone()
         assert p_body.contains("ev.kind == GUI2_EV_RESIZE") && p_body.contains("ev.kind == GUI2_EV_MOVE")
         assert p_body.contains("prev->kind == ev.kind && prev->mods == ev.mods")
 
@@ -744,15 +745,15 @@ test "Retina backing-scale sync_next_present, same-size live_relayout_cb Paint, 
         assert l_body.contains("if (rw > 16384.0f) rw = 16384.0f;")
         assert l_body.contains("if (rh > 16384.0f) rh = 16384.0f;")
 
-        // Compile and run the real push_locked body extracted from shell_linux.c + 16384.0f clamp under C23.
+        // Compile and run the real sb_sh_inbox_push_locked body extracted from shell_linux_internal.h + 16384.0f clamp under C23.
         provide { std.sys.SystemEnv, std.sys.SystemProcess } {
             let c_src: str = "#include <limits.h>\n#include <math.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include \"libs/ui/mac/ui_types.h\"\n#define INBOX_CAP 256u\n#define EV_TICK 1u\n#define EV_RESIZE 2u\n#define GUI2_EV_RESIZE EV_RESIZE\n#define EV_MOVE 3u\n#define GUI2_EV_MOVE EV_MOVE\n#define EV_KEY 7u\ntypedef struct { HostEvent inbox[INBOX_CAP]; uint32_t head, tail; float min_w_pt, min_h_pt; uint32_t w_pt, h_pt; } LinuxShell;\n"
             c_src.push(p_body)
-            c_src.push("\nstatic HostEvent clamp_resize(LinuxShell *s, HostEvent ev) { float rw = (float)ev.a / 16.0f, rh = (float)ev.b / 16.0f; if (rw < 10.0f) rw = 10.0f; if (rh < 10.0f) rh = 10.0f; if (s->min_w_pt > rw) rw = s->min_w_pt; if (s->min_h_pt > rh) rh = s->min_h_pt; if (rw > 16384.0f) rw = 16384.0f; if (rh > 16384.0f) rh = 16384.0f; s->w_pt = (uint32_t)lroundf(rw); s->h_pt = (uint32_t)lroundf(rh); ev.a = (int32_t)lroundf(rw * 16.0f); ev.b = (int32_t)lroundf(rh * 16.0f); return ev; }\nint main(void) { LinuxShell s = { 0 }; push_ev_locked(&s, (HostEvent){ .kind = EV_RESIZE, .a = 200 * 16, .b = 100 * 16, .t_ns = 1 }); push_ev_locked(&s, (HostEvent){ .kind = EV_RESIZE, .a = 320 * 16, .b = 210 * 16, .t_ns = 2 }); if (s.tail != 1u || s.inbox[0].a != 320 * 16 || s.inbox[0].b != 210 * 16 || s.inbox[0].t_ns != 2u) return 1; push_ev_locked(&s, (HostEvent){ .kind = EV_KEY, .a = 13, .b = 36, .t_ns = 3 }); push_ev_locked(&s, (HostEvent){ .kind = EV_RESIZE, .a = INT32_MAX, .b = INT32_MAX, .t_ns = 4 }); if (s.tail != 3u) return 2; HostEvent hi = clamp_resize(&s, s.inbox[2]); if (s.w_pt != 16384u || s.h_pt != 16384u || hi.a != 16384 * 16 || hi.b != 16384 * 16) return 3;\n")
-            c_src.push("    push_ev_locked(&s, (HostEvent){ .kind = EV_MOVE, .a = 1 });\n")
-            c_src.push("    push_ev_locked(&s, (HostEvent){ .kind = EV_MOVE, .a = 2 });\n")
+            c_src.push("\nstatic HostEvent clamp_resize(LinuxShell *s, HostEvent ev) { float rw = (float)ev.a / 16.0f, rh = (float)ev.b / 16.0f; if (rw < 10.0f) rw = 10.0f; if (rh < 10.0f) rh = 10.0f; if (s->min_w_pt > rw) rw = s->min_w_pt; if (s->min_h_pt > rh) rh = s->min_h_pt; if (rw > 16384.0f) rw = 16384.0f; if (rh > 16384.0f) rh = 16384.0f; s->w_pt = (uint32_t)lroundf(rw); s->h_pt = (uint32_t)lroundf(rh); ev.a = (int32_t)lroundf(rw * 16.0f); ev.b = (int32_t)lroundf(rh * 16.0f); return ev; }\nint main(void) { LinuxShell s = { 0 }; (void)sb_sh_inbox_push_locked(&s, (HostEvent){ .kind = EV_RESIZE, .a = 200 * 16, .b = 100 * 16, .t_ns = 1 }); (void)sb_sh_inbox_push_locked(&s, (HostEvent){ .kind = EV_RESIZE, .a = 320 * 16, .b = 210 * 16, .t_ns = 2 }); if (s.tail != 1u || s.inbox[0].a != 320 * 16 || s.inbox[0].b != 210 * 16 || s.inbox[0].t_ns != 2u) return 1; (void)sb_sh_inbox_push_locked(&s, (HostEvent){ .kind = EV_KEY, .a = 13, .b = 36, .t_ns = 3 }); (void)sb_sh_inbox_push_locked(&s, (HostEvent){ .kind = EV_RESIZE, .a = INT32_MAX, .b = INT32_MAX, .t_ns = 4 }); if (s.tail != 3u) return 2; HostEvent hi = clamp_resize(&s, s.inbox[2]); if (s.w_pt != 16384u || s.h_pt != 16384u || hi.a != 16384 * 16 || hi.b != 16384 * 16) return 3;\n")
+            c_src.push("    (void)sb_sh_inbox_push_locked(&s, (HostEvent){ .kind = EV_MOVE, .a = 1 });\n")
+            c_src.push("    (void)sb_sh_inbox_push_locked(&s, (HostEvent){ .kind = EV_MOVE, .a = 2 });\n")
             c_src.push("    if (s.tail != 4u || s.inbox[3].a != 2 || s.inbox[2].kind != EV_RESIZE) return 4;\n")
-            c_src.push("    push_ev_locked(&s, (HostEvent){ .kind = EV_MOVE, .mods = 1, .a = 3 });\n")
+            c_src.push("    (void)sb_sh_inbox_push_locked(&s, (HostEvent){ .kind = EV_MOVE, .mods = 1, .a = 3 });\n")
             c_src.push("    if (s.tail != 5u || s.inbox[3].a != 2 || s.inbox[4].a != 3) return 5;\n")
             c_src.push("    return 0;\n}\n")
             let td = std.r#test.TempDir.with_prefix("ui_resize_coalesce")?

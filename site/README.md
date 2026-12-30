@@ -10,11 +10,11 @@ bunx serve site
 
 ## Releases
 
-The site deploys from `dev` to [the preview](https://dev.anoma.ly/switchblade/) and from `production` to [the public page](https://anoma.ly/switchblade/). All six download links follow the stable channel.
+The site deploys from `dev` to [the preview](https://dev.anoma.ly/switchblade/) and from `production` to [the public page](https://anoma.ly/switchblade/). All eight download links follow the stable channel.
 
-After publishing a release, verify the downloads on both platforms. Update the file sizes and version in `index.html` (including the structured data), `llms.txt` and `llms-full.txt`. Check the source link while signed out.
+After publishing a release, verify the downloads on all three platforms. Update the file sizes and version in `index.html` (including the structured data), `llms.txt` and `llms-full.txt`. Check the source link while signed out.
 
-Only macOS builds are signed and notarized. The standalone Linux updater checks SHA-256 over HTTPS. Before advertising signed Linux updates, pin `UPDATE_LINUX_ED25519_PUBKEY_HEX` in `src/updater/updater.blood` and verify the signed update path.
+macOS builds are signed and notarized, and Windows builds are Authenticode-signed (verified with WinVerifyTrust by the updater). The standalone Linux updater checks SHA-256 over HTTPS. Before advertising signed Linux updates, pin `UPDATE_LINUX_ED25519_PUBKEY_HEX` in `src/updater/updater.blood` and verify the signed update path.
 
 ## Editing
 
@@ -27,6 +27,7 @@ Only macOS builds are signed and notarized. The standalone Linux updater checks 
   - `icons.js` holds the symbols and app icons, all drawn by hand. The check fails if the app asks for one it doesn't have.
   - `windows.js` holds the small windows that apps open.
   - `motion.js` gives those windows weight: throwing, tilting, bouncing off the edges, and springing in and out. It has no page code, so the check runs it with a fake clock. Its loop stops when everything is still.
+  - `dax.js` is a toy after Wooly Willy: a magnet grows and combs his hair, a razor takes it off, and shaking the window shakes it loose. `head.js` sculpts his head from a distance function, and `dax-gl.js` holds the WebGL shaders. Nothing is loaded for him but code. He is only in the page's catalog (`PAGE_APPS` in `tools/web/main.blood`), not the desktop app's.
 - **`storage.js`** is the fallback without WebGPU. It draws the Storage view live over `assets/storage.webp`, using the sizes, colors and springs in `src/storage`. `HOME` holds the demo's folders. Compare it with a fresh capture whenever that view changes. `assets/storage-file.webp` is the footer with a file selected.
 - **The answers** are what the app returned in the demo. Run a new query before adding it.
 - **The icon** is three layers cut from `assets/AppIcon-1024.png` in the repository root, so the blade can slide out of the handle. Press it to flick it.

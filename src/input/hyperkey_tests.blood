@@ -49,13 +49,18 @@ test "Hyperkey is off by default, reads as the Hyper star with or without ⇧, a
     assert hk_star().len() == 3 && hk_star() != "⌃"
     assert d.summary() == "Off" && d.chord_label() == "${hk_star()}" && d.mods_label() == "⌃⌥⌘"
     let on = HyperkeyConfig { enabled: true, key: HyperkeyKey.RightCmd, shift: true, quick: HyperkeyQuick.CapsLock }
-    assert on.summary() == "Right ⌘ → ${hk_star()}⇧" && on.chord_label() == "${hk_star()}⇧" && on.mods_label() == "⌃⌥⌘⇧" && !on.is_default()
+    assert on.summary() == "Right ⌘ → ${hk_star()}" && on.chord_label() == "${hk_star()}" && on.mods_label() == "⌃⌥⌘⇧" && !on.is_default()
+    assert on.header_for(Platform.MacOS) == "Right ⌘ acts as ${hk_star()} ⌃⌥⌘⇧"
+    assert hyperkey_tip(on).starts_with("Hold Right ⌘ for ${hk_star()} (⌃⌥⌘⇧)")
     assert HyperkeyConfig { enabled: true }.summary() == "Caps Lock → ${hk_star()}"
     assert on.encode() == "1,rcmd,1,caps"
     let back = HyperkeyConfig.decode(on.encode())
     assert back.enabled && back.key == HyperkeyKey.RightCmd && back.shift && back.quick == HyperkeyQuick.CapsLock
     let esc = HyperkeyConfig.decode("1,ropt,0,escape")
     assert esc.enabled && esc.key == HyperkeyKey.RightOpt && !esc.shift && esc.quick == HyperkeyQuick.Escape
+    let sum = HyperkeyConfig { enabled: true, quick: HyperkeyQuick.Summon }
+    assert sum.encode() == "1,caps,0,summon" && HyperkeyConfig.decode(sum.encode()).quick == HyperkeyQuick.Summon
+    assert HyperkeyConfig.decode("1,caps,0,bogus").quick == HyperkeyQuick.Nothing
     assert HyperkeyConfig.decode("garbage").is_default() && HyperkeyConfig.decode("").is_default()
 
     let o = OverrideStore.new()
@@ -68,6 +73,9 @@ test "Hyperkey is off by default, reads as the Hyper star with or without ⇧, a
     // Turned back off with other choices kept: still written, so the choices survive.
     o.hyperkey = HyperkeyConfig { enabled: false, ..on }
     assert OverrideStore.encode_tsv(o).contains("HK\t0,rcmd,1,caps\n")
+    o.hyperkey = sum
+    let sum_tsv = OverrideStore.encode_tsv(o)
+    assert sum_tsv.contains("HK\t1,caps,0,summon\n") && OverrideStore.decode_tsv(sum_tsv).hyperkey.quick == HyperkeyQuick.Summon
     assert OverrideStore.decode_tsv("# switchblade-overrides v2\n").hyperkey.is_default()
 }
 
@@ -83,11 +91,17 @@ test "editor rows flip switches, step the key and quick press both ways with wra
     assert hyperkey_apply_row(c, HyperkeyRow.Key, false).key == HyperkeyKey.RightOpt
     assert HyperkeyKey.RightOpt.step(true) == HyperkeyKey.CapsLock && HyperkeyKey.RightCmd.step(false) == HyperkeyKey.CapsLock
     let sh = hyperkey_apply_row(c, HyperkeyRow.Shift, true)
-    assert sh.shift && hyperkey_change_toast(sh, HyperkeyRow.Shift) == "Hyper is ${hk_star()}⇧ (⌃⌥⌘⇧)"
+    assert sh.shift && hyperkey_change_toast(sh, HyperkeyRow.Shift) == "Hyper is ${hk_star()} (⌃⌥⌘⇧)"
     assert hyperkey_apply_row(c, HyperkeyRow.Quick, true).quick == HyperkeyQuick.Escape
-    assert hyperkey_apply_row(c, HyperkeyRow.Quick, false).quick == HyperkeyQuick.CapsLock
-    assert HyperkeyQuick.CapsLock.step(true) == HyperkeyQuick.Nothing && HyperkeyQuick.Escape.step(false) == HyperkeyQuick.Nothing
+    assert hyperkey_apply_row(c, HyperkeyRow.Quick, false).quick == HyperkeyQuick.Summon
+    assert HyperkeyQuick.CapsLock.step(true) == HyperkeyQuick.Summon && HyperkeyQuick.Summon.step(true) == HyperkeyQuick.Nothing
+    assert HyperkeyQuick.Summon.step(false) == HyperkeyQuick.CapsLock && HyperkeyQuick.Escape.step(false) == HyperkeyQuick.Nothing
+    assert HyperkeyQuick.CapsLock.step_for(true, Platform.Windows) == HyperkeyQuick.Nothing
+    assert HyperkeyQuick.Nothing.step_for(false, Platform.Windows) == HyperkeyQuick.CapsLock
+    assert HyperkeyQuick.CapsLock.step_for(true, Platform.MacOS) == HyperkeyQuick.Summon
+    assert HyperkeyQuick.Summon.label() == "Open $BRAND_NAME"
     assert hyperkey_change_toast(HyperkeyConfig { quick: HyperkeyQuick.Escape }, HyperkeyRow.Quick) == "Quick press · Escape"
+    assert hyperkey_change_toast(HyperkeyConfig { quick: HyperkeyQuick.Summon }, HyperkeyRow.Quick) == "Quick press · Open $BRAND_NAME"
     assert HyperkeyRow.Key.value(HyperkeyConfig { key: HyperkeyKey.RightOpt }) == "Right ⌥" && HyperkeyRow.Shift.value(sh) == "On"
     assert hyperkey_status_note(HyperkeyStatus.Active) == "" && hyperkey_status_note(HyperkeyStatus.Off) == ""
     assert hyperkey_status_note(HyperkeyStatus.NeedsAccessibility).contains("Accessibility")
@@ -163,14 +177,16 @@ test "host config bits match the ABI defines and the tap core's quick-press valu
     assert hyperkey_host_bits(HyperkeyConfig { enabled: true }) == switchblade_host.HYPERKEY_ON
     assert hyperkey_host_bits(HyperkeyConfig { enabled: true, shift: true, quick: HyperkeyQuick.Escape }) == 7
     assert hyperkey_host_bits(HyperkeyConfig { enabled: true, quick: HyperkeyQuick.CapsLock }) == 9
-    assert (switchblade_host.HYPERKEY_QUICK_ESCAPE >> 2) == 1 && (switchblade_host.HYPERKEY_QUICK_CAPS >> 2) == 2
+    assert hyperkey_host_bits(HyperkeyConfig { enabled: true, quick: HyperkeyQuick.Summon }) == 13
+    assert hyperkey_host_bits(HyperkeyConfig { enabled: true, shift: true, quick: HyperkeyQuick.Summon }) == 15
+    assert (switchblade_host.HYPERKEY_QUICK_ESCAPE >> 2) == 1 && (switchblade_host.HYPERKEY_QUICK_CAPS >> 2) == 2 && (switchblade_host.HYPERKEY_QUICK_SUMMON >> 2) == 3
     assert hyperkey_status_from_host(0) == HyperkeyStatus.Off && hyperkey_status_from_host(switchblade_host.HYPERKEY_ACTIVE) == HyperkeyStatus.Active
     assert hyperkey_status_from_host(switchblade_host.HYPERKEY_NEEDS_AX) == HyperkeyStatus.NeedsAccessibility
     assert hyperkey_status_from_host(switchblade_host.HYPERKEY_FAILED) == HyperkeyStatus.Failed
     assert hyperkey_status_from_host(switchblade_host.HYPERKEY_NEEDS_INPUT) == HyperkeyStatus.NeedsInputMonitoring
     provide { std.sys.Host } {
         let core: str = std.sys.Fs.read_text("libs/switchblade_host/mac/summon_keys_core.h")?
-        assert core.contains("SK_QUICK_ESCAPE = 1,") && core.contains("SK_QUICK_CAPS_LOCK = 2,") && core.contains("#define SK_KEY_F18    79u")
+        assert core.contains("SK_QUICK_ESCAPE = 1,") && core.contains("SK_QUICK_CAPS_LOCK = 2,") && core.contains("SK_QUICK_SUMMON = 3,") && core.contains("#define SK_KEY_F18    79u")
     }
 }
 
@@ -201,7 +217,7 @@ test "the native remap guards headless, keeps its undo private, unpacks quick-pr
         let tap: str = std.sys.Fs.read_text("libs/switchblade_host/mac/summon_keys_mac.m")?
         assert tap.contains("switchblade_hyperkey_on_tap(true);") && tap.contains("switchblade_hyperkey_on_tap(false);")
         assert tap.contains("bool needed = g_sk.armed || g_sk.cmd_tab_enabled || g_sk.hyper_on;")
-        assert tap.contains("maybe_hotkey || maybe_cmd_tab || maybe_hyper) && IsSecureEventInputEnabled()")
+        assert tap.contains("in.t_ns >= atomic_load(&g_sk_safe_until)") && tap.contains("IsSecureEventInputEnabled()")
     }
 }
 
@@ -287,7 +303,7 @@ test "Settings › General opens the Hyperkey editor, whose keys and clicks chan
             let host = HostHandle { raw: 0 }
             let vs = LauncherViewState.new()
             let st = hk_state()
-            app_settings_set_tab(mut st, mut vs, host, SettingsSection.General)
+            app_settings_set_tab(mut st, mut vs, host, SettingsSection.Hotkeys)
             let rows = settings_state_rows(st)
             let at: u64 = for i: u64 in 0..rows.len() { if rows[i] == SettingRow.Hyperkey { break i } } else { 99 }
             assert at < rows.len() && rows[at - 1] == SettingRow.CmdTabSwitcher
@@ -315,12 +331,16 @@ test "Settings › General opens the Hyperkey editor, whose keys and clicks chan
             assert st.overrides.hyperkey.key == HyperkeyKey.CapsLock
             app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 150)
             app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 160)
-            assert hk_page_sel(st) == 2 && st.overrides.hyperkey.shift && st.overlay.toast == "Hyper is ${hk_star()}⇧ (⌃⌥⌘⇧)"
+            assert hk_page_sel(st) == 2 && st.overrides.hyperkey.shift && st.overlay.toast == "Hyper is ${hk_star()} (⌃⌥⌘⇧)"
             app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 170)
             app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 180)
             app_handle_key(mut st, mut vs, host, KEY_RIGHT, 0, 190)
             app_handle_key(mut st, mut vs, host, KEY_RIGHT, 0, 200)
             assert hk_page_sel(st) == 3 && st.overrides.hyperkey.quick == HyperkeyQuick.CapsLock
+            app_handle_key(mut st, mut vs, host, KEY_RIGHT, 0, 205)
+            assert hk_page_sel(st) == 3 && st.overrides.hyperkey.quick == HyperkeyQuick.Summon
+            assert st.overlay.toast == "Quick press · Open $BRAND_NAME"
+            assert hk_find(hk_snapshot(mut vs, st), "settings:hyperkey:quick") is .Some(UiElement { value: "Open Orlok", .. })
             app_handle_key(mut st, mut vs, host, KEY_UP, 0, 210)
             assert hk_page_sel(st) == 2
             // A click on the Key row selects it and steps it forward.
@@ -334,8 +354,8 @@ test "Settings › General opens the Hyperkey editor, whose keys and clicks chan
 
             app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 230)
             assert st.panel.settings.page is SettingsPage.None && st.mode is ViewMode.Settings
-            assert st.panel.settings.tab == SettingsSection.General && st.selected == at
-            assert settings_snapshot(st).hyperkey == "Right ⌘ → ${hk_star()}⇧"
+            assert st.panel.settings.tab == SettingsSection.Hotkeys && st.selected == at
+            assert settings_snapshot(st).hyperkey == "Right ⌘ → ${hk_star()}"
 
             // Without Accessibility the editor says what is missing, in the warning line.
             st.panel.ax_trusted = false
@@ -367,7 +387,7 @@ test "the Hyperkey proof pages are made-up demo content that audits clean, and L
     assert proof_settings_page("hyperkey-ax") is SettingsPage.Hyperkey { config: HyperkeyConfig { enabled: true, .. }, .. }
     assert OverrideStore.demo().hyperkey.enabled
     for r in settings_visible_rows_for("", Platform.Linux) { assert r != SettingRow.Hyperkey }
-    assert SettingRow.Hyperkey.support() == PlatformSupport.MacAndWindows && SettingRow.Hyperkey.section() == SettingsSection.General
+    assert SettingRow.Hyperkey.support() == PlatformSupport.MacAndWindows && SettingRow.Hyperkey.section() == SettingsSection.Hotkeys
 }
 
 test "Hyperkey distinguishes a persisted request from an active mapping, retries without flipping it and shares hover and click geometry" {
@@ -433,6 +453,7 @@ priv fn hyperkey_abi_codes() -> Vec<AbiCode> {
         AbiCode { name: "SWITCHBLADE_HYPERKEY_SHIFT", code: switchblade_host.HYPERKEY_SHIFT.to_i32() },
         AbiCode { name: "SWITCHBLADE_HYPERKEY_QUICK_ESCAPE", code: switchblade_host.HYPERKEY_QUICK_ESCAPE.to_i32() },
         AbiCode { name: "SWITCHBLADE_HYPERKEY_QUICK_CAPS", code: switchblade_host.HYPERKEY_QUICK_CAPS.to_i32() },
+        AbiCode { name: "SWITCHBLADE_HYPERKEY_QUICK_SUMMON", code: switchblade_host.HYPERKEY_QUICK_SUMMON.to_i32() },
         AbiCode { name: "SWITCHBLADE_HYPERKEY_ACTIVE", code: switchblade_host.HYPERKEY_ACTIVE.to_i32() },
         AbiCode { name: "SWITCHBLADE_HYPERKEY_NEEDS_AX", code: switchblade_host.HYPERKEY_NEEDS_AX.to_i32() },
         AbiCode { name: "SWITCHBLADE_HYPERKEY_FAILED", code: switchblade_host.HYPERKEY_FAILED.to_i32() },

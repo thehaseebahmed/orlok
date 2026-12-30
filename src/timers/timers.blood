@@ -73,7 +73,10 @@ priv fn timer_format_duration(secs: i64) -> str {
     let m: i64 = (s % 3600) / 60
     let sec: i64 = s % 60
     if h > 0 {
-        if m > 0 { "${h}h ${m}m" } else { "${h}h" }
+        if m > 0 && sec > 0 { "${h}h ${m}m ${sec}s" }
+        else if m > 0 { "${h}h ${m}m" }
+        else if sec > 0 { "${h}h ${sec}s" }
+        else { "${h}h" }
     } else if m > 0 {
         if sec > 0 { "${m}m ${sec}s" } else { "${m}m" }
     } else {
@@ -129,36 +132,64 @@ priv fn timer_read_clock(s: str, at: u64) -> Option<(i64, u64)> {
     if b < 60 { Option<(i64, u64)>.Some((a * 60 + b, ib)) } else { Option<(i64, u64)>.None }
 }
 
-/// One duration run at `at`: a clock (`1:30`) or a number and its unit (`45s`, `12m`, `1h`).
+/// Fixed-point scale for sub-second duration runs (exact for `timer_read_digits`'s 5-digit cap).
+priv const TIMER_FRAC_SCALE: i64 = 100_000
+
+/// One duration run at `at` in `1 / TIMER_FRAC_SCALE` seconds: a clock (`1:30`) or a whole/decimal
+/// number and its optional unit, attached (`45s`, `1.5h`) or space-separated (`30 seconds`, `2 hours`).
 priv fn timer_scan_run(s: str, at: u64) -> Option<(i64, u64)> {
     if at >= s.len() { return Option<(i64, u64)>.None }
     if timer_read_clock(s, at) is .Some((secs, end)) {
-        return Option<(i64, u64)>.Some((secs, end))
+        return Option<(i64, u64)>.Some((secs * TIMER_FRAC_SCALE, end))
     }
-    if timer_read_digits(s, at) is .Some((n, i)) {
-        let j: u64 = i
-        while j < s.len() {
-            let b: u8 = s.byte(j)
-            if std.text.is_ascii_alpha(b) { j = j + 1 } else { break () }
-        }
-        if timer_unit_secs(s, i, j) is .Some(mult) {
-            return Option<(i64, u64)>.Some((n * mult, j))
-        }
+    let (n, int_end) = timer_read_digits(s, at) ?? return Option<(i64, u64)>.None
+    let num_end: u64 = int_end
+    let frac_num: i64 = 0
+    let frac_den: i64 = 1
+    if num_end < s.len() && s.byte(num_end) == '.' {
+        let (fn_val, f_end) = timer_read_digits(s, num_end + 1) ?? return Option<(i64, u64)>.None
+        frac_num = fn_val
+        for _ in 0..(f_end - (num_end + 1)) { frac_den = frac_den * 10 }
+        num_end = f_end
     }
-    Option<(i64, u64)>.None
+    if num_end < s.len() && (s.byte(num_end) == '.' || s.byte(num_end) == ':') {
+        return Option<(i64, u64)>.None
+    }
+    let u_start: u64 = skip_spaces(s, num_end)
+    let spaced: bool = u_start > num_end
+    let u_end: u64 = u_start
+    while u_end < s.len() && std.text.is_ascii_alpha(s.byte(u_end)) {
+        u_end = u_end + 1
+    }
+    let (mult, end): (i64, u64) = if !spaced {
+        let m = timer_unit_secs(s, num_end, u_end) ?? return Option<(i64, u64)>.None
+        (m, u_end)
+    } else if u_end > u_start && (u_end == s.len() || s.byte(u_end) == ' ' || s.byte(u_end) == '\t') {
+        match timer_unit_secs(s, u_start, u_end) {
+            .Some(m) => (m, u_end)
+            .None => (60, num_end)
+        }
+    } else {
+        (60, num_end)
+    }
+    let scaled: i64 = (n * TIMER_FRAC_SCALE + frac_num * (TIMER_FRAC_SCALE / frac_den)) * mult
+    Option<(i64, u64)>.Some((scaled, end))
 }
 
-/// Sum the duration runs from `at`, across spaces (`1h 20m`) and without them (`1h30m`); returns the
-/// seconds and where a trailing label starts. None when nothing parses or the total leaves 1s .. 24h.
+/// Sum the duration runs from `at`, across spaces (`1h 20m`) and without them (`1h30m`), rounding
+/// once at the end; returns the seconds and where a trailing label starts. None when nothing parses
+/// or the total leaves 1s .. 24h.
 priv fn timer_read_span(s: str, at: u64) -> Option<(i64, u64)> {
     let i: u64 = at
-    let total: i64 = 0
+    let total_scaled: i64 = 0
+    let max_scaled: i64 = (TIMER_MAX_S + 1) * TIMER_FRAC_SCALE
     let runs: u64 = 0
     let scanning: bool = true
     while scanning {
         let start: u64 = i
-        if timer_scan_run(s, i) is .Some((secs, end)) {
-            total = total + secs
+        if timer_scan_run(s, i) is .Some((scaled, end)) {
+            total_scaled = total_scaled + scaled
+            if total_scaled > max_scaled { return Option<(i64, u64)>.None }
             runs = runs + 1
             i = end
         }
@@ -177,6 +208,7 @@ priv fn timer_read_span(s: str, at: u64) -> Option<(i64, u64)> {
             scanning = false
         }
     }
+    let total: i64 = (total_scaled + TIMER_FRAC_SCALE / 2) / TIMER_FRAC_SCALE
     if runs == 0 || total < 1 || total > TIMER_MAX_S {
         Option<(i64, u64)>.None
     } else {
@@ -309,11 +341,12 @@ pub fn TimersState.pause_toggle(mut st: TimersState, id: u32, now_s: i64) {
 }
 
 /// Extend or shorten a live timer by `delta_s`; `total_s` grows with it so the bar stays a fraction.
-pub fn TimersState.add_seconds(mut st: TimersState, id: u32, delta_s: i64, now_s: i64) {
+/// Returns true when a live timer was updated, false when missing or already finished.
+pub fn TimersState.add_seconds(mut st: TimersState, id: u32, delta_s: i64, now_s: i64) -> bool {
     for i: u64 in 0..st.items.len() {
         if st.items[i].id == id {
             let run: TimerRun = st.items[i].run
-            if run == TimerRun.Done { return () }
+            if run == TimerRun.Done { return false }
             let total: i64 = st.items[i].total_s + delta_s
             st.items[i].total_s = if total < 1 { 1 } else { total }
             if run == TimerRun.Running {
@@ -324,9 +357,10 @@ pub fn TimersState.add_seconds(mut st: TimersState, id: u32, delta_s: i64, now_s
                 let left: i64 = st.items[i].left_s + delta_s
                 st.items[i].left_s = if left < 0 { 0 } else { left }
             }
-            return ()
+            return true
         }
     }
+    false
 }
 
 /// Restart a timer from its full span, running, and armed to notify again.
@@ -344,29 +378,51 @@ pub fn TimersState.reset(mut st: TimersState, id: u32, now_s: i64) {
     }
 }
 
+priv fn timer_shift_index(idx: u64, removed_before: u64, new_len: u64) -> u64 {
+    if new_len == 0 { return 0 }
+    let shifted = if idx > removed_before { idx - removed_before } else { 0 }
+    if shifted >= new_len { new_len - 1 } else { shifted }
+}
+
+/// Shift a Timers selection after removing items; indices at or past `old_len` address preset pills
+/// and stay on the same preset instead of clamping onto the last remaining timer.
+priv fn timer_shift_selection(idx: u64, removed_before: u64, old_len: u64, new_len: u64) -> u64 {
+    if idx >= old_len { return new_len + (idx - old_len) }
+    timer_shift_index(idx, removed_before, new_len)
+}
+
 pub fn TimersState.remove(mut st: TimersState, id: u32) {
     let before = st.items.len()
+    let sel_before: u64 = 0
+    let last_before: u64 = 0
+    for i: u64 in 0..before {
+        if st.items[i].id == id {
+            if i < st.selected { sel_before = sel_before + 1 }
+            if i < st.last_timer { last_before = last_before + 1 }
+        }
+    }
     st.items.retain(|t: TimerItem| -> bool { t.id != id })
     if st.items.len() < before {
-        if st.items.len() == 0 {
-            st.selected = 0
-            st.last_timer = 0
-        } else {
-            if st.selected >= st.items.len() { st.selected = st.items.len() - 1 }
-            if st.last_timer >= st.items.len() { st.last_timer = st.items.len() - 1 }
-        }
+        st.selected = timer_shift_selection(st.selected, sel_before, before, st.items.len())
+        st.last_timer = timer_shift_index(st.last_timer, last_before, st.items.len())
     }
 }
 
 /// Drop every finished timer, keeping the live ones in order.
 pub fn TimersState.clear_done(mut st: TimersState) {
+    let before = st.items.len()
+    let sel_before: u64 = 0
+    let last_before: u64 = 0
+    for i: u64 in 0..before {
+        if st.items[i].run is TimerRun.Done {
+            if i < st.selected { sel_before = sel_before + 1 }
+            if i < st.last_timer { last_before = last_before + 1 }
+        }
+    }
     st.items.retain(|t: TimerItem| -> bool { !(t.run is TimerRun.Done) })
-    if st.items.len() == 0 {
-        st.selected = 0
-        st.last_timer = 0
-    } else {
-        if st.selected >= st.items.len() { st.selected = st.items.len() - 1 }
-        if st.last_timer >= st.items.len() { st.last_timer = st.items.len() - 1 }
+    if st.items.len() < before {
+        st.selected = timer_shift_selection(st.selected, sel_before, before, st.items.len())
+        st.last_timer = timer_shift_index(st.last_timer, last_before, st.items.len())
     }
 }
 /// Advance the clock: a running timer whose end has passed turns Done exactly once, and its label is

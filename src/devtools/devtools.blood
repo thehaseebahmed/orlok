@@ -193,9 +193,9 @@ priv fn fmt_delta_short(secs: i64) -> str {
 
 priv fn eval_jwt(trimmed: str, now_s: i64) -> Option<DevToolAnswer> {
     let jwt = jwt_decode_parts(trimmed) ?? return .None
-    let exp_s = match json_u64_coerce(jwt.payload, "exp") {
+    let exp_s = match json_numeric_date_i64(jwt.payload, "exp") {
         .Some(e) => {
-            let diff = e.to_i64() - now_s
+            let diff = e - now_s
             if diff >= 0 { "Expires in ${fmt_delta_short(diff)}" } else { "Expired ${fmt_delta_short(diff)} ago" }
         }
         .None => "No exp claim"
@@ -260,7 +260,7 @@ priv fn eval_cron(trimmed: str) -> Option<DevToolAnswer> {
     if !cron_field_ok(fmin, 0, 59) || !cron_field_ok(fhr, 0, 23) || !cron_field_ok(fdom, 1, 31) || !cron_field_ok(fmon, 1, 12) || !cron_field_ok(fdow, 0, 7) {
         return .None
     }
-    let has_wild = fmin == "*" || fhr == "*" || fdom == "*" || fmon == "*" || fdow == "*" || fmin.starts_with("*/") || fhr.starts_with("*/")
+    let has_wild = fmin.starts_with("*") || fhr.starts_with("*") || fdom.starts_with("*") || fmon.starts_with("*") || fdow.starts_with("*")
     if !has_wild { return .None }
     let title: str = if fmin == "*" && fhr == "*" && fdom == "*" && fmon == "*" && fdow == "*" {
         "Every minute"
@@ -313,6 +313,65 @@ priv fn b64_is_printable_utf8(s: str) -> bool {
     true
 }
 
+/// Single-line JSON preview that collapses ASCII whitespace outside quoted strings while keeping
+/// spaces inside JSON keys and string values intact, truncated on a UTF-8 boundary to 96 bytes.
+priv fn json_make_preview(text: str) -> str {
+    let max_bytes: u64 = CLIP_PREVIEW_MAX_BYTES + 1
+    let buf = std.bytes.Bytes.with_capacity(max_bytes + 4)
+    let n = text.len()
+    let i: u64 = 0
+    let in_str = false
+    let escaped = false
+    let pending_space = false
+    while i < n && buf.len() < max_bytes {
+        let b = text.byte(i)
+        if in_str {
+            if b >= 0x80 {
+                let next = clip_utf8_ceil(text, i + 1, n)
+                buf.push_str(text[i..next])
+                escaped = false
+                i = next
+            } else {
+                buf.push_byte(b)
+                if escaped {
+                    escaped = false
+                } else if b == '\\' {
+                    escaped = true
+                } else if b == '"' {
+                    in_str = false
+                }
+                i = i + 1
+            }
+        } else if std.text.is_ascii_space(b) {
+            if buf.len() > 0 { pending_space = true }
+            i = i + 1
+        } else {
+            if pending_space {
+                buf.push_byte(' ')
+                pending_space = false
+                if buf.len() >= max_bytes { break () }
+            }
+            if b >= 0x80 {
+                let next = clip_utf8_ceil(text, i + 1, n)
+                buf.push_str(text[i..next])
+                i = next
+            } else {
+                buf.push_byte(b)
+                if b == '"' { in_str = true }
+                i = i + 1
+            }
+        }
+    }
+    let collapsed = bytes_into_str(buf)
+    if collapsed.len() <= CLIP_PREVIEW_MAX_BYTES {
+        collapsed
+    } else {
+        let cut = utf8_floor(collapsed, CLIP_PREVIEW_MAX_BYTES - CLIP_ELLIPSIS_BYTES)
+        let head = std.text.trim_end(collapsed[0..cut])
+        "${head}…"
+    }
+}
+
 priv fn eval_json_devtools(trimmed: str) -> Option<DevToolAnswer> {
     let val = sniff_json_container(trimmed) ?? return .None
     let source: str = match val {
@@ -329,7 +388,7 @@ priv fn eval_json_devtools(trimmed: str) -> Option<DevToolAnswer> {
         _ => return .None
     }
     let pretty = clip_pretty_json(trimmed) ?? trimmed.clone()
-    .Some(DevToolAnswer { title: clip_make_preview(trimmed), subtitle: "${trimmed.len()} B · Tab to inspect", copy_text: pretty, category: "JSON", symbol: "curlybraces", source })
+    .Some(DevToolAnswer { title: json_make_preview(trimmed), subtitle: "${trimmed.len()} B · Tab to inspect", copy_text: pretty, category: "JSON", symbol: "curlybraces", source })
 }
 
 priv fn eval_url_devtools(trimmed: str) -> Option<DevToolAnswer> {
@@ -355,8 +414,11 @@ priv fn eval_devtools_nonrandom(trimmed: str, low: str, now_s: i64) -> Option<De
         }
     }
     if low.starts_with("url ") && trimmed.len() > 4 {
-        let enc = quicklink_percent_encode(trimmed[4..trimmed.len()])
-        return .Some(DevToolAnswer { title: enc.clone(), subtitle: "URL percent-encoded", copy_text: enc, category: "URL", symbol: "link" })
+        let is_explicit = parse_inline_transform(trimmed) is .Some((SelectionTransformKind.UrlEncode | SelectionTransformKind.UrlDecode, _))
+        if !is_explicit {
+            let enc = quicklink_percent_encode(trimmed[4..trimmed.len()])
+            return .Some(DevToolAnswer { title: enc.clone(), subtitle: "URL percent-encoded", copy_text: enc, category: "URL", symbol: "link" })
+        }
     }
     if eval_jwt(trimmed, now_s) is .Some(j) { return .Some(j) }
     if eval_url_devtools(trimmed) is .Some(u) { return .Some(u) }

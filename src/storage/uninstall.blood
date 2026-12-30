@@ -66,12 +66,12 @@ priv fn uninstall_format_bytes(bytes: u64) -> str {
         let tenths = (bytes * 10 + 500) / 1000
         let whole = tenths / 10
         let frac = tenths % 10
-        if whole >= 100 { "${(tenths + 5) / 10} KB" } else { "$whole.$frac KB" }
+        if whole >= 100 { "${(bytes + 500) / 1000} KB" } else { "$whole.$frac KB" }
     } else if bytes < 1_000_000_000 {
-        let tenths = (bytes / 1000 * 10 + 500) / 1000
+        let tenths = (bytes + 50_000) / 100_000
         let whole = tenths / 10
         let frac = tenths % 10
-        if whole >= 100 { "${(tenths + 5) / 10} MB" } else { "$whole.$frac MB" }
+        if whole >= 100 { "${(bytes + 500_000) / 1_000_000} MB" } else { "$whole.$frac MB" }
     } else {
         let tenths = (bytes / 1_000_000 * 10 + 500) / 1000
         let whole = tenths / 10

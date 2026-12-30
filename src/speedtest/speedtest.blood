@@ -106,8 +106,9 @@ priv fn speed_endpoint(raw: str) -> str {
 }
 
 priv fn speed_json(mut m: SpeedMetrics, doc: std.json.Value, live: bool) {
-    // Apple --json emits one event per line, already in Mbps and ms. A
-    // progress event is never a successful final result, even on exit 0.
+    // Apple --json emits progress and final events (the final object may be
+    // pretty-printed across lines and use -c's bits/s fields). A progress event
+    // is never a successful final result, even on exit 0.
     let event = json_str(doc, "event_type")
     if event == "progress" && !live { return () }
     if event.len() > 0 && event != "progress" && event != "final" { return () }
@@ -208,19 +209,66 @@ priv fn speed_line(mut m: SpeedMetrics, line: str, live: bool) {
     }
 }
 
-priv fn speed_read(mut m: SpeedMetrics, output: str, live: bool) {
-    // A single pretty-printed -c document can be surrounded by diagnostics.
-    if (try std.text.find(output, "{")).ok() is .Some(start) {
-        let end = output.len()
-        while end > start && output.byte(end - 1) != '}' { end = end - 1 }
-        if end > start && json_parse(output[start..end]) is .Some(doc) {
-            speed_json(mut m, doc, live)
-            return ()
+/// Return the exclusive end byte of the balanced `{ ... }` object starting at
+/// `start`, ignoring braces inside JSON strings and honoring backslash escapes.
+priv fn speed_json_end(output: str, start: u64) -> Option<u64> {
+    let depth: u64 = 0
+    let in_str = false
+    let esc = false
+    let i = start
+    while i < output.len() {
+        let b = output.byte(i)
+        if in_str {
+            if esc {
+                esc = false
+            } else if b == '\\' {
+                esc = true
+            } else if b == '"' {
+                in_str = false
+            }
+        } else if b == '"' {
+            in_str = true
+        } else if b == '{' {
+            depth = depth + 1
+        } else if b == '}' {
+            depth = depth - 1
+            if depth == 0 { return .Some(i + 1) }
         }
+        i = i + 1
     }
-    for line in std.text.split(std.text.replace(output, "\r", "\n"), "\n") {
+    .None
+}
+
+priv fn speed_text_lines(mut m: SpeedMetrics, text: str, live: bool) {
+    if text.len() == 0 { return () }
+    for line in std.text.split(std.text.replace(text, "\r", "\n"), "\n") {
         speed_line(mut m, line, live)
     }
+}
+
+priv fn speed_read(mut m: SpeedMetrics, output: str, live: bool) {
+    // Apple --json can mix single-line progress events with a pretty-printed
+    // multi-line final object, and stderr diagnostics may surround either.
+    let text_start: u64 = 0
+    let i: u64 = 0
+    while i < output.len() {
+        if output.byte(i) == '{' {
+            if speed_json_end(output, i) is .Some(end) {
+                if json_parse(output[i..end]) is .Some(doc) {
+                    speed_text_lines(mut m, output[text_start..i], live)
+                    speed_json(mut m, doc, live)
+                    i = end
+                    text_start = end
+                    continue
+                }
+                i = end
+                continue
+            }
+            break
+        }
+        i = i + 1
+    }
+    speed_text_lines(mut m, output[text_start..output.len()], live)
 }
 
 priv fn speedtest_metrics(output: str) -> SpeedMetrics {
@@ -241,12 +289,25 @@ pub fn SpeedTest.fail_run(mut s: SpeedTest, advice: str) {
     s.advice = advice.clone()
 }
 
-pub fn SpeedTest.tool_name(s: SpeedTest) -> str { if s.fallback { "speedtest" } else { "networkQuality" } }
+priv const SPEEDTEST_WIN_ADVICE: str = "Check your internet connection or install the Ookla Speedtest CLI (winget install Ookla.Speedtest.CLI)."
+
+priv fn speedtest_missing_advice(platform: Platform) -> str {
+    if platform.is_windows() {
+        SPEEDTEST_WIN_ADVICE
+    } else {
+        "Check that networkQuality or speedtest is installed, then reload extensions."
+    }
+}
+
+pub fn SpeedTest.tool_name(s: SpeedTest) -> str { if s.fallback || std.os.windows() { "speedtest" } else { "networkQuality" } }
 
 priv fn speed_error(s: SpeedTest, code: u32, output: str) -> str {
     let tool = s.tool_name()
     if code == EXT_EXIT_TIMED_OUT { return "Timed out after two minutes. Check your internet connection." }
-    if code == 127 { return "Couldn’t start $tool. Check that it’s installed and executable." }
+    if code == 127 {
+        if std.os.windows() { return SPEEDTEST_WIN_ADVICE }
+        return "Couldn’t start $tool. Check that it’s installed and executable."
+    }
     let low = std.text.lower(output)
     if s.fallback && (low.contains("license") || low.contains("gdpr")) {
         return "Run speedtest in Terminal to review Ookla’s terms."
