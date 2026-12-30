@@ -32,56 +32,74 @@ priv fn tile_memory_win(w: TileWin) -> TileWin {
     out
 }
 
-/// The arrangement is as the user wants it now; windows that are missing are forgotten.
+/// Take in the arrangement as it is now, and keep the places of the windows that are missing.
 priv fn tile_remember(mut m: TileModel) {
     let wins: Vec<TileWin> = []
+    // One whose number another app has now, after a login, won't return.
+    for w in m.memory.wins { if !tile_is_here(m.wins, w.wid) { wins.push(w.clone()) } }
+    // The ones that are missing longest come first.
+    let missing: Vec<TileWin> = []
+    for i: u64 in std.num.max(wins.len(), TILE_MISSING_MAX) - TILE_MISSING_MAX..wins.len() { missing.push(wins[i].clone()) }
+    wins = missing.clone()
     for w in m.wins { wins.push(tile_memory_win(w)) }
-    m.memory = TileMemory { wins, spaces: m.spaces.clone() }
-    tile_remember_shown(mut m)
+    let spaces: Vec<TileSpace> = []
+    for s: u64 in 0..m.spaces.len() {
+        let p = m.spaces[s].clone()
+        if s < m.memory.spaces.len() {
+            let old = m.memory.spaces[s].clone()
+            if p.filled == 0 && tile_is_here(missing, old.filled) { p.filled = old.filled }
+            if p.focus == 0 && tile_is_here(missing, old.focus) { p.focus = old.focus }
+            p.tree = tile_memory_layout(old.tree, p.tree, missing, s)
+        }
+        p.was_shown = p.was_shown || tile_display_of(m, s) is .Some
+        spaces.push(p)
+    }
+    m.memory = TileMemory { wins, spaces, active: m.active }
 }
 
-/// Which workspaces show, for the next start.
-priv fn tile_remember_shown(mut m: TileModel) {
-    m.memory.active = m.active
-    for s: u64 in 0..m.memory.spaces.len() { m.memory.spaces[s].was_shown = m.spaces[s].was_shown || tile_display_of(m, s) is .Some }
-}
-
-priv fn tile_taken_over(wins: Vec<TileWin>, old: TileWin) -> bool {
-    for w in wins { if w.wid == old.wid && (w.pid != old.pid || w.bundle != old.bundle) { return true } }
+priv fn tile_is_here(wins: Vec<TileWin>, wid: u64) -> bool {
+    for w in wins { if w.wid == wid { return true } }
     false
 }
 
-/// Take in what a report changed, and keep the places of the windows that are missing from it.
-priv fn tile_remember_present(mut m: TileModel) {
-    let missing: u64 = 0
-    for w in m.memory.wins { if tile_find(m, w.wid) is .None { missing = missing + 1 } }
-    if missing == 0 { return tile_remember(mut m) }
-    // A window number that another app has now, after a login, no longer means the old window.
-    m.memory.wins.retain(|w: TileWin| -> bool { !tile_taken_over(m.wins, w) })
-    for w in m.wins {
-        if w.floats { for s: u64 in 0..m.memory.spaces.len() { tile_remove(mut m.memory.spaces[s].tree, w.wid) } }
-        match tile_memory_of(m.memory, w.wid, w.pid, w.bundle) {
-            .Some(k) => { m.memory.wins[k] = tile_memory_win(w) }
-            .None => m.memory.wins.push(tile_memory_win(w))
-        }
+/// The layout `now` of workspace `space`, with the missing windows where they are in `old`.
+priv fn tile_memory_layout(old: TileTree, now: TileTree, missing: Vec<TileWin>, space: u64) -> TileTree {
+    let gone: Vec<u64> = []
+    for w in missing { if w.space == space && !w.floats { gone.push(w.wid) } }
+    if gone.len() == 0 { return now.clone() }
+    let out = old.clone()
+    for wid in tile_order(old) { if !tile_has(now, wid) && !gone.contains(wid) { tile_remove(mut out, wid) } }
+    if now.root == TILE_NONE || (out.root != TILE_NONE && tile_take_over(mut out, out.root, now, now.root)) { return out }
+    // The layouts have nothing in common: the missing windows go beside the last one.
+    out = now.clone()
+    for wid in gone { tile_insert(mut out, wid, 0) }
+    out
+}
+
+/// Give the windows and splits under `at` the order and sizes that they have in `now` under `from`,
+/// around the windows that only `out` has. False when the two are not split the same way.
+priv fn tile_take_over(mut out: TileTree, at: u64, now: TileTree, from: u64) -> bool {
+    let a = out.nodes[at]
+    let b = now.nodes[from]
+    if a.wid != 0 {
+        if b.wid == 0 { return false }
+        out.nodes[at].wid = b.wid
+        return true
     }
-    for s: u64 in 0..m.memory.spaces.len() {
-        m.memory.spaces[s].display = m.spaces[s].display.clone()
-        if tile_find(m, m.memory.spaces[s].filled) is .Some || m.spaces[s].filled != 0 { m.memory.spaces[s].filled = m.spaces[s].filled }
-        if tile_find(m, m.memory.spaces[s].focus) is .Some || m.spaces[s].focus != 0 { m.memory.spaces[s].focus = m.spaces[s].focus }
+    let first = tile_shares(out, a.first, now)
+    let second = tile_shares(out, a.second, now)
+    if first && second {
+        if b.wid != 0 { return false }
+        out.nodes[at].ratio = b.ratio
+        return tile_take_over(mut out, a.first, now, b.first) && tile_take_over(mut out, a.second, now, b.second)
     }
-    tile_remember_shown(mut m)
-    let i: u64 = 0
-    while missing > TILE_MISSING_MAX && i < m.memory.wins.len() {
-        let wid = m.memory.wins[i].wid
-        if tile_find(m, wid) is .Some {
-            i = i + 1
-            continue
-        }
-        for s: u64 in 0..m.memory.spaces.len() { tile_remove(mut m.memory.spaces[s].tree, wid) }
-        let _ = m.memory.wins.remove(i) ?? TileWin {}
-        missing = missing - 1
-    }
+    (first || second) && tile_take_over(mut out, if first { a.first } else { a.second }, now, from)
+}
+
+/// Whether a window under `at` is in `now` too.
+priv fn tile_shares(t: TileTree, at: u64, now: TileTree) -> bool {
+    let n = t.nodes[at]
+    if n.wid != 0 { tile_has(now, n.wid) } else { tile_shares(t, n.first, now) || tile_shares(t, n.second, now) }
 }
 
 /// A window joined `space` beside `near`: the same happens in the remembered layout.
@@ -236,7 +254,7 @@ priv fn tile_memory_read(text: str) -> Option<TileMemory> {
     // Every tiled window has its one place, and every place its window.
     let tiled: u64 = 0
     for w in k.wins {
-        if w.space >= TILE_SPACE_MAX || tile_has(k.spaces[w.space].tree, w.wid) == w.floats { return .None }
+        if w.wid == 0 || w.space >= TILE_SPACE_MAX || tile_has(k.spaces[w.space].tree, w.wid) == w.floats { return .None }
         if !w.floats { tiled = tiled + 1 }
     }
     let places: u64 = 0

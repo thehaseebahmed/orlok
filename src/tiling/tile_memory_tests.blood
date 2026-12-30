@@ -182,6 +182,7 @@ test "a file that no Orlok wrote is ignored, however odd it is" {
     for bad in ["nan", "inf", "1e30"] {
         assert tile_memory_parse("TILING_MEMORY_V1\t0\nWIN\t1\t1\t0\t1\t$bad\t0\t5\t5\t0\t0\t5\t5\tapp.1\n").wins.len() == 0
     }
+    assert tile_memory_parse("TILING_MEMORY_V1\t0\nWIN\t0\t1\t0\t1\t0\t0\t5\t5\t0\t0\t5\t5\tapp.1\n").wins.len() == 0
     assert tile_memory_parse("TILING_MEMORY_V1\t0\nWIN\t1\t1\t0\t1\t0\t0\t5\t5\t0\t0\t5\t5\tapp.1\n").wins.len() == 1
 }
 
@@ -248,6 +249,108 @@ test "dragging a floating window forgets no window that is missing" {
     d.dropped = 3
     let _ = dk_settle(mut d, mut m)
     assert m.memory.wins.len() == 3
+}
+
+/// A window that was missing is there again.
+priv fn dk_back(mut d: Desk, row: TileRow) {
+    d.rows.push(row.clone())
+    d.min_w.push(0.0)
+}
+
+test "a window that is missing during a command or a drag gets its workspace back" {
+    for way: u64 in 0..4 {
+        let d = dk_new()
+        let m = tk_arranged(mut d)
+        let gone = d.rows[dk_at(d, 3)].clone()
+        dk_close(mut d, 3)
+        let _ = dk_settle(mut d, mut m)
+        if way == 0 { assert dk_key(mut d, mut m, TileCommand.Grow) }
+        else if way == 1 { assert dk_key(mut d, mut m, TileCommand.Float) }
+        else if way == 2 { tile_set_rules(mut m, TileRules { gap: 10.0 }) }
+        else {
+            // 1 is dropped onto the place of 2.
+            d.rows[dk_at(d, 1)].frame.x = 20.0
+            d.dropped = 1
+        }
+        let _ = dk_settle(mut d, mut m)
+        dk_back(mut d, gone)
+        let _ = dk_settle(mut d, mut m)
+        assert tk_places(m).contains("2:3@")
+    }
+}
+
+test "a window that is missing while its neighbours are swapped and resized returns between them" {
+    let d = dk_new()
+    for w: u64 in 1..4 { dk_open(mut d, w) }
+    let m = dk_start(mut d)
+    d.focus = 1
+    let _ = dk_settle(mut d, mut m)
+    assert tk_places(m) == "1:1@8,38 788x884\n1:2@804,38 788x438\n1:3@804,484 788x438\n"
+    let gone = d.rows[dk_at(d, 2)].clone()
+    dk_close(mut d, 2)
+    let _ = dk_settle(mut d, mut m)
+    assert dk_key(mut d, mut m, TileCommand.Move { side: TileSide.Right })
+    assert dk_key(mut d, mut m, TileCommand.Grow)
+    dk_back(mut d, gone)
+    let _ = dk_settle(mut d, mut m)
+    assert tk_places(m) == "1:3@8,38 709x884\n1:2@725,38 867x438\n1:1@725,484 867x438\n"
+}
+
+test "a thousand random steps while windows are missing keep each one's workspace" {
+    let d = dk_new()
+    for w: u64 in 1..9 { dk_open(mut d, w) }
+    let m = dk_start(mut d)
+    let away: Vec<TileRow> = []
+    let r: u64 = 7919
+    for _ in 0..1000 {
+        r = (r * 48271) % 2147483647
+        let any = if d.rows.len() > 0 { (r / 23) % d.rows.len() } else { 0 }
+        let side = match (r / 7) % 4 { 0 => TileSide.Left, 1 => TileSide.Right, 2 => TileSide.Up, _ => TileSide.Down }
+        let pick = r % 12
+        if pick < 2 && d.rows.len() > 1 {
+            let row = d.rows[any].clone()
+            dk_close(mut d, row.wid)
+            away.push(row)
+        } else if pick < 4 && away.len() > 0 {
+            let row = away.remove((r / 23) % away.len())?
+            let space = m.memory.wins[tile_memory_of(m.memory, row.wid, row.pid, row.bundle) ?? 99].space
+            let wid = row.wid
+            dk_back(mut d, row)
+            d.now = d.now + 1000
+            let _ = dk_settle(mut d, mut m)
+            // A pinned one is on the workspace in front.
+            let back = m.wins[tile_find(m, wid) ?? 99].clone()
+            assert back.space == if back.sticky { m.active } else { space }
+        } else if pick == 4 && d.rows.len() > 0 { d.focus = d.rows[any].wid }
+        else {
+            let cmd = match pick {
+                5 => TileCommand.Go { space: (r / 23) % 4 }, 6 => TileCommand.Send { space: (r / 23) % 4 }, 7 | 8 => TileCommand.Move { side },
+                9 => TileCommand.Grow, 10 => TileCommand.Float, _ => TileCommand.Stick,
+            }
+            let _ = tile_run(mut m, cmd, d.now)
+        }
+        d.now = d.now + 1000
+        let _ = dk_settle(mut d, mut m)
+        assert dk_sound(d, m) == ""
+        assert tile_memory_parse(tile_memory_text(m.memory)).wins.len() == 8
+        // The remembered layout without the missing windows is the one on screen.
+        for s: u64 in 0..m.spaces.len() { assert tile_tree_text(tile_memory_tree(m, s)) == tile_tree_text(m.spaces[s].tree) }
+    }
+}
+
+test "of the windows that are closed for good, only the last ones are kept" {
+    let d = dk_new()
+    dk_open(mut d, 1)
+    let m = dk_start(mut d)
+    for w: u64 in 2..TILE_MISSING_MAX + 12 {
+        dk_open(mut d, w)
+        let _ = dk_settle(mut d, mut m)
+        dk_close(mut d, w)
+        let _ = dk_settle(mut d, mut m)
+    }
+    assert m.memory.wins.len() == TILE_MISSING_MAX + 1
+    assert !tile_is_here(m.memory.wins, 2) && tile_is_here(m.memory.wins, TILE_MISSING_MAX + 11)
+    assert tile_memory_parse(tile_memory_text(m.memory)).wins.len() == TILE_MISSING_MAX + 1
 }
 
 /// Reports the same Mac each time it is asked.
