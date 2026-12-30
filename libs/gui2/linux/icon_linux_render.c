@@ -1,12 +1,13 @@
 #define _GNU_SOURCE
 #include "gui2_linux.h"
 #include "icon_linux_internal.h"
-#include "../../ui/switchblade_mark.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+
+#include "../../ui/switchblade_mark.h"
 
 #define ICON_MAX_PNG_DIM 4096u
 
