@@ -1,0 +1,501 @@
+/// Workspaces for automatic tiling: which window sits where, which workspace each display shows, and
+/// what has to move. The system's report goes in, the shortest list of moves comes out, and every
+/// decision about windows that vanish, refuse a size or get dragged is made here. Pure Blood.
+namespace switchblade
+
+pub const TILE_SPACE_MAX: u64 = 9
+priv const TILE_SPACE_DEFAULT: u64 = 5
+priv const TILE_GAP_DEFAULT: f32 = 8.0
+/// How many windows one workspace takes when tiling is switched on; the rest go to the next ones.
+priv const TILE_START_MAX: u64 = 4
+/// A window is where it was asked to be when every edge is this close, in points.
+priv const TILE_NEAR_PT: f32 = 3.0
+/// A window that ends up elsewhere is asked this often, then left as its app wants it.
+priv const TILE_TRIES: u64 = 2
+/// After a switch or a closed window, macOS picks a next window by itself. Its pick is not the user's.
+priv const TILE_QUIET_MS: u64 = 500
+
+/// Flags on a `WIN` row. Keep in step with TILE_* in tiling_mac.m; 1 is minimized, 8 hidden with its app.
+priv const TILE_FLAG_FULLSCREEN: u64 = 2
+priv const TILE_FLAG_AWAY: u64 = 4
+priv const TILE_FLAG_TILES: u64 = 16
+priv const TILE_FLAG_STUCK: u64 = 32
+priv const TILE_FLAG_SITS_OUT: u64 = 15
+
+pub struct TileDisplay {
+    pub id: str = ""
+    pub frame: ui.Rect = ui.Rect.zero()
+    pub visible: ui.Rect = ui.Rect.zero()
+}
+
+/// One window as the system reports it.
+pub struct TileRow {
+    pub wid: u64 = 0
+    pub pid: u64 = 0
+    pub bundle: str = ""
+    pub app: str = ""
+    pub frame: ui.Rect = ui.Rect.zero()
+    pub flags: u64 = 0
+}
+
+/// Everything the system knows at one moment.
+pub struct TileReport {
+    pub displays: Vec<TileDisplay> = []
+    pub rows: Vec<TileRow> = []
+    pub focus: u64 = 0
+    /// Whether the app in front is one whose windows are reported here.
+    pub front: bool = true
+    /// The last batch of moves that has been carried out.
+    pub ack: u64 = 0
+    pub mouse_down: bool = false
+    /// The window the user just dragged or resized with the mouse and let go of, 0 for none.
+    pub dropped: u64 = 0
+}
+
+pub struct TileWin {
+    pub wid: u64 = 0
+    pub pid: u64 = 0
+    pub bundle: str = ""
+    pub app: str = ""
+    /// Index into `TileModel.spaces`.
+    pub space: u64 = 0
+    pub floats: bool = false
+    /// It floats because of how it looked when it opened, not because the user or a rule said so.
+    pub by_looks: bool = false
+    /// Minimized, full screen, hidden with its app, or on another macOS Space.
+    pub out: bool = false
+    /// Where it was before tiling; it goes back there when tiling ends.
+    pub home: ui.Rect = ui.Rect.zero()
+    /// Where the system last saw it.
+    pub frame: ui.Rect = ui.Rect.zero()
+    /// Where a floating window stood before its workspace was hidden.
+    pub float_at: ui.Rect = ui.Rect.zero()
+    pub asked: ui.Rect = ui.Rect.zero()
+    pub has_asked: bool = false
+    pub parked: bool = false
+    pub tries: u64 = 0
+    pub min_w: f32 = 0.0
+    pub min_h: f32 = 0.0
+}
+
+pub struct TileSpace {
+    pub tree: TileTree = TileTree {}
+    /// The display this workspace belongs to; empty until it is first shown.
+    pub display: str = ""
+    /// It was showing when its display went away, so it comes back with it.
+    pub was_shown: bool = false
+    pub focus: u64 = 0
+    /// The window that fills the display, 0 for none.
+    pub filled: u64 = 0
+}
+
+pub struct TileModel {
+    pub on: bool = false
+    pub count: u64 = TILE_SPACE_DEFAULT
+    pub gap: f32 = TILE_GAP_DEFAULT
+    pub wins: Vec<TileWin> = []
+    pub spaces: Vec<TileSpace> = []
+    pub displays: Vec<TileDisplay> = []
+    /// The workspace on each display, by position in `displays`.
+    pub shown: Vec<u64> = []
+    pub active: u64 = 0
+    pub focus: u64 = 0
+    /// Focus to hand to the system with the next moves: a window, or 0 for no window at all.
+    pub want_focus: Option<u64> = .None
+    pub quiet_until_ms: u64 = 0
+    pub sent: u64 = 0
+    /// The last report came after every move asked for so far.
+    pub settled: bool = true
+    pub mouse_down: bool = false
+}
+
+@derive(Eq, Copy)
+pub enum TileMoveKind { Place, Park, Focus }
+
+@derive(Copy)
+pub struct TileMove {
+    pub kind: TileMoveKind = TileMoveKind.Place
+    pub wid: u64 = 0
+    pub pid: u64 = 0
+    pub rect: ui.Rect = ui.Rect.zero()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn tile_near(a: ui.Rect, b: ui.Rect) -> bool { win_rects_close(a, b, TILE_NEAR_PT) }
+
+@budget(max_heap_allocs: 0)
+priv fn tile_holds(r: ui.Rect, x: f32, y: f32) -> bool { x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h }
+
+priv fn tile_find(m: TileModel, wid: u64) -> Option<u64> {
+    if wid == 0 { return .None }
+    for i: u64 in 0..m.wins.len() { if m.wins[i].wid == wid { return .Some(i) } }
+    .None
+}
+
+/// The display showing `space`, if any.
+priv fn tile_display_of(m: TileModel, space: u64) -> Option<u64> {
+    for d: u64 in 0..m.shown.len() { if m.shown[d] == space { return .Some(d) } }
+    .None
+}
+
+priv fn tile_display_at(m: TileModel, r: ui.Rect) -> u64 {
+    let all: Vec<WinDisplay> = []
+    for d in m.displays { all.push(WinDisplay { frame: d.frame, visible: d.visible }) }
+    win_display_index_for(all, r)
+}
+
+/// The display `space` belongs to now: where it shows, else its own one, else the active one.
+priv fn tile_display_for(m: TileModel, space: u64) -> u64 {
+    if tile_display_of(m, space) is .Some(d) { return d }
+    for d: u64 in 0..m.displays.len() { if m.displays[d].id == m.spaces[space].display { return d } }
+    tile_display_of(m, m.active) ?? 0
+}
+
+priv fn tile_area(m: TileModel, display: u64) -> ui.Rect {
+    let v = m.displays[display].visible
+    ui.Rect.new(v.x + m.gap, v.y + m.gap, std.num.max(v.w - m.gap * 2.0, 1.0), std.num.max(v.h - m.gap * 2.0, 1.0))
+}
+
+priv fn tile_limits(m: TileModel, space: u64) -> Vec<TileLimit> {
+    let out: Vec<TileLimit> = []
+    for w in m.wins {
+        if w.space == space && !w.floats { out.push(TileLimit { wid: w.wid, shown: !w.out, min_w: w.min_w, min_h: w.min_h }) }
+    }
+    out
+}
+
+/// Where the tiled windows of `space` belong, whether or not it shows.
+priv fn tile_places(m: TileModel, space: u64) -> Vec<TilePlace> {
+    if m.displays.len() == 0 { return [] }
+    let d = tile_display_for(m, space)
+    let places = tile_layout(m.spaces[space].tree, tile_area(m, d), m.gap, tile_limits(m, space))
+    for i: u64 in 0..places.len() { if places[i].wid == m.spaces[space].filled { places[i].rect = m.displays[d].visible } }
+    places
+}
+
+/// Give every display a workspace. A display that stays keeps its own; one that returns gets back
+/// what it was showing; a new one takes the first workspace that nobody shows.
+priv fn tile_set_displays(mut m: TileModel, now: Vec<TileDisplay>) {
+    if now.len() == 0 { return () }
+    let same = now.len() == m.displays.len()
+    for i: u64 in 0..now.len() { if same && now[i].id != m.displays[i].id { same = false } }
+    if same {
+        m.displays = now.clone()
+        return ()
+    }
+    let shown: Vec<u64> = std.Vec.filled<u64>(now.len(), TILE_NONE)
+    for d: u64 in 0..m.displays.len() {
+        let kept = false
+        for i: u64 in 0..now.len() {
+            if now[i].id == m.displays[d].id {
+                shown[i] = m.shown[d]
+                kept = true
+            }
+        }
+        if !kept { m.spaces[m.shown[d]].was_shown = true }
+    }
+    for i: u64 in 0..now.len() {
+        if shown[i] != TILE_NONE { continue }
+        for s: u64 in 0..TILE_SPACE_MAX {
+            if m.spaces[s].was_shown && m.spaces[s].display == now[i].id {
+                for j: u64 in 0..shown.len() { if shown[j] == s { shown[j] = TILE_NONE } }
+                shown[i] = s
+                break
+            }
+        }
+    }
+    for i: u64 in 0..now.len() {
+        if shown[i] != TILE_NONE { continue }
+        for s: u64 in 0..TILE_SPACE_MAX {
+            if !shown.contains(s) && (m.spaces[s].display.len() == 0 || m.spaces[s].display == now[i].id) {
+                shown[i] = s
+                break
+            }
+        }
+        for s: u64 in 0..TILE_SPACE_MAX {
+            if shown[i] != TILE_NONE { break }
+            if !shown.contains(s) { shown[i] = s }
+        }
+    }
+    m.displays = now.clone()
+    m.shown = shown.clone()
+    for i: u64 in 0..now.len() {
+        if m.spaces[shown[i]].display.len() == 0 { m.spaces[shown[i]].display = now[i].id.clone() }
+        m.spaces[shown[i]].was_shown = false
+    }
+    if tile_display_of(m, m.active) is .None { m.active = m.shown[0] }
+    for i: u64 in 0..m.wins.len() { m.wins[i].tries = 0 }
+}
+
+/// Put a window on a workspace, beside the one that had the focus there.
+priv fn tile_join(mut m: TileModel, i: u64, space: u64) {
+    m.wins[i].space = space
+    m.wins[i].tries = 0
+    if !m.wins[i].floats { tile_insert(mut m.spaces[space].tree, m.wins[i].wid, m.spaces[space].focus) }
+}
+
+priv fn tile_leave(mut m: TileModel, i: u64) {
+    let s = m.wins[i].space
+    let wid = m.wins[i].wid
+    tile_remove(mut m.spaces[s].tree, wid)
+    if m.spaces[s].filled == wid { m.spaces[s].filled = 0 }
+    if m.spaces[s].focus == wid { m.spaces[s].focus = 0 }
+}
+
+/// The window that should have the focus on `space`: the last one that had it, else the first one there.
+priv fn tile_best_focus(m: TileModel, space: u64) -> u64 {
+    if tile_find(m, m.spaces[space].focus) is .Some(i) && !m.wins[i].out && m.wins[i].space == space { return m.wins[i].wid }
+    for wid in tile_order(m.spaces[space].tree) {
+        if tile_find(m, wid) is .Some(i) && !m.wins[i].out { return wid }
+    }
+    for w in m.wins { if w.space == space && !w.out { return w.wid } }
+    0
+}
+
+/// Take the focus back to the active workspace and ignore what macOS picks meanwhile.
+priv fn tile_refocus(mut m: TileModel, now_ms: u64) {
+    m.want_focus = .Some(tile_best_focus(m, m.active))
+    m.quiet_until_ms = now_ms + TILE_QUIET_MS
+}
+
+priv fn tile_show(mut m: TileModel, space: u64) {
+    if tile_display_of(m, space) is .None {
+        let d = tile_display_for(m, space)
+        if m.displays.len() == 0 { return () }
+        m.shown[d] = space
+        if m.spaces[space].display.len() == 0 { m.spaces[space].display = m.displays[d].id.clone() }
+    }
+    m.active = space
+}
+
+priv fn tile_row_for(rep: TileReport, wid: u64) -> Option<u64> {
+    for i: u64 in 0..rep.rows.len() { if rep.rows[i].wid == wid { return .Some(i) } }
+    .None
+}
+
+/// A native tab came to the front: its window number is new, but it stands exactly where a window of
+/// the same app stood that just left. It takes over that window's place instead of getting its own.
+priv fn tile_tab_of(m: TileModel, rep: TileReport, row: TileRow) -> Option<u64> {
+    for i: u64 in 0..m.wins.len() {
+        let w = m.wins[i]
+        if w.pid != row.pid || w.out || !tile_near(w.frame, row.frame) { continue }
+        match tile_row_for(rep, w.wid) {
+            .None => return .Some(i)
+            .Some(r) => if (rep.rows[r].flags & TILE_FLAG_AWAY) != 0 { return .Some(i) }
+        }
+    }
+    .None
+}
+
+priv fn tile_add(mut m: TileModel, row: TileRow, space: u64) {
+    // Left in a corner by an Orlok that ended badly: bring it home to the middle of a display.
+    let home = tile_float_back(m, tile_display_at(m, row.frame), row.frame)
+    m.wins.push(TileWin {
+        wid: row.wid, pid: row.pid, bundle: row.bundle.clone(), app: row.app.clone(),
+        floats: (row.flags & TILE_FLAG_TILES) == 0,
+        by_looks: (row.flags & TILE_FLAG_TILES) == 0, out: (row.flags & TILE_FLAG_SITS_OUT) != 0,
+        home, frame: row.frame, float_at: home,
+    })
+    let at = m.wins.len() - 1
+    tile_join(mut m, at, space)
+}
+
+/// Start tiling: every open window joins a workspace of the display it is on, front windows first.
+pub fn tile_start(mut m: TileModel, rep: TileReport) {
+    m.on = true
+    m.wins = []
+    m.spaces = []
+    for _ in 0..TILE_SPACE_MAX { m.spaces.push(TileSpace {}) }
+    m.displays = []
+    m.shown = []
+    m.active = 0
+    m.focus = rep.focus
+    m.settled = true
+    m.mouse_down = rep.mouse_down
+    m.want_focus = .None
+    tile_set_displays(mut m, rep.displays)
+    if m.displays.len() == 0 { return () }
+    for row in rep.rows {
+        if (row.flags & TILE_FLAG_AWAY) != 0 { continue }
+        let space = m.shown[tile_display_at(m, row.frame)]
+        if (row.flags & TILE_FLAG_TILES) != 0 { space = tile_room_from(m, space) }
+        tile_add(mut m, row, space)
+    }
+    if tile_find(m, rep.focus) is .Some(i) {
+        if tile_display_of(m, m.wins[i].space) is .None { m.want_focus = .Some(tile_best_focus(m, m.active)) }
+        else { m.active = m.wins[i].space }
+        m.spaces[m.wins[i].space].focus = rep.focus
+    }
+}
+
+/// The first workspace from `space` on with room for one more, so that switching tiling on with many
+/// windows open doesn't cut the display into slivers. The last one takes what is left.
+priv fn tile_room_from(m: TileModel, space: u64) -> u64 {
+    let s = space
+    loop {
+        if tile_order(m.spaces[s].tree).len() < TILE_START_MAX { return s }
+        let next = s + 1
+        while next < m.count && tile_display_of(m, next) is .Some { next = next + 1 }
+        if next >= m.count { return s }
+        s = next
+    }
+}
+
+/// Take in what the system reports: new, changed and closed windows, displays, focus and drags.
+pub fn tile_report(mut m: TileModel, rep: TileReport, now_ms: u64) {
+    if !m.on { return () }
+    tile_set_displays(mut m, rep.displays)
+    if m.displays.len() == 0 { return () }
+    m.settled = rep.ack >= m.sent
+    m.mouse_down = rep.mouse_down
+    let lost_focus = false
+    for row in rep.rows {
+        // Windows on another macOS Space and tabs behind the front one join when they first appear.
+        if tile_find(m, row.wid) is .Some || (row.flags & TILE_FLAG_AWAY) != 0 { continue }
+        if tile_tab_of(m, rep, row) is .Some(i) {
+            let old = m.wins[i].wid
+            let s = m.wins[i].space
+            tile_rename(mut m.spaces[s].tree, old, row.wid)
+            if m.spaces[s].focus == old { m.spaces[s].focus = row.wid }
+            if m.spaces[s].filled == old { m.spaces[s].filled = row.wid }
+            if m.focus == old { m.focus = row.wid }
+            m.wins[i].wid = row.wid
+            continue
+        }
+        tile_add(mut m, row, tile_space_for(m, row))
+    }
+    let i: u64 = 0
+    while i < m.wins.len() {
+        let gone = m.wins[i].wid
+        if tile_row_for(rep, gone) is .Some(r) {
+            let out = (rep.rows[r].flags & TILE_FLAG_SITS_OUT) != 0
+            if out && !m.wins[i].out {
+                if gone == m.focus { lost_focus = true }
+                if m.spaces[m.wins[i].space].filled == gone { m.spaces[m.wins[i].space].filled = 0 }
+            }
+            if out != m.wins[i].out { m.wins[i].tries = 0 }
+            m.wins[i].out = out
+            if m.wins[i].by_looks && m.wins[i].floats && (rep.rows[r].flags & TILE_FLAG_TILES) != 0 {
+                // A dialog over it had its buttons switched off, or it was still opening.
+                m.wins[i].floats = false
+                m.wins[i].has_asked = false
+                tile_join(mut m, i, m.wins[i].space)
+            }
+            if !out { tile_take_frame(mut m, i, rep.rows[r]) }
+            i = i + 1
+        } else {
+            if gone == m.focus { lost_focus = true }
+            tile_leave(mut m, i)
+            let last = m.wins.len() - 1
+            m.wins[i] = m.wins[last].clone()
+            let _ = m.wins.pop() ?? TileWin {}
+        }
+    }
+    if rep.dropped != 0 { tile_drop(mut m, rep.dropped) }
+    tile_take_focus(mut m, rep, lost_focus, now_ms)
+}
+
+/// The workspace a new window opens on.
+priv fn tile_space_for(m: TileModel, row: TileRow) -> u64 {
+    let _ = row.pid
+    m.active
+}
+
+/// Compare where a window is with where it was asked to be, once the asking has been carried out.
+priv fn tile_take_frame(mut m: TileModel, i: u64, row: TileRow) {
+    let now = row.frame
+    m.wins[i].frame = now
+    let w = m.wins[i].clone()
+    if !m.settled || m.mouse_down || w.parked || !w.has_asked || (row.flags & TILE_FLAG_STUCK) != 0 { return () }
+    if w.floats {
+        m.wins[i].float_at = now
+        return ()
+    }
+    if tile_near(now, w.asked) {
+        m.wins[i].tries = 0
+        return ()
+    }
+    if w.tries < TILE_TRIES { return () }
+    // The app has the last word on how small it gets; its neighbours make room.
+    if now.w > w.asked.w + TILE_NEAR_PT { m.wins[i].min_w = now.w }
+    else if now.w < w.min_w { m.wins[i].min_w = now.w }
+    if now.h > w.asked.h + TILE_NEAR_PT { m.wins[i].min_h = now.h }
+    else if now.h < w.min_h { m.wins[i].min_h = now.h }
+}
+
+/// Follow the focus. A window on a hidden workspace that gets it from the user (⌘Tab, the Dock, a
+/// link) brings its workspace up; one that macOS picked after a window closed does not.
+priv fn tile_take_focus(mut m: TileModel, rep: TileReport, lost_focus: bool, now_ms: u64) {
+    if lost_focus {
+        m.focus = 0
+        // Leave the focus alone when it went to an app that isn't tiled, to a full-screen window, or
+        // when everything here is out of sight because the user went to another macOS Space.
+        let any_here = for w in m.wins { if !w.out { break true } } else { false }
+        let full = if tile_row_for(rep, rep.focus) is .Some(r) { (rep.rows[r].flags & TILE_FLAG_FULLSCREEN) != 0 } else { false }
+        // A window that is already here and has the focus is as good as our own pick.
+        let fine = if tile_find(m, rep.focus) is .Some(i) { m.wins[i].space == m.active && !m.wins[i].out } else { false }
+        if rep.front && any_here && !full && !fine { tile_refocus(mut m, now_ms) }
+    }
+    if rep.focus == 0 || rep.focus == m.focus { return () }
+    let i = tile_find(m, rep.focus) ?? return ()
+    if m.wins[i].out { return () }
+    let s = m.wins[i].space
+    if tile_display_of(m, s) is .None {
+        if now_ms < m.quiet_until_ms { return () }
+        tile_show(mut m, s)
+    }
+    m.active = s
+    m.focus = rep.focus
+    if m.spaces[s].filled != 0 && m.spaces[s].filled != rep.focus && !m.wins[i].floats { m.spaces[s].filled = 0 }
+    m.spaces[s].focus = rep.focus
+}
+
+/// The mouse let go of a window: a pulled edge changes the split, a window dropped on another trades
+/// places with it, and one dropped on another display moves there. Else it goes back to its place.
+priv fn tile_drop(mut m: TileModel, wid: u64) {
+    let i = tile_find(m, wid) ?? return ()
+    let s = m.wins[i].space
+    let d = tile_display_of(m, s) ?? return ()
+    let places = tile_places(m, s)
+    let at = for p in places { if p.wid == wid { break Option<TilePlace>.Some(p) } } else { Option<TilePlace>.None }
+    let now = m.wins[i].frame
+    let x = now.x + now.w * 0.5
+    let y = now.y + now.h * 0.5
+    let to = for t: u64 in 0..m.displays.len() { if t != d && tile_holds(m.displays[t].frame, x, y) { break Option<u64>.Some(t) } } else { Option<u64>.None }
+    let sized = if at is .Some(p) { (now.w - p.rect.w).abs() > TILE_NEAR_PT || (now.h - p.rect.h).abs() > TILE_NEAR_PT } else { false }
+    if to is .Some(t) && !sized {
+        tile_leave(mut m, i)
+        tile_join(mut m, i, m.shown[t])
+        m.wins[i].float_at = now
+        m.active = m.shown[t]
+        m.spaces[m.active].focus = wid
+        return ()
+    }
+    let p = at ?? return ()
+    if tile_near(now, p.rect) || wid == m.spaces[s].filled { return () }
+    m.wins[i].tries = 0
+    m.wins[i].has_asked = false
+    if sized {
+        tile_drop_edge(mut m, s, d, p, now)
+        return ()
+    }
+    for q in places {
+        if q.wid != wid && tile_holds(q.rect, x, y) {
+            tile_swap(mut m.spaces[s].tree, wid, q.wid)
+            return ()
+        }
+    }
+}
+
+priv fn tile_drop_edge(mut m: TileModel, space: u64, display: u64, p: TilePlace, now: ui.Rect) {
+    let area = tile_area(m, display)
+    let limits = tile_limits(m, space)
+    let left = now.x - p.rect.x
+    let right = (now.x + now.w) - (p.rect.x + p.rect.w)
+    let up = now.y - p.rect.y
+    let down = (now.y + now.h) - (p.rect.y + p.rect.h)
+    if left.abs() > TILE_NEAR_PT { let _ = tile_pull_edge(mut m.spaces[space].tree, p.wid, TileSide.Left, left, area, m.gap, limits) }
+    if right.abs() > TILE_NEAR_PT { let _ = tile_pull_edge(mut m.spaces[space].tree, p.wid, TileSide.Right, right, area, m.gap, limits) }
+    if up.abs() > TILE_NEAR_PT { let _ = tile_pull_edge(mut m.spaces[space].tree, p.wid, TileSide.Up, up, area, m.gap, limits) }
+    if down.abs() > TILE_NEAR_PT { let _ = tile_pull_edge(mut m.spaces[space].tree, p.wid, TileSide.Down, down, area, m.gap, limits) }
+}

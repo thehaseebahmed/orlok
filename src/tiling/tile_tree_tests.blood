@@ -1,0 +1,84 @@
+namespace switchblade
+
+priv fn tt_area() -> ui.Rect { ui.Rect.new(0.0, 0.0, 1000.0, 600.0) }
+
+priv fn tt_tree(n: u64) -> TileTree {
+    let t = TileTree {}
+    for i: u64 in 1..n + 1 { tile_insert(mut t, i, i - 1) }
+    t
+}
+
+priv fn tt_rect(places: Vec<TilePlace>, wid: u64) -> ui.Rect {
+    for p in places { if p.wid == wid { return p.rect } }
+    ui.Rect.zero()
+}
+
+test "one window takes the whole area, the second splits it side by side, the third stacks" {
+    assert tt_rect(tile_layout(tt_tree(1), tt_area(), 10.0, []), 1) == tt_area()
+    let two = tile_layout(tt_tree(2), tt_area(), 10.0, [])
+    assert tt_rect(two, 1) == ui.Rect.new(0.0, 0.0, 495.0, 600.0)
+    assert tt_rect(two, 2) == ui.Rect.new(505.0, 0.0, 495.0, 600.0)
+    let three = tile_layout(tt_tree(3), tt_area(), 10.0, [])
+    assert tt_rect(three, 1) == tt_rect(two, 1)
+    assert tt_rect(three, 2) == ui.Rect.new(505.0, 0.0, 495.0, 295.0)
+    assert tt_rect(three, 3) == ui.Rect.new(505.0, 305.0, 495.0, 295.0)
+}
+
+test "a closed window leaves its room to its neighbour" {
+    let t = tt_tree(3)
+    tile_remove(mut t, 2)
+    let left = tile_layout(t, tt_area(), 10.0, [])
+    assert left.len() == 2
+    assert tt_rect(left, 3) == ui.Rect.new(505.0, 0.0, 495.0, 600.0)
+    tile_remove(mut t, 1)
+    tile_remove(mut t, 3)
+    assert tile_layout(t, tt_area(), 10.0, []).len() == 0
+    tile_insert(mut t, 9, 0)
+    assert tt_rect(tile_layout(t, tt_area(), 10.0, []), 9) == tt_area()
+}
+
+test "a minimized window keeps its spot in the tree while the others use the room" {
+    let t = tt_tree(3)
+    let whole = tile_layout(t, tt_area(), 10.0, [])
+    let without = tile_layout(t, tt_area(), 10.0, [TileLimit { wid: 2, shown: false, min_w: 0.0, min_h: 0.0 }])
+    assert without.len() == 2
+    assert tt_rect(without, 3) == ui.Rect.new(505.0, 0.0, 495.0, 600.0)
+    assert tt_rect(tile_layout(t, tt_area(), 10.0, []), 2) == tt_rect(whole, 2)
+}
+
+test "a window that refuses to get small gets its room from the other side" {
+    let t = tt_tree(2)
+    let p = tile_layout(t, tt_area(), 10.0, [TileLimit { wid: 2, shown: true, min_w: 700.0, min_h: 0.0 }])
+    assert tt_rect(p, 2).w == 700.0
+    assert tt_rect(p, 1).w == 290.0
+}
+
+test "swapping, renaming and growing windows" {
+    let t = tt_tree(3)
+    let was = tile_layout(t, tt_area(), 10.0, [])
+    tile_swap(mut t, 1, 3)
+    let now = tile_layout(t, tt_area(), 10.0, [])
+    assert tt_rect(now, 1) == tt_rect(was, 3) && tt_rect(now, 3) == tt_rect(was, 1)
+    tile_rename(mut t, 3, 8)
+    assert tt_rect(tile_layout(t, tt_area(), 10.0, []), 8) == tt_rect(was, 1)
+    tile_grow(mut t, 8, 0.05, tt_area(), 10.0, [])
+    assert tt_rect(tile_layout(t, tt_area(), 10.0, []), 8).w > tt_rect(was, 1).w
+}
+
+test "pulling an edge moves the split that owns it, and an outer edge moves nothing" {
+    let t = tt_tree(3)
+    assert tile_pull_edge(mut t, 3, TileSide.Left, -100.0, tt_area(), 10.0, [])
+    let p = tile_layout(t, tt_area(), 10.0, [])
+    assert (tt_rect(p, 3).x - 405.0).abs() <= 1.0
+    assert tt_rect(p, 2).x == tt_rect(p, 3).x
+    assert !tile_pull_edge(mut t, 1, TileSide.Left, 50.0, tt_area(), 10.0, [])
+}
+
+test "the neighbour on a side is the one that shares the longest edge" {
+    let p = tile_layout(tt_tree(4), tt_area(), 10.0, [])
+    let one = tt_rect(p, 1)
+    assert tile_beside(p, one, 1, TileSide.Right) == .Some(2)
+    assert tile_beside(p, one, 1, TileSide.Left) == .None
+    assert tile_beside(p, tt_rect(p, 2), 2, TileSide.Down) is .Some
+    assert tile_beside(p, tt_rect(p, 4), 4, TileSide.Left) is .Some
+}

@@ -1,0 +1,336 @@
+/// The tiling layout of one workspace: a binary tree of splits with a window in every leaf, laid out
+/// the way Hyprland's dwindle does it. Pure Blood with no host dependencies, so every system can share it.
+namespace switchblade
+
+priv const TILE_NONE: u64 = 0xFFFF_FFFF
+priv const TILE_RATIO_MIN: f32 = 0.1
+priv const TILE_RATIO_MAX: f32 = 0.9
+/// Making room for a window that won't shrink never squeezes its neighbours below this.
+priv const TILE_LEAST_W: f32 = 200.0
+priv const TILE_LEAST_H: f32 = 120.0
+
+/// A leaf holds a window (`wid != 0`); a split holds two children and the share of the first.
+@derive(Copy)
+pub struct TileNode {
+    pub wid: u64 = 0
+    pub parent: u64 = TILE_NONE
+    pub first: u64 = TILE_NONE
+    pub second: u64 = TILE_NONE
+    pub ratio: f32 = 0.5
+}
+
+pub struct TileTree {
+    pub nodes: Vec<TileNode> = []
+    pub root: u64 = TILE_NONE
+}
+
+/// Where one window belongs, in the top-left global points Accessibility uses.
+@derive(Copy)
+pub struct TilePlace {
+    pub wid: u64 = 0
+    pub rect: ui.Rect = ui.Rect.zero()
+}
+
+/// What the layout must know about a window: whether it takes part now, and the smallest size its app accepts.
+@derive(Copy)
+pub struct TileLimit {
+    pub wid: u64 = 0
+    pub shown: bool = true
+    pub min_w: f32 = 0.0
+    pub min_h: f32 = 0.0
+}
+
+@derive(Eq, Copy)
+pub enum TileSide { Left, Right, Up, Down }
+
+priv fn tile_leaf(t: TileTree, wid: u64) -> Option<u64> {
+    if wid == 0 { return .None }
+    for i: u64 in 0..t.nodes.len() {
+        if t.nodes[i].wid == wid { return .Some(i) }
+    }
+    .None
+}
+
+priv fn tile_has(t: TileTree, wid: u64) -> bool { tile_leaf(t, wid) is .Some }
+
+/// The windows in layout order: first child before second.
+priv fn tile_order(t: TileTree) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if t.root == TILE_NONE { return out }
+    let todo: Vec<u64> = [t.root]
+    while todo.len() > 0 {
+        let ix = todo.pop() ?? TILE_NONE
+        let n = t.nodes[ix]
+        if n.wid != 0 { out.push(n.wid) }
+        else {
+            todo.push(n.second)
+            todo.push(n.first)
+        }
+    }
+    out
+}
+
+/// Put `wid` beside `near`, or beside the last window when `near` is not here. The pair shares the
+/// place `near` had; which side it opens on follows from the shape of that place at layout time.
+priv fn tile_insert(mut t: TileTree, wid: u64, near: u64) {
+    if wid == 0 || tile_has(t, wid) { return () }
+    if t.root == TILE_NONE {
+        t.nodes = [TileNode { wid }]
+        t.root = 0
+        return ()
+    }
+    let order = tile_order(t)
+    let at = tile_leaf(t, near) ?? tile_leaf(t, order[order.len() - 1]) ?? t.root
+    let up = t.nodes[at].parent
+    let split = t.nodes.len()
+    t.nodes.push(TileNode { parent: up, first: at, second: split + 1 })
+    t.nodes.push(TileNode { wid, parent: split })
+    t.nodes[at].parent = split
+    if up == TILE_NONE { t.root = split }
+    else if t.nodes[up].first == at { t.nodes[up].first = split }
+    else { t.nodes[up].second = split }
+}
+
+/// Take `wid` out; its neighbour in the tree gets the whole place they shared.
+priv fn tile_remove(mut t: TileTree, wid: u64) {
+    let at = tile_leaf(t, wid) ?? return ()
+    let split = t.nodes[at].parent
+    if split == TILE_NONE {
+        t.nodes = []
+        t.root = TILE_NONE
+        return ()
+    }
+    let other = if t.nodes[split].first == at { t.nodes[split].second } else { t.nodes[split].first }
+    let up = t.nodes[split].parent
+    t.nodes[other].parent = up
+    if up == TILE_NONE { t.root = other }
+    else if t.nodes[up].first == split { t.nodes[up].first = other }
+    else { t.nodes[up].second = other }
+    tile_compact(mut t)
+}
+
+/// Rebuild the node list from the root, dropping what `tile_remove` unlinked.
+priv fn tile_compact(mut t: TileTree) {
+    let out: Vec<TileNode> = [TileNode { parent: TILE_NONE, ..t.nodes[t.root] }]
+    let i: u64 = 0
+    while i < out.len() {
+        if out[i].wid == 0 {
+            let a = TileNode { parent: i, ..t.nodes[out[i].first] }
+            let b = TileNode { parent: i, ..t.nodes[out[i].second] }
+            out[i].first = out.len()
+            out[i].second = out.len() + 1
+            out.push(a)
+            out.push(b)
+        }
+        i = i + 1
+    }
+    t.nodes = out
+    t.root = 0
+}
+
+/// Give the place of `old` to `new` (a native tab came to the front under a new window number).
+priv fn tile_rename(mut t: TileTree, old: u64, new: u64) {
+    if tile_leaf(t, old) is .Some(at) { t.nodes[at].wid = new }
+}
+
+priv fn tile_swap(mut t: TileTree, one: u64, two: u64) {
+    let a = tile_leaf(t, one) ?? return ()
+    let b = tile_leaf(t, two) ?? return ()
+    t.nodes[a].wid = two
+    t.nodes[b].wid = one
+}
+
+priv fn tile_limit_for(limits: Vec<TileLimit>, wid: u64) -> TileLimit {
+    for l in limits { if l.wid == wid { return l } }
+    TileLimit { wid }
+}
+
+/// `r` split by `ratio`, whatever the windows in it think of that.
+@budget(max_heap_allocs: 0)
+priv fn tile_halves(r: ui.Rect, gap: f32, ratio: f32) -> (ui.Rect, ui.Rect) {
+    if tile_splits_wide(r) {
+        let w = (r.w - gap) * ratio
+        (ui.Rect.new(r.x, r.y, w, r.h), ui.Rect.new(r.x + w + gap, r.y, r.w - gap - w, r.h))
+    } else {
+        let h = (r.h - gap) * ratio
+        (ui.Rect.new(r.x, r.y, r.w, h), ui.Rect.new(r.x, r.y + h + gap, r.w, r.h - gap - h))
+    }
+}
+
+/// The smallest size a node can have at `r`: side by side the windows add up, stacked the larger counts.
+priv fn tile_need(t: TileTree, ix: u64, r: ui.Rect, gap: f32, limits: Vec<TileLimit>) -> TileLimit {
+    let n = t.nodes[ix]
+    if n.wid != 0 {
+        let l = tile_limit_for(limits, n.wid)
+        return TileLimit { min_w: std.num.max(l.min_w, TILE_LEAST_W), min_h: std.num.max(l.min_h, TILE_LEAST_H), ..l }
+    }
+    let wide = tile_splits_wide(r)
+    let (ra, rb) = tile_halves(r, gap, n.ratio)
+    let a = tile_need(t, n.first, ra, gap, limits)
+    let b = tile_need(t, n.second, rb, gap, limits)
+    if !b.shown { return a }
+    if !a.shown { return b }
+    TileLimit {
+        shown: true,
+        min_w: if wide { a.min_w + gap + b.min_w } else { std.num.max(a.min_w, b.min_w) },
+        min_h: if wide { std.num.max(a.min_h, b.min_h) } else { a.min_h + gap + b.min_h },
+    }
+}
+
+/// True when a place is split left and right rather than top and bottom.
+@budget(max_heap_allocs: 0)
+priv fn tile_splits_wide(r: ui.Rect) -> bool { r.w >= r.h }
+
+/// The first child's share of `total` points after the gap, respecting smallest sizes when both fit.
+@budget(max_heap_allocs: 0)
+priv fn tile_first_span(total: f32, gap: f32, ratio: f32, min_a: f32, min_b: f32) -> f32 {
+    let room = std.num.max(total - gap, 2.0)
+    let want = (room * ratio).round()
+    if min_a + min_b > room { return want }
+    std.num.clamp(want, min_a.ceil(), (room - min_b).floor())
+}
+
+priv fn tile_lay(t: TileTree, ix: u64, r: ui.Rect, gap: f32, limits: Vec<TileLimit>, mut out: Vec<TilePlace>) {
+    let n = t.nodes[ix]
+    if n.wid != 0 {
+        if tile_limit_for(limits, n.wid).shown { out.push(TilePlace { wid: n.wid, rect: r }) }
+        return ()
+    }
+    let wide = tile_splits_wide(r)
+    let (ea, eb) = tile_halves(r, gap, n.ratio)
+    let a = tile_need(t, n.first, ea, gap, limits)
+    let b = tile_need(t, n.second, eb, gap, limits)
+    if !b.shown { return tile_lay(t, n.first, r, gap, limits, mut out) }
+    if !a.shown { return tile_lay(t, n.second, r, gap, limits, mut out) }
+    let (ra, rb) = if wide {
+        let w = tile_first_span(r.w, gap, n.ratio, a.min_w, b.min_w)
+        (ui.Rect.new(r.x, r.y, w, r.h), ui.Rect.new(r.x + w + gap, r.y, r.w - w - gap, r.h))
+    } else {
+        let h = tile_first_span(r.h, gap, n.ratio, a.min_h, b.min_h)
+        (ui.Rect.new(r.x, r.y, r.w, h), ui.Rect.new(r.x, r.y + h + gap, r.w, r.h - h - gap))
+    }
+    tile_lay(t, n.first, ra, gap, limits, mut out)
+    tile_lay(t, n.second, rb, gap, limits, mut out)
+}
+
+/// The place of every window that shows, filling `area` exactly with `gap` points between neighbours.
+/// A window that sits out (minimized, full screen, on another Space) keeps its spot in the tree.
+priv fn tile_layout(t: TileTree, area: ui.Rect, gap: f32, limits: Vec<TileLimit>) -> Vec<TilePlace> {
+    let out: Vec<TilePlace> = []
+    if t.root != TILE_NONE { tile_lay(t, t.root, area, gap, limits, mut out) }
+    out
+}
+
+/// The area a node covers, with every window counted, for turning points into ratios.
+priv fn tile_node_rect(t: TileTree, ix: u64, area: ui.Rect, gap: f32, limits: Vec<TileLimit>) -> ui.Rect {
+    let sub = TileTree { nodes: t.nodes.clone(), root: t.root }
+    let all = tile_layout(sub, area, gap, limits)
+    let box: Option<ui.Rect> = .None
+    for p in all {
+        let at = tile_leaf(t, p.wid) ?? continue
+        let inside = at == ix
+        while !inside && t.nodes[at].parent != TILE_NONE {
+            at = t.nodes[at].parent
+            inside = at == ix
+        }
+        if !inside { continue }
+        box = .Some(match box {
+            .None => p.rect
+            .Some(b) => {
+                let x = std.num.min(b.x, p.rect.x)
+                let y = std.num.min(b.y, p.rect.y)
+                ui.Rect.new(x, y, std.num.max(b.x + b.w, p.rect.x + p.rect.w) - x, std.num.max(b.y + b.h, p.rect.y + p.rect.h) - y)
+            }
+        })
+    }
+    box ?? ui.Rect.zero()
+}
+
+/// Move one edge of `wid` by `by` points (positive to the right or down). The nearest split that has
+/// that edge as its border gives way; at the rim of the area nothing moves.
+priv fn tile_pull_edge(mut t: TileTree, wid: u64, side: TileSide, by: f32, area: ui.Rect, gap: f32, limits: Vec<TileLimit>) -> bool {
+    let at = tile_leaf(t, wid) ?? return false
+    let wide = side is TileSide.Left | TileSide.Right
+    let as_first = side is TileSide.Right | TileSide.Down
+    while t.nodes[at].parent != TILE_NONE {
+        let up = t.nodes[at].parent
+        let r = tile_node_rect(t, up, area, gap, limits)
+        if tile_splits_wide(r) == wide && (t.nodes[up].first == at) == as_first {
+            let room = (if wide { r.w } else { r.h }) - gap
+            if room <= 1.0 { return false }
+            let now = tile_share(t, up, area, gap, limits)
+            tile_hold_others(mut t, wid, at, wide, if as_first { by } else { 0.0 - by }, area, gap, limits)
+            t.nodes[up].ratio = std.num.clamp(now + by / room, TILE_RATIO_MIN, TILE_RATIO_MAX)
+            return true
+        }
+        at = up
+    }
+    false
+}
+
+/// The part of the display under node `top` is about to grow by `by`: give all of that to `wid`, so
+/// that only the edge that was pulled moves.
+priv fn tile_hold_others(mut t: TileTree, wid: u64, top: u64, wide: bool, by: f32, area: ui.Rect, gap: f32, limits: Vec<TileLimit>) {
+    let at = tile_leaf(t, wid) ?? return ()
+    let next: Vec<(u64, f32)> = []
+    while at != top {
+        let up = t.nodes[at].parent
+        let r = tile_node_rect(t, up, area, gap, limits)
+        let room = (if wide { r.w } else { r.h }) - gap
+        if tile_splits_wide(r) == wide && room + by > 1.0 {
+            let first = tile_share(t, up, area, gap, limits) * room
+            next.push((up, if t.nodes[up].first == at { (first + by) / (room + by) } else { first / (room + by) }))
+        }
+        at = up
+    }
+    for (ix, ratio) in next { t.nodes[ix].ratio = std.num.clamp(ratio, TILE_RATIO_MIN, TILE_RATIO_MAX) }
+}
+
+/// Make `wid` larger (or smaller, with a negative `by`) along the split it sits in.
+priv fn tile_grow(mut t: TileTree, wid: u64, by: f32, area: ui.Rect, gap: f32, limits: Vec<TileLimit>) {
+    let at = tile_leaf(t, wid) ?? return ()
+    let up = t.nodes[at].parent
+    if up == TILE_NONE { return () }
+    let d = if t.nodes[up].first == at { by } else { 0.0 - by }
+    t.nodes[up].ratio = std.num.clamp(tile_share(t, up, area, gap, limits) + d, TILE_RATIO_MIN, TILE_RATIO_MAX)
+}
+
+/// The share of split `ix` that its first child has on screen. It differs from the stored ratio
+/// where a window that won't shrink pushed the border.
+priv fn tile_share(t: TileTree, ix: u64, area: ui.Rect, gap: f32, limits: Vec<TileLimit>) -> f32 {
+    let r = tile_node_rect(t, ix, area, gap, limits)
+    let a = tile_node_rect(t, t.nodes[ix].first, area, gap, limits)
+    let room = (if tile_splits_wide(r) { r.w } else { r.h }) - gap
+    let span = if tile_splits_wide(r) { a.w } else { a.h }
+    if room <= 1.0 || span <= 0.0 || a == r { t.nodes[ix].ratio } else { span / room }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn tile_overlap(a0: f32, a1: f32, b0: f32, b1: f32) -> f32 {
+    std.num.min(a1, b1) - std.num.max(a0, b0)
+}
+
+/// The place next to `from` on `side`: the nearest one that faces it, and among those the one that
+/// shares the longest edge.
+priv fn tile_beside(places: Vec<TilePlace>, from: ui.Rect, skip: u64, side: TileSide) -> Option<u64> {
+    let best: Option<u64> = .None
+    let best_dist: f32 = 0.0
+    let best_edge: f32 = 0.0
+    for p in places {
+        if p.wid == skip { continue }
+        let r = p.rect
+        let (dist, edge) = match side {
+            .Left => (from.x - (r.x + r.w), tile_overlap(from.y, from.y + from.h, r.y, r.y + r.h))
+            .Right => (r.x - (from.x + from.w), tile_overlap(from.y, from.y + from.h, r.y, r.y + r.h))
+            .Up => (from.y - (r.y + r.h), tile_overlap(from.x, from.x + from.w, r.x, r.x + r.w))
+            .Down => (r.y - (from.y + from.h), tile_overlap(from.x, from.x + from.w, r.x, r.x + r.w))
+        }
+        if dist < -1.0 || edge <= 0.0 { continue }
+        if best is .None || dist < best_dist - 1.0 || (dist < best_dist + 1.0 && edge > best_edge) {
+            best = .Some(p.wid)
+            best_dist = dist
+            best_edge = edge
+        }
+    }
+    best
+}
