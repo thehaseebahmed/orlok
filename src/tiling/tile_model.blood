@@ -302,7 +302,7 @@ priv fn tile_add(mut m: TileModel, row: TileRow, space: u64) {
 }
 
 /// Start tiling: every open window joins a workspace of the display it is on, front windows first.
-pub fn tile_start(mut m: TileModel, rep: TileReport) {
+priv fn tile_start(mut m: TileModel, rep: TileReport) {
     m.on = true
     m.wins = []
     m.spaces = []
@@ -343,7 +343,7 @@ priv fn tile_room_from(m: TileModel, space: u64) -> u64 {
 }
 
 /// Take in what the system reports: new, changed and closed windows, displays, focus and drags.
-pub fn tile_report(mut m: TileModel, rep: TileReport, now_ms: u64) {
+priv fn tile_report(mut m: TileModel, rep: TileReport, now_ms: u64) {
     if !m.on { return () }
     tile_set_displays(mut m, rep.displays)
     if m.displays.len() == 0 { return () }
