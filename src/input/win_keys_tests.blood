@@ -481,7 +481,7 @@ test "Windows detects and replaces conflicts between main Enter and keypad Enter
         wst.panel.active_hotkey_registered = true
         app_open_hotkey_recorder(mut wst, host, "cmd:timers", "Timers & Countdowns")
         hk_key(mut wst, mut vs, host, KEY_RETURN, KEYCODE_KEYPAD_ENTER.to_i32(), MOD_CMD, 60)
-        assert wst.overlay.actions.rec.note == "Reserved for Summon Switchblade"
+        assert wst.overlay.actions.rec.note == "Reserved for Summon $BRAND_NAME"
         app_recorder_close(mut wst, host)
 
         wst.panel.active_summon_hotkey = SummonHotkey.OptSpace
@@ -508,7 +508,7 @@ test "Windows detects and replaces conflicts between main Enter and keypad Enter
 test "Windows Copilot key summon hotkey preset, parsing, persistence, and registration (#905)" {
     assert SUMMON_KEY_COPILOT == 0xFFFE && SUMMON_KEY_COPILOT != SUMMON_KEYS_OFF && SUMMON_KEY_COPILOT >= 128
     assert summon_hotkey_chord(SummonHotkey.Copilot) == (SUMMON_KEY_COPILOT.to_u32(), MOD_CTRL | MOD_SHIFT)
-    assert SETTING_ROW_COUNT == 55
+    assert SETTING_ROW_COUNT == 61
     let win_kws = SettingRow.SummonHotkey.meta().keywords_on(Platform.Windows)
     assert win_kws.contains("copilot") && win_kws.contains("f23")
 

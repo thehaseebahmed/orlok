@@ -258,20 +258,20 @@ test "ext install stages upgrades cleanly, rolls back on swap failure, and remov
         // Fresh install.
         let (v1_toml, v1_manifest) = ext_cli_test_manifest("demo", "Demo V1", "0.1.0", "plugin.wasm")
         assert ext_cli_finish_install(home, v1_toml, v1_manifest, minimal, true) == 0
-        assert std.sys.Fs.read_text("$dest/switchblade.toml")? == v1_toml
+        assert std.sys.Fs.read_text("$dest/orlok.toml")? == v1_toml
         std.sys.Fs.write("$dest/stale.txt", std.bytes.of_str("old"))?
 
         // Swap failure with a missing staging directory rolls back the previous install intact.
         let swap_err = ext_cli_swap_staged_dir(ext_root, "$ext_root/.missing-stage", dest, true)
         assert swap_err is .Err(_)
-        assert std.sys.Fs.read_text("$dest/switchblade.toml")? == v1_toml
+        assert std.sys.Fs.read_text("$dest/orlok.toml")? == v1_toml
         assert std.sys.Fs.read_text("$dest/stale.txt")? == "old"
         assert std.sys.Fs.list(ext_root)?.len() == 1
 
         // Upgrade replaces the directory atomically via staging, dropping stale files and temp dirs.
         let (v2_toml, v2_manifest) = ext_cli_test_manifest("demo", "Demo V2", "0.2.0", "bin/plugin.wasm")
         assert ext_cli_finish_install(home, v2_toml, v2_manifest, minimal, true) == 0
-        assert std.sys.Fs.read_text("$dest/switchblade.toml")? == v2_toml
+        assert std.sys.Fs.read_text("$dest/orlok.toml")? == v2_toml
         assert std.sys.Fs.lstat("$dest/bin/plugin.wasm")?.kind is std.sys.FileKind.File
         assert (try std.sys.Fs.lstat("$dest/plugin.wasm")).ok() is .None
         assert (try std.sys.Fs.lstat("$dest/stale.txt")).ok() is .None

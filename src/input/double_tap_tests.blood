@@ -10,7 +10,7 @@ test "double-tap modifier parsing, labels, slugs, TSV round-trip, and startup fa
     assert SUMMON_KEY_DOUBLE_TAP == 0xFFFD
     assert SUMMON_KEY_DOUBLE_TAP != SUMMON_KEY_COPILOT && SUMMON_KEY_DOUBLE_TAP != SUMMON_KEYS_OFF
     assert SUMMON_KEY_DOUBLE_TAP >= 128
-    assert SETTING_ROW_COUNT == 55
+    assert SETTING_ROW_COUNT == 61
 
     let mac_kws = SettingRow.SummonHotkey.meta().keywords_on(Platform.MacOS)
     let win_kws = SettingRow.SummonHotkey.meta().keywords_on(Platform.Windows)

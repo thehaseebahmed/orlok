@@ -662,7 +662,7 @@ test "Hyprland Wayland stays unbound without a portal trigger and directs users 
             app_set_summon_hotkey(mut st, h_empty, SummonHotkey.CmdSpace, 100)
             assert !st.panel.active_hotkey_registered
             assert st.overrides.summon_hotkey == SummonHotkey.CmdSpace
-            assert st.overlay.toast.contains("Hyprland") && st.overlay.toast.contains("switchblade --toggle")
+            assert st.overlay.toast.contains("Hyprland") && st.overlay.toast.contains("$BRAND_CLI --toggle")
             assert !st.overlay.toast.contains("set to")
 
             let d1 = json_get(json_parse(ctl_dispatch_live(mut st, mut vs, h_empty, ctl_op_req_json("status"), 110)) ?? std.json.Value.Null, "data") ?? std.json.Value.Null

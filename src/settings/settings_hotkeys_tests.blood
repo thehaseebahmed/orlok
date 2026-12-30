@@ -298,7 +298,7 @@ test "Linux command recorder rejects the active summon shortcut and allows free 
         app_open_hotkey_recorder(mut st, host, "cmd:emoji", "Emoji")
         hk_key(mut st, mut vs, host, ' ', 49, MOD_ALT, 100)
         assert st.overlay.actions.recording()
-        assert st.overlay.actions.rec.note == "Reserved for Summon Switchblade"
+        assert st.overlay.actions.rec.note == "Reserved for Summon $BRAND_NAME"
         assert st.overlay.actions.rec.pending is .None
         assert !hk_has_key(st, "cmd:emoji")
         assert st.panel.active_summon_hotkey == SummonHotkey.OptSpace && st.panel.active_hotkey_registered

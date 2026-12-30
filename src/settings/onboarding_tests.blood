@@ -192,7 +192,7 @@ test "Linux onboarding Deploy step shows summon choices, switches when supported
         hvs.linux_keys = true
         let _ = render_onboarding_view(mut hvs, hy, FrameOptions { mode: ViewMode.Onboarding, headless: true }, full)
         let hy_txt = bytes_into_str(hvs.text)
-        assert hy_txt.contains("No shortcut bound") && hy_txt.contains("Hyprland") && hy_txt.contains("switchblade --toggle")
+        assert hy_txt.contains("No shortcut bound") && hy_txt.contains("Hyprland") && hy_txt.contains("$BRAND_CLI --toggle")
         assert !hy_txt.contains("Default on Linux") && !has_macos_leak(hy_txt)
         let hels: Vec<UiElement> = []
         ui_onboarding_elements(hy, mut hels)

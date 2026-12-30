@@ -257,6 +257,7 @@ test "model badge keeps the AI command model after Continue in Chat (#996)" {
             let st = test_launcher(ViewMode.Root, false)
             st.home = ""
             st.visible = true
+            st.overrides.ai_engine = AiEngine.OpenCode
             st.catalog.exts = ExtRegistry.demo()
             st.live.http.oc = tr_test_oc_state("http://127.0.0.1:49999", "")
             let cmd = ExtRegistry.find_uri(st.catalog.exts, "ext:ai/explain") ?? { assert false; return () }
