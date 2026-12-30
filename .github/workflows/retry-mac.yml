@@ -1,0 +1,50 @@
+name: Retry Mac build
+
+# GitHub cancels a job it finds no Mac runner for within about 15 minutes, which
+# would leave a release without files. This restarts that job until it gets a
+# runner. Real failures and runs someone cancelled are left alone.
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: retry-mac-${{ github.event.workflow_run.id }}
+
+jobs:
+  retry:
+    # Not pull requests: restarting an old run would cancel the newer one.
+    if: >-
+      github.event.workflow_run.event != 'pull_request' &&
+      contains(fromJSON('["cancelled", "failure"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 310
+    permissions:
+      actions: write
+      checks: read
+    steps:
+      # One job sees every attempt through, because a run restarted with this
+      # token may not trigger this workflow again.
+      - name: Restart the job until it gets a runner
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          api="repos/$GITHUB_REPOSITORY"
+          while [ "$SECONDS" -lt 18000 ]; do
+            status=$(gh api "$api/actions/runs/$RUN" --jq .status) || status=unknown
+            if [ "$status" = completed ]; then
+              job=$(gh api "$api/actions/runs/$RUN/jobs" --jq '.jobs[] | select(.name == "macOS arm64" and .conclusion == "cancelled") | .id')
+              [ -n "$job" ] || { echo "The Mac job was not cancelled; nothing to retry."; exit 0; }
+              reason=$(gh api "$api/check-runs/$job/annotations" --jq '.[].message')
+              [[ "$reason" == *"not acquired by Runner"* ]] || { echo "The Mac job was not cancelled for want of a runner."; exit 0; }
+              echo "$(date -u +%T) no Mac runner; restarting job $job"
+              gh api -X POST "$api/actions/jobs/$job/rerun"
+            fi
+            sleep 60
+          done
+          echo "::error::No Mac runner in 5 hours. Use Re-run failed jobs on run $RUN."
+          exit 1
