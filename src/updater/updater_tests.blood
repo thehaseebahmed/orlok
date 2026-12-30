@@ -220,6 +220,8 @@ test "Linux UpdateEnv parsing, replaceable_ok and build_channel gating, rollout,
 
     let local_off = update_init_state_with_build(env_ok, "/home/alex", true, "local", "local", 12, 1000, .Live)
     assert !local_off.enabled && local_off.status == UpdateStatus.Off && local_off.target == "linux-x64"
+    // Orlok's own releases (.github/workflows/release.yml) must never update from upstream's service.
+    assert !update_init_state_with_build(env_ok, "/home/alex", true, "stable", "github", 12, 1000, .Live).enabled
 
     let env_ov = parse_update_env("linux\t/home/alex/.local/bin/switchblade\t0\t320\t1\t\thttps://anoma.ly/release/switchblade")
     let local_ov = update_init_state_with_build(env_ov, "/home/alex", true, "local", "local", 12, 1000, .Live)
@@ -386,6 +388,7 @@ test "Windows UpdateEnv parsing, work root, eligibility gating, and windows-x64 
     // Eligibility: local builds stay off unless SWITCHBLADE_UPDATE_SERVICE is set; dev/stable are on when replaceable.
     let local_off = update_init_state_with_build(env_ok, "C:\\Users\\alex", true, "local", "local", 12, 1000, .Live)
     assert !local_off.enabled && local_off.status == UpdateStatus.Off && local_off.target == "windows-x64"
+    assert !update_init_state_with_build(env_ok, "C:\\Users\\alex", true, "stable", "github", 12, 1000, .Live).enabled
 
     let env_ov = parse_update_env("windows\tC:\\\\sb\\\\switchblade.exe\t0\t320\t1\t\thttp://127.0.0.1:8787/release\t0")
     let local_ov = update_init_state_with_build(env_ov, "C:\\Users\\alex", true, "local", "local", 12, 1000, .Live)
