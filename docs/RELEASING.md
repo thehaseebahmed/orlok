@@ -25,7 +25,7 @@ Publishing starts the [Release workflow](../.github/workflows/release.yml), whic
 
 Nothing is published until every platform has built. If a job fails for a passing reason, use **Re-run failed jobs** on the run. If the code needs a fix, the next merge publishes its own pre-release; for a full release, delete it and its tag, then publish again from the fixed commit.
 
-The Mac app builds on [Blacksmith](https://www.blacksmith.sh), which must stay installed on this repository.
+GitHub is short of Mac runners and gives up on a Mac job after about 15 minutes without one. The [Retry Mac build workflow](../.github/workflows/retry-mac.yml) then restarts it, for up to 5 hours, so a release or pre-release can arrive late. Pull requests are not retried.
 
 To try the builds without releasing, run the workflow by hand from the Actions tab and download the files from the run's page.
 
@@ -37,3 +37,22 @@ To try the builds without releasing, run the workflow by hand from the Actions t
 ## Updates
 
 Releases are stamped with the `github` channel, which keeps the in-app updater off. Never use `stable` or `dev`: they poll upstream's release service and would replace Orlok with Switchblade.
+
+## Later: Homebrew and AUR
+
+Orlok is not on Homebrew or the AUR yet. Switchblade's files for both are in the repository, but nothing runs them, and they still use Switchblade's name, download server and accounts. Both should follow full releases only, not pre-releases.
+
+**Homebrew** (`packaging/homebrew/`, `scripts/release-homebrew.sh`, `.github/release/push-homebrew.sh`)
+
+- Create a tap repository, such as `thehaseebahmed/homebrew-tap`, and a deploy key that can write to it.
+- Rename the cask to `orlok`, with Orlok's bundle ID and folders.
+- Download the `.dmg` from the GitHub release, and check for new versions there.
+- Remove `auto_updates true`, because Orlok's updater is off.
+
+**AUR** (`packaging/aur/`, `scripts/release-aur.sh`, `.github/release/push-aur.sh`)
+
+- Create an AUR account with an SSH key.
+- Rename the package to `orlok-bin`, with Orlok's binary, icons and `orlok://` links.
+- Package a file the release has, such as the `.deb`: the scripts expect a bare Linux executable, which Orlok's releases do not attach.
+
+Then add a job for each to `release.yml`, with its key as a repository secret. Switchblade's own jobs are a starting point: `git show e81c4fd7b:.github/workflows/release.yml`.

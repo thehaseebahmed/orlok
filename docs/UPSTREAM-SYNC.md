@@ -20,7 +20,7 @@ To keep `git merge` conflicts minimal and preserve ABI/data compatibility, these
 
 ## Replaced by Orlok
 
-`.github/workflows/release.yml` is Orlok's own ([RELEASING.md](RELEASING.md)): upstream's needs Anomaly's signing accounts and release service. When a merge conflicts there, keep Orlok's file and leave the upstream-only `.github/release/` scripts deleted, including the Homebrew and AUR ones. Check whether upstream's build steps gained a new dependency.
+`.github/workflows/release.yml` is Orlok's own ([RELEASING.md](RELEASING.md)): upstream's needs Anomaly's Mac runners, signing accounts and release service. When a merge conflicts there, keep Orlok's file and leave the upstream-only `.github/release/` scripts deleted. Keep `push-aur.sh` and `push-homebrew.sh`, which are [for later](RELEASING.md#later-homebrew-and-aur). Check whether upstream's build steps gained a new dependency.
 
 ## Compatibility Fallbacks
 
