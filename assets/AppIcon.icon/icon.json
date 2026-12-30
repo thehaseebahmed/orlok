@@ -1,25 +1,82 @@
 {
-  "fill": {
-    "solid": "srgb:0.86275,0.12157,0.22745,1.00000"
-  },
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "srgb:0.96863,0.96078,0.93725,1.00000",
+          "srgb:0.82745,0.81176,0.76471,1.00000"
+        ]
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "srgb:0.16863,0.16471,0.18039,1.00000",
+          "srgb:0.04314,0.03922,0.04706,1.00000"
+        ]
+      }
+    }
+  ],
   "groups": [
     {
-      "name": "Hand",
+      "name": "Active",
       "layers": [
         {
-          "image-name": "Hand.svg",
-          "name": "Hand",
+          "image-name": "Active.svg",
+          "name": "Active",
           "glass": false,
           "fill-specializations": [
             {
               "value": {
-                "solid": "srgb:0.05098,0.05098,0.05098,1.00000"
+                "linear-gradient": [
+                  "srgb:0.94902,0.22745,0.32157,1.00000",
+                  "srgb:0.74510,0.07059,0.18824,1.00000"
+                ]
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:0.55000,0.55000,0.55000,1.00000"
+              }
+            }
+          ]
+        }
+      ],
+      "specular": false,
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.4
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      }
+    },
+    {
+      "name": "Windows",
+      "layers": [
+        {
+          "image-name": "Windows.svg",
+          "name": "Windows",
+          "glass": false,
+          "fill-specializations": [
+            {
+              "value": {
+                "linear-gradient": [
+                  "srgb:0.20392,0.20000,0.21961,1.00000",
+                  "srgb:0.07059,0.06667,0.07843,1.00000"
+                ]
               }
             },
             {
               "appearance": "dark",
               "value": {
-                "solid": "srgb:0.86275,0.12157,0.22745,1.00000"
+                "linear-gradient": [
+                  "srgb:1.00000,1.00000,1.00000,1.00000",
+                  "srgb:0.86667,0.85490,0.81569,1.00000"
+                ]
               }
             },
             {
@@ -33,35 +90,8 @@
       ],
       "specular": false,
       "shadow": {
-        "kind": "none",
-        "opacity": 0
-      },
-      "translucency": {
-        "enabled": false,
-        "value": 0
-      }
-    },
-    {
-      "name": "Key",
-      "layers": [
-        {
-          "image-name": "Key.svg",
-          "name": "Key",
-          "glass": false,
-          "fill-specializations": [
-            {
-              "appearance": "tinted",
-              "value": {
-                "solid": "srgb:0.55000,0.55000,0.55000,1.00000"
-              }
-            }
-          ]
-        }
-      ],
-      "specular": false,
-      "shadow": {
-        "kind": "none",
-        "opacity": 0
+        "kind": "neutral",
+        "opacity": 0.4
       },
       "translucency": {
         "enabled": false,

@@ -38,8 +38,8 @@ if ($ExtractSignedEngine -and $SignedEngineDir) {
 }
 $engineSigning = $ExtractSignedEngine -or [bool]$SignedEngineDir
 
-if ($Version -notmatch '^\d+\.\d+\.\d+(-dev\.\d+)?$') {
-    throw "Expected a version matching X.Y.Z or X.Y.Z-dev.N, not '$Version'."
+if ($Version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z][0-9A-Za-z.]*)?$') {
+    throw "Expected a version matching X.Y.Z or X.Y.Z-beta.1, not '$Version'."
 }
 $numericVersion = ($Version -replace '-.*$', '') + '.0'
 

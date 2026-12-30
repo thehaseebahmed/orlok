@@ -1,13 +1,14 @@
 #pragma once
 
-// Orlok's mark, the shadow hand over a key: assets/switchblade-mark.svg is the small-size
-// drawing, in the same 1024 units.
+// Orlok's mark, a coffin of three tiled windows: assets/switchblade-mark.svg is the large-size
+// drawing, in the same 1000 units. The caller's square is 1000 units wide, clear edge included, so in
+// the 20 pt menu bar image a Retina pixel is 25 units and a plain one 50, and every gap fills whole pixels.
 // Draw with the caller's current fill so the same path serves the template and both icon atlases.
 // The names stay Switchblade's to keep upstream merges small (docs/UPSTREAM-SYNC.md).
-#define SB_MARK_SPAN (1024.0 / 0.9) // the drawing takes 90% of the box
-#define SB_MARK_CX 497.0
-#define SB_MARK_CY 480.0
-#define SB_MARK_FINE_PX 28.0 // from here up the hand has all its fingers; below, one fewer and thicker
+#define SB_MARK_SPAN 1000.0
+#define SB_MARK_CX 500.0
+#define SB_MARK_CY 500.0
+#define SB_MARK_FINE_PX 28.0 // from here up the gap is centered and corners are round; below, it is one pixel and sharp
 #include <math.h>
 #include <stdbool.h>
 #ifdef __APPLE__
@@ -80,42 +81,25 @@ static inline void switchblade_mark(cairo_t *ctx) {
 #define SB_CLOSE() cairo_close_path(ctx)
 #endif
     if (fine) {
-        SB_MOVE(203, 171); SB_LINE(275, 337); SB_LINE(276, 340); SB_LINE(275, 343); SB_LINE(173, 501);
-        SB_LINE(169, 508); SB_LINE(167, 517); SB_LINE(157, 656); SB_LINE(159, 664); SB_LINE(162, 670);
-        SB_LINE(240, 770); SB_LINE(244, 772); SB_LINE(248, 771); SB_LINE(252, 768); SB_LINE(252, 763);
-        SB_LINE(208, 652); SB_LINE(234, 537); SB_LINE(348, 409); SB_LINE(350, 407); SB_LINE(353, 407);
-        SB_LINE(369, 408); SB_LINE(373, 410); SB_LINE(377, 420); SB_LINE(380, 427); SB_LINE(488, 585);
-        SB_LINE(545, 780); SB_LINE(578, 780); SB_LINE(554, 563); SB_LINE(552, 555); SB_LINE(477, 406);
-        SB_LINE(477, 402); SB_LINE(480, 399); SB_LINE(493, 397); SB_LINE(497, 398); SB_LINE(695, 506);
-        SB_LINE(746, 617); SB_LINE(765, 742); SB_LINE(767, 745); SB_LINE(770, 747); SB_LINE(774, 747);
-        SB_LINE(777, 745); SB_LINE(779, 741); SB_LINE(795, 613); SB_LINE(795, 608); SB_LINE(754, 465);
-        SB_LINE(749, 458); SB_LINE(743, 452); SB_LINE(578, 340); SB_LINE(577, 338); SB_LINE(576, 335);
-        SB_LINE(578, 325); SB_LINE(578, 314); SB_LINE(580, 311); SB_LINE(583, 310); SB_LINE(744, 292);
-        SB_LINE(747, 292); SB_LINE(856, 348); SB_LINE(920, 450); SB_LINE(924, 453); SB_LINE(928, 453);
-        SB_LINE(930, 452); SB_LINE(932, 449); SB_LINE(933, 447); SB_LINE(933, 444); SB_LINE(894, 322);
-        SB_LINE(892, 318); SB_LINE(888, 314); SB_LINE(770, 231); SB_LINE(765, 228); SB_LINE(759, 226);
-        SB_LINE(752, 225); SB_LINE(498, 231); SB_LINE(491, 232); SB_LINE(482, 234); SB_LINE(423, 221);
-        SB_LINE(421, 220); SB_LINE(321, 106); SB_LINE(286, 0); SB_LINE(89, 0); SB_CLOSE();
-        SB_MOVE(403, 850); SB_LINE(395, 852); SB_LINE(390, 856); SB_LINE(386, 862); SB_LINE(384, 869);
-        SB_LINE(384, 943); SB_LINE(386, 949); SB_LINE(389, 953); SB_LINE(394, 957); SB_LINE(399, 959);
-        SB_LINE(404, 960); SB_LINE(749, 960); SB_LINE(755, 959); SB_LINE(761, 955); SB_LINE(765, 950);
-        SB_LINE(767, 945); SB_LINE(768, 940); SB_LINE(768, 867); SB_LINE(766, 861); SB_LINE(763, 857);
-        SB_LINE(758, 853); SB_LINE(753, 851); SB_LINE(748, 850); SB_CLOSE();
+        SB_MOVE(340, 54); SB_LINE(333, 58); SB_LINE(317, 71); SB_LINE(141, 304); SB_LINE(132, 322);
+        SB_LINE(131, 330); SB_LINE(132, 347); SB_LINE(288, 911); SB_LINE(290, 916); SB_LINE(303, 935);
+        SB_LINE(312, 942); SB_LINE(334, 949); SB_LINE(340, 950); SB_LINE(458, 950); SB_LINE(466, 948);
+        SB_LINE(473, 941); SB_LINE(475, 932); SB_LINE(475, 68); SB_LINE(473, 59); SB_LINE(466, 52);
+        SB_LINE(458, 50); SB_LINE(360, 50); SB_CLOSE();
+        SB_MOVE(868, 351); SB_LINE(869, 330); SB_LINE(868, 322); SB_LINE(859, 304); SB_LINE(680, 68);
+        SB_LINE(667, 58); SB_LINE(660, 54); SB_LINE(640, 50); SB_LINE(542, 50); SB_LINE(534, 52);
+        SB_LINE(527, 59); SB_LINE(525, 68); SB_LINE(525, 432); SB_LINE(527, 441); SB_LINE(534, 448);
+        SB_LINE(542, 450); SB_LINE(827, 450); SB_LINE(837, 446); SB_LINE(844, 437); SB_CLOSE();
+        SB_MOVE(660, 950); SB_LINE(666, 949); SB_LINE(688, 942); SB_LINE(697, 935); SB_LINE(710, 916);
+        SB_LINE(712, 911); SB_LINE(820, 522); SB_LINE(820, 514); SB_LINE(817, 507); SB_LINE(811, 502);
+        SB_LINE(803, 500); SB_LINE(542, 500); SB_LINE(534, 502); SB_LINE(527, 509); SB_LINE(525, 518);
+        SB_LINE(525, 932); SB_LINE(527, 941); SB_LINE(534, 948); SB_LINE(542, 950); SB_CLOSE();
     } else {
-        SB_MOVE(188, 147); SB_LINE(274, 287); SB_LINE(144, 445); SB_LINE(139, 454); SB_LINE(136, 464);
-        SB_LINE(124, 608); SB_LINE(125, 619); SB_LINE(129, 629); SB_LINE(204, 749); SB_LINE(210, 755);
-        SB_LINE(215, 758); SB_LINE(222, 760); SB_LINE(229, 760); SB_LINE(234, 758); SB_LINE(239, 755);
-        SB_LINE(244, 749); SB_LINE(247, 744); SB_LINE(248, 737); SB_LINE(248, 732); SB_LINE(246, 727);
-        SB_LINE(197, 606); SB_LINE(217, 490); SB_LINE(356, 344); SB_LINE(473, 537); SB_LINE(539, 768);
-        SB_LINE(602, 768); SB_LINE(552, 508); SB_LINE(549, 500); SB_LINE(463, 333); SB_LINE(480, 331);
-        SB_LINE(490, 329); SB_LINE(503, 324); SB_LINE(513, 317); SB_LINE(727, 340); SB_LINE(827, 455);
-        SB_LINE(849, 647); SB_LINE(852, 653); SB_LINE(856, 658); SB_LINE(862, 662); SB_LINE(867, 664);
-        SB_LINE(874, 664); SB_LINE(881, 662); SB_LINE(887, 659); SB_LINE(891, 654); SB_LINE(895, 647);
-        SB_LINE(896, 640); SB_LINE(898, 440); SB_LINE(896, 430); SB_LINE(895, 425); SB_LINE(891, 419);
-        SB_LINE(782, 275); SB_LINE(773, 266); SB_LINE(764, 261); SB_LINE(756, 259); SB_LINE(523, 217);
-        SB_LINE(512, 206); SB_LINE(503, 200); SB_LINE(497, 197); SB_LINE(410, 169); SB_LINE(314, 72);
-        SB_LINE(292, 0); SB_LINE(96, 0); SB_CLOSE();
-        SB_MOVE(384, 960); SB_LINE(832, 960); SB_LINE(832, 832); SB_LINE(384, 832); SB_CLOSE();
+        SB_MOVE(334, 50); SB_LINE(125, 300); SB_LINE(299, 950); SB_LINE(500, 950); SB_LINE(500, 50);
+        SB_CLOSE();
+        SB_MOVE(875, 300); SB_LINE(666, 50); SB_LINE(550, 50); SB_LINE(550, 450); SB_LINE(835, 450);
+        SB_CLOSE();
+        SB_MOVE(701, 950); SB_LINE(821, 500); SB_LINE(550, 500); SB_LINE(550, 950); SB_CLOSE();
     }
 #undef SB_MOVE
 #undef SB_LINE
