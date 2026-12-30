@@ -74,9 +74,16 @@ jobs:
 
   macos:
     name: macOS arm64
-    runs-on: macos-26
+    # The oldest macOS that Orlok runs on, with the newest Xcode there. Release builds on macos-26,
+    # and two jobs waiting for the same few machines would hold each other up.
+    runs-on: macos-15
     timeout-minutes: 90
     steps:
+      - name: Use the newest Xcode
+        run: |
+          xcode=$(ls -d /Applications/Xcode_*.app | grep -E 'Xcode_[0-9.]+\.app$' | sort -V | tail -1)
+          sudo xcode-select -s "$xcode"
+          xcodebuild -version
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
