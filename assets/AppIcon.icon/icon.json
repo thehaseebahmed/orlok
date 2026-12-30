@@ -9,7 +9,26 @@
         {
           "image-name": "Hand.svg",
           "name": "Hand",
-          "glass": false
+          "glass": false,
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "srgb:0.05098,0.05098,0.05098,1.00000"
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "srgb:0.86275,0.12157,0.22745,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:1.00000,1.00000,1.00000,1.00000"
+              }
+            }
+          ]
         }
       ],
       "specular": false,
@@ -28,7 +47,15 @@
         {
           "image-name": "Key.svg",
           "name": "Key",
-          "glass": false
+          "glass": false,
+          "fill-specializations": [
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:0.55000,0.55000,0.55000,1.00000"
+              }
+            }
+          ]
         }
       ],
       "specular": false,
