@@ -113,7 +113,7 @@ test "what changed after a window was closed counts, not what was there before" 
     assert tk_shape(m) == was
 }
 
-test "a lock after any of a thousand random steps changes nothing" {
+test "a lock, or tiling off and on, after any of a thousand random steps changes nothing" {
     let d = dk_new()
     let m = dk_start(mut d)
     let r: u64 = 104729
@@ -142,21 +142,142 @@ test "a lock after any of a thousand random steps changes nothing" {
         let was = tk_places(m)
         let rows = d.rows.clone()
         let focus = d.focus
-        d.rows = []
-        d.focus = 0
-        d.now = d.now + 1000
-        let _ = dk_settle(mut d, mut m)
-        d.rows = rows.clone()
-        d.focus = focus
+        if step % 5 == 0 {
+            // Off and on, with nothing left but the file.
+            let file = tile_memory_text(m.memory)
+            let back = tile_stop(mut m)
+            dk_do(mut d, back, 0)
+            m = TileModel { memory: tile_memory_parse(file) }
+            assert tile_memory_text(m.memory) == file
+            tile_start(mut m, dk_look(d))
+        } else {
+            d.rows = []
+            d.focus = 0
+            d.now = d.now + 1000
+            let _ = dk_settle(mut d, mut m)
+            d.rows = rows.clone()
+            d.focus = focus
+        }
         d.now = d.now + 1000
         let _ = dk_settle(mut d, mut m)
         let now = tk_places(m)
         let note = if now != was { "step $step, action $pick: ${tk_changes(was, now)}" } else { dk_sound(d, m) }
         assert note == ""
         for row in rows {
+            // One that nobody sees has its size again once it shows.
+            if (row.flags & DK_MINIMIZED) != 0 || row.frame.y > 900.0 { continue }
             let at = dk_frame(d, row.wid)
             let moved = if at == row.frame { "" } else { "step $step, action $pick: ${row.wid} went from ${row.frame.x},${row.frame.y} ${row.frame.w}x${row.frame.h} to ${at.x},${at.y} ${at.w}x${at.h}" }
             assert moved == ""
+        }
+    }
+}
+
+/// Reports the same Mac each time it is asked.
+priv layer Tiling.Stub(report: str): Tiling {
+    fn start(host: HostHandle, ledger: str) -> u64 { let _ = host; let _ = ledger; 1 }
+    fn read(host: HostHandle) -> str { let _ = host; report.clone() }
+    fn apply(host: HostHandle, moves: str) -> bool { let _ = host; let _ = moves; true }
+    fn bar(host: HostHandle, states: str) { let _ = host; let _ = states }
+    fn stop(host: HostHandle, wait_ms: u64) -> bool { let _ = host; let _ = wait_ms; true }
+    fn restore(ledger: str) -> u64 { let _ = ledger; 0 }
+}
+
+priv layer Store.TilingTest: Store needs { std.sys.Fs } {
+    fn write_config(home: str, name: str, text: str) -> bool { let _ = home; let _ = name; let _ = text; true }
+    fn read_private(path: str) -> str { std.sys.Fs.read_text(path) ?? "" }
+    fn read_private_checked(path: str) -> ConfigRead { store_read_private_checked(path) }
+    fn write_private(path: str, text: str) -> bool {
+        try { std.sys.Fs.write(path, std.bytes.of_str(text))? } catch { std.sys.IoError { .. } => return false }
+        true
+    }
+    fn unlink(path: str) { std.sys.Fs.remove(path) ?? () }
+}
+
+priv const TK_REPORT: str = "TILING_V1\t0\t0\t0\t12\t1\t0\nDSP\tone\t0.0\t0.0\t1600.0\t1000.0\t0.0\t30.0\t1600.0\t900.0\nWIN\t12\t501\t16\t100.0\t120.0\t500.0\t400.0\tcom.apple.Safari\tSafari\nWIN\t13\t502\t16\t10.5\t20.0\t300.0\t200.0\tcom.apple.Notes\tNotes\nWIN\t14\t503\t16\t50.0\t60.0\t300.0\t200.0\tcom.apple.Terminal\tTerminal\n"
+
+priv fn tk_launcher(home: str) -> LauncherState {
+    let st = test_launcher(ViewMode.Root, false)
+    st.platform = Platform.MacOS
+    st.home = home.clone()
+    st
+}
+
+priv fn tk_press(mut st: LauncherState, host: HostHandle, cmd: TileCommand) needs { Tiling, Store } {
+    let keys = tiling_keys(st.live.tiling.model.count, st.live.tiling.model.rules.mods)
+    for i: u64 in 0..keys.len() { if keys[i].cmd == cmd { assert app_tiling_hotkey(mut st, host, (HOTKEY_TILING_BASE + i).to_i32(), 0) } }
+}
+
+/// Switched on, with 13 and 14 side by side here and 12 on the fourth workspace.
+priv fn tk_switched_on(home: str, host: HostHandle) -> LauncherState needs { AppServices, std.sys.Fs } {
+    let st = tk_launcher(home)
+    app_toggle_tiling(mut st, host, 0)
+    app_tiling_on_report(mut st, host, 0)
+    assert tk_places(st.live.tiling.model) == TK_NEW
+    tk_press(mut st, host, TileCommand.Send { space: 3 })
+    tk_press(mut st, host, TileCommand.Go { space: 0 })
+    tk_press(mut st, host, TileCommand.Grow)
+    app_tiling_on_report(mut st, host, 1_000_000_000)
+    assert tk_places(st.live.tiling.model) == TK_MINE
+    st
+}
+
+priv const TK_NEW: str = "1:12@8,38 788x884\n1:13@804,38 788x438\n1:14@804,484 788x438\n"
+priv const TK_MINE: str = "1:13@8,38 867x884\n1:14@883,38 709x884\n4:12@8,38 1584x884\n"
+
+priv fn tk_home() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let home = "${std.sys.temp_dir()}/orlok-tiling-${std.sys.Process.pid()}-${std.perf.now_ns()}"
+    std.sys.Fs.make_dir_all(host_data_dir(home)) ?? ()
+    home
+}
+
+test "tiling off and on keeps the arrangement" {
+    if std.os.windows() { return () }
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            provide { Tiling.Stub(TK_REPORT), Store.TilingTest } {
+                let home = tk_home()
+                defer { let _ = std.sys.Fs.remove_tree(home) ?? () }
+                let host = HostHandle { raw: 0 }
+                let st = tk_switched_on(home, host)
+                app_toggle_tiling(mut st, host, 0)
+                assert !st.live.tiling.model.on
+                app_toggle_tiling(mut st, host, 0)
+                app_tiling_on_report(mut st, host, 0)
+                assert tk_places(st.live.tiling.model) == TK_MINE
+                // Switching off again still brings the windows back to where they were without tiling.
+                assert st.live.tiling.model.wins[tile_find(st.live.tiling.model, 13) ?? 99].home == ui.Rect.new(10.5, 20.0, 300.0, 200.0)
+            }
+        }
+    }
+}
+
+test "a restart keeps the arrangement, and a damaged file means a usual start" {
+    if std.os.windows() { return () }
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            provide { Tiling.Stub(TK_REPORT), Store.TilingTest } {
+                let home = tk_home()
+                defer { let _ = std.sys.Fs.remove_tree(home) ?? () }
+                let host = HostHandle { raw: 0 }
+                let _ = tk_switched_on(home, host)
+                let after = tk_launcher(home)
+                after.overrides.tiling = true
+                app_tiling_sync(mut after, host)
+                app_tiling_on_report(mut after, host, 0)
+                assert tk_places(after.live.tiling.model) == TK_MINE
+
+                let path = host_data_path(home, TILE_MEMORY_NAME)
+                let good = std.sys.Fs.read_text(path)?
+                for bad in [good[0..good.len() / 2].clone(), std.text.replace(good, "w13", "w12"), std.text.replace(good, "s0", "s7"), "junk"] {
+                    std.sys.Fs.write(path, std.bytes.of_str(bad))?
+                    let damaged = tk_launcher(home)
+                    damaged.overrides.tiling = true
+                    app_tiling_sync(mut damaged, host)
+                    app_tiling_on_report(mut damaged, host, 0)
+                    assert tk_places(damaged.live.tiling.model) == TK_NEW
+                }
+            }
         }
     }
 }

@@ -331,7 +331,8 @@ priv fn tile_add(mut m: TileModel, row: TileRow, space: u64) {
     tile_join(mut m, at, space)
 }
 
-/// Start tiling: every open window joins a workspace of the display it is on, front windows first.
+/// Start tiling: a window from the last time gets its place back, and every other one joins a
+/// workspace of the display it is on, front windows first.
 priv fn tile_start(mut m: TileModel, rep: TileReport) {
     m.on = true
     m.wins = []
@@ -346,10 +347,16 @@ priv fn tile_start(mut m: TileModel, rep: TileReport) {
     m.mouse_down = rep.mouse_down
     m.want_focus = .None
     m.menu_focus = 0
+    tile_memory_spaces(mut m)
     tile_set_displays(mut m, rep.displays)
     if m.displays.len() == 0 { return () }
+    if tile_display_of(m, m.memory.active) is .Some { m.active = m.memory.active }
     for row in rep.rows {
-        if (row.flags & TILE_FLAG_AWAY) != 0 { continue }
+        if (row.flags & TILE_FLAG_AWAY) != 0 || !tile_return(mut m, row) { continue }
+        m.wins[m.wins.len() - 1].home = tile_float_back(m, tile_display_at(m, row.frame), row.frame)
+    }
+    for row in rep.rows {
+        if (row.flags & TILE_FLAG_AWAY) != 0 || tile_find(m, row.wid) is .Some { continue }
         let here = m.shown[tile_display_at(m, row.frame)]
         let space = if tile_rule_floats(m.rules, row) { here } else { tile_room_from(m, here) }
         tile_add(mut m, row, tile_rule_space(m.rules, row) ?? space)
@@ -359,6 +366,7 @@ priv fn tile_start(mut m: TileModel, rep: TileReport) {
         else { m.active = m.wins[i].space }
         m.spaces[m.wins[i].space].focus = rep.focus
     }
+    tile_remember_present(mut m)
 }
 
 /// The first workspace from `space` on with room for one more, so that switching tiling on with many

@@ -6,9 +6,13 @@ namespace switchblade
 /// A window that was closed looks like one that is hidden for a while. This many are remembered.
 priv const TILE_MISSING_MAX: u64 = 200
 
+/// The arrangement on disk, in Orlok's data folder.
+priv const TILE_MEMORY_NAME: str = "tiling-arrangement.tsv"
+
 pub struct TileMemory {
     pub wins: Vec<TileWin> = []
     pub spaces: Vec<TileSpace> = []
+    pub active: u64 = 0
 }
 
 /// macOS gives a window number out once per login. After a login another window can have it, but
@@ -30,6 +34,13 @@ priv fn tile_remember(mut m: TileModel) {
     let wins: Vec<TileWin> = []
     for w in m.wins { wins.push(tile_memory_win(w)) }
     m.memory = TileMemory { wins, spaces: m.spaces.clone() }
+    tile_remember_shown(mut m)
+}
+
+/// Which workspaces show, for the next start.
+priv fn tile_remember_shown(mut m: TileModel) {
+    m.memory.active = m.active
+    for s: u64 in 0..m.memory.spaces.len() { m.memory.spaces[s].was_shown = m.spaces[s].was_shown || tile_display_of(m, s) is .Some }
 }
 
 /// Take in what a report changed, and keep the places of the windows that are missing from it.
@@ -48,6 +59,7 @@ priv fn tile_remember_present(mut m: TileModel) {
         if tile_find(m, m.memory.spaces[s].filled) is .Some || m.spaces[s].filled != 0 { m.memory.spaces[s].filled = m.spaces[s].filled }
         if tile_find(m, m.memory.spaces[s].focus) is .Some || m.spaces[s].focus != 0 { m.memory.spaces[s].focus = m.spaces[s].focus }
     }
+    tile_remember_shown(mut m)
     let i: u64 = 0
     while missing > TILE_MISSING_MAX && i < m.memory.wins.len() {
         let wid = m.memory.wins[i].wid
@@ -86,7 +98,7 @@ priv fn tile_return(mut m: TileModel, row: TileRow) -> bool {
     let s = w.space
     if s >= m.count { return false }
     m.wins.push(TileWin {
-        frame: row.frame, out: (row.flags & TILE_FLAG_SITS_OUT) != 0, to_float_at: w.floats,
+        app: row.app.clone(), frame: row.frame, out: (row.flags & TILE_FLAG_SITS_OUT) != 0, to_float_at: w.floats,
         has_asked: false, parked: false, tries: 0, ..w
     })
     if !w.floats { m.spaces[s].tree = tile_memory_tree(m, s) }
@@ -104,4 +116,110 @@ priv fn tile_memory_tree(m: TileModel, space: u64) -> TileTree {
     }
     for wid in tile_order(m.spaces[space].tree) { tile_insert(mut tree, wid, m.spaces[space].focus) }
     tree
+}
+
+/// Before the first windows join: the workspaces go back to the displays they were on.
+priv fn tile_memory_spaces(mut m: TileModel) {
+    for s: u64 in 0..std.num.min(m.memory.spaces.len(), m.count) {
+        m.spaces[s].display = m.memory.spaces[s].display.clone()
+        m.spaces[s].was_shown = m.memory.spaces[s].was_shown
+    }
+}
+
+priv fn tile_tree_text(t: TileTree) -> str {
+    let out = ""
+    if t.root == TILE_NONE { return out }
+    let todo: Vec<u64> = [t.root]
+    while todo.len() > 0 {
+        let n = t.nodes[todo.pop() ?? t.root]
+        if out.len() > 0 { out.push(" ") }
+        if n.wid != 0 { out.push("w${n.wid}") }
+        else {
+            out.push("s${n.ratio}")
+            todo.push(n.second)
+            todo.push(n.first)
+        }
+    }
+    out
+}
+
+/// Read a node and everything under it from `at` on; the position after it.
+priv fn tile_tree_read(mut t: TileTree, words: Vec<str>, at: u64, parent: u64) -> Option<u64> {
+    if at >= words.len() || words[at].len() < 2 { return .None }
+    let ix = t.nodes.len()
+    let rest = words[at][1..words[at].len()].clone()
+    if words[at].starts_with("w") {
+        let wid = std.text.parse_u64(rest) ?? return .None
+        if wid == 0 || tile_has(t, wid) { return .None }
+        t.nodes.push(TileNode { wid, parent })
+        return .Some(at + 1)
+    }
+    if !words[at].starts_with("s") { return .None }
+    let ratio = std.num.parse_f64(rest) ?? return .None
+    if !(ratio >= 0.0 && ratio <= 1.0) { return .None }
+    t.nodes.push(TileNode { parent, ratio: std.num.clamp(ratio.to_f32(), TILE_RATIO_MIN, TILE_RATIO_MAX) })
+    t.nodes[ix].first = t.nodes.len()
+    let next = tile_tree_read(mut t, words, at + 1, ix) ?? return .None
+    t.nodes[ix].second = t.nodes.len()
+    tile_tree_read(mut t, words, next, ix)
+}
+
+/// The arrangement for the file that outlives tiling and Orlok itself. The focus is left out: it
+/// changes all the time, and macOS knows it.
+priv fn tile_memory_text(k: TileMemory) -> str {
+    let out = "TILING_MEMORY_V1\t${k.active}\n"
+    for s: u64 in 0..k.spaces.len() {
+        let p = k.spaces[s]
+        out.push("SPC\t$s\t${if p.was_shown { "1" } else { "0" }}\t${p.filled}\t${p.display}\t${tile_tree_text(p.tree)}\n")
+    }
+    for w in k.wins {
+        let flags: u64 = (if w.floats { 1u64 } else { 0u64 }) + (if w.sticky { 2u64 } else { 0u64 }) + (if w.was_tiled { 4u64 } else { 0u64 }) + (if w.by_looks { 8u64 } else { 0u64 })
+        out.push("WIN\t${w.wid}\t${w.pid}\t${w.space}\t$flags\t${tile_rect_text(w.home)}\t${tile_rect_text(w.float_at)}\t${w.bundle}\n")
+    }
+    out
+}
+
+priv fn tile_rect_text(r: ui.Rect) -> str { "${r.x}\t${r.y}\t${r.w}\t${r.h}" }
+
+/// Read what `tile_memory_text` wrote. Nothing is remembered when any of it doesn't fit together.
+priv fn tile_memory_parse(text: str) -> TileMemory { tile_memory_read(text) ?? TileMemory {} }
+
+priv fn tile_memory_read(text: str) -> Option<TileMemory> {
+    let k = TileMemory {}
+    for _ in 0..TILE_SPACE_MAX { k.spaces.push(TileSpace {}) }
+    let lines = std.text.split(text, "\n")
+    let head = std.text.split(lines[0], "\t")
+    if head.len() != 2 || head[0] != "TILING_MEMORY_V1" { return .None }
+    k.active = std.text.parse_u64(head[1]) ?? return .None
+    for line in lines {
+        let f = std.text.split(line, "\t")
+        if f[0] == "SPC" && f.len() == 6 {
+            let s = std.text.parse_u64(f[1]) ?? return .None
+            if s >= TILE_SPACE_MAX { return .None }
+            let tree = TileTree {}
+            if f[5].len() > 0 {
+                let words = std.text.split(f[5], " ")
+                if (tile_tree_read(mut tree, words, 0, TILE_NONE) ?? return .None) != words.len() { return .None }
+                tree.root = 0
+            }
+            k.spaces[s] = TileSpace { tree, display: f[4].clone(), was_shown: f[2] == "1", filled: std.text.parse_u64(f[3]) ?? return .None }
+        } else if f[0] == "WIN" && f.len() == 14 {
+            let flags = std.text.parse_u64(f[4]) ?? return .None
+            k.wins.push(TileWin {
+                wid: std.text.parse_u64(f[1]) ?? return .None, pid: std.text.parse_u64(f[2]) ?? return .None,
+                space: std.text.parse_u64(f[3]) ?? return .None, bundle: f[13].clone(),
+                floats: (flags & 1) != 0, sticky: (flags & 2) != 0, was_tiled: (flags & 4) != 0, by_looks: (flags & 8) != 0,
+                home: tiling_rect(f, 5) ?? return .None, float_at: tiling_rect(f, 9) ?? return .None,
+            })
+        } else if line.len() > 0 && f[0] != head[0] { return .None }
+    }
+    // Every tiled window has its one place, and every place its window.
+    let tiled: u64 = 0
+    for w in k.wins {
+        if w.space >= TILE_SPACE_MAX || tile_has(k.spaces[w.space].tree, w.wid) == w.floats { return .None }
+        if !w.floats { tiled = tiled + 1 }
+    }
+    let places: u64 = 0
+    for s in k.spaces { places = places + tile_order(s.tree).len() }
+    if places == tiled { .Some(k) } else { .None }
 }

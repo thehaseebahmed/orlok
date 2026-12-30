@@ -10,6 +10,8 @@ pub struct TilingState {
     pub owner: u64 = 0
     /// The saved list of windows to bring back after a crash.
     pub ledger: str = ""
+    /// The arrangement as last saved for the next start.
+    pub saved: str = ""
     /// What the menu bar shows.
     pub bar: str = ""
     /// The rules file as last read, and when.
@@ -130,6 +132,7 @@ priv fn app_tiling_sync(mut st: LauncherState, host: HostHandle) needs { Tiling,
     let owner = Tiling.start(host, path)
     if owner == 0 { return () }
     st.live.tiling = TilingState { starting: true, owner }
+    st.live.tiling.model.memory = tile_memory_parse(host_read_data_text(st.home, TILE_MEMORY_NAME))
     app_tiling_read_rules(mut st, host, 0)
     app_tiling_take_keys(mut st, host)
 }
@@ -248,6 +251,8 @@ priv fn app_tiling_act(mut st: LauncherState, host: HostHandle) needs { Tiling, 
         if !host_write_private_path(tiling_ledger_path(st.home), ledger) { return () }
         st.live.tiling.ledger = ledger
     }
+    let saved = tile_memory_text(st.live.tiling.model.memory)
+    if saved != st.live.tiling.saved && host_write_private_data(st.home, TILE_MEMORY_NAME, saved) { st.live.tiling.saved = saved }
     if moves.len() == 0 { return () }
     let _ = Tiling.apply(host, tiling_moves_text(st.live.tiling.model.sent, moves))
 }
