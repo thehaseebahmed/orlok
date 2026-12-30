@@ -94,6 +94,8 @@ priv fn tile_stop(mut m: TileModel) -> Vec<TileMove> {
     if !m.on { return out }
     for w in m.wins {
         if !tile_near(w.frame, w.home) || w.parked { out.push(TileMove { wid: w.wid, pid: w.pid, rect: w.home }) }
+        // From here on the user can move it.
+        if tile_memory_of(m.memory, w.wid, w.pid, w.bundle) is .Some(k) { m.memory.wins[k].home = ui.Rect.zero() }
     }
     m.on = false
     m.wins = []
@@ -162,7 +164,12 @@ priv fn tile_seen(m: TileModel, space: u64) -> Vec<TilePlace> {
 
 /// Carry out a command. False when there was nothing to do.
 priv fn tile_run(mut m: TileModel, cmd: TileCommand, now_ms: u64) -> bool {
-    if !m.on || m.displays.len() == 0 { return false }
+    if !m.on || m.displays.len() == 0 || !tile_carry_out(mut m, cmd, now_ms) { return false }
+    tile_remember(mut m)
+    true
+}
+
+priv fn tile_carry_out(mut m: TileModel, cmd: TileCommand, now_ms: u64) -> bool {
     match cmd {
         .Go { space } => {
             if space >= TILE_SPACE_MAX || space == m.active { return false }
@@ -268,7 +275,7 @@ priv fn tile_sink(mut m: TileModel, i: u64) {
     m.wins[i].float_at = m.wins[i].frame
     m.wins[i].has_asked = false
     let near = tile_beside_point(m, m.wins[i].frame)
-    tile_insert(mut m.spaces[m.active].tree, m.wins[i].wid, near)
+    tile_place_beside(mut m, m.wins[i].wid, m.active, near)
 }
 
 /// Where a window is for finding its neighbours: its place when tiled, its frame when floating.

@@ -143,6 +143,7 @@ directory — and all of it is off-limits:
 | `scratchpad.md` | Persistent quick-note scratchpad text (private `0600` user note) |
 | `last-seen-version` | Last launched Switchblade version, used to decide whether to show the What's New notice on upgrade |
 | `rollout-seed` | Per-install `0..99` auto-update rollout bucket |
+| `tiling-arrangement.tsv` | Which open window sits where in automatic tiling. The window numbers mean nothing on another machine |
 | `timers.tsv` | Live countdown state, including what each timer was for |
 | `plugin-<slug>.secrets` | Scoped secret store for `schema = 2` WebAssembly plugins (atomic `0600` file, not yet in the OS keychain) |
 | `plugin-<slug>.kv` | Per-plugin key-value store for `schema = 2` WebAssembly plugins |

@@ -19,6 +19,10 @@ Open Orlok and run **Toggle Automatic Tiling**. The first time, macOS asks you t
 Run the command again to turn tiling off. Every window goes back to where it was before. The same
 happens when you quit Orlok, and a small helper process does it if Orlok crashes or is force quit.
 
+Your arrangement stays: turn tiling on again, or start Orlok again, and every window that is still open
+gets its workspace, place and size back. It is kept in `~/.local/share/orlok/tiling-arrangement.tsv`
+until you log out of the Mac. Locking the screen doesn't change it either.
+
 ## Keys
 
 Every key works with ⌥ (Option) held.
