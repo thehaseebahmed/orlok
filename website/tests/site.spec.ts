@@ -225,6 +225,11 @@ test("pictures", async ({ page }, { project }) => {
   await page.evaluate(() => scrollTo(0, 0));
   await page.screenshot({ path: `pictures/${project.name}-first.png` });
   await page.screenshot({ path: `pictures/${project.name}-page.png`, fullPage: true });
+  for (const { id, name } of installs) {
+    await page.getByRole("button", { name, exact: true }).click();
+    await page.locator("summary:visible").click();
+    await page.locator("#get").screenshot({ path: `pictures/${project.name}-get-${id}.png` });
+  }
   await page.getByRole("button", { name: "show or hide the launcher" }).click();
   await page.locator("#stage").scrollIntoViewIfNeeded();
   await page.screenshot({ path: `pictures/${project.name}-hidden.png` });

@@ -81,10 +81,10 @@ const homes = [
             <p>
               <Stamp seed={7}>Dev builds</Stamp>
             </p>
-            <p>
-              New with every change, and less tested.
-              <span data-build hidden />
-            </p>
+            <div>
+              <p>New with every change, and less tested.</p>
+              <p class="hint" data-build hidden />
+            </div>
             <div class="tabs" role="group" aria-label="Your system" data-systems hidden>
               {installs.map(({ id, name }, i) => (
                 <button
