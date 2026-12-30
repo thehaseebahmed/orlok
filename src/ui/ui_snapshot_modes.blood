@@ -404,7 +404,7 @@ priv fn ui_emit_mode_elements(
                 els.push(UiElement { ref_id: "weather:scene", role: UiRole.Widget, label: "Weather hero", value: desc.clone(), rect: scene, interactive_override: Option<bool>.Some(false) })
                 for i in 0..std.num.min(WX_HOURS, st.weather.hourly.len()) {
                     let h = st.weather.hourly[i]
-                    els.push(UiElement { ref_id: "weather:hour:$i", role: UiRole.Button, label: h.label.clone(), value: weather_fmt_temp(h.temp_x10, st.weather.units), selected: i == sel, rect: weather_hour_rect(i) })
+                    els.push(UiElement { ref_id: "weather:hour:$i", role: UiRole.Button, label: weather_hour_label(h, i, st.rt.locale), value: weather_fmt_temp(h.temp_x10, st.weather.units), selected: i == sel, rect: weather_hour_rect(i) })
                 }
             }
             els.push(UiElement { ref_id: "weather:unit_pill", role: UiRole.Pill, label: "Units", value: if st.weather.units is WeatherUnits.Metric { "C" } else { "F" }, rect: weather_unit_pill_rect() })

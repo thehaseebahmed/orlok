@@ -628,7 +628,7 @@ priv fn render_launcher(
             st.live.cam.shutter_flash > 0.0
         }
         ViewMode.Weather => {
-            render_weather_view(mut vs, st.weather, st.scenery, st.suggest, t_s, st.query, st.input.query_w, options, st.overlay.actions, st.overlay.toast, full_clip)
+            render_weather_view(mut vs, st.weather, st.scenery, st.suggest, t_s, st.query, st.input.query_w, options, st.overlay.actions, st.overlay.toast, st.rt.locale, full_clip)
             false
         }
         ViewMode.Dictionary => {

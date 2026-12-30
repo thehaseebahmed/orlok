@@ -424,6 +424,31 @@ priv fn w_parse_hour_label(iso: str, idx: u64) -> str {
     }
 }
 
+/// Parse a compact 12-hour label (`"12a"`, `"9a"`, `"12p"`, `"11p"`) into `0..=23`.
+priv fn w_parse_compact_hour(label: str) -> Option<u64> {
+    let n = label.len()
+    if n < 2 || n > 3 { return .None }
+    let suffix = label.byte(n - 1)
+    if suffix != 'a' && suffix != 'p' { return .None }
+    let h12 = w_ascii_digits(label, 0, n - 1) ?? return .None
+    if h12 < 1 || h12 > 12 { return .None }
+    let base = if h12 == 12 { 0 } else { h12 }
+    .Some(if suffix == 'p' { base + 12 } else { base })
+}
+
+/// Format an hourly strip label for `fmt`, keeping `"Now"` for the current hour and
+/// preserving compact 12-hour labels (`"12a"`, `"1p"`) when `fmt.hour24` is false.
+priv fn weather_hour_label(h: WeatherHour, idx: u64, fmt: LocaleFormat) -> str {
+    if idx == 0 || h.label == "Now" { return "Now" }
+    if !fmt.hour24 { return h.label.clone() }
+    let hh = if h.wall_hour >= 0.0 && h.wall_hour < 24.0 {
+        h.wall_hour.floor().to_u64()
+    } else {
+        w_parse_compact_hour(h.label) ?? return h.label.clone()
+    }
+    "${fmt_pad2(hh)}:00"
+}
+
 priv fn w_parse_hour_is_day(iso: str, idx: u64, now_is_day: bool) -> bool {
     if idx == 0 {
         now_is_day
