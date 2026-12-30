@@ -11,6 +11,7 @@
 //     -lpthread -o .build/dict_linux_test && .build/dict_linux_test
 #define _GNU_SOURCE
 #include "os_linux_http.h"
+#include "brand.h"
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -253,7 +254,7 @@ static void test_dictionary(void) {
 
     // #155: poisoned cache files without DEF (legacy and v2) are ignored on read.
     char bad_cache[768];
-    snprintf(bad_cache, sizeof(bad_cache), "%s/.cache/switchblade/dict/poisoned.tsv", home);
+    snprintf(bad_cache, sizeof(bad_cache), "%s/.cache/" BRAND_DIR "/dict/poisoned.tsv", home);
     write_file_mode(bad_cache, "DICT_V1\tOK\tWiktionary · Datamuse\nHEAD\tpoisoned\t\t\t\n", 0600);
     CHECK(switchblade_mac_dict_lookup((const uint8_t *)"poisoned", 8, (uint8_t *)cached, sizeof(cached)) == 0);
     write_file_mode(bad_cache, "#sb-dict-cache-v2\nDICT_V1\tOK\tWiktionary · Datamuse\nHEAD\tpoisoned\t\t\t\n", 0600);
@@ -268,7 +269,7 @@ static void test_dictionary(void) {
 
     // #785: legacy cached "hello" without the v2 marker misses so phonetics[].text is fetched.
     char hello_cache[768];
-    snprintf(hello_cache, sizeof(hello_cache), "%s/.cache/switchblade/dict/hello.tsv", home);
+    snprintf(hello_cache, sizeof(hello_cache), "%s/.cache/" BRAND_DIR "/dict/hello.tsv", home);
     write_file_mode(hello_cache,
         "DICT_V1\tOK\tWiktionary · Datamuse\nHEAD\thello\t\t\t\nPOS\tnoun\t\nDEF\t1\t0\t\tA greeting.\t\t\n",
         0600);
