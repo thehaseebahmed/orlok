@@ -129,30 +129,23 @@ int main(void) {
         uint32_t w = 0u, h = 0u;
         assert(switchblade_win_icon_extract_rgba((const uint8_t *)vamp, (uint64_t)strlen(vamp),
                                                  64u, 64u, false, &rgba, &w, &h));
-        // Sample the red ground between the thumb and the first finger (~39%, 58%).
-        const uint8_t *p = rgba + (37u * 64u + 25u) * 4u;
-        printf("  vamp.png@64 (25,37) RGBA=(%u,%u,%u,%u)\n", p[0], p[1], p[2], p[3]);
+        // Sample the red active window, right of the middle (~59%, 34%).
+        const uint8_t *p = rgba + (22u * 64u + 38u) * 4u;
+        printf("  vamp.png@64 (38,22) RGBA=(%u,%u,%u,%u)\n", p[0], p[1], p[2], p[3]);
         assert(p[0] > 180u && p[2] < 100u && p[3] > 200u);
         switchblade_win_icon_free(rgba);
     }
 
-    // 3. Brand mark reaches down from the top left to a key at the bottom right (NOT flipped either way).
+    // 3. Brand mark: a tall window on the left, a gap above the middle on the right (NOT flipped either way).
     {
         uint8_t buf[64 * 64 * 4];
         sbw_dw_clear_mask(buf, 64u, 64u);
         sbwart_draw_brand_mark(64u, 64u, buf);
-        size_t tl = 0u, tr = 0u, bl = 0u, br = 0u;
-        for (uint32_t y = 0u; y < 64u; y++) {
-            for (uint32_t x = 0u; x < 64u; x++) {
-                if (buf[(y * 64u + x) * 4u + 3u] <= 64u) continue;
-                if (x < 24u && y < 24u) tl++;
-                if (x >= 40u && y < 24u) tr++;
-                if (x < 24u && y >= 40u) bl++;
-                if (x >= 40u && y >= 40u) br++;
-            }
-        }
-        printf("  brand mark quadrants: tl=%zu tr=%zu bl=%zu br=%zu\n", tl, tr, bl, br);
-        assert(tl > 2u * tr && br > 2u * bl);
+        const uint32_t row = 30u * 64u; // inside the gap; upside down it would be at 33
+        const uint8_t left = buf[(row + 20u) * 4u + 3u], right = buf[(row + 44u) * 4u + 3u];
+        const uint8_t upper = buf[(20u * 64u + 44u) * 4u + 3u], lower = buf[(44u * 64u + 40u) * 4u + 3u];
+        printf("  brand mark: left=%u gap=%u upper=%u lower=%u\n", left, right, upper, lower);
+        assert(left == 255u && right == 0u && upper == 255u && lower == 255u);
     }
 
     // 4. All 37 custom sb.* icons render non-empty white-RGB tintable masks.
