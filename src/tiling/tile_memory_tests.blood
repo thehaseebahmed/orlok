@@ -1,0 +1,162 @@
+/// The arrangement the user made comes back after everything that makes windows vanish for a while.
+/// Uses the pretend Mac of `tile_model_tests.blood`.
+namespace switchblade
+
+priv fn tk_places(m: TileModel) -> str {
+    let out = ""
+    for s: u64 in 0..m.spaces.len() {
+        for p in tile_places(m, s) { out.push("${s + 1}:${p.wid}@${p.rect.x.to_i64()},${p.rect.y.to_i64()} ${p.rect.w.to_i64()}x${p.rect.h.to_i64()}\n") }
+    }
+    out
+}
+
+/// The lines of `now` that `was` doesn't have.
+priv fn tk_changes(was: str, now: str) -> str {
+    let old = std.text.split(was, "\n")
+    let out = ""
+    for line in std.text.split(now, "\n") { if !old.contains(line) { out.push("$line; ") } }
+    out
+}
+
+/// Every workspace with its windows in place, the floating ones, and where each goes when tiling ends.
+priv fn tk_shape(m: TileModel) -> str {
+    let out = tk_places(m)
+    for wid: u64 in 1..20 {
+        let w = m.wins[tile_find(m, wid) ?? continue]
+        if w.floats { out.push("${w.space + 1}:$wid floats, sticky ${w.sticky}\n") }
+        out.push("$wid home ${w.home.x.to_i64()},${w.home.y.to_i64()} ${w.home.w.to_i64()}x${w.home.h.to_i64()}\n")
+    }
+    out
+}
+
+/// 1 and 2 on the first workspace, swapped and with the border moved, 5 floating over them; 3 on the
+/// second workspace and 4 on the third.
+priv fn tk_arranged(mut d: Desk) -> TileModel {
+    for w: u64 in 1..5 { dk_open(mut d, w) }
+    dk_open_with(mut d, 5, 5, 0, 0.0)
+    let m = dk_start(mut d)
+    for w: u64 in 3..5 {
+        d.focus = w
+        let _ = dk_settle(mut d, mut m)
+        assert dk_key(mut d, mut m, TileCommand.Send { space: w - 2 })
+        assert dk_key(mut d, mut m, TileCommand.Go { space: 0 })
+    }
+    d.focus = 1
+    let _ = dk_settle(mut d, mut m)
+    assert dk_key(mut d, mut m, TileCommand.Move { side: TileSide.Right })
+    assert dk_key(mut d, mut m, TileCommand.Grow)
+    // The user drags the floating window somewhere else.
+    d.rows[dk_at(d, 5)].frame = ui.Rect.new(300.0, 200.0, 500.0, 400.0)
+    let _ = dk_settle(mut d, mut m)
+    assert tk_shape(m).starts_with("1:2@8,38 709x884\n1:1@725,38 867x884\n2:3@8,38 1584x884\n3:4@8,38 1584x884\n1 home")
+    m
+}
+
+test "a locked screen keeps the arrangement" {
+    let d = dk_new()
+    let m = tk_arranged(mut d)
+    let was = tk_shape(m)
+    let rows = d.rows.clone()
+    d.rows = []
+    d.focus = 0
+    let _ = dk_settle(mut d, mut m)
+    d.rows = rows.clone()
+    d.focus = 1
+    let _ = dk_settle(mut d, mut m)
+    assert tk_shape(m) == was
+    for r in rows { assert dk_frame(d, r.wid) == r.frame }
+    assert dk_sound(d, m) == ""
+}
+
+test "windows that vanish and return one by one, with the display gone meanwhile, keep the arrangement" {
+    let d = dk_new()
+    let m = tk_arranged(mut d)
+    let was = tk_shape(m)
+    let rows = d.rows.clone()
+    d.focus = 0
+    for left: u64 in 0..5 {
+        d.rows = []
+        for i: u64 in left + 1..5 { d.rows.push(rows[i].clone()) }
+        if left == 2 { d.displays = [dk_display("another", 0.0)] }
+        let _ = dk_settle(mut d, mut m)
+    }
+    d.displays = [dk_display("one", 0.0)]
+    for i: u64 in [3u64, 0, 4, 1, 2] {
+        d.rows.push(rows[i].clone())
+        let _ = dk_settle(mut d, mut m)
+    }
+    d.focus = 1
+    let _ = dk_settle(mut d, mut m)
+    assert tk_shape(m) == was
+    assert dk_sound(d, m) == ""
+}
+
+test "what changed after a window was closed counts, not what was there before" {
+    let d = dk_new()
+    let m = tk_arranged(mut d)
+    dk_close(mut d, 2)
+    dk_open(mut d, 6)
+    d.focus = 6
+    let _ = dk_settle(mut d, mut m)
+    assert dk_key(mut d, mut m, TileCommand.Fill)
+    d.focus = 1
+    let _ = dk_settle(mut d, mut m)
+    assert dk_key(mut d, mut m, TileCommand.Move { side: TileSide.Right }) || dk_key(mut d, mut m, TileCommand.Move { side: TileSide.Left })
+    let was = tk_shape(m)
+    let rows = d.rows.clone()
+    d.rows = []
+    d.focus = 0
+    let _ = dk_settle(mut d, mut m)
+    d.rows = rows
+    d.focus = 1
+    let _ = dk_settle(mut d, mut m)
+    assert tk_shape(m) == was
+}
+
+test "a lock after any of a thousand random steps changes nothing" {
+    let d = dk_new()
+    let m = dk_start(mut d)
+    let r: u64 = 104729
+    let next: u64 = 1
+    for step: u64 in 0..1000 {
+        r = (r * 48271) % 2147483647
+        let any = if d.rows.len() > 0 { (r / 23) % d.rows.len() } else { 0 }
+        let side = match (r / 7) % 4 { 0 => TileSide.Left, 1 => TileSide.Right, 2 => TileSide.Up, _ => TileSide.Down }
+        let pick = r % 14
+        if pick < 4 && d.rows.len() < 10 && next < 1000 {
+            dk_open_with(mut d, next, next, if r % 6 == 0 { 0 } else { TILE_FLAG_TILES }, 0.0)
+            d.rows[dk_at(d, next)].frame.x = 100.0 + (next % 90).to_f32() * 7.0
+            next = next + 1
+        } else if pick < 5 && d.rows.len() > 0 { dk_close(mut d, d.rows[any].wid) }
+        else if pick == 5 && d.rows.len() > 0 { d.focus = d.rows[any].wid }
+        else if pick == 6 && d.rows.len() > 0 { d.rows[any].flags = d.rows[any].flags ^ DK_MINIMIZED }
+        else {
+            let cmd = match pick {
+                7 => TileCommand.Go { space: (r / 23) % 4 }, 8 => TileCommand.Send { space: (r / 23) % 4 }, 9 => TileCommand.Move { side },
+                10 => TileCommand.Grow, 11 => TileCommand.Fill, 12 => TileCommand.Float, _ => TileCommand.Stick,
+            }
+            let _ = tile_run(mut m, cmd, d.now)
+        }
+        d.now = d.now + 1000
+        let _ = dk_settle(mut d, mut m)
+        let was = tk_places(m)
+        let rows = d.rows.clone()
+        let focus = d.focus
+        d.rows = []
+        d.focus = 0
+        d.now = d.now + 1000
+        let _ = dk_settle(mut d, mut m)
+        d.rows = rows.clone()
+        d.focus = focus
+        d.now = d.now + 1000
+        let _ = dk_settle(mut d, mut m)
+        let now = tk_places(m)
+        let note = if now != was { "step $step, action $pick: ${tk_changes(was, now)}" } else { dk_sound(d, m) }
+        assert note == ""
+        for row in rows {
+            let at = dk_frame(d, row.wid)
+            let moved = if at == row.frame { "" } else { "step $step, action $pick: ${row.wid} went from ${row.frame.x},${row.frame.y} ${row.frame.w}x${row.frame.h} to ${at.x},${at.y} ${at.w}x${at.h}" }
+            assert moved == ""
+        }
+    }
+}

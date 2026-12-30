@@ -120,6 +120,8 @@ pub struct TileModel {
     pub mouse_down: bool = false
     /// Another window came to the front, perhaps over a sticky one.
     pub raise_sticky: bool = false
+    /// The arrangement as the user made it, with the windows that are missing for now.
+    pub memory: TileMemory = TileMemory {}
 }
 
 @derive(Eq, Copy)
@@ -246,7 +248,11 @@ priv fn tile_set_displays(mut m: TileModel, now: Vec<TileDisplay>) {
 priv fn tile_join(mut m: TileModel, i: u64, space: u64) {
     m.wins[i].space = space
     m.wins[i].tries = 0
-    if !m.wins[i].floats { tile_insert(mut m.spaces[space].tree, m.wins[i].wid, m.spaces[space].focus) }
+    if m.wins[i].floats { return () }
+    let order = tile_order(m.spaces[space].tree)
+    let near = if order.contains(m.spaces[space].focus) || order.len() == 0 { m.spaces[space].focus } else { order[order.len() - 1] }
+    tile_insert(mut m.spaces[space].tree, m.wins[i].wid, near)
+    tile_memory_join(mut m, m.wins[i].wid, space, near)
 }
 
 priv fn tile_leave(mut m: TileModel, i: u64) {
@@ -379,6 +385,7 @@ priv fn tile_report(mut m: TileModel, rep: TileReport, now_ms: u64) {
     for row in rep.rows {
         // Windows on another macOS Space and tabs behind the front one join when they first appear.
         if tile_find(m, row.wid) is .Some || (row.flags & TILE_FLAG_AWAY) != 0 { continue }
+        if tile_return(mut m, row) { continue }
         if tile_tab_of(m, rep, row) is .Some(i) {
             let old = m.wins[i].wid
             let s = m.wins[i].space
@@ -387,6 +394,7 @@ priv fn tile_report(mut m: TileModel, rep: TileReport, now_ms: u64) {
             if m.spaces[s].filled == old { m.spaces[s].filled = row.wid }
             if m.focus == old { m.focus = row.wid }
             m.wins[i].wid = row.wid
+            tile_memory_rename(mut m, old, row.wid)
             continue
         }
         tile_add(mut m, row, tile_space_for(m, row))
@@ -418,8 +426,12 @@ priv fn tile_report(mut m: TileModel, rep: TileReport, now_ms: u64) {
             let _ = m.wins.pop() ?? TileWin {}
         }
     }
-    if rep.dropped != 0 { tile_drop(mut m, rep.dropped) }
+    if rep.dropped != 0 {
+        tile_drop(mut m, rep.dropped)
+        tile_remember(mut m)
+    }
     tile_take_focus(mut m, rep, lost_focus, now_ms)
+    tile_remember_present(mut m)
 }
 
 /// The workspace a new window opens on.
@@ -459,6 +471,7 @@ pub fn tile_set_rules(mut m: TileModel, rules: TileRules) {
         m.shown[d] = next
         if m.active == gone { m.active = next }
     }
+    tile_remember(mut m)
 }
 
 /// Tile a floating window, or float a tiled one where it was before tiling.

@@ -1,0 +1,107 @@
+/// What the model remembers of the user's arrangement. macOS hides every window from other apps while
+/// the screen is locked, so a window that is missing from a report isn't gone for good: when it
+/// returns, it gets its workspace, its place beside the others and its size back. Pure Blood.
+namespace switchblade
+
+/// A window that was closed looks like one that is hidden for a while. This many are remembered.
+priv const TILE_MISSING_MAX: u64 = 200
+
+pub struct TileMemory {
+    pub wins: Vec<TileWin> = []
+    pub spaces: Vec<TileSpace> = []
+}
+
+/// macOS gives a window number out once per login. After a login another window can have it, but
+/// hardly one of the same process and app.
+priv fn tile_memory_of(k: TileMemory, wid: u64, pid: u64, bundle: str) -> Option<u64> {
+    for i: u64 in 0..k.wins.len() { if k.wins[i].wid == wid && k.wins[i].pid == pid && k.wins[i].bundle == bundle { return .Some(i) } }
+    .None
+}
+
+/// The window as it has to come back: a floating one where the user has it now.
+priv fn tile_memory_win(w: TileWin) -> TileWin {
+    let out = w.clone()
+    if w.floats && !w.parked && !w.to_float_at { out.float_at = w.frame }
+    out
+}
+
+/// The arrangement is as the user wants it now; windows that are missing are forgotten.
+priv fn tile_remember(mut m: TileModel) {
+    let wins: Vec<TileWin> = []
+    for w in m.wins { wins.push(tile_memory_win(w)) }
+    m.memory = TileMemory { wins, spaces: m.spaces.clone() }
+}
+
+/// Take in what a report changed, and keep the places of the windows that are missing from it.
+priv fn tile_remember_present(mut m: TileModel) {
+    let missing: u64 = 0
+    for w in m.memory.wins { if tile_find(m, w.wid) is .None { missing = missing + 1 } }
+    if missing == 0 { return tile_remember(mut m) }
+    for w in m.wins {
+        match tile_memory_of(m.memory, w.wid, w.pid, w.bundle) {
+            .Some(k) => { m.memory.wins[k] = tile_memory_win(w) }
+            .None => m.memory.wins.push(tile_memory_win(w))
+        }
+    }
+    for s: u64 in 0..m.memory.spaces.len() {
+        m.memory.spaces[s].display = m.spaces[s].display.clone()
+        if tile_find(m, m.memory.spaces[s].filled) is .Some || m.spaces[s].filled != 0 { m.memory.spaces[s].filled = m.spaces[s].filled }
+        if tile_find(m, m.memory.spaces[s].focus) is .Some || m.spaces[s].focus != 0 { m.memory.spaces[s].focus = m.spaces[s].focus }
+    }
+    let i: u64 = 0
+    while missing > TILE_MISSING_MAX && i < m.memory.wins.len() {
+        let wid = m.memory.wins[i].wid
+        if tile_find(m, wid) is .Some {
+            i = i + 1
+            continue
+        }
+        for s: u64 in 0..m.memory.spaces.len() { tile_remove(mut m.memory.spaces[s].tree, wid) }
+        let _ = m.memory.wins.remove(i) ?? TileWin {}
+        missing = missing - 1
+    }
+}
+
+/// A window joined `space` beside `near`: the same happens in the remembered layout.
+priv fn tile_memory_join(mut m: TileModel, wid: u64, space: u64, near: u64) {
+    for s: u64 in 0..m.memory.spaces.len() {
+        tile_remove(mut m.memory.spaces[s].tree, wid)
+        if s == space { tile_insert(mut m.memory.spaces[s].tree, wid, near) }
+    }
+}
+
+/// A native tab took over the place of another one.
+priv fn tile_memory_rename(mut m: TileModel, old: u64, new: u64) {
+    for i: u64 in 0..m.memory.wins.len() { if m.memory.wins[i].wid == old { m.memory.wins[i].wid = new } }
+    for s: u64 in 0..m.memory.spaces.len() {
+        tile_rename(mut m.memory.spaces[s].tree, old, new)
+        if m.memory.spaces[s].focus == old { m.memory.spaces[s].focus = new }
+        if m.memory.spaces[s].filled == old { m.memory.spaces[s].filled = new }
+    }
+}
+
+/// Give a window its remembered place. False when it isn't remembered.
+priv fn tile_return(mut m: TileModel, row: TileRow) -> bool {
+    let k = tile_memory_of(m.memory, row.wid, row.pid, row.bundle) ?? return false
+    let w = m.memory.wins[k].clone()
+    let s = w.space
+    if s >= m.count { return false }
+    m.wins.push(TileWin {
+        frame: row.frame, out: (row.flags & TILE_FLAG_SITS_OUT) != 0, to_float_at: w.floats,
+        has_asked: false, parked: false, tries: 0, ..w
+    })
+    if !w.floats { m.spaces[s].tree = tile_memory_tree(m, s) }
+    if m.spaces[s].focus == 0 && m.memory.spaces[s].focus == row.wid { m.spaces[s].focus = row.wid }
+    if m.memory.spaces[s].filled == row.wid { m.spaces[s].filled = row.wid }
+    true
+}
+
+/// The remembered layout of `space` with the windows that are here now.
+priv fn tile_memory_tree(m: TileModel, space: u64) -> TileTree {
+    let tree = m.memory.spaces[space].tree.clone()
+    for wid in tile_order(tree) {
+        let here = if tile_find(m, wid) is .Some(i) { m.wins[i].space == space && !m.wins[i].floats } else { false }
+        if !here { tile_remove(mut tree, wid) }
+    }
+    for wid in tile_order(m.spaces[space].tree) { tile_insert(mut tree, wid, m.spaces[space].focus) }
+    tree
+}

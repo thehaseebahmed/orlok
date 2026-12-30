@@ -162,7 +162,12 @@ priv fn tile_seen(m: TileModel, space: u64) -> Vec<TilePlace> {
 
 /// Carry out a command. False when there was nothing to do.
 priv fn tile_run(mut m: TileModel, cmd: TileCommand, now_ms: u64) -> bool {
-    if !m.on || m.displays.len() == 0 { return false }
+    if !m.on || m.displays.len() == 0 || !tile_carry_out(mut m, cmd, now_ms) { return false }
+    if !(cmd is TileCommand.Go { .. } | TileCommand.Focus { .. }) { tile_remember(mut m) }
+    true
+}
+
+priv fn tile_carry_out(mut m: TileModel, cmd: TileCommand, now_ms: u64) -> bool {
     match cmd {
         .Go { space } => {
             if space >= TILE_SPACE_MAX || space == m.active { return false }
