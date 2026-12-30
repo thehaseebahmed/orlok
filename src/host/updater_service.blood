@@ -14,7 +14,10 @@ pub service Updater {
 pub layer Updater.Live: Updater needs { switchblade_host.DesktopHost } {
     fn env() -> UpdateEnv {
         let raw = HostReadOp.UpdateEnv.read(0)
-        if raw.len() == 0 { UpdateEnv {} } else { parse_update_env(raw) }
+        if raw.len() == 0 { return UpdateEnv {} }
+        let env = parse_update_env(raw)
+        env.signing_key = update_key_hex(ORLOK_UPDATE_KEY)
+        env
     }
 
     fn dispatch(host: HostHandle, act: UpdateAction) -> bool {

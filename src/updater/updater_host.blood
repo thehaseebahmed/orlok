@@ -10,8 +10,11 @@ priv fn host_update_dispatch(host: HostHandle, act: UpdateAction) -> bool needs 
     Updater.dispatch(host, act)
 }
 
-priv fn host_update_exec(mut st: LauncherState, host: HostHandle, act: UpdateAction, now_s: i64, now_ns: u64) needs { Updater } {
+priv fn host_update_exec(mut st: LauncherState, host: HostHandle, act: UpdateAction, now_s: i64, now_ns: u64) needs { Updater, Tiling, Input, Store, Notify, std.sys.Fs } {
+    // Installing restarts Orlok, so give the windows back first, as quitting does.
+    if act is UpdateAction.Install { app_tiling_stop(mut st, host) }
     if !host_update_dispatch(host, act) {
+        app_tiling_sync(mut st, host)
         let res = update_on_dispatch_failed(mut st.rt.updater, "could not start update request", now_s)
         if res.toast.len() > 0 { app_set_toast(mut st, res.toast, now_ns) }
         app_sync_update_cmds(mut st)
@@ -42,6 +45,7 @@ priv fn app_init_updater(home: str, overrides: OverrideStore, run_mode: UpdateRu
     if env.running_team == SWITCHBLADE_WINDOWS_TEAM {
         env.local_app_data = std.os.env("LOCALAPPDATA") ?? ""
     }
+    update_sweep(update_work_root_for_env(env, home))
     let bucket = load_or_init_rollout_bucket(home, now_ns)
     let legacy_raw = if home.len() > 0 && (store_custom_root(home) is .None) {
         std.sys.Fs.read_text("$home/.config/knife/settings.toml") ?? ""
@@ -66,12 +70,15 @@ priv fn app_sync_update_cmds(mut st: LauncherState) {
     if check_ix is .Some(ix) {
         st.catalog.cmds[ix] = cmd_make(SystemAction.CheckUpdates, CmdText { title: "Check for Updates", subtitle: st.rt.updater.status.summary(), keywords: "update updates upgrade version release new version", symbol: "arrow.down.circle.fill" })
     }
+    if st.rt.updater.status is UpdateStatus.Elsewhere { version } {
+        st.catalog.cmds.push(cmd_make(SystemAction.InstallUpdate, CmdText { title: "Get $BRAND_NAME $version", subtitle: "Open its download page", keywords: "update upgrade install version", symbol: "arrow.down.circle.fill" }))
+    }
     if st.rt.updater.status.installable() is .Some(ver) {
         st.catalog.cmds.push(cmd_make(SystemAction.InstallUpdate, CmdText { title: "Install $BRAND_NAME $ver", subtitle: "Restart $BRAND_NAME to install update", keywords: "update upgrade install update restart version", symbol: "arrow.down.circle.fill" }))
     }
 }
 
-priv fn app_update_tick(mut st: LauncherState, host: HostHandle, now_s: i64, now_ns: u64) needs { Updater } {
+priv fn app_update_tick(mut st: LauncherState, host: HostHandle, now_s: i64, now_ns: u64) needs { Updater, Tiling, Input, Store, Notify, std.sys.Fs } {
     if st.rt.updater.signing_pending {
         let env = host_update_env()
         if env.signing_pending { return () }
@@ -86,7 +93,7 @@ priv fn app_update_tick(mut st: LauncherState, host: HostHandle, now_s: i64, now
         app_sync_update_cmds(mut st)
         st.dirty = true
     }
-    if !st.rt.updater.status.is_busy() && st.rt.updater.next_check_s > 0 && now_s >= st.rt.updater.next_check_s {
+    if st.rt.updater.automatic && !st.rt.updater.status.is_busy() && st.rt.updater.next_check_s > 0 && now_s >= st.rt.updater.next_check_s {
         st.rt.updater.next_check_s = now_s + update_check_interval_s(st.rt.updater.channel)
         let act = update_begin_check(mut st.rt.updater, false, now_s)
         host_update_exec(mut st, host, act, now_s, now_ns)
@@ -109,7 +116,7 @@ priv fn app_update_tick(mut st: LauncherState, host: HostHandle, now_s: i64, now
     }
 }
 
-priv fn app_update_drain(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
+priv fn app_update_drain(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock, std.sys.Fs } {
     let recs = Updater.drain(host)
     if recs.len() == 0 { return () }
     let now_s = now_epoch_s()
@@ -118,15 +125,20 @@ priv fn app_update_drain(mut st: LauncherState, mut vs: LauncherViewState, host:
         if res.discard_dir.len() > 0 { host_update_remove_dir(res.discard_dir) }
         if res.toast.len() > 0 { app_set_toast(mut st, res.toast, now_ns) }
         host_update_exec(mut st, host, res.action, now_s, now_ns)
+        if rec.starts_with("INSTALL_ERR") { app_tiling_sync(mut st, host) }
     }
     app_sync_update_cmds(mut st)
     if st.mode is ViewMode.Root { app_refresh_results(mut st, mut vs, host) }
     st.dirty = true
 }
 
-priv fn app_check_updates(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Updater, std.sys.Clock } {
+priv fn app_check_updates(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock, std.sys.Fs } {
     if !st.rt.updater.enabled {
         app_set_toast(mut st, UPDATE_OFF_MESSAGE, now_ns)
+        return ()
+    }
+    if st.rt.updater.status is UpdateStatus.Elsewhere { version } {
+        if open_url_opened(update_page_url(version)) { app_hide(mut st, host) } else { app_set_toast(mut st, "Couldn’t open the download page", now_ns) }
         return ()
     }
     if st.rt.updater.status.installable() is .Some {
@@ -144,7 +156,7 @@ priv fn app_check_updates(mut st: LauncherState, host: HostHandle, now_ns: u64) 
     host_update_exec(mut st, host, act, now_s, now_ns)
 }
 
-priv fn app_install_update(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Updater, std.sys.Clock } {
+priv fn app_install_update(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock, std.sys.Fs } {
     if !st.rt.updater.enabled {
         app_set_toast(mut st, UPDATE_OFF_MESSAGE, now_ns)
         return ()

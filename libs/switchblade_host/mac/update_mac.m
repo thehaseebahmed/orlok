@@ -1,11 +1,11 @@
 // Automatic updates (libs/switchblade_host/mac/update_mac.m):
 // Implements the OS half of Anomaly Release Protocol v1:
-// - Runtime environment probe (Team ID via Security.framework, running .app bundle, MDM DisableUpdates,
+// - Runtime environment probe (our own code requirement via Security.framework, running .app bundle, MDM DisableUpdates,
 //   HID idle seconds, display-sleep assertion status via IOKit, AppTranslocation / writability check,
 //   optional SWITCHBLADE_UPDATE_SERVICE override).
 // - Background manifest fetch (NSURLSession GET with User-Agent & If-None-Match, 240 KiB cap, 20 s timeout).
-// - Streaming byte-capped HTTPS download + incremental SHA-256 verification, ditto unpack, strict notarized
-//   Developer ID codesign + SecStaticCode team + Info.plist + Gatekeeper spctl verification.
+// - Streaming byte-capped HTTPS download + incremental SHA-256 verification, ditto unpack, strict codesign
+//   check against the running app's own requirement + Info.plist (docs/UPDATES.md).
 // - Background re-verify, atomic renamex_np(RENAME_SWAP) bundle swap (with interrupted-.previous recovery
 //   and two-step rollback fallback), and launchctl kickstart / detached silent open -g -n --args --background relaunch.
 #import <Foundation/Foundation.h>
@@ -48,13 +48,7 @@ static void upd_record_boot_time(void) {
     g_upd_boot_mono_ns = g2_mono_ns();
 }
 
-static NSString *const kReleaseTeam = @"5NZ4Q7NXJ4";
-static NSString *const kReleaseBundleId = @"anomaly.switchblade";
-static NSString *const kUpdateRequirement =
-    @"anchor apple generic and identifier \"anomaly.switchblade\" "
-    @"and certificate 1[field.1.2.840.113635.100.6.2.6] exists "
-    @"and certificate leaf[field.1.2.840.113635.100.6.1.13] exists "
-    @"and certificate leaf[subject.OU] = \"5NZ4Q7NXJ4\" and notarized";
+static NSString *const kReleaseBundleId = @"" BRAND_BUNDLE_ID;
 
 static G2TsvFifo g_upd_fifo = G2_TSV_FIFO_INIT(UPD_RESULTS_MAX);
 
@@ -76,22 +70,32 @@ static void upd_notify(uint64_t host, NSArray<NSString *> *fields) {
     switchblade_desktop_notify_host(host, SWITCHBLADE_MENU_UPDATE_READY);
 }
 
-static NSString *upd_team_of_path(NSString *app_path, NSString **err_out) {
-    NSURL *url = [NSURL fileURLWithPath:app_path isDirectory:YES];
-    SecStaticCodeRef code = NULL;
-    OSStatus st = SecStaticCodeCreateWithPath((__bridge CFURLRef)url, kSecCSDefaultFlags, &code);
-    if (st != errSecSuccess || !code) {
+// What macOS uses to tell that an app is still the same one, such as `identifier "…" and certificate
+// leaf = H"…"`. Orlok's certificate is self-made, so there is no Apple team to compare. An update that
+// meets our own requirement is signed with the same certificate, and keeps the Accessibility permission.
+// Empty when this copy isn't signed with a certificate.
+static NSString *upd_running_requirement(void) {
+    static NSString *text = @"";
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        SecCodeRef code = NULL;
+        SecStaticCodeRef on_disk = NULL;
+        SecRequirementRef req = NULL;
+        CFStringRef str = NULL;
+        if (SecCodeCopySelf(kSecCSDefaultFlags, &code) == errSecSuccess && code &&
+            SecCodeCopyStaticCode(code, kSecCSDefaultFlags, &on_disk) == errSecSuccess && on_disk &&
+            SecCodeCopyDesignatedRequirement(on_disk, kSecCSDefaultFlags, &req) == errSecSuccess && req &&
+            SecRequirementCopyString(req, kSecCSDefaultFlags, &str) == errSecSuccess && str) {
+            NSString *found = [(__bridge NSString *)str copy];
+            NSString *ours = [NSString stringWithFormat:@"identifier \"%@\" and ", kReleaseBundleId];
+            if ([found hasPrefix:ours] && [found containsString:@"certificate "]) text = found;
+        }
+        if (str) CFRelease(str);
+        if (req) CFRelease(req);
+        if (on_disk) CFRelease(on_disk);
         if (code) CFRelease(code);
-        if (err_out) *err_out = [NSString stringWithFormat:@"could not read code signature (%d)", (int)st];
-        return nil;
-    }
-    NSString *team = g2_seccode_team_id(code);
-    CFRelease(code);
-    if (team.length == 0) {
-        if (err_out) *err_out = @"update signature has no Team ID";
-        return nil;
-    }
-    return team;
+    });
+    return text;
 }
 
 static NSString *upd_running_bundle_path(void) {
@@ -307,15 +311,13 @@ static BOOL upd_run_tool(NSString *exe, NSArray<NSString *> *args, double timeou
 }
 
 static BOOL upd_check_bundle(NSString *app_path, NSString *expected_version, NSString **err_out) {
-    NSString *reqArg = [NSString stringWithFormat:@"-R=%@", kUpdateRequirement];
-    if (!upd_run_tool(@"/usr/bin/codesign", @[@"--verify", @"--strict", @"--deep", reqArg, app_path],
-                      UPD_VERIFY_TIMEOUT_S, @"invalid code signature", err_out)) return NO;
-    NSString *team = upd_team_of_path(app_path, err_out);
-    if (!team) return NO;
-    if (![team isEqualToString:kReleaseTeam]) {
-        if (err_out) *err_out = [NSString stringWithFormat:@"signed by team %@, not %@", team, kReleaseTeam];
+    NSString *requirement = upd_running_requirement();
+    if (requirement.length == 0) {
+        if (err_out) *err_out = @"this copy has no signature to compare the update with";
         return NO;
     }
+    if (!upd_run_tool(@"/usr/bin/codesign", @[@"--verify", @"--strict", @"--deep", [@"-R=" stringByAppendingString:requirement], app_path],
+                      UPD_VERIFY_TIMEOUT_S, @"invalid code signature", err_out)) return NO;
     NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[app_path stringByAppendingPathComponent:@"Contents/Info.plist"]];
     if (![info isKindOfClass:[NSDictionary class]]) {
         if (err_out) *err_out = @"update Info.plist is unreadable";
@@ -331,8 +333,7 @@ static BOOL upd_check_bundle(NSString *app_path, NSString *expected_version, NSS
         if (err_out) *err_out = [NSString stringWithFormat:@"version mismatch (got %@, expected %@)", ver ?: @"(missing)", expected_version];
         return NO;
     }
-    return upd_run_tool(@"/usr/sbin/spctl", @[@"--assess", @"--type", @"execute", app_path],
-                        UPD_VERIFY_TIMEOUT_S, @"Gatekeeper rejected the update", err_out);
+    return YES;
 }
 
 static BOOL upd_move_dir(NSString *from, NSString *to, NSString **err_out) {
@@ -456,7 +457,9 @@ static BOOL upd_swap_bundles(NSString *staged, NSString *dest, NSString **err_ou
     }
     if (had_prev) (void)rename(stale.fileSystemRepresentation, outgoing.fileSystemRepresentation);
     [fm removeItemAtPath:incoming error:nil];
-    if (err_out) *err_out = [NSString stringWithFormat:@"atomic swap failed (%s)", strerror(swap_err)];
+    if (err_out) *err_out = swap_err == EPERM
+        ? @"allow " BRAND_NAME " in System Settings, Privacy & Security, App Management"
+        : [NSString stringWithFormat:@"atomic swap failed (%s)", strerror(swap_err)];
     return NO;
 }
 
@@ -592,8 +595,9 @@ static BOOL upd_display_sleep_prevented(void) {
     return prevented;
 }
 
-// Reading a Developer ID signature can evaluate its certificate chain. Publish
-// once from the updater queue. An unsigned build is a completed, empty result.
+// Reading a signature can evaluate its certificate chain. Publish once from the
+// updater queue: our bundle id for a copy signed with a certificate, or an empty
+// result. SWITCHBLADE_RELEASE_TEAM in src/build_info.blood holds the same id.
 static NSString *upd_running_team(void) {
     static dispatch_once_t once;
     static NSString *team;
@@ -601,7 +605,7 @@ static NSString *upd_running_team(void) {
     dispatch_once(&once, ^{
         dispatch_async(upd_queue(), ^{
             @autoreleasepool {
-                team = g2_running_team_id();
+                team = upd_running_requirement().length > 0 ? kReleaseBundleId : @"";
                 atomic_store(&ready, true);
                 dispatch_async(dispatch_get_main_queue(), ^{
                     uint64_t host = switchblade_desktop_live_host(0);

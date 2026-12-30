@@ -12,13 +12,7 @@ priv const UPDATE_BUSY_TIMEOUT_S: i64 = 360
 priv const UPDATE_IDLE_BEFORE_INSTALL_S: u64 = 300
 priv const UPDATE_IDLE_POLL_S: i64 = 60
 
-priv const UPDATE_OFF_MESSAGE: str = "Updates are off for local builds"
-
-/// Pinned Ed25519 release-signing public key (64 hex chars) for Linux self-updates.
-/// While empty, `update_sig_policy` uses `SignaturePolicy.Optional` so unsigned live v1
-/// manifests continue working while any present malformed/tampered signature is rejected;
-/// setting this single constant flips Linux onto fail-closed `SignaturePolicy.Required`.
-priv const UPDATE_LINUX_ED25519_PUBKEY_HEX: str = ""
+priv const UPDATE_OFF_MESSAGE: str = "This copy can’t update itself"
 
 @derive(Eq, Copy)
 pub enum UpdateRunMode {
@@ -42,6 +36,8 @@ pub enum UpdateStatus {
     Checking,
     UpToDate,
     Available { version: str },
+    /// A newer version that this copy can’t install itself (`update_by_hand`).
+    Elsewhere { version: str },
     Downloading { version: str },
     Ready { version: str },
     Installing { version: str },
@@ -55,6 +51,7 @@ pub fn UpdateStatus.summary(s: UpdateStatus) -> str {
         UpdateStatus.Checking => "Checking…"
         UpdateStatus.UpToDate => "$BRAND_NAME is up to date"
         UpdateStatus.Available { version } => "$BRAND_NAME $version is available"
+        UpdateStatus.Elsewhere { version } => "$BRAND_NAME $version is out"
         UpdateStatus.Downloading { version } => "Downloading $BRAND_NAME $version…"
         UpdateStatus.Ready { version } => "$BRAND_NAME $version is ready to install"
         UpdateStatus.Installing { version } => "Installing $BRAND_NAME $version…"
@@ -64,11 +61,12 @@ pub fn UpdateStatus.summary(s: UpdateStatus) -> str {
 
 pub fn UpdateStatus.pill_label(s: UpdateStatus, version: str) -> str {
     let state = match s {
-        UpdateStatus.Off => "Local"
+        UpdateStatus.Off => "Can’t update"
         UpdateStatus.Idle => "Check"
         UpdateStatus.Checking => "Checking…"
         UpdateStatus.UpToDate => "Up to date"
         UpdateStatus.Available { version: v } | UpdateStatus.Ready { version: v } => "Install $v"
+        UpdateStatus.Elsewhere { version: v } => "Get $v"
         UpdateStatus.Downloading { .. } => "Downloading…"
         UpdateStatus.Installing { .. } => "Installing…"
         UpdateStatus.Failed { .. } => "Retry"
@@ -109,17 +107,9 @@ priv fn update_may_install_unattended(status: UpdateStatus, check: UnattendedIns
         && check.idle_s >= UPDATE_IDLE_BEFORE_INSTALL_S
 }
 
-/// Resolve Ed25519 manifest/target verification policy for the host platform and pinned pubkey.
-priv fn update_sig_policy(is_linux: bool, pinned_pubkey_hex: str) -> SignaturePolicy {
-    if pinned_pubkey_hex.len() > 0 {
-        if is_linux {
-            SignaturePolicy.Required { pubkey_hex: pinned_pubkey_hex.clone() }
-        } else {
-            SignaturePolicy.Optional { pubkey_hex: pinned_pubkey_hex.clone() }
-        }
-    } else {
-        SignaturePolicy.Optional { pubkey_hex: "" }
-    }
+/// Orlok trusts its own key on every system: its Mac and Windows files carry no paid certificate.
+priv fn update_sig_policy(pinned_pubkey_hex: str) -> SignaturePolicy {
+    SignaturePolicy.Required { pubkey_hex: pinned_pubkey_hex.clone() }
 }
 
 pub struct UpdateEnv {
@@ -133,6 +123,7 @@ pub struct UpdateEnv {
     pub override_service: str = ""
     pub display_sleep_prevented: bool = false
     pub local_app_data: str = ""
+    pub signing_key: str = ""
 }
 
 priv fn parse_update_env(raw: str) -> UpdateEnv {
@@ -302,23 +293,20 @@ priv fn update_init_state_with_build(
     run_mode: UpdateRunMode,
 ) -> UpdateState {
     let build_ch = if release_is_valid_name(build_channel) { build_channel.clone() } else { "local" }
-    let ch = if release_is_valid_name(channel) && channel != "local" {
-        channel.clone()
-    } else if update_is_release_channel(build_ch) {
+    // A release follows its own channel, whatever an old settings file says.
+    let ch = if update_is_release_channel(build_ch) {
         build_ch.clone()
+    } else if release_is_valid_name(channel) && channel != "local" {
+        channel.clone()
     } else {
         "dev"
     }
-    let has_override = env.override_service.len() > 0
+    let has_override = update_is_local_feed(env.override_service)
     let svc = if has_override { env.override_service.clone() } else { SWITCHBLADE_RELEASE_SERVICE }
     let is_linux = env.running_team == SWITCHBLADE_LINUX_TEAM
     let is_windows = env.running_team == SWITCHBLADE_WINDOWS_TEAM
-    let eligible = if is_linux || is_windows {
-        env.bundle_path.len() > 0 && env.replaceable_ok && (update_is_release_channel(build_ch) || has_override)
-    } else {
-        let signed_release = env.running_team == SWITCHBLADE_RELEASE_TEAM && env.bundle_path.len() > 0
-        signed_release || has_override
-    }
+    let known = is_linux || is_windows || env.running_team == SWITCHBLADE_RELEASE_TEAM
+    let eligible = known && env.signing_key.len() > 0 && env.bundle_path.len() > 0 && (update_is_release_channel(build_ch) || has_override)
     let enabled = (run_mode is UpdateRunMode.Live) && !env.disabled_by_policy && home.len() > 0 && eligible
     UpdateState {
         signing_pending: env.signing_pending && run_mode is UpdateRunMode.Live,
@@ -329,7 +317,7 @@ priv fn update_init_state_with_build(
         build_channel: build_ch,
         channel: ch,
         target: update_target_for_env(env),
-        sig_policy: update_sig_policy(is_linux, UPDATE_LINUX_ED25519_PUBKEY_HEX),
+        sig_policy: update_sig_policy(env.signing_key),
         rollout_bucket: rollout_bucket % 100,
         app_bundle: env.bundle_path.clone(),
         work_root: update_work_root_for_env(env, home),
@@ -427,7 +415,7 @@ priv fn update_begin_install(mut st: UpdateState, now_s: i64) -> UpdateAction {
         }
         let ver = a.version.clone()
         let tgt = a.target.clone()
-        let url = release_resolve_target_url(st.service, tgt.url) ?? {
+        let url = update_download_url(st.service, ver, tgt.url) ?? {
             st.status = UpdateStatus.Failed { message: "invalid download URL" }
             return UpdateAction.None
         }
@@ -471,7 +459,7 @@ priv fn update_apply_wire_event(mut st: UpdateState, rec: str, now_s: i64) -> Up
         } else {
             Option<str>.None
         }
-        let dec = release_decide(ReleaseDecideInput {
+        let dec = update_only_forward(release_decide(ReleaseDecideInput {
             app: SWITCHBLADE_RELEASE_APP,
             artifact: SWITCHBLADE_RELEASE_ARTIFACT,
             channel: st.channel.clone(),
@@ -484,7 +472,7 @@ priv fn update_apply_wire_event(mut st: UpdateState, rec: str, now_s: i64) -> Up
                 channel: inst_channel,
             },
             sig_policy: st.sig_policy.clone(),
-        })
+        }), st.version, st.channel)
         if dec is ReleaseDecision.Reject { reason } {
             let msg = if reason is ReleaseRejectReason.BadSignature {
                 "release manifest signature verification failed"
@@ -517,6 +505,11 @@ priv fn update_apply_wire_event(mut st: UpdateState, rec: str, now_s: i64) -> Up
                     st.status = UpdateStatus.Ready { version: version.clone() }
                     return UpdateEventResult { toast: update_settle(mut st, "$BRAND_NAME $version is ready to install") }
                 }
+                if update_by_hand(st) {
+                    st.available = Option<AvailableUpdate>.None
+                    st.status = UpdateStatus.Elsewhere { version: version.clone() }
+                    return UpdateEventResult { toast: update_settle(mut st, "$BRAND_NAME $version is out") }
+                }
                 if !st.replaceable_ok {
                     let msg = if st.replaceable_err.len() > 0 { st.replaceable_err.clone() } else { "$BRAND_NAME cannot update itself here" }
                     return update_fail(mut st, msg, now_s)
@@ -530,7 +523,7 @@ priv fn update_apply_wire_event(mut st: UpdateState, rec: str, now_s: i64) -> Up
                 if st.work_root.len() == 0 {
                     return update_fail(mut st, "staging folder unavailable", now_s)
                 }
-                let dl_url = release_resolve_target_url(st.service, target.url) ?? return update_fail(mut st, "invalid update target URL", now_s)
+                let dl_url = update_download_url(st.service, version, target.url) ?? return update_fail(mut st, "invalid update target URL", now_s)
                 UpdateEventResult { action: update_start_stage(mut st, dl_url, version, target, now_s) }
             }
             ReleaseDecision.Reject { .. } => update_fail(mut st, "release manifest is unusable", now_s)
@@ -587,6 +580,7 @@ priv fn update_is_verification_failure(msg: str) -> bool {
         || std.text.contains(low, "unexpected bundle id")
         || std.text.contains(low, "version mismatch")
         || std.text.contains(low, "info.plist is unreadable")
+        || std.text.contains(low, "doesn’t start here")
 }
 
 priv fn update_fail(mut st: UpdateState, msg: str, now_s: i64) -> UpdateEventResult {

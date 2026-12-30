@@ -22,8 +22,6 @@
 #include <windows.h>
 #include "brand.h"
 #include <wincrypt.h>
-#include <wintrust.h>
-#include <softpub.h>
 #include <winhttp.h>
 #include <wincred.h>
 #include <sddl.h>
@@ -646,89 +644,60 @@ static bool sb_is_pe64_file(const wchar_t *path) {
     return machine == 0x8664u && magic == 0x20bu;
 }
 
-// Exact leaf CN and O issued by Anomaly's Azure Artifact Signing Public Trust profile.
-#define SB_AUTHENTICODE_PUBLISHER L"Anomaly Innovations, Inc https://anoma.ly/"
+// Orlok's files carry no Authenticode certificate. Its updates are trusted because the feed, signed
+// with Orlok's own key and checked in src/updater/, names this SHA-256 (docs/UPDATES.md).
 
-// Verify an embedded Authenticode signature, RFC 3161/countersignature timestamp, and exact
-// Anomaly publisher identity on `path`. Never bypassed for SWITCHBLADE_UPDATE_SERVICE.
-static bool sb_verify_authenticode(const wchar_t *path, char *err, size_t err_cap) {
-    if (err && err_cap) err[0] = '\0';
-    if (!path || !path[0]) {
-        if (err) snprintf(err, err_cap, "Authenticode signature verification failed: empty path");
-        return false;
+// Whether the new version starts here: it has to print its own version. An executable that can't, for
+// example because Windows blocks it, must not replace one that works.
+static bool sb_starts(const wchar_t *exe, const char *version) {
+    wchar_t cmd[SB_UPD_PATH_MAX + 16u];
+    int cw = swprintf(cmd, SB_UPD_PATH_MAX + 16u, L"\"%s\" --version", exe);
+    if (cw < 0 || cw >= (int)(SB_UPD_PATH_MAX + 16u)) return false;
+    SECURITY_ATTRIBUTES sa = { .nLength = (DWORD)sizeof(sa), .bInheritHandle = TRUE };
+    HANDLE r = NULL, w = NULL;
+    if (!CreatePipe(&r, &w, &sa, 0u)) return false;
+    (void)SetHandleInformation(r, HANDLE_FLAG_INHERIT, 0u);
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&si, sizeof(si));
+    ZeroMemory(&pi, sizeof(pi));
+    si.cb = (DWORD)sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = w;
+    si.hStdError = w;
+    BOOL started = CreateProcessW(exe, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+    CloseHandle(w);
+    char out[256] = {0};
+    DWORD code = 1u;
+    if (started) {
+        // The one line fits the pipe, so waiting before reading can't block it.
+        if (WaitForSingleObject(pi.hProcess, 20000u) != WAIT_OBJECT_0) (void)TerminateProcess(pi.hProcess, 1u);
+        (void)GetExitCodeProcess(pi.hProcess, &code);
+        DWORD got = 0u;
+        if (PeekNamedPipe(r, NULL, 0u, NULL, &got, NULL) && got > 0u) (void)ReadFile(r, out, (DWORD)sizeof(out) - 1u, &got, NULL);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
     }
+    CloseHandle(r);
+    char want[192];
+    snprintf(want, sizeof(want), BRAND_CLI " %s (", version);
+    return started && code == 0u && strncmp(out, want, strlen(want)) == 0;
+}
 
-    WINTRUST_FILE_INFO file_info;
-    ZeroMemory(&file_info, sizeof(file_info));
-    file_info.cbStruct = (DWORD)sizeof(file_info);
-    file_info.pcwszFilePath = path;
-
-    GUID policy = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-
-    WINTRUST_DATA wtd;
-    ZeroMemory(&wtd, sizeof(wtd));
-    wtd.cbStruct = (DWORD)sizeof(wtd);
-    wtd.dwUIChoice = WTD_UI_NONE;
-    wtd.fdwRevocationChecks = WTD_REVOKE_WHOLECHAIN;
-    wtd.dwUnionChoice = WTD_CHOICE_FILE;
-    wtd.pFile = &file_info;
-    wtd.dwStateAction = WTD_STATEACTION_VERIFY;
-    // Do NOT set WTD_LIFETIME_SIGNING_FLAG: Azure Artifact Signing issues ~3-day leaf
-    // certificates that remain valid past expiry via their RFC 3161 timestamp.
-    wtd.dwProvFlags = WTD_SAFER_FLAG | WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT | WTD_DISABLE_MD2_MD4;
-
-    bool ok = false;
-    LONG status = WinVerifyTrust((HWND)INVALID_HANDLE_VALUE, &policy, &wtd);
-    if (status != ERROR_SUCCESS) {
-        if (err) {
-            snprintf(err, err_cap, "Authenticode signature verification failed (0x%08lx)",
-                     (unsigned long)(DWORD)status);
-        }
-        goto done;
-    }
-
-    CRYPT_PROVIDER_DATA *prov = WTHelperProvDataFromStateData(wtd.hWVTStateData);
-    CRYPT_PROVIDER_SGNR *sgnr = prov ? WTHelperGetProvSignerFromChain(prov, 0, FALSE, 0) : NULL;
-    CRYPT_PROVIDER_CERT *cert = sgnr ? WTHelperGetProvCertFromChain(sgnr, 0) : NULL;
-    if (!cert || !cert->pCert) {
-        if (err) snprintf(err, err_cap, "Authenticode signature has no signer certificate");
-        goto done;
-    }
-
-    if (sgnr->csCounterSigners == 0 || !WTHelperGetProvSignerFromChain(prov, 0, TRUE, 0)) {
-        if (err) snprintf(err, err_cap, "Authenticode signature is missing a timestamp");
-        goto done;
-    }
-
-    wchar_t org[256] = {0};
-    wchar_t cn[256] = {0};
-    DWORD org_len = CertGetNameStringW(cert->pCert, CERT_NAME_ATTR_TYPE, 0,
-                                       (void *)szOID_ORGANIZATION_NAME, org,
-                                       (DWORD)(sizeof(org) / sizeof(org[0])));
-    DWORD cn_len = CertGetNameStringW(cert->pCert, CERT_NAME_ATTR_TYPE, 0,
-                                      (void *)szOID_COMMON_NAME, cn,
-                                      (DWORD)(sizeof(cn) / sizeof(cn[0])));
-    if (org_len <= 1u || cn_len <= 1u ||
-        wcscmp(org, SB_AUTHENTICODE_PUBLISHER) != 0 ||
-        wcscmp(cn, SB_AUTHENTICODE_PUBLISHER) != 0) {
-        char got_utf8[256] = {0};
-        const wchar_t *shown = (org_len > 1u) ? org : ((cn_len > 1u) ? cn : L"(missing)");
-        (void)sb_utf8_from_wide(shown, got_utf8, sizeof(got_utf8));
-        if (err) {
-            snprintf(err, err_cap, "Authenticode signature has unexpected publisher (%s)",
-                     got_utf8[0] ? got_utf8 : "unknown");
-        }
-        goto done;
-    }
-
-    ok = true;
-
-done:
-    if (wtd.hWVTStateData) {
-        wtd.dwStateAction = WTD_STATEACTION_CLOSE;
-        (void)WinVerifyTrust((HWND)INVALID_HANDLE_VALUE, &policy, &wtd);
-    }
-    return ok;
+// Keep the version in Windows' list of installed apps right, when this copy came from the installer
+// (its AppId in packaging/windows/orlok.iss).
+static void sb_update_installed_version(const wchar_t *dir, const char *version) {
+    static const wchar_t key[] =
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{5A6D1D8C-306C-4F8F-A935-13621731B906}_is1";
+    wchar_t where[SB_UPD_PATH_MAX] = {0};
+    DWORD bytes = (DWORD)sizeof(where) - (DWORD)sizeof(wchar_t);
+    if (RegGetValueW(HKEY_CURRENT_USER, key, L"InstallLocation", RRF_RT_REG_SZ, NULL, where, &bytes) != ERROR_SUCCESS) return;
+    size_t n = wcslen(where);
+    while (n > 0u && where[n - 1u] == L'\\') where[--n] = 0;
+    if (_wcsicmp(where, dir) != 0) return;
+    wchar_t *ver = sb_wide_from_utf8((const uint8_t *)version, (uint64_t)strlen(version));
+    if (ver) (void)RegSetKeyValueW(HKEY_CURRENT_USER, key, L"DisplayVersion", REG_SZ, ver, (DWORD)((wcslen(ver) + 1u) * sizeof(wchar_t)));
+    free(ver);
 }
 
 // ============================================================================
@@ -1677,10 +1646,6 @@ static unsigned __stdcall sb_upd_stage_thread(void *arg) {
             fail = "downloaded update is neither a PE binary nor a .tar.gz archive";
         }
     }
-    if (!fail && !sb_verify_authenticode(bin, fail_buf, sizeof(fail_buf))) {
-        fail = fail_buf[0] ? fail_buf : "Authenticode signature verification failed";
-    }
-
     if (fail) {
         (void)sb_rm_rf(stage, 0);
         const char *f[] = { "STAGE_ERR", fail };
@@ -1826,18 +1791,6 @@ static unsigned __stdcall sb_upd_install_thread(void *arg) {
         return 0;
     }
 
-    char sig_err[256] = {0};
-    if (!sb_verify_authenticode(wbin, sig_err, sizeof(sig_err))) {
-        if (wdir) (void)sb_rm_rf(wdir, 0);
-        const char *f[] = { "INSTALL_ERR", j->sha, sig_err[0] ? sig_err : "Authenticode signature verification failed" };
-        sb_upd_notify_fields(j->host, f, 3);
-        free(wbin);
-        free(wdest);
-        free(wdir);
-        free(j);
-        return 0;
-    }
-
     char rep_err[256];
     if (!sb_exe_replaceable(wdest, rep_err, sizeof(rep_err))) {
         const char *f[] = { "INSTALL_ERR", j->sha, rep_err[0] ? rep_err : "destination is not writable" };
@@ -1901,11 +1854,10 @@ static unsigned __stdcall sb_upd_install_thread(void *arg) {
     }
     (void)copy_sha;
 
-    // Re-verify the owner-only copy in the destination directory before swapping to close TOCTOU.
-    if (!sb_verify_authenticode(tmp, sig_err, sizeof(sig_err))) {
+    if (!sb_starts(tmp, j->ver)) {
         (void)DeleteFileW(tmp);
         if (wdir) (void)sb_rm_rf(wdir, 0);
-        const char *f[] = { "INSTALL_ERR", j->sha, sig_err[0] ? sig_err : "Authenticode signature verification failed" };
+        const char *f[] = { "INSTALL_ERR", j->sha, "the new version doesn’t start here, so this one stays" };
         sb_upd_notify_fields(j->host, f, 3);
         free(wbin);
         free(wdest);
@@ -1956,6 +1908,7 @@ static unsigned __stdcall sb_upd_install_thread(void *arg) {
         return 0;
     }
     if (wdir) (void)sb_rm_rf(wdir, 0);
+    sb_update_installed_version(dest_dir, j->ver);
 
     // Tear down the control socket, low-level keyboard hook, and tray icon before spawning the
     // replacement so it can bind cleanly and no ghost icon lingers.

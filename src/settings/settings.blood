@@ -361,6 +361,7 @@ pub struct SettingsSnapshot {
     pub auto_updates: bool = true
     pub update_pill: str = ""
     pub update_ready: bool = false
+    pub update_note: str = ""
     pub ax_trusted: bool
     pub cam_perm: PermState = PermState.NotAsked
     pub cal_perm: PermState = PermState.NotAsked
@@ -461,7 +462,8 @@ priv fn settings_snapshot(st: LauncherState) -> SettingsSnapshot {
         screen_share_private: st.overrides.screen_share_private,
         auto_updates: st.rt.updater.automatic,
         update_pill: st.rt.updater.status.pill_label(st.rt.updater.version),
-        update_ready: st.rt.updater.status.installable() is Option.Some,
+        update_ready: st.rt.updater.status is UpdateStatus.Available | UpdateStatus.Ready | UpdateStatus.Elsewhere,
+        update_note: update_note(st.rt.updater),
         ax_trusted: st.panel.ax_trusted,
         cam_perm: perm_state_from_bits(st.panel.perm_bits, 2),
         cal_perm: perm_state_from_bits(st.panel.perm_bits, 4),

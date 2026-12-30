@@ -9,24 +9,32 @@ priv const UPD_TEST_WIN_SHA: str = "33333333333333333333333333333333333333333333
 priv const UPD_ED_SEED_HEX: str = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
 priv const UPD_ED_PUB_HEX: str = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
 
+/// A copy that has the test key pinned.
+priv fn upd_env(raw: str) -> UpdateEnv {
+    let env = parse_update_env(raw)
+    env.signing_key = UPD_ED_PUB_HEX
+    env
+}
+
 priv fn upd_sample_manifest(ver: str, sha: str, rollout: u64) -> str {
-    "{\"schema\":1,\"app\":\"switchblade\",\"artifact\":\"desktop\",\"channel\":\"dev\",\"sequence\":24,\"published_at\":\"2026-11-28T00:00:00Z\",\"release\":{\"version\":\"$ver\",\"rollout_percent\":$rollout,\"targets\":{\"macos-arm64\":{\"url\":\"/release/switchblade/files/$sha/Switchblade-$ver-macos-arm64.zip\",\"size\":2600000,\"sha256\":\"$sha\"}},\"distributions\":[{\"kind\":\"direct\"}]}}"
+    "{\"schema\":1,\"app\":\"orlok\",\"artifact\":\"desktop\",\"channel\":\"dev\",\"sequence\":24,\"published_at\":\"2026-11-28T00:00:00Z\",\"release\":{\"version\":\"$ver\",\"rollout_percent\":$rollout,\"targets\":{\"macos-arm64\":{\"url\":\"/release/orlok/files/$sha/Switchblade-$ver-macos-arm64.zip\",\"size\":2600000,\"sha256\":\"$sha\"}},\"distributions\":[{\"kind\":\"direct\"}]}}"
 }
 
 priv fn upd_multi_target_manifest(ver: str, mac_sha: str, lin_sha: str, rollout: u64) -> str {
-    "{\"schema\":1,\"app\":\"switchblade\",\"artifact\":\"desktop\",\"channel\":\"dev\",\"sequence\":25,\"published_at\":\"2026-12-01T00:00:00Z\",\"release\":{\"version\":\"$ver\",\"rollout_percent\":$rollout,\"targets\":{\"macos-arm64\":{\"url\":\"/release/switchblade/files/$mac_sha/Switchblade-$ver-macos-arm64.zip\",\"size\":2600000,\"sha256\":\"$mac_sha\"},\"linux-x64\":{\"url\":\"/release/switchblade/files/$lin_sha/switchblade-$ver-linux-x64\",\"size\":19500000,\"sha256\":\"$lin_sha\"}},\"distributions\":[{\"kind\":\"direct\"}]}}"
+    "{\"schema\":1,\"app\":\"orlok\",\"artifact\":\"desktop\",\"channel\":\"dev\",\"sequence\":25,\"published_at\":\"2026-12-01T00:00:00Z\",\"release\":{\"version\":\"$ver\",\"rollout_percent\":$rollout,\"targets\":{\"macos-arm64\":{\"url\":\"/release/orlok/files/$mac_sha/Switchblade-$ver-macos-arm64.zip\",\"size\":2600000,\"sha256\":\"$mac_sha\"},\"linux-x64\":{\"url\":\"/release/orlok/files/$lin_sha/switchblade-$ver-linux-x64\",\"size\":19500000,\"sha256\":\"$lin_sha\"}},\"distributions\":[{\"kind\":\"direct\"}]}}"
 }
 
 priv fn upd_signed_linux_manifest(ver: str, lin_sha: str, sig_val: str) -> str {
     let sig_part = if sig_val.len() > 0 { ",\"ed25519_sig\":\"$sig_val\"" } else { "" }
-    "{\"schema\":1,\"app\":\"switchblade\",\"artifact\":\"desktop\",\"channel\":\"dev\",\"sequence\":26,\"published_at\":\"2026-12-02T00:00:00Z\",\"release\":{\"version\":\"$ver\",\"rollout_percent\":100,\"targets\":{\"linux-x64\":{\"url\":\"/release/switchblade/files/$lin_sha/switchblade-$ver-linux-x64\",\"size\":19500000,\"sha256\":\"$lin_sha\"$sig_part}},\"distributions\":[{\"kind\":\"direct\"}]}}"
+    "{\"schema\":1,\"app\":\"orlok\",\"artifact\":\"desktop\",\"channel\":\"dev\",\"sequence\":26,\"published_at\":\"2026-12-02T00:00:00Z\",\"release\":{\"version\":\"$ver\",\"rollout_percent\":100,\"targets\":{\"linux-x64\":{\"url\":\"/release/orlok/files/$lin_sha/switchblade-$ver-linux-x64\",\"size\":19500000,\"sha256\":\"$lin_sha\"$sig_part}},\"distributions\":[{\"kind\":\"direct\"}]}}"
 }
 
 priv fn upd_test_release_state(auto: bool) -> UpdateState {
-    let env = parse_update_env("5NZ4Q7NXJ4\t/Applications/Switchblade.app\t0\t0\t1\t\t")
-    let st = update_init_state(env, "/Users/test", auto, "dev", 5, 1000, .Live)
+    let env = upd_env("com.thehaseebahmed.orlok\t/Applications/Switchblade.app\t0\t0\t1\t\t")
+    let st = update_init_state_with_build(env, "/Users/test", auto, "dev", "dev", 5, 1000, .Live)
     st.version = "0.2.0"
     st.build_channel = "dev"
+    st.sig_policy = SignaturePolicy.Optional { pubkey_hex: "" }
     st
 }
 
@@ -53,12 +61,12 @@ test "unattended install requires Ready, automatic, hidden panel, no display-sle
     assert !update_may_install_unattended(UpdateStatus.Available { version: "0.2.1" }, idle_s: 999)
     assert !update_may_install_unattended(UpdateStatus.UpToDate, idle_s: 999)
 
-    assert !parse_update_env("5NZ4Q7NXJ4\t/Applications/Switchblade.app\t0\t400\t1\t\t").display_sleep_prevented
-    assert !parse_update_env("5NZ4Q7NXJ4\t/Applications/Switchblade.app\t0\t400\t1\t\t\t0").display_sleep_prevented
-    assert !parse_update_env("5NZ4Q7NXJ4\t/Applications/Switchblade.app\t0\t400\t1\t\t\t").display_sleep_prevented
-    assert !parse_update_env("5NZ4Q7NXJ4\t/Applications/Switchblade.app\t0\t400\t1\t\t\t2").display_sleep_prevented
-    assert parse_update_env("5NZ4Q7NXJ4\t/Applications/Switchblade.app\t0\t400\t1\t\t\t1").display_sleep_prevented
-    let esc_env = parse_update_env("5NZ4Q7NXJ4\t/Applications/My\\tApp.app\t0\t400\t1\tnot\\nwritable\thttps://anoma.ly/release\t1")
+    assert !upd_env("com.thehaseebahmed.orlok\t/Applications/Switchblade.app\t0\t400\t1\t\t").display_sleep_prevented
+    assert !upd_env("com.thehaseebahmed.orlok\t/Applications/Switchblade.app\t0\t400\t1\t\t\t0").display_sleep_prevented
+    assert !upd_env("com.thehaseebahmed.orlok\t/Applications/Switchblade.app\t0\t400\t1\t\t\t").display_sleep_prevented
+    assert !upd_env("com.thehaseebahmed.orlok\t/Applications/Switchblade.app\t0\t400\t1\t\t\t2").display_sleep_prevented
+    assert upd_env("com.thehaseebahmed.orlok\t/Applications/Switchblade.app\t0\t400\t1\t\t\t1").display_sleep_prevented
+    let esc_env = upd_env("com.thehaseebahmed.orlok\t/Applications/My\\tApp.app\t0\t400\t1\tnot\\nwritable\thttps://anoma.ly/release\t1")
     assert esc_env.bundle_path == "/Applications/My\tApp.app" && esc_env.display_sleep_prevented
 }
 
@@ -90,22 +98,22 @@ test "legacy ~/.config/knife/settings.toml [updates] parses automatic and channe
 }
 
 test "update_init_state gates on Anomaly Team ID, MDM policy, home dir, and demo/headless" {
-    let pending = parse_update_env("\t\t0\t0\t0\t\t\t0\t1")
+    let pending = upd_env("\t\t0\t0\t0\t\t\t0\t1")
     let waiting = update_init_state(pending, "home", true, "dev", 12, 1000, .Live)
     assert waiting.signing_pending && !waiting.enabled
     assert !update_init_state(pending, "home", true, "dev", 12, 1000, .Demo).signing_pending
-    let local_env = parse_update_env("LOCALDEV01\t/Applications/Switchblade.app\t0\t42\t1\t\t")
+    let local_env = upd_env("LOCALDEV01\t/Applications/Switchblade.app\t0\t42\t1\t\t")
     assert !update_init_state(local_env, "/Users/test", true, "dev", 12, 1000, .Live).enabled
 
-    let rel_env = parse_update_env("5NZ4Q7NXJ4\t/Applications/Switchblade.app\t0\t42\t1\t\t")
-    let rel = update_init_state(rel_env, "/Users/test", true, "dev", 12, 1000, .Live)
+    let rel_env = upd_env("com.thehaseebahmed.orlok\t/Applications/Switchblade.app\t0\t42\t1\t\t")
+    let rel = update_init_state_with_build(rel_env, "/Users/test", true, "dev", "dev", 12, 1000, .Live)
     assert !rel.signing_pending && rel.enabled && rel.status == UpdateStatus.Idle && rel.next_check_s == 1010
-    assert !update_init_state(rel_env, "", true, "dev", 12, 1000, .Live).enabled
+    assert !update_init_state_with_build(rel_env, "", true, "dev", "dev", 12, 1000, .Live).enabled
 
-    let mdm_env = parse_update_env("5NZ4Q7NXJ4\t/Applications/Switchblade.app\t1\t42\t1\t\t")
-    assert !update_init_state(mdm_env, "/Users/test", true, "dev", 12, 1000, .Live).enabled
-    assert !update_init_state(rel_env, "/Users/test", true, "dev", 12, 1000, .Demo).enabled
-    assert !update_init_state(rel_env, "/Users/test", true, "dev", 12, 1000, .Headless).enabled
+    let mdm_env = upd_env("com.thehaseebahmed.orlok\t/Applications/Switchblade.app\t1\t42\t1\t\t")
+    assert !update_init_state_with_build(mdm_env, "/Users/test", true, "dev", "dev", 12, 1000, .Live).enabled
+    assert !update_init_state_with_build(rel_env, "/Users/test", true, "dev", "dev", 12, 1000, .Demo).enabled
+    assert !update_init_state_with_build(rel_env, "/Users/test", true, "dev", "dev", 12, 1000, .Headless).enabled
     assert update_work_root_for_env(rel_env, "SWITCHBLADE_HOME=/tmp/sb-iso") == "/tmp/sb-iso/cache/updates"
 }
 
@@ -114,8 +122,8 @@ test "updater state machine: check -> stage -> ready -> 304 -> install -> refuse
     let a1 = update_begin_check(mut st, true, 1000)
     assert st.status == UpdateStatus.Checking && st.busy_since_s == 1000
     assert a1 == UpdateAction.Fetch {
-        url: "https://anoma.ly/release/switchblade/desktop/dev.json",
-        ua: "switchblade/dev/0.2.0",
+        url: "$SWITCHBLADE_RELEASE_SERVICE/orlok/desktop/dev.json",
+        ua: "orlok/dev/0.2.0",
         etag: "",
     }
 
@@ -123,8 +131,8 @@ test "updater state machine: check -> stage -> ready -> 304 -> install -> refuse
     let r1 = update_apply_wire_event(mut st, "MANIFEST\t\"etag-1\"\t$m1", 1010)
     assert st.status == UpdateStatus.Downloading { version: "0.9.0-dev.1" }
     assert r1.action == UpdateAction.Stage {
-        url: "https://anoma.ly/release/switchblade/files/$UPD_TEST_SHA1/Switchblade-0.9.0-dev.1-macos-arm64.zip",
-        ua: "switchblade/dev/0.2.0",
+        url: "$ORLOK_RELEASES/download/v0.9.0-dev.1/Switchblade-0.9.0-dev.1-macos-arm64.zip",
+        ua: "orlok/dev/0.2.0",
         sha256: UPD_TEST_SHA1,
         size: 2600000,
         version: "0.9.0-dev.1",
@@ -137,8 +145,8 @@ test "updater state machine: check -> stage -> ready -> 304 -> install -> refuse
 
     let a2 = update_begin_check(mut st, false, 1620)
     assert a2 == UpdateAction.Fetch {
-        url: "https://anoma.ly/release/switchblade/desktop/dev.json",
-        ua: "switchblade/dev/0.2.0",
+        url: "$SWITCHBLADE_RELEASE_SERVICE/orlok/desktop/dev.json",
+        ua: "orlok/dev/0.2.0",
         etag: "\"etag-1\"",
     }
     let r3 = update_apply_wire_event(mut st, "NOT_MODIFIED", 1621)
@@ -193,8 +201,8 @@ test "updater manual mode stops at Available and protocol rejects duplicate targ
     assert st.status == UpdateStatus.Downloading { version: "0.9.0-dev.2" } && a2 is UpdateAction.Stage
 
     assert release_resolve_target_url("https://anoma.ly/release", "//evil.com/x") is .None
-    assert release_resolve_target_url("http://anoma.ly/release", "/release/switchblade/files/$sha/a.zip") is .None
-    let dup = "{\"schema\":1,\"app\":\"switchblade\",\"artifact\":\"desktop\",\"channel\":\"dev\",\"sequence\":1,\"published_at\":\"2026-11-28T00:00:00Z\",\"release\":{\"version\":\"0.2.1\",\"rollout_percent\":100,\"targets\":{\"macos-arm64\":{\"url\":\"/release/switchblade/files/$sha/a.zip\",\"size\":10,\"sha256\":\"$sha\"},\"macos-arm64\":{\"url\":\"/release/switchblade/files/$sha/b.zip\",\"size\":10,\"sha256\":\"$sha\"}},\"distributions\":[{\"kind\":\"direct\"}]}}"
+    assert release_resolve_target_url("http://anoma.ly/release", "/release/orlok/files/$sha/a.zip") is .None
+    let dup = "{\"schema\":1,\"app\":\"orlok\",\"artifact\":\"desktop\",\"channel\":\"dev\",\"sequence\":1,\"published_at\":\"2026-11-28T00:00:00Z\",\"release\":{\"version\":\"0.2.1\",\"rollout_percent\":100,\"targets\":{\"macos-arm64\":{\"url\":\"/release/orlok/files/$sha/a.zip\",\"size\":10,\"sha256\":\"$sha\"},\"macos-arm64\":{\"url\":\"/release/orlok/files/$sha/b.zip\",\"size\":10,\"sha256\":\"$sha\"}},\"distributions\":[{\"kind\":\"direct\"}]}}"
     assert release_parse_manifest(dup) is .None
 }
 
@@ -213,7 +221,7 @@ test "CLI accepts --background and --version and overrides round-trip auto_updat
 }
 
 test "Linux UpdateEnv parsing, replaceable_ok and build_channel gating, rollout, and linux-x64 stage->install" {
-    let env_ok = parse_update_env("linux\t/home/alex/.local/bin/switchblade\t0\t320\t1\t\t")
+    let env_ok = upd_env("linux\t/home/alex/.local/bin/switchblade\t0\t320\t1\t\t")
     assert env_ok.running_team == "linux"
     assert env_ok.bundle_path == "/home/alex/.local/bin/switchblade"
     assert !env_ok.disabled_by_policy && env_ok.idle_secs == 320 && env_ok.replaceable_ok
@@ -223,15 +231,16 @@ test "Linux UpdateEnv parsing, replaceable_ok and build_channel gating, rollout,
     // Orlok's own releases (.github/workflows/release.yml) must never update from upstream's service.
     assert !update_init_state_with_build(env_ok, "/home/alex", true, "stable", "github", 12, 1000, .Live).enabled
 
-    let env_ov = parse_update_env("linux\t/home/alex/.local/bin/switchblade\t0\t320\t1\t\thttps://anoma.ly/release/switchblade")
+    let env_ov = upd_env("linux\t/home/alex/.local/bin/switchblade\t0\t320\t1\t\thttp://127.0.0.1:8787")
     let local_ov = update_init_state_with_build(env_ov, "/home/alex", true, "local", "local", 12, 1000, .Live)
     assert local_ov.enabled && local_ov.channel == "dev" && local_ov.target == "linux-x64"
-    assert release_manifest_url(ReleaseManifestKey { service: local_ov.service.clone(), app: SWITCHBLADE_RELEASE_APP.clone(), artifact: SWITCHBLADE_RELEASE_ARTIFACT.clone(), channel: local_ov.channel.clone() }) == "https://anoma.ly/release/switchblade/desktop/dev.json"
+    assert release_manifest_url(ReleaseManifestKey { service: local_ov.service.clone(), app: SWITCHBLADE_RELEASE_APP.clone(), artifact: SWITCHBLADE_RELEASE_ARTIFACT.clone(), channel: local_ov.channel.clone() }) == "http://127.0.0.1:8787/orlok/desktop/dev.json"
 
-    let env_ro = parse_update_env("linux\t/usr/bin/switchblade\t0\t320\t0\t/usr/bin is not writable\t")
-    assert !update_init_state_with_build(env_ro, "/home/alex", true, "stable", "stable", 12, 1000, .Live).enabled
+    let env_ro = upd_env("linux\t/usr/bin/switchblade\t0\t320\t0\t/usr/bin is not writable\t")
+    // A package can only say that there is a newer version.
+    assert update_init_state_with_build(env_ro, "/home/alex", true, "stable", "stable", 12, 1000, .Live).enabled
 
-    let env_off = parse_update_env("linux\t/home/alex/.local/bin/switchblade\t1\t320\t1\t\t")
+    let env_off = upd_env("linux\t/home/alex/.local/bin/switchblade\t1\t320\t1\t\t")
     assert !update_init_state_with_build(env_off, "/home/alex", true, "dev", "dev", 12, 1000, .Live).enabled
 
     let mac_sha = "1111111111111111111111111111111111111111111111111111111111111111"
@@ -239,24 +248,26 @@ test "Linux UpdateEnv parsing, replaceable_ok and build_channel gating, rollout,
 
     let st_def = update_init_state_with_build(env_ok, "/home/alex", true, "dev", "dev", 30, 1000, .Live)
     st_def.version = "0.1.0-dev.8"
+    st_def.sig_policy = SignaturePolicy.Optional { pubkey_hex: "" }
     let _ = update_begin_check(mut st_def, false, 1000)
     let r_def = update_apply_wire_event(mut st_def, "MANIFEST\t\"e1\"\t$manifest", 1005)
     assert st_def.status == UpdateStatus.UpToDate && r_def.action == UpdateAction.None
 
     let st = update_init_state_with_build(env_ok, "/home/alex", true, "dev", "dev", 10, 1000, .Live)
     st.version = "0.1.0-dev.8"
+    st.sig_policy = SignaturePolicy.Optional { pubkey_hex: "" }
     assert st.enabled && st.target == "linux-x64" && st.work_root == "/home/alex/.cache/$BRAND_DIR/updates"
     let a1 = update_begin_check(mut st, true, 1000)
     assert a1 == UpdateAction.Fetch {
-        url: "https://anoma.ly/release/switchblade/desktop/dev.json",
-        ua: "switchblade/dev/0.1.0-dev.8",
+        url: "$SWITCHBLADE_RELEASE_SERVICE/orlok/desktop/dev.json",
+        ua: "orlok/dev/0.1.0-dev.8",
         etag: "",
     }
     let r1 = update_apply_wire_event(mut st, "MANIFEST\t\"e1\"\t$manifest", 1005)
     assert st.status == UpdateStatus.Downloading { version: "0.1.0-dev.9" }
     assert r1.action == UpdateAction.Stage {
-        url: "https://anoma.ly/release/switchblade/files/$UPD_TEST_LIN_SHA/switchblade-0.1.0-dev.9-linux-x64",
-        ua: "switchblade/dev/0.1.0-dev.8",
+        url: "$ORLOK_RELEASES/download/v0.1.0-dev.9/switchblade-0.1.0-dev.9-linux-x64",
+        ua: "orlok/dev/0.1.0-dev.8",
         sha256: UPD_TEST_LIN_SHA,
         size: 19500000,
         version: "0.1.0-dev.9",
@@ -277,15 +288,13 @@ test "Linux UpdateEnv parsing, replaceable_ok and build_channel gating, rollout,
     }
 }
 
-test "Linux Ed25519 signature policy flips Required on pinned pubkey, fails closed on missing/tampered sigs, and stages valid sigs" {
-    assert update_sig_policy(true, "") == SignaturePolicy.Optional { pubkey_hex: "" }
-    assert update_sig_policy(true, UPD_ED_PUB_HEX) == SignaturePolicy.Required { pubkey_hex: UPD_ED_PUB_HEX }
-    assert update_sig_policy(false, UPD_ED_PUB_HEX) == SignaturePolicy.Optional { pubkey_hex: UPD_ED_PUB_HEX }
+test "Ed25519 signature policy is Required, fails closed on missing/tampered sigs, and stages valid sigs" {
+    assert update_sig_policy(UPD_ED_PUB_HEX) == SignaturePolicy.Required { pubkey_hex: UPD_ED_PUB_HEX }
 
-    let env_ok = parse_update_env("linux\t/home/alex/.local/bin/switchblade\t0\t320\t1\t\t")
+    let env_ok = upd_env("linux\t/home/alex/.local/bin/switchblade\t0\t320\t1\t\t")
     let st = update_init_state_with_build(env_ok, "/home/alex", true, "dev", "dev", 10, 1000, .Live)
     st.version = "0.1.0-dev.8"
-    st.sig_policy = update_sig_policy(true, UPD_ED_PUB_HEX)
+    st.sig_policy = update_sig_policy(UPD_ED_PUB_HEX)
 
     // Missing signature under Required fails closed without caching ETag or staging
     let unsigned_m = upd_signed_linux_manifest("0.1.0-dev.9", UPD_TEST_LIN_SHA, "")
@@ -367,13 +376,13 @@ test "updater retries same SHA after transient INSTALL_ERR and permanently refus
 }
 
 test "Windows UpdateEnv parsing, work root, eligibility gating, and windows-x64 stage->install" {
-    let env_ok = parse_update_env("windows\tC:\\\\Users\\\\alex\\\\AppData\\\\Local\\\\Programs\\\\Switchblade\\\\switchblade.exe\t0\t320\t1\t\t\t0")
+    let env_ok = upd_env("windows\tC:\\\\Users\\\\alex\\\\AppData\\\\Local\\\\Programs\\\\Switchblade\\\\switchblade.exe\t0\t320\t1\t\t\t0")
     assert env_ok.running_team == "windows"
     assert env_ok.bundle_path == "C:\\Users\\alex\\AppData\\Local\\Programs\\Switchblade\\switchblade.exe"
     assert !env_ok.disabled_by_policy && env_ok.idle_secs == 320 && env_ok.replaceable_ok && !env_ok.display_sleep_prevented
     assert update_target_for_env(env_ok) == "windows-x64"
 
-    let env_busy = parse_update_env("windows\tC:\\\\sb\\\\switchblade.exe\t0\t320\t1\t\t\t1")
+    let env_busy = upd_env("windows\tC:\\\\sb\\\\switchblade.exe\t0\t320\t1\t\t\t1")
     assert env_busy.display_sleep_prevented
 
     // Work root resolves SWITCHBLADE_HOME, explicit LOCALAPPDATA, or USERPROFILE fallback.
@@ -385,22 +394,22 @@ test "Windows UpdateEnv parsing, work root, eligibility gating, and windows-x64 
     assert update_work_root_for_env(env_ok, "C:\\Users\\alex") == "D:\\LocalData\\$BRAND_DIR\\updates"
     assert update_work_root_for_env(env_ok, "SWITCHBLADE_HOME=C:\\sb-iso") == "C:\\sb-iso\\cache\\updates"
 
-    // Eligibility: local builds stay off unless SWITCHBLADE_UPDATE_SERVICE is set; dev/stable are on when replaceable.
+    // Eligibility: local builds stay off unless a feed on this computer is set; dev and stable are on.
     let local_off = update_init_state_with_build(env_ok, "C:\\Users\\alex", true, "local", "local", 12, 1000, .Live)
     assert !local_off.enabled && local_off.status == UpdateStatus.Off && local_off.target == "windows-x64"
     assert !update_init_state_with_build(env_ok, "C:\\Users\\alex", true, "stable", "github", 12, 1000, .Live).enabled
 
-    let env_ov = parse_update_env("windows\tC:\\\\sb\\\\switchblade.exe\t0\t320\t1\t\thttp://127.0.0.1:8787/release\t0")
+    let env_ov = upd_env("windows\tC:\\\\sb\\\\switchblade.exe\t0\t320\t1\t\thttp://127.0.0.1:8787/release\t0")
     let local_ov = update_init_state_with_build(env_ov, "C:\\Users\\alex", true, "local", "local", 12, 1000, .Live)
     assert local_ov.enabled && local_ov.channel == "dev" && local_ov.target == "windows-x64"
 
     let stable_on = update_init_state_with_build(env_ok, "C:\\Users\\alex", true, "stable", "stable", 12, 1000, .Live)
     assert stable_on.enabled && stable_on.channel == "stable" && stable_on.target == "windows-x64"
 
-    let env_ro = parse_update_env("windows\tC:\\\\Program Files\\\\Switchblade\\\\switchblade.exe\t0\t320\t0\tnot writable\t\t0")
-    assert !update_init_state_with_build(env_ro, "C:\\Users\\alex", true, "stable", "stable", 12, 1000, .Live).enabled
+    let env_ro = upd_env("windows\tC:\\\\Program Files\\\\Switchblade\\\\switchblade.exe\t0\t320\t0\tnot writable\t\t0")
+    assert update_init_state_with_build(env_ro, "C:\\Users\\alex", true, "stable", "stable", 12, 1000, .Live).enabled
 
-    let env_off = parse_update_env("windows\tC:\\\\sb\\\\switchblade.exe\t1\t320\t1\t\t\t0")
+    let env_off = upd_env("windows\tC:\\\\sb\\\\switchblade.exe\t1\t320\t1\t\t\t0")
     assert !update_init_state_with_build(env_off, "C:\\Users\\alex", true, "dev", "dev", 12, 1000, .Live).enabled
     assert !update_init_state_with_build(env_ok, "C:\\Users\\alex", true, "dev", "dev", 12, 1000, .Demo).enabled
     assert !update_init_state_with_build(env_ok, "C:\\Users\\alex", true, "dev", "dev", 12, 1000, .Headless).enabled
@@ -408,19 +417,20 @@ test "Windows UpdateEnv parsing, work root, eligibility gating, and windows-x64 
     // Full check -> stage -> ready -> install flow for windows-x64.
     let st = update_init_state_with_build(env_ok, "C:\\Users\\alex", true, "dev", "dev", 10, 1000, .Live)
     st.version = "0.1.0-dev.8"
+    st.sig_policy = SignaturePolicy.Optional { pubkey_hex: "" }
     assert st.enabled && st.target == "windows-x64" && st.work_root == "D:\\LocalData\\$BRAND_DIR\\updates"
     let a1 = update_begin_check(mut st, true, 1000)
     assert a1 == UpdateAction.Fetch {
-        url: "https://anoma.ly/release/switchblade/desktop/dev.json",
-        ua: "switchblade/dev/0.1.0-dev.8",
+        url: "$SWITCHBLADE_RELEASE_SERVICE/orlok/desktop/dev.json",
+        ua: "orlok/dev/0.1.0-dev.8",
         etag: "",
     }
-    let manifest = "{\"schema\":1,\"app\":\"switchblade\",\"artifact\":\"desktop\",\"channel\":\"dev\",\"sequence\":27,\"published_at\":\"2026-12-29T00:00:00Z\",\"release\":{\"version\":\"0.1.0-dev.9\",\"rollout_percent\":100,\"targets\":{\"windows-x64\":{\"url\":\"/release/switchblade/files/$UPD_TEST_WIN_SHA/switchblade-0.1.0-dev.9-windows-x64.exe\",\"size\":12000000,\"sha256\":\"$UPD_TEST_WIN_SHA\"}},\"distributions\":[{\"kind\":\"direct\"}]}}"
+    let manifest = "{\"schema\":1,\"app\":\"orlok\",\"artifact\":\"desktop\",\"channel\":\"dev\",\"sequence\":27,\"published_at\":\"2026-12-29T00:00:00Z\",\"release\":{\"version\":\"0.1.0-dev.9\",\"rollout_percent\":100,\"targets\":{\"windows-x64\":{\"url\":\"/release/orlok/files/$UPD_TEST_WIN_SHA/switchblade-0.1.0-dev.9-windows-x64.exe\",\"size\":12000000,\"sha256\":\"$UPD_TEST_WIN_SHA\"}},\"distributions\":[{\"kind\":\"direct\"}]}}"
     let r1 = update_apply_wire_event(mut st, "MANIFEST\t\"w1\"\t$manifest", 1005)
     assert st.status == UpdateStatus.Downloading { version: "0.1.0-dev.9" }
     assert r1.action == UpdateAction.Stage {
-        url: "https://anoma.ly/release/switchblade/files/$UPD_TEST_WIN_SHA/switchblade-0.1.0-dev.9-windows-x64.exe",
-        ua: "switchblade/dev/0.1.0-dev.8",
+        url: "$ORLOK_RELEASES/download/v0.1.0-dev.9/switchblade-0.1.0-dev.9-windows-x64.exe",
+        ua: "orlok/dev/0.1.0-dev.8",
         sha256: UPD_TEST_WIN_SHA,
         size: 12000000,
         version: "0.1.0-dev.9",
@@ -444,7 +454,7 @@ test "Windows UpdateEnv parsing, work root, eligibility gating, and windows-x64 
 }
 
 test "UpdateStatus.pill_label keeps the installed version visible across every state" {
-    assert UpdateStatus.Off.pill_label("0.1.8") == "v0.1.8 · Local"
+    assert UpdateStatus.Off.pill_label("0.1.8") == "v0.1.8 · Can’t update"
     assert UpdateStatus.Idle.pill_label("0.1.8") == "v0.1.8 · Check"
     assert UpdateStatus.Checking.pill_label("0.1.8") == "v0.1.8 · Checking…"
     assert UpdateStatus.UpToDate.pill_label("0.1.8") == "v0.1.8 · Up to date"
@@ -454,7 +464,7 @@ test "UpdateStatus.pill_label keeps the installed version visible across every s
     assert (UpdateStatus.Installing { version: "0.1.9" }).pill_label("0.1.8") == "v0.1.8 · Installing…"
     assert (UpdateStatus.Failed { message: "offline" }).pill_label("0.1.8") == "v0.1.8 · Retry"
 
-    assert UpdateStatus.Off.pill_label("") == "Local"
+    assert UpdateStatus.Off.pill_label("") == "Can’t update"
     assert UpdateStatus.UpToDate.pill_label("") == "Up to date"
     assert (UpdateStatus.Available { version: "0.1.9" }).pill_label("") == "Install 0.1.9"
 }

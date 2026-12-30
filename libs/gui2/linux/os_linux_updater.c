@@ -324,6 +324,8 @@ static bool upd_relaunch_linux_and_exit(uint64_t host, const char *dest_exe, cha
             if (kill(self_pid, 0) != 0) break;
             nanosleep(&ts, NULL);
         }
+        // An AppImage stays mounted for as long as any process holds the pipe that it was started with.
+        for (int fd = 3; fd < 1024; fd++) close(fd);
         char *argv[] = { (char *)dest_exe, (char *)"--background", NULL };
         execv(dest_exe, argv);
         _exit(127);
@@ -433,6 +435,15 @@ static void *upd_install_thread(void *arg) {
         return NULL;
     }
     close(out_fd);
+
+    if (!sb_upd_starts(tmp_dest, j->ver)) {
+        unlink(tmp_dest);
+        if (j->staged_dir[0]) (void)sb_upd_rm_rf_nofollow(j->staged_dir, 0);
+        const char *f[] = { "INSTALL_ERR", j->sha_lower, "the new version doesn’t start here, so this one stays" };
+        upd_notify_fields(j->host, f, 3);
+        free(j);
+        return NULL;
+    }
 
     if (rename(tmp_dest, j->dest_exe) != 0) {
         char msg[256];

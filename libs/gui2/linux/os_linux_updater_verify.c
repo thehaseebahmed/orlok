@@ -206,6 +206,23 @@ bool sb_upd_rm_rf_nofollow(const char *path, int depth) {
     return ok;
 }
 
+// The AppImage that this process runs from. $APPIMAGE alone doesn't tell: a program started by another
+// AppImage, such as a terminal, inherits it. Our own executable must be inside its $APPDIR too.
+static bool upd_own_appimage(const char *exe, char *out, size_t out_sz) {
+    const char *image = getenv("APPIMAGE"), *dir = getenv("APPDIR");
+    if (!image || image[0] != '/' || !dir || dir[0] != '/' || strlen(image) >= out_sz) return false;
+    size_t n = strlen(dir);
+    while (n > 1 && dir[n - 1] == '/') n--;
+    if (strncmp(exe, dir, n) != 0 || exe[n] != '/') return false;
+    uint8_t head[11] = {0};
+    int fd = open(image, O_RDONLY | O_CLOEXEC);
+    ssize_t got = fd >= 0 ? read(fd, head, sizeof(head)) : -1;
+    if (fd >= 0) close(fd);
+    if (got != (ssize_t)sizeof(head) || memcmp(head, "\x7f" "ELF", 4) != 0 || memcmp(head + 8, "AI\x02", 3) != 0) return false;
+    snprintf(out, out_sz, "%s", image);
+    return true;
+}
+
 bool sb_upd_resolve_self_exe(char *out, size_t out_sz) {
     if (!out || out_sz < 2) return false;
     ssize_t n = readlink("/proc/self/exe", out, out_sz - 1);
@@ -216,6 +233,8 @@ bool sb_upd_resolve_self_exe(char *out, size_t out_sz) {
     if ((size_t)n > sfx_len && strcmp(out + (size_t)n - sfx_len, del_sfx) == 0) {
         out[(size_t)n - sfx_len] = 0;
     }
+    char image[LINUX_UPD_PATH_MAX];
+    if (upd_own_appimage(out, image, sizeof(image)) && strlen(image) < out_sz) snprintf(out, out_sz, "%s", image);
     return out[0] == '/';
 }
 
@@ -253,11 +272,6 @@ static bool upd_path_owned_by_pkg(const char *exe_path) {
 
 bool sb_upd_check_exe_replaceable(const char *exe_path, char *err_out, size_t err_sz) {
     if (err_out && err_sz > 0) err_out[0] = 0;
-    const char *appimage = getenv("APPIMAGE");
-    if (appimage && appimage[0]) {
-        if (err_out) snprintf(err_out, err_sz, "AppImage install: download the latest AppImage to update");
-        return false;
-    }
     if (!exe_path || exe_path[0] != '/') {
         if (err_out) snprintf(err_out, err_sz, "could not resolve running executable");
         return false;
@@ -496,6 +510,18 @@ int sb_upd_run_curl(
         return -1;
     }
     return http_status;
+}
+
+// Whether the new version starts here: it has to print its own version. An executable that can't, for
+// example because a library is missing, must not replace one that works.
+bool sb_upd_starts(const char *path, const char *version) {
+    char want[192], out[256] = {0};
+    snprintf(want, sizeof(want), BRAND_CLI " %s (", version);
+    char *argv[] = { (char *)path, (char *)"--version", NULL };
+    Gui2LinuxChildOpts opts = { .timeout_ms = 20000, .merge_stderr = false, .drain_to_eof = true };
+    int code = 127;
+    (void)gui2_linux_run_child(argv, &opts, out, sizeof(out), &code);
+    return code == 0 && strncmp(out, want, strlen(want)) == 0;
 }
 
 bool sb_upd_is_elf64_bin(const char *path) {

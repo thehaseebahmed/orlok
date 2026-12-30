@@ -303,7 +303,7 @@ priv fn view_emit_settings_row(mut vs: LauncherViewState, s: SettingsSnapshot, r
         SettingRow.ScreenShare => view_emit_widget_switch(mut vs, cy, s.screen_share_private, clip)
         SettingRow.AutoUpdates => view_emit_widget_switch(mut vs, cy, s.auto_updates, clip)
         SettingRow.CheckUpdates => {
-            let lbl = if s.update_pill.len() > 0 { s.update_pill.clone() } else { "v$SWITCHBLADE_VERSION · Local" }
+            let lbl = if s.update_pill.len() > 0 { s.update_pill.clone() } else { "v$SWITCHBLADE_VERSION · Can’t update" }
             if s.update_ready {
                 view_emit_row_pill(mut vs, row_pill_rect(right, cy, header_pill_lead_w(lbl)), RowPill { label: lbl, dot: .Some(Signal.Ok), ink: Ink.Title }, clip)
             } else {
@@ -381,6 +381,10 @@ priv fn render_settings_view(
             } else {
                 view_emit_settings_hotkey_row(mut vs, s.hotkey_rows[row_i - ext_end].clone(), ry, is_sel, list_clip)
             }
+        }
+        if !s.filtering && s.tab == SettingsSection.Updates {
+            let r = ui.Rect { x: ROW_TEXT_X, y: lv.row_y(scroll_y, lv.count) + (ROW_H - 18.0) * 0.5, w: PANEL_W - SPINE_X - ROW_TEXT_X, h: 18.0 }
+            view_text(mut vs, r, list_clip, s.update_note, size: TYPE_UI, ink: Ink.Faint)
         }
         if !s.filtering && s.tab == SettingsSection.Hotkeys {
             view_emit_hotkeys_tab_note(mut vs, s.hotkey_rows, s.summon_conflict, lv, scroll_y, list_clip)

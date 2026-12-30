@@ -654,7 +654,7 @@ test "Settings Updates tab shows the installed version in every update state wit
     st.panel.settings.tab = SettingsSection.Updates
     st.rt.updater.version = "0.1.8"
     let cases: Vec<(UpdateStatus, str)> = [
-        (UpdateStatus.Off, "v0.1.8 · Local"),
+        (UpdateStatus.Off, "v0.1.8 · Can’t update"),
         (UpdateStatus.Idle, "v0.1.8 · Check"),
         (UpdateStatus.Checking, "v0.1.8 · Checking…"),
         (UpdateStatus.UpToDate, "v0.1.8 · Up to date"),
