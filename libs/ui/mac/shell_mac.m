@@ -94,6 +94,10 @@ typedef struct MacShell {
     NSView            *overlay_metal_view;
     // Left-button drag owner latched at LeftMouseDown (main thread only): 0 none, 1 Blood, 2 hosted sibling.
     uint8_t            left_drag_owner;
+    // Optional file-URL drag-and-drop hook (main thread only).
+    UiFileDropFn       drop_fn;
+    void              *drop_ctx;
+    bool               drag_hovering;
     // Native glass and frost behind the whole window, made the first time blood_ui_set_glass asks
     // for them; glass_native says glass_view is an NSGlassEffectView rather than its fallback.
     NSView            *glass_view;
@@ -1580,6 +1584,12 @@ static void shell_push_pointer_move(MacShell *s, NSPoint win_pt, uint64_t ts) {
     (void)point;
     return NSNotFound;
 }
+
+- (NSInteger)windowLevel {
+    // InputMethodKit defaults candidate panels to NSFloatingWindowLevel unless a client in a
+    // higher window (such as the NSStatusWindowLevel launcher panel) reports its own level.
+    return self.window ? self.window.level : NSNormalWindowLevel;
+}
 @end
 
 static void fan_out_quit(void) {
@@ -1675,25 +1685,38 @@ static void install_focus_watch(MacShell *s) {
         if (!s->activating && s->window.isKeyWindow && app.processIdentifier == s->shown_over_pid) return;
         emit_panel_blur(s);
     }];
+}
+
+static void remove_global_mouse_mon(MacShell *s) {
+    if (s && s->global_mouse_mon) {
+        [NSEvent removeMonitor:s->global_mouse_mon];
+        s->global_mouse_mon = nil;
+    }
+}
+
+static void install_global_mouse_mon(MacShell *s) {
+    if (!s || s->headless || !s->is_panel || s->no_key || s->global_mouse_mon) return;
     NSEventMask click_mask = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown;
     s->global_mouse_mon = [NSEvent addGlobalMonitorForEventsMatchingMask:click_mask
                                                                  handler:^(NSEvent *ev) {
         if (!s->window || !s->visible || s->changing_policy || !s->window.isVisible) return;
-        if (ev && ev.windowNumber != 0 && [NSApp windowWithWindowNumber:ev.windowNumber] != nil) return;
-        NSPoint pt = [NSEvent mouseLocation];
-        if (NSPointInRect(pt, s->window.frame)) return;
-        for (NSWindow *w in [NSApp windows]) {
-            if (w != s->window && w.isVisible && NSPointInRect(pt, w.frame)) return;
+        if (ev && ev.windowNumber != 0) {
+            NSWindow *hit = [NSApp windowWithWindowNumber:ev.windowNumber];
+            if (hit && !hit.ignoresMouseEvents) return;
         }
+        NSPoint pt = [NSEvent mouseLocation];
+        if (!s->window.ignoresMouseEvents && NSPointInRect(pt, s->window.frame)) return;
+        for (NSWindow *w in [NSApp windows]) {
+            if (w != s->window && w.isVisible && !w.ignoresMouseEvents &&
+                w.alphaValue > 0.0 && NSPointInRect(pt, w.frame)) return;
+        }
+        s->drag_hovering = false;
         emit_panel_blur(s);
     }];
 }
 
 static void remove_focus_watch(MacShell *s) {
-    if (s->global_mouse_mon) {
-        [NSEvent removeMonitor:s->global_mouse_mon];
-        s->global_mouse_mon = nil;
-    }
+    remove_global_mouse_mon(s);
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
     if (s->app_resign_obs) {
         [nc removeObserver:s->app_resign_obs];
@@ -1759,11 +1782,19 @@ static void remove_focus_watch(MacShell *s) {
 }
 @end
 
-// Per-window delegate routing focus, close, and display-link ticks strictly to its own shell.
+// Per-window delegate routing focus, close, file drops, and display-link ticks strictly to its own shell.
 @interface UiWinDelegate : NSObject <NSWindowDelegate>
 @property (nonatomic, assign) uint64_t shellHandle;
 - (void)onDisplayLink:(id)link;
 @end
+@interface UiWinDelegate () <NSDraggingDestination>
+@end
+
+static bool ui_drag_has_file_url(id<NSDraggingInfo> sender) {
+    if (!sender || !sender.draggingPasteboard) return false;
+    return [sender.draggingPasteboard canReadObjectForClasses:@[[NSURL class]]
+                                                      options:@{ NSPasteboardURLReadingFileURLsOnlyKey: @YES }] ? true : false;
+}
 
 @implementation UiWinDelegate
 - (void)windowDidResignKey:(NSNotification *)n {
@@ -1776,11 +1807,93 @@ static void remove_focus_watch(MacShell *s) {
             if (s->is_panel && !s->activating && !s->no_key && s->metal_view) {
                 ic = s->metal_view.inputContext;
             }
-            inbox_push(s, (HostEvent){ .kind = UI_EV_BLUR, .t_ns = shell_now_ns(s) });
-            post_wakeup_event();
+            if (!s->drag_hovering) {
+                inbox_push(s, (HostEvent){ .kind = UI_EV_BLUR, .t_ns = shell_now_ns(s) });
+                post_wakeup_event();
+            }
         }
     }
     if (ic) [ic deactivate];
+}
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    bool has_fn = false;
+    {
+        BORROW_SHELL(s, self.shellHandle);
+        if (s && s->drop_fn) has_fn = true;
+    }
+    if (!has_fn || !ui_drag_has_file_url(sender)) return NSDragOperationNone;
+    {
+        BORROW_SHELL(s, self.shellHandle);
+        if (s) s->drag_hovering = true;
+    }
+    return NSDragOperationCopy;
+}
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
+    bool has_fn = false;
+    {
+        BORROW_SHELL(s, self.shellHandle);
+        if (s && s->drop_fn) has_fn = true;
+    }
+    return (has_fn && ui_drag_has_file_url(sender)) ? NSDragOperationCopy : NSDragOperationNone;
+}
+- (void)draggingExited:(id<NSDraggingInfo>)sender {
+    (void)sender;
+    BORROW_SHELL(s, self.shellHandle);
+    if (s) s->drag_hovering = false;
+}
+- (void)draggingEnded:(id<NSDraggingInfo>)sender {
+    (void)sender;
+    BORROW_SHELL(s, self.shellHandle);
+    if (s) s->drag_hovering = false;
+}
+- (BOOL)prepareForDragOperation:(id<NSDraggingInfo>)sender {
+    bool has_fn = false;
+    {
+        BORROW_SHELL(s, self.shellHandle);
+        if (s && s->drop_fn) has_fn = true;
+    }
+    bool ok = has_fn && ui_drag_has_file_url(sender);
+    if (!ok) {
+        BORROW_SHELL(s, self.shellHandle);
+        if (s) s->drag_hovering = false;
+    }
+    return ok ? YES : NO;
+}
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    UiFileDropFn fn = NULL;
+    void *ctx = NULL;
+    {
+        BORROW_SHELL(s, self.shellHandle);
+        if (s) {
+            s->drag_hovering = false;
+            fn = s->drop_fn;
+            ctx = s->drop_ctx;
+        }
+    }
+    if (!fn || !sender || !sender.draggingPasteboard) return NO;
+    NSArray<NSURL *> *urls = [sender.draggingPasteboard readObjectsForClasses:@[[NSURL class]]
+                                                                      options:@{ NSPasteboardURLReadingFileURLsOnlyKey: @YES }];
+    if (!urls || urls.count == 0) return NO;
+    NSMutableString *joined = [NSMutableString string];
+    for (NSURL *url in urls) {
+        if (!url.isFileURL) continue;
+        NSString *p = url.path;
+        if (!p || p.length == 0) continue;
+        if ([p rangeOfString:@"\n"].location != NSNotFound ||
+            [p rangeOfString:@"\r"].location != NSNotFound) continue;
+        if (joined.length > 0) [joined appendString:@"\n"];
+        [joined appendString:p];
+    }
+    if (joined.length == 0) return NO;
+    NSData *utf8 = [joined dataUsingEncoding:NSUTF8StringEncoding];
+    if (!utf8 || utf8.length == 0) return NO;
+    fn(ctx, (const char *)utf8.bytes, (uint64_t)utf8.length);
+    return YES;
+}
+- (void)concludeDragOperation:(id<NSDraggingInfo>)sender {
+    (void)sender;
+    BORROW_SHELL(s, self.shellHandle);
+    if (s) s->drag_hovering = false;
 }
 - (void)windowDidBecomeKey:(NSNotification *)n {
     (void)n;
@@ -2179,7 +2292,9 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
     @autoreleasepool {
         if (!visible) {
             s->icon_ready_while_hidden = false;
+            s->drag_hovering = false;
             s->shown_over_pid = 0;
+            remove_global_mouse_mon(s);
             set_display_link_active(s, false);
             [s->window orderOut:nil];
             // Hiding a key panel while this app is active hands focus back to the app the user
@@ -2194,7 +2309,10 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
         } else {
             focus_window(s);
         }
-        if (visible) [s->frost_view applyBlurRadius];
+        if (visible) {
+            install_global_mouse_mon(s);
+            [s->frost_view applyBlurRadius];
+        }
         if (visible && !was_visible && s->icon_ready_while_hidden) {
             s->icon_ready_while_hidden = false;
             inbox_push(s, (HostEvent){ .kind = 1u, .mods = 0, .a = 0, .b = 0, .t_ns = shell_now_ns(s) });
@@ -3612,7 +3730,7 @@ uint64_t blood_ui_display_at_pointer(uint64_t host, UiDisplayMetrics *out, uint6
         NSScreen *target = nil;
         NSArray<NSScreen *> *screens = [NSScreen screens];
         for (NSScreen *scr in screens) {
-            if (NSPointInRect(mouse, scr.frame)) {
+            if (NSMouseInRect(mouse, scr.frame, NO)) {
                 target = scr;
                 break;
             }
@@ -3797,7 +3915,7 @@ uint64_t blood_ui_set_ui_scale(uint64_t host, uint64_t scale_milli) {
             NSPoint mouse = [NSEvent mouseLocation];
             NSScreen *target = s->window.screen ?: [NSScreen mainScreen];
             for (NSScreen *scr in [NSScreen screens]) {
-                if (NSPointInRect(mouse, scr.frame)) {
+                if (NSMouseInRect(mouse, scr.frame, NO)) {
                     target = scr;
                     break;
                 }
@@ -3914,9 +4032,11 @@ uint64_t blood_ui_hide_to_app(uint64_t host, int32_t target_pid) {
     if (!s) return 0u;
     atomic_store_explicit(&s->visible, false, memory_order_release);
     s->icon_ready_while_hidden = false;
+    s->drag_hovering = false;
     s->shown_over_pid = 0;
     if (s->headless || !s->window) return 1u;
     @autoreleasepool {
+        remove_global_mouse_mon(s);
         set_display_link_active(s, false);
         [s->window orderOut:nil];
         NSRunningApplication *target = target_pid > 0
@@ -3964,8 +4084,12 @@ uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint6
     if (!s || !cursor || count == 0u) return 0u;
     UiImeCursor next = cursor[0];
     bool deactivated = false;
+    bool moved_while_marked = false;
     pthread_mutex_lock(&s->mu);
     deactivated = (s->ime_cursor.active != 0u && next.active == 0u);
+    moved_while_marked = (next.active != 0u && s->ime_preedit_len > 0u &&
+        (s->ime_cursor.x != next.x || s->ime_cursor.y != next.y ||
+         s->ime_cursor.w != next.w || s->ime_cursor.h != next.h));
     s->ime_cursor = next;
     if (next.active == 0u) {
         s->ime_preedit_len = 0u;
@@ -3975,9 +4099,10 @@ uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint6
         s->ime_had_preedit = false;
     }
     pthread_mutex_unlock(&s->mu);
-    if (deactivated && !s->headless && s->metal_view) {
+    if (!s->headless && s->metal_view && (deactivated || moved_while_marked)) {
         @autoreleasepool {
-            [s->metal_view.inputContext discardMarkedText];
+            if (deactivated) [s->metal_view.inputContext discardMarkedText];
+            else [s->metal_view.inputContext invalidateCharacterCoordinates];
         }
     }
     return 1u;
@@ -4021,6 +4146,24 @@ void blood_mac_set_post_pass(uint64_t host, UiMetalPostPassFn fn, void *ctx) {
     BORROW_SHELL(s, host);
     if (!s || !s->metal) return;
     ui_metal_set_post_pass(s->metal, fn, ctx);
+}
+
+void blood_mac_set_file_drop_handler(uint64_t host, UiFileDropFn fn, void *ctx) {
+    NSWindow *win = nil;
+    {
+        BORROW_SHELL(s, host);
+        if (!s || s->headless) return;
+        s->drop_fn = fn;
+        s->drop_ctx = fn ? ctx : NULL;
+        if (!fn) s->drag_hovering = false;
+        win = s->window;
+    }
+    if (!win) return;
+    if (fn) {
+        [win registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+    } else {
+        [win unregisterDraggedTypes];
+    }
 }
 
 uint32_t blood_mac_register_material(

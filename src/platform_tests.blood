@@ -101,7 +101,7 @@ test "anti-macOS-leak detector catches substrings and standalone Mac/Dock words 
 
 test "Linux builtin commands, programs, and fallback toasts have zero macOS leaks while keeping working Linux actions" {
     let cmds = builtin_commands_for(Platform.Linux)
-    assert cmds.len() == 88
+    assert cmds.len() == 92
     assert !has_cmd_action(cmds, SystemAction.OpenBluetooth)
     for c in cmds {
         assert c.support.supports(Platform.Linux)
@@ -145,10 +145,10 @@ test "Linux builtin commands, programs, and fallback toasts have zero macOS leak
         SystemAction.OpenTimers, SystemAction.MediaPlayPause, SystemAction.MediaNext,
         SystemAction.MediaPrev, SystemAction.MediaCopyTrack,
         SystemAction.CopyLatestDownload, SystemAction.OpenLatestDownload,
-        SystemAction.OpenSettings, SystemAction.EditAiModel, SystemAction.OpenOnboarding, SystemAction.OpenCalcHistory, SystemAction.CheckUpdates, SystemAction.SendFeedback, SystemAction.QuitSwitchblade, SystemAction.ResetWindowPosition,
+        SystemAction.OpenSettings, SystemAction.EditAiModel, SystemAction.OpenOnboarding, SystemAction.OpenWhatsNew, SystemAction.OpenCalcHistory, SystemAction.CheckUpdates, SystemAction.SendFeedback, SystemAction.QuitSwitchblade, SystemAction.ResetWindowPosition,
         SystemAction.Restart, SystemAction.ShutDown, SystemAction.LogOut, SystemAction.Sleep,
-        SystemAction.ToggleMicMute, SystemAction.OpenTrash, SystemAction.OpenSystemMonitor, SystemAction.OpenTranslator,
-        SystemAction.WindowLeftHalf, SystemAction.WindowRightHalf, SystemAction.WindowTopHalf, SystemAction.WindowBottomHalf, SystemAction.WindowFirstThird, SystemAction.WindowCenterThird, SystemAction.WindowLastThird, SystemAction.WindowFirstTwoThirds, SystemAction.WindowLastTwoThirds, SystemAction.WindowTopLeftQuarter, SystemAction.WindowTopRightQuarter, SystemAction.WindowBottomLeftQuarter, SystemAction.WindowBottomRightQuarter, SystemAction.WindowMaximize, SystemAction.WindowAlmostMaximize, SystemAction.WindowMaximizeWidth, SystemAction.WindowMaximizeHeight, SystemAction.WindowCenter, SystemAction.WindowReasonableSize, SystemAction.WindowRestore, SystemAction.WindowNextDisplay, SystemAction.WindowPreviousDisplay, SystemAction.WindowMakeLarger, SystemAction.WindowMakeSmaller, SystemAction.WindowMoveUp, SystemAction.WindowMoveDown, SystemAction.WindowMoveLeft, SystemAction.WindowMoveRight, SystemAction.WindowCenterHalf, SystemAction.WindowCenterThreeFourths, SystemAction.WindowTopCenterSixth, SystemAction.WindowMoveToLeftEdge, SystemAction.WindowMoveToRightEdge, SystemAction.WindowMoveToTopEdge, SystemAction.WindowMoveToBottomEdge, SystemAction.WindowToggleFullscreen,
+        SystemAction.ToggleMicMute, SystemAction.OpenTrash, SystemAction.OpenSystemMonitor, SystemAction.OpenTranslator, SystemAction.OpenScratchpad,
+        SystemAction.WindowLeftHalf, SystemAction.WindowRightHalf, SystemAction.WindowTopHalf, SystemAction.WindowBottomHalf, SystemAction.WindowFirstThird, SystemAction.WindowCenterThird, SystemAction.WindowLastThird, SystemAction.WindowFirstTwoThirds, SystemAction.WindowLastTwoThirds, SystemAction.WindowTopLeftQuarter, SystemAction.WindowTopRightQuarter, SystemAction.WindowBottomLeftQuarter, SystemAction.WindowBottomRightQuarter, SystemAction.WindowMaximize, SystemAction.WindowAlmostMaximize, SystemAction.WindowMaximizeWidth, SystemAction.WindowMaximizeHeight, SystemAction.WindowCenter, SystemAction.WindowReasonableSize, SystemAction.WindowRestore, SystemAction.WindowNextDisplay, SystemAction.WindowPreviousDisplay, SystemAction.WindowMakeLarger, SystemAction.WindowMakeSmaller, SystemAction.WindowMoveUp, SystemAction.WindowMoveDown, SystemAction.WindowMoveLeft, SystemAction.WindowMoveRight, SystemAction.WindowCenterHalf, SystemAction.WindowFirstThreeFourths, SystemAction.WindowCenterThreeFourths, SystemAction.WindowLastThreeFourths, SystemAction.WindowTopCenterSixth, SystemAction.WindowMoveToLeftEdge, SystemAction.WindowMoveToRightEdge, SystemAction.WindowMoveToTopEdge, SystemAction.WindowMoveToBottomEdge, SystemAction.WindowToggleFullscreen,
     ] {
         assert has_cmd_action(cmds, kept)
     }
@@ -190,7 +190,7 @@ test "Linux builtin commands, programs, and fallback toasts have zero macOS leak
                 SystemAction.ShowDesktop, SystemAction.HideOtherApps, SystemAction.UnhideAllApps,
                 SystemAction.RestartFrontmostApp, SystemAction.DismissNotifications,
                 SystemAction.JoinNextMeeting, SystemAction.CreateEvent,
-                SystemAction.WindowLeftHalf, SystemAction.WindowRightHalf, SystemAction.WindowTopHalf, SystemAction.WindowBottomHalf, SystemAction.WindowFirstThird, SystemAction.WindowCenterThird, SystemAction.WindowLastThird, SystemAction.WindowFirstTwoThirds, SystemAction.WindowLastTwoThirds, SystemAction.WindowTopLeftQuarter, SystemAction.WindowTopRightQuarter, SystemAction.WindowBottomLeftQuarter, SystemAction.WindowBottomRightQuarter, SystemAction.WindowMaximize, SystemAction.WindowAlmostMaximize, SystemAction.WindowMaximizeWidth, SystemAction.WindowMaximizeHeight, SystemAction.WindowCenter, SystemAction.WindowReasonableSize, SystemAction.WindowRestore, SystemAction.WindowNextDisplay, SystemAction.WindowPreviousDisplay, SystemAction.WindowMakeLarger, SystemAction.WindowMakeSmaller, SystemAction.WindowMoveUp, SystemAction.WindowMoveDown, SystemAction.WindowMoveLeft, SystemAction.WindowMoveRight, SystemAction.WindowCenterHalf, SystemAction.WindowCenterThreeFourths, SystemAction.WindowTopCenterSixth, SystemAction.WindowMoveToLeftEdge, SystemAction.WindowMoveToRightEdge, SystemAction.WindowMoveToTopEdge, SystemAction.WindowMoveToBottomEdge, SystemAction.WindowToggleFullscreen,
+                SystemAction.WindowLeftHalf, SystemAction.WindowRightHalf, SystemAction.WindowTopHalf, SystemAction.WindowBottomHalf, SystemAction.WindowFirstThird, SystemAction.WindowCenterThird, SystemAction.WindowLastThird, SystemAction.WindowFirstTwoThirds, SystemAction.WindowLastTwoThirds, SystemAction.WindowTopLeftQuarter, SystemAction.WindowTopRightQuarter, SystemAction.WindowBottomLeftQuarter, SystemAction.WindowBottomRightQuarter, SystemAction.WindowMaximize, SystemAction.WindowAlmostMaximize, SystemAction.WindowMaximizeWidth, SystemAction.WindowMaximizeHeight, SystemAction.WindowCenter, SystemAction.WindowReasonableSize, SystemAction.WindowRestore, SystemAction.WindowNextDisplay, SystemAction.WindowPreviousDisplay, SystemAction.WindowMakeLarger, SystemAction.WindowMakeSmaller, SystemAction.WindowMoveUp, SystemAction.WindowMoveDown, SystemAction.WindowMoveLeft, SystemAction.WindowMoveRight, SystemAction.WindowCenterHalf, SystemAction.WindowFirstThreeFourths, SystemAction.WindowCenterThreeFourths, SystemAction.WindowLastThreeFourths, SystemAction.WindowTopCenterSixth, SystemAction.WindowMoveToLeftEdge, SystemAction.WindowMoveToRightEdge, SystemAction.WindowMoveToTopEdge, SystemAction.WindowMoveToBottomEdge, SystemAction.WindowToggleFullscreen,
             ] {
                 app_run_system_action(mut st, mut vs, host, blocked, 1000)
                 assert !has_macos_leak(st.overlay.toast)
@@ -208,7 +208,7 @@ test "Linux builtin commands, programs, and fallback toasts have zero macOS leak
 
 test "Linux Settings rows, sections, snapshot labels, and rendered text runs have zero macOS leaks" {
     let rows = settings_visible_rows_for("", Platform.Linux)
-    assert rows.len() == 45
+    assert rows.len() == 44
     for kept in [
         SettingRow.WindowGaps, SettingRow.AlmostMaximizeSize, SettingRow.WindowCycling, SettingRow.Accent, SettingRow.UiScale, SettingRow.LabsFocusedSearch, SettingRow.Widgets, SettingRow.Applications, SettingRow.Aliases, SettingRow.FallbackCommands,
         SettingRow.ClipboardHistory, SettingRow.ClipRetention,
@@ -278,7 +278,7 @@ test "Linux Settings rows, sections, snapshot labels, and rendered text runs hav
             vs.icons.clear()
             vs.text.clear()
         }
-        assert tab_rows == 42
+        assert tab_rows == 41
         st.overrides.ai_engine = AiEngine.OpenCode
         st.panel.settings.tab = SettingsSection.OpenCode
         let opencode_snap = settings_snapshot(st)
@@ -414,7 +414,7 @@ test "Linux built-in and loaded extensions exclude macOS-only packs and AppleScr
 test "macOS command and settings catalogs preserve every macOS feature unchanged" {
     let mac_cmds = builtin_commands_for(Platform.MacOS)
     let def_cmds = builtin_commands()
-    assert mac_cmds.len() == 124 && def_cmds.len() == 124
+    assert mac_cmds.len() == 128 && def_cmds.len() == 128
     let has_quit_all = for c in mac_cmds { if c.slug == CMD_SLUG_QUIT_ALL_APPS { break true } } else { false }
     let has_quit_other = for c in mac_cmds { if c.slug == CMD_SLUG_QUIT_ALL_OTHER_APPS { break true } } else { false }
     assert has_quit_all && has_quit_other
@@ -443,7 +443,7 @@ test "macOS command and settings catalogs preserve every macOS feature unchanged
     }
     let (mac_lock_prog, _) = cmd_program_for(SystemAction.LockScreen, Platform.MacOS)
     assert mac_lock_prog == "/usr/bin/osascript"
-    assert settings_visible_rows_for("", Platform.MacOS).len() == 62
+    assert settings_visible_rows_for("", Platform.MacOS).len() == 61
     assert settings_sections_for(Platform.MacOS).len() == 10
 }
 

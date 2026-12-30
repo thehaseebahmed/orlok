@@ -150,4 +150,103 @@ static void test_finder_catalog(NSString *tmp_root) {
         if (pass == 0) SEC_CHECK(changedCount == 3u);
         else SEC_CHECK(changedCount == 0u);
     }
+
+    // Xcode's direct nested tools in Contents/Applications and Contents/Developer/Applications
+    // are discovered (including renamed Xcode-beta.app installs and warm-cache upgrades), while
+    // other apps, dot-hidden entries, deeper subdirectories, and nested Xcode copies are ignored.
+    void (^makeApp)(NSString *, NSDictionary *) = ^(NSString *appPath, NSDictionary *plist) {
+        NSString *c = [appPath stringByAppendingPathComponent:@"Contents"];
+        SEC_CHECK([fm createDirectoryAtPath:c withIntermediateDirectories:YES attributes:nil error:nil]);
+        SEC_CHECK([plist writeToFile:[c stringByAppendingPathComponent:@"Info.plist"] atomically:YES]);
+    };
+
+    NSString *xcode = [apps stringByAppendingPathComponent:@"Xcode.app"];
+    makeApp(xcode, @{@"CFBundleIdentifier": @"com.apple.dt.Xcode", @"CFBundleName": @"Xcode"});
+    NSString *homeApps = [tmp_root stringByAppendingPathComponent:@"HomeApplications"];
+    NSString *xcodeBeta = [homeApps stringByAppendingPathComponent:@"Xcode-beta.app"];
+    makeApp(xcodeBeta, @{@"CFBundleIdentifier": @"com.apple.dt.Xcode", @"CFBundleName": @"Xcode"});
+
+    // Seed the cache with Xcode.app and Xcode-beta.app before their nested tools exist.
+    uint8_t xbuf[16384];
+    NSArray *xroots = @[@[apps, @3], @[homeApps, @1]];
+    uint64_t seedN = scan_app_roots(core, xroots, nil, NO, (const uint8_t *)path, strlen(path),
+                                    0, xbuf, sizeof(xbuf), NULL, NULL);
+    NSString *seedRows = [[NSString alloc] initWithBytes:xbuf length:seedN encoding:NSUTF8StringEncoding];
+    SEC_CHECK([seedRows componentsSeparatedByString:@"\n"].count == 7 && [seedRows hasSuffix:@"\n"]);
+
+    NSString *xcodeApps = [xcode stringByAppendingPathComponent:@"Contents/Applications"];
+    NSString *xcodeDevApps = [xcode stringByAppendingPathComponent:@"Contents/Developer/Applications"];
+    NSString *deviceHub = [xcodeApps stringByAppendingPathComponent:@"DeviceHub.app"];
+    NSString *instruments = [xcodeApps stringByAppendingPathComponent:@"Instruments.app"];
+    NSString *simulator = [xcodeDevApps stringByAppendingPathComponent:@"Simulator.app"];
+    NSString *fileMerge = [xcodeBeta stringByAppendingPathComponent:@"Contents/Applications/FileMerge.app"];
+    makeApp(deviceHub, @{
+        @"CFBundleIdentifier": @"com.apple.dt.Devices",
+        @"CFBundleDisplayName": @"Device Hub",
+        @"CFBundleName": @"DeviceHub",
+    });
+    makeApp(instruments, @{@"CFBundleIdentifier": @"com.apple.dt.Instruments", @"CFBundleName": @"Instruments"});
+    makeApp(simulator, @{@"CFBundleIdentifier": @"com.apple.iphonesimulator", @"CFBundleName": @"Simulator"});
+    makeApp(fileMerge, @{@"CFBundleIdentifier": @"com.apple.FileMerge", @"CFBundleName": @"FileMerge"});
+
+    // Direct child claiming com.apple.dt.Xcode must not trigger a second level of descent.
+    NSString *innerXcode = [xcodeApps stringByAppendingPathComponent:@"InnerXcode.app"];
+    makeApp(innerXcode, @{@"CFBundleIdentifier": @"com.apple.dt.Xcode", @"CFBundleName": @"InnerXcode"});
+    makeApp([innerXcode stringByAppendingPathComponent:@"Contents/Applications/TooDeep.app"],
+            @{@"CFBundleIdentifier": @"com.example.too-deep", @"CFBundleName": @"TooDeep"});
+
+    // Ignored: dot-hidden entries, deeper subdirectories, and non-Xcode Contents/Developer/Applications.
+    SEC_CHECK([fm createDirectoryAtPath:[xcodeApps stringByAppendingPathComponent:@".HiddenTool.app/Contents"]
+            withIntermediateDirectories:YES attributes:nil error:nil]);
+    SEC_CHECK([fm createDirectoryAtPath:[xcodeApps stringByAppendingPathComponent:@"Sub/DeepTool.app/Contents"]
+            withIntermediateDirectories:YES attributes:nil error:nil]);
+    SEC_CHECK([fm createDirectoryAtPath:[xcodeDevApps stringByAppendingPathComponent:@".HiddenDev.app/Contents"]
+            withIntermediateDirectories:YES attributes:nil error:nil]);
+    SEC_CHECK([fm createDirectoryAtPath:[xcodeDevApps stringByAppendingPathComponent:@"Sub/DeepDev.app/Contents"]
+            withIntermediateDirectories:YES attributes:nil error:nil]);
+    SEC_CHECK([fm createDirectoryAtPath:[other stringByAppendingPathComponent:@"Contents/Developer/Applications/DevHelper.app/Contents"]
+            withIntermediateDirectories:YES attributes:nil error:nil]);
+
+    // Symlink in a lower-priority root must deduplicate against the canonical nested tool.
+    SEC_CHECK([fm createSymbolicLinkAtPath:[homeApps stringByAppendingPathComponent:@"Instruments Link.app"]
+                       withDestinationPath:instruments error:nil]);
+
+    char devHubCanon[PATH_MAX], instCanon[PATH_MAX], simCanon[PATH_MAX], mergeCanon[PATH_MAX];
+    SEC_CHECK(realpath(deviceHub.fileSystemRepresentation, devHubCanon) != NULL);
+    SEC_CHECK(realpath(instruments.fileSystemRepresentation, instCanon) != NULL);
+    SEC_CHECK(realpath(simulator.fileSystemRepresentation, simCanon) != NULL);
+    SEC_CHECK(realpath(fileMerge.fileSystemRepresentation, mergeCanon) != NULL);
+    NSString *devHubRow = [NSString stringWithFormat:@"%s\t%s\t%@\tcom.apple.dt.Devices\tDeviceHub\tDevice Hub\t\t3\t0\t0\t",
+                           devHubCanon, devHubCanon, [[NSString stringWithUTF8String:devHubCanon] stringByDeletingLastPathComponent]];
+    NSString *instRow = [NSString stringWithFormat:@"%s\t%s\t%@\tcom.apple.dt.Instruments\tInstruments\t\t\t3\t0\t0\t",
+                         instCanon, instCanon, [[NSString stringWithUTF8String:instCanon] stringByDeletingLastPathComponent]];
+    NSString *simRow = [NSString stringWithFormat:@"%s\t%s\t%@\tcom.apple.iphonesimulator\tSimulator\t\t\t3\t0\t0\t",
+                        simCanon, simCanon, [[NSString stringWithUTF8String:simCanon] stringByDeletingLastPathComponent]];
+    NSString *mergeRow = [NSString stringWithFormat:@"%s\t%s\t%@\tcom.apple.FileMerge\tFileMerge\t\t\t1\t0\t0\t",
+                          mergeCanon, mergeCanon, [[NSString stringWithUTF8String:mergeCanon] stringByDeletingLastPathComponent]];
+
+    // Pass 0: warm cache upgrade (5 new nested apps); pass 1: cached hit; pass 2: forced reload.
+    for (int pass = 0; pass < 3; pass++) {
+        uint32_t changedCount = 0;
+        uint64_t xn = scan_app_roots(core, xroots, nil, NO, (const uint8_t *)path, strlen(path),
+                                     pass == 2, xbuf, sizeof(xbuf), test_catalog_count_changed, &changedCount);
+        NSString *xrows = [[NSString alloc] initWithBytes:xbuf length:xn encoding:NSUTF8StringEncoding];
+        SEC_CHECK([xrows componentsSeparatedByString:@"\n"].count == 12 && [xrows hasSuffix:@"\n"]);
+        SEC_CHECK([xrows containsString:devHubRow]);
+        SEC_CHECK([xrows containsString:instRow]);
+        SEC_CHECK([xrows containsString:simRow]);
+        SEC_CHECK([xrows containsString:mergeRow]);
+        SEC_CHECK([xrows containsString:@"\tcom.apple.dt.Xcode\tInnerXcode\t\t\t3\t0\t0\t"]);
+        SEC_CHECK(![xrows containsString:@"TooDeep"]);
+        SEC_CHECK(![xrows containsString:@".HiddenTool"]);
+        SEC_CHECK(![xrows containsString:@"DeepTool"]);
+        SEC_CHECK(![xrows containsString:@".HiddenDev"]);
+        SEC_CHECK(![xrows containsString:@"DeepDev"]);
+        SEC_CHECK(![xrows containsString:@"DevHelper"]);
+        SEC_CHECK(![xrows containsString:@"DockHelper"]);
+        SEC_CHECK(![xrows containsString:@"Helper"]);
+        SEC_CHECK(![xrows containsString:@"Instruments Link"]);
+        if (pass == 0) SEC_CHECK(changedCount == 5u);
+        else SEC_CHECK(changedCount == 0u);
+    }
 }

@@ -187,6 +187,10 @@ test "Storage keeps the same scan across a macOS access sheet and restores norma
             st.visible = true
             st.storage.request = 8
             app_apply_blur(mut st, host, false)
+            assert st.storage.awaiting_focus
+            app_hide(mut st, host)
+            assert !st.visible && st.mode is ViewMode.Storage && st.storage.request == 8 && !st.storage.awaiting_focus
+            st.visible = true
             app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 1000)
             assert st.mode is ViewMode.Root && st.storage.request == 0
         }
@@ -301,13 +305,13 @@ test "a blank Settings query lists the active tab and a filter lists every match
     assert all.len() == SETTING_ROW_COUNT && settings_visible_rows_for("   ", Platform.MacOS).len() == SETTING_ROW_COUNT
     assert settings_query_is_blank("") && settings_query_is_blank("   ") && !settings_query_is_blank(" glass ")
     let labs = settings_active_rows(SettingsSection.Labs, "   ", Platform.MacOS)
-    assert labs.len() == 3 && labs[0] == SettingRow.LabsExpandMotion && labs[1] == SettingRow.GlassKnobs && labs[2] == SettingRow.LabsGifMode
+    assert labs.len() == 2 && labs[0] == SettingRow.LabsExpandMotion && labs[1] == SettingRow.GlassKnobs
     let filt = settings_visible_rows_for("glass", Platform.MacOS)
     let from_labs = settings_active_rows(SettingsSection.Labs, "glass", Platform.MacOS)
     assert filt.len() == 2 && from_labs.len() == filt.len() && from_labs[0] == SettingRow.Glass && from_labs[1] == SettingRow.GlassKnobs
     let st = test_launcher(ViewMode.Settings, true)
     st.panel.settings.tab = SettingsSection.Labs
-    assert settings_state_viewport(st).count == 3 && settings_state_viewport(st).sections.len() == 0
+    assert settings_state_viewport(st).count == 2 && settings_state_viewport(st).sections.len() == 0
     st.query = "glass"
     assert settings_state_viewport(st).count == 2
 }
@@ -502,7 +506,7 @@ test "macOS IME cursor follows text modes, hotkey recording, onboarding, and Tra
             assert ime_last_active()
             ActionsMenuState.close(mut st.overlay.actions)
 
-            // Paste Deck and PanelCard overlays do not accept IME text.
+            // Paste Deck and non-editable PanelCard overlays do not accept IME text.
             st.mode = ViewMode.Clipboard
             st.overlay.paste_deck.open = true
             app_present(host, mut st, mut vs, 1000)
@@ -624,6 +628,7 @@ priv layer ClipTickPanel: Panel {
     fn present_icons(host: HostHandle, mut fb: ui.FrameBuffers, mut icons: Vec<ui.IconRun>, mut text: std.bytes.Bytes, flags: u64) {
         let _ = host; let _ = fb.quads.len(); let _ = icons.len(); let _ = text.len(); let _ = flags
     }
+    fn present_diag(host: HostHandle) -> str { let _ = host; "" }
     fn render_screenshot(host: HostHandle, mut fb: ui.FrameBuffers, mut icons: Vec<ui.IconRun>, mut text: std.bytes.Bytes, path: str) -> bool {
         let _ = host; let _ = fb.quads.len(); let _ = icons.len(); let _ = text.len(); let _ = path; false
     }
@@ -643,6 +648,8 @@ priv layer ClipTickPanel: Panel {
     fn confetti_fire(host: HostHandle, particles: [switchblade_host.ConfettiParticle], uniforms: [switchblade_host.ConfettiUniforms]) -> bool {
         let _ = host; let _ = particles.len(); let _ = uniforms.len(); false
     }
+    fn upload_image(host: HostHandle, id: u64, rgba: [u8], w: u64, h: u64) -> u64 { let _ = host; let _ = id; let _ = rgba.len(); let _ = w; let _ = h; 0 }
+    fn release_image(host: HostHandle, id: u64) { let _ = host; let _ = id }
     fn app_icon_path(slug: str) -> str { let _ = slug; "" }
 }
 

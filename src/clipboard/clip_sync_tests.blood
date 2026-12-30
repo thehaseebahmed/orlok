@@ -1,0 +1,93 @@
+/// Regression tests for shared link-preview file cleanup and link-preview fetch normalization.
+namespace switchblade
+
+priv fn cs_select_text(mut st: LauncherState, text: str) {
+    for i: u64 in 0..st.input.clip_indices.len() {
+        if st.clipboard.items[st.input.clip_indices[i]].text == text { st.selected = i }
+    }
+}
+
+priv fn cs_check_shared_delete(tag: str, keep: str, drop: str) needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let tmp = "${std.sys.temp_dir()}/sb-shared-$tag-${std.sys.Process.pid()}"
+    defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }
+    let st = test_launcher(ViewMode.Clipboard, false)
+    st.home = resolve_store_home("/Users/example", tmp)
+    let dir = app_link_preview_cache_dir(st.home)
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.make_dir_all(host_data_path(st.home, "clip-images"))?
+    st.clipboard = ClipboardHistory.new()
+    st.clipboard.recording = true
+    let keep_file = lp_media_dest(dir, link_cache_key_hex(keep), "thumb")
+    let drop_file = lp_media_dest(dir, link_cache_key_hex(drop), "thumb")
+    for (url, file) in [(keep.clone(), keep_file.clone()), (drop.clone(), drop_file.clone())] {
+        std.sys.Fs.write(file, std.bytes.of_str("picture"))?
+        assert ClipboardHistory.record(mut st.clipboard, url, 100)
+        assert ClipboardHistory.set_link_preview(mut st.clipboard, url, LinkPreview {
+            status: LinkPreviewStatus.Ready,
+            title: "Post",
+            thumb_path: file.clone(),
+            fetched_at_s: 100,
+        })
+    }
+    app_refresh_clip_keep_at(mut st, .None, 100)
+    cs_select_text(mut st, drop)
+    app_exec_clip_action(mut st, HostHandle { raw: 0 }, RowActionKind.DeleteClip, 10)
+    assert st.overlay.toast == "Deleted"
+    assert st.clipboard.items.len() == 1 && st.clipboard.items[0].text == keep
+    assert std.sys.Fs.exists(keep_file)?
+
+    // Deleting the final clip referencing the file removes it from the cache.
+    cs_select_text(mut st, keep)
+    app_exec_clip_action(mut st, HostHandle { raw: 0 }, RowActionKind.DeleteClip, 20)
+    assert st.clipboard.items.len() == 0
+    assert !std.sys.Fs.exists(keep_file)?
+}
+
+test "deleting one copy of a shared X or YouTube link keeps the cached preview image until the last copy is deleted" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            cs_check_shared_delete("x", "https://x.com/nasa/status/1894028471920384001", "https://x.com/nasa/status/1894028471920384001?s=20")?
+            cs_check_shared_delete("yt", "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=30s")?
+            cs_check_shared_delete("other", "https://x.com/nasa/status/1894028471920384001", "https://x.com/nasa/status/1894028471920384002")?
+        }
+    }
+}
+
+priv fn cs_fetch_and_apply(raw: str, want_url: str) needs { AppServices, HttpSimControl, std.sys.Clock } {
+    HttpSimControl.reset()
+    let st = test_launcher(ViewMode.Clipboard, false)
+    st.home = resolve_store_home("/Users/example", "/tmp/example-home")
+    st.visible = true
+    st.clipboard = ClipboardHistory.new()
+    st.clipboard.recording = true
+    assert ClipboardHistory.record(mut st.clipboard, raw, 100)
+    app_refresh_clip_keep_at(mut st, .None, 100)
+    assert st.clipboard.items[0].kind is ClipKind.Link
+    let host = HostHandle { raw: 1 }
+    app_maybe_fetch_selected_link(mut st, host, 1_000_000_000, 100)
+    app_maybe_fetch_selected_link(mut st, host, 2_000_000_000, 101)
+    let urls = HttpSimControl.requests().map(|r: HttpSimRequest| -> str { r.url.clone() })
+    assert urls.len() == 1 && urls[0] == want_url
+    assert st.clipboard.items[0].link_meta.status is LinkPreviewStatus.Pending
+    assert st.live.link_in_flight_url == want_url
+
+    // Completed wire record uses the normalized URL and must attach back to the original clip text.
+    let meta = LinkPreview { status: LinkPreviewStatus.Ready, title: "Loaded Post", fetched_at_s: 102 }
+    assert ClipboardHistory.set_link_preview(mut st.clipboard, want_url, meta)
+    assert st.clipboard.items[0].link_meta.status is LinkPreviewStatus.Ready
+    assert st.clipboard.items[0].link_meta.title == "Loaded Post"
+    assert st.clipboard.items[0].text == raw
+}
+
+test "links with trailing whitespace or mixed-case HTTPS scheme fetch and attach previews" {
+    provide { std.sys.Host, HttpSimStore, AppTest } {
+        provide { Http.Sim } {
+            cs_fetch_and_apply("https://example.com/post\n", "https://example.com/post")
+            cs_fetch_and_apply("https://example.com/post ", "https://example.com/post")
+            cs_fetch_and_apply("Https://example.com/post", "https://example.com/post")
+            cs_fetch_and_apply("HTTPS://example.com/post\n", "https://example.com/post")
+            cs_fetch_and_apply("https://example.com/post", "https://example.com/post")
+        }
+    }
+    assert classify_clip_text("https://example.com and more") is ClipKind.Text
+}

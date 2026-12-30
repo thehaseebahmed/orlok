@@ -1,0 +1,217 @@
+/// Regression tests for search, Unicode normalization, and staged-argument learning
+/// (#962, #963, #964, #969, #971, #1008).
+namespace switchblade
+
+// --- #962: decomposed titles in Browser Tabs, Search Menu Items, and Switch Window ---
+
+test "decomposed and composed accented titles match in tabs, menu items, and windows (#962)" {
+    let nfc_q = "R\u{e9}sum\u{e9}"
+    let nfd_q = "Re\u{301}sume\u{301}"
+    for name in ["R\u{e9}sum\u{e9}.pdf", "Re\u{301}sume\u{301}.pdf"] {
+        let tabs = tabs_parse_tsv("TABS_V1\nTAB\tcom.apple.Safari\tSafari\t1\t1\t1\t$name\thttps://files.example/1\n")
+        let wins = windows_parse_tsv("WINS_V1\nWIN\t1\t101\tcom.apple.Preview\tPreview\t\t$name\t5\t0\n")
+        let raw = "MENU_ITEMS_V1\t9\tcom.apple.Preview\tPreview\t\t0\t1\nP\t0\t2\tFile\nP\t1\t3\tOpen Recent\nI\t2\t0\t1\t0\t\t$name\n"
+        let parsed = menu_items_parse_tsv(raw)
+        assert parsed is .Some
+        let menu_items: Vec<MenuItem> = if parsed is .Some(m) { m.items } else { [] }
+        for q in [nfc_q.clone(), nfd_q.clone(), name.clone()] {
+            assert tabs_filter(tabs, q).len() == 1
+            assert windows_filter(wins, q, 0).len() == 1
+            assert menu_items_filter(menu_items, q).len() == 1
+        }
+        assert tabs_filter(tabs, "safari").len() == 1
+        assert windows_filter(wins, "preview", 0).len() == 1
+        assert menu_items_filter(menu_items, "recent").len() == 1
+    }
+}
+
+// --- #963: file ignore patterns and hidden paths with decomposed Unicode ---
+
+test "file ignore patterns and hidden paths match across NFC and NFD (#963)" {
+    let nfd = "Re\u{301}sume\u{301}"
+    let nfc = "R\u{e9}sum\u{e9}"
+    for pat_base in [nfc.clone(), nfd.clone()] {
+        for name_base in [nfc.clone(), nfd.clone()] {
+            assert file_glob_matches("$pat_base*", "/Users/alex/$name_base.pdf", false, Platform.MacOS)
+            assert file_glob_matches("$pat_base*", "/Users/alex/$name_base", true, Platform.MacOS)
+            assert !file_glob_matches("$pat_base*", "/Users/alex/$name_base/inside.txt", false, Platform.MacOS)
+            assert file_glob_matches("$pat_base/", "/Users/alex/$name_base/inside.txt", false, Platform.MacOS)
+            assert file_glob_matches("$pat_base*/", "/Users/alex/$name_base/inside.txt", false, Platform.MacOS)
+            assert file_glob_matches(pat_base, "/Users/alex/$name_base/inside.txt", false, Platform.MacOS)
+            assert file_glob_excludes_subtree("$pat_base/", "/Users/alex/$name_base", Platform.MacOS)
+            assert file_path_matches_excluded("/Users/alex/$name_base/inside.txt", "/Users/alex/$pat_base", Platform.MacOS)
+            assert file_glob_matches("$pat_base*", "/home/alex/$name_base.pdf", false, Platform.Linux)
+        }
+    }
+    // Linux remains case-sensitive after NFC normalization.
+    assert !file_glob_matches("r\u{e9}sum\u{e9}*", "/home/alex/$nfd.pdf", false, Platform.Linux)
+    assert file_glob_matches("r\u{e9}sum\u{e9}*", "/Users/alex/$nfd.pdf", false, Platform.MacOS)
+
+    provide { std.sys.Host } {
+        let root = idxt_fixture_root("decomposed-ignore-963")
+        defer { let _ = std.sys.Fs.remove_tree(root) ?? () }
+        idxt_write_files(["$root/$nfd.pdf", "$root/$nfd/inside.txt", "$root/plain.pdf"])
+
+        // Basename wildcard hides the decomposed file and folder while preserving #779 child semantics.
+        let ov_wild = OverrideStore.new()
+        assert OverrideStore.ignore_file_pattern(mut ov_wild, "$nfc*")
+        assert OverrideStore.ignore_file_pattern(mut ov_wild, "plain*")
+        let idx_wild = index_files_soa_filtered(root, [root.clone()], 7, 40000, WinEnv {}, FileIgnoreFilter.from_overrides(ov_wild, Platform.MacOS))
+        assert !idx_wild.paths.contains("$root/plain.pdf")
+        assert !idx_wild.paths.contains("$root/$nfd.pdf")
+        assert !idx_wild.paths.contains("$root/$nfd")
+        assert idx_wild.paths.contains("$root/$nfd/inside.txt")
+
+        // Adding a trailing-slash subtree pattern (or hiding the folder path) hides descendants too.
+        let ov_sub = OverrideStore.new()
+        assert OverrideStore.ignore_file_pattern(mut ov_sub, "$nfc*")
+        assert OverrideStore.ignore_file_pattern(mut ov_sub, "$nfc/")
+        let idx_sub = index_files_soa_filtered(root, [root.clone()], 7, 40000, WinEnv {}, FileIgnoreFilter.from_overrides(ov_sub, Platform.MacOS))
+        assert search_files_two_phase(idx_sub, split_query_terms(nfc), false, 0, 5).hits.len() == 0
+
+        let ov_hide = OverrideStore.new()
+        assert OverrideStore.hide(mut ov_hide, "file:$root/$nfc")
+        assert OverrideStore.is_file_excluded(ov_hide, "$root/$nfd/inside.txt", false, Platform.MacOS)
+    }
+}
+
+// --- #964: typing "browser tabs" opens the unfiltered Browser Tabs list ---
+
+test "typing browser tabs or browser tab selects the command instead of filtering (#964)" {
+    assert tabs_parse_root_trigger("browser tabs") is .None
+    assert tabs_parse_root_trigger("Browser Tabs") is .None
+    assert tabs_parse_root_trigger("  browser   tab  ") is .None
+    assert tabs_parse_root_trigger("browser metal") == .Some("metal")
+    assert tabs_parse_root_trigger("tabs pull request") == .Some("pull request")
+    assert tabs_parse_root_trigger("tabs tabs") == .Some("tabs")
+
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, true)
+        st.platform = Platform.MacOS
+        st.catalog.cmds = builtin_commands_for(Platform.MacOS)
+        st.query = "browser tabs"
+        app_rebuild_rows(mut st, host)
+        assert st.rows.len() > 0
+        assert st.rows[st.selected].title == "Browser Tabs"
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 1000)
+        assert st.mode is ViewMode.Tabs
+        assert st.query == ""
+        assert st.live.tabs.filtered.len() == st.live.tabs.items.len()
+    }
+}
+
+// --- #969: pasting an absolute path inside the home folder ---
+
+test "full path of an indexed file inside home matches on macOS and Linux (#969)" {
+    provide { std.sys.Host } {
+        let home = idxt_fixture_root("abs-home-969")
+        let ext = idxt_fixture_root("abs-ext-969")
+        defer {
+            let _ = std.sys.Fs.remove_tree(home) ?? ()
+            let _ = std.sys.Fs.remove_tree(ext) ?? ()
+        }
+        let doc = "$home/Documents/roadmap.md"
+        let spaced = "$home/My Docs/plan.md"
+        let outside = "$ext/budget.md"
+        idxt_write_files([doc.clone(), spaced.clone(), outside.clone()])
+
+        let idx = index_files_soa(home, [], 7, 40000)
+        for p in [Platform.MacOS, Platform.Linux] {
+            for q in [doc.clone(), "~/Documents/roadmap.md", "roadmap.md"] {
+                let res = search_files_two_phase_visible(idx, split_query_terms(q), false, 0, 5, [], [], p)
+                assert res.hits.len() == 1
+                assert idx.entries[res.hits[0].id.raw.to_u64()].path == doc
+            }
+            let sp = search_files_two_phase_visible(idx, split_query_terms(spaced), false, 0, 5, [], [], p)
+            assert sp.hits.len() == 1
+            assert idx.entries[sp.hits[0].id.raw.to_u64()].path == spaced
+
+            // Sibling prefix sharing home's string prefix must not be rewritten to `~`.
+            let sib = search_files_two_phase_visible(idx, split_query_terms("${home}2/Documents/roadmap.md"), false, 0, 5, [], [], p)
+            assert sib.hits.len() == 0
+        }
+
+        // Indexed file outside home still matches by full path.
+        let ext_idx = index_files_soa(home, [ext.clone()], 7, 40000)
+        let ext_res = search_files_two_phase_visible(ext_idx, split_query_terms(outside), false, 0, 5, [], [], Platform.Linux)
+        assert ext_res.hits.len() == 1
+        assert ext_idx.entries[ext_res.hits[0].id.raw.to_u64()].path == outside
+    }
+}
+
+// --- #971: Greek final sigma case folding in search ---
+
+test "Greek final sigma matches uppercase and medial sigma in file search (#971)" {
+    assert idx_lower("ΣΊΣΥΦΟΣ") == idx_lower("σίσυφος")
+    assert idx_lower("Σίσυφος") == idx_lower("σίσυφος")
+    assert idx_lower("ΣΙ\u{0301}ΣΥΦΟΣ") == idx_lower("σίσυφος")
+
+    provide { std.sys.Host } {
+        let root_upper = idxt_fixture_root("greek-sigma-upper-971")
+        let root_title = idxt_fixture_root("greek-sigma-title-971")
+        defer {
+            let _ = std.sys.Fs.remove_tree(root_upper) ?? ()
+            let _ = std.sys.Fs.remove_tree(root_title) ?? ()
+        }
+        idxt_write_files(["$root_upper/ΣΊΣΥΦΟΣ.txt"])
+        idxt_write_files(["$root_title/Σίσυφος.txt"])
+        let idx_upper = index_files_soa(root_upper, [root_upper.clone()], 7, 40000)
+        let idx_title = index_files_soa(root_title, [root_title.clone()], 7, 40000)
+        for q in ["σίσυφος", "ΣΊΣΥΦΟΣ"] {
+            assert search_files_two_phase(idx_upper, split_query_terms(q), false, 0, 5).hits.len() == 1
+            assert search_files_two_phase(idx_title, split_query_terms(q), false, 0, 5).hits.len() == 1
+        }
+    }
+}
+
+// --- #1008: staged quicklink/script/extension arguments do not pollute Root affinity ---
+
+priv fn su_search_apps(mut st: LauncherState, mut vs: LauncherViewState, q: str) -> Vec<str> needs { AppServices, std.sys.Clock } {
+    app_set_query_plain(mut st, q)
+    app_refresh_results(mut st, mut vs, HostHandle { raw: 0 })
+    let out: Vec<str> = []
+    for r in st.rows {
+        if r.kind is DisplayRowKind.App { out.push(r.title.clone()) }
+    }
+    out
+}
+
+test "staged quicklink argument does not change Root learned app order (#1008)" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let st = test_launcher(ViewMode.Root, true)
+        let vs = LauncherViewState.new()
+        st.visible = true
+        let mail = apps_record("/Applications/Mail.app", "/Applications", "Mail")
+        let proton = apps_record("/Applications/Proton Mail.app", "/Applications", "Proton Mail")
+        st.catalog.cat = cat_finalize_dedupe([mail, proton], "/Users/demo")
+        st.catalog.quicklinks = builtin_quicklinks()
+        for _: u64 in 0..4 {
+            UsageStore.record_launch(mut st.catalog.usage, "app:/Applications/Proton Mail.app", "mail", now_epoch_s())
+        }
+        let before = su_search_apps(mut st, mut vs, "mail")
+        assert before.len() == 2 && before[0] == "Proton Mail"
+
+        for _: u64 in 0..3 {
+            let _ = su_search_apps(mut st, mut vs, "wiki")
+            app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 1000)
+            assert root_has_staged_ql(st)
+            let _ = su_search_apps(mut st, mut vs, "mail")
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 2000)
+            st.visible = true
+            assert su_search_apps(mut st, mut vs, "mail") == before
+        }
+        // Global usage for the quicklink is still recorded, without affinity for its argument.
+        assert UsageStore.has_item(st.catalog.usage, "ql:wiki")
+        assert UsageStore.affinity_cb_and_latch(st.catalog.usage, "ql:wiki", "mail", now_epoch_s()).0 == 0
+
+        // Picking Mail directly in Root for "mail" still updates the learned order.
+        for _: u64 in 0..4 {
+            UsageStore.record_launch(mut st.catalog.usage, "app:/Applications/Mail.app", "mail", now_epoch_s())
+        }
+        let after_mail = su_search_apps(mut st, mut vs, "mail")
+        assert after_mail.len() == 2 && after_mail[0] == "Mail"
+    }
+}

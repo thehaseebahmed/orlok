@@ -154,7 +154,7 @@ priv fn onb_eval_memo(query: str, emojis: Vec<EmojiEntry>, usage: UsageStore, no
         .None => ()
     }
     match eval_calc(q) {
-        .Some(a) => return OnbAnswer { kind: "Calculator", title: a.formatted, detail: a.expr },
+        .Some(a) => return OnbAnswer { kind: "Calculator", title: calc_display_in(a.formatted, LocaleFormat {}), detail: a.expr },
         .None => ()
     }
     match eval_convert(q) {

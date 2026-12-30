@@ -20,6 +20,9 @@ priv const WIN_FLAG_HIDDEN_APP: u64 = 8
 /// The most rows one WINS_V1 payload may contribute.
 priv const WINDOWS_MAX_ITEMS: u64 = 256
 
+/// First synthetic window ID assigned by `windows_mac.m` when macOS reports no CGWindowID.
+priv const WIN_SYNTHETIC_WID_BASE: u64 = 0x8000_0000
+
 pub struct OpenWindow {
     pub wid: u64 = 0
     pub pid: u64 = 0
@@ -51,8 +54,54 @@ pub struct WindowsState {
     pub pending_step: i64 = 0
     /// Deferred commit if Cmd was already released before the first enumeration finished.
     pub commit_on_ready: bool = false
+    /// Pending live macOS/Windows Close/Quit request awaiting confirmation from the next `WINS_V1` snapshot.
+    pub pending_action: PendingWindowAction = PendingWindowAction.None
     /// Save-layout naming editor over the Switch Window list (macOS ⌘K).
     pub layout_ed: WinLayoutEditorState = WinLayoutEditorState {}
+}
+
+/// An in-flight live macOS or Windows Close/Quit request waiting on a fresh `WINS_V1` snapshot
+/// before reporting completion, because the target application may decline or prompt first.
+pub enum PendingWindowAction {
+    None,
+    Close { wid: u64, pid: u64 },
+    Quit { pid: u64, app: str },
+}
+
+/// Resolve a pending Close/Quit request against a fresh window snapshot, returning the toast to show.
+priv fn windows_pending_action_toast(pending: PendingWindowAction, items: Vec<OpenWindow>) -> Option<str> {
+    match pending {
+        PendingWindowAction.None => Option<str>.None
+        PendingWindowAction.Close { wid, pid } => {
+            let open = for it in items {
+                if it.wid == wid && it.pid == pid { break true }
+            } else { false }
+            Option<str>.Some(if open { "Window is still open" } else { "Closed window" })
+        }
+        PendingWindowAction.Quit { pid, app } => {
+            let open = for it in items {
+                if it.pid == pid { break true }
+            } else { false }
+            Option<str>.Some(if open { "${app} is still open" } else { "Quit ${app}" })
+        }
+    }
+}
+
+/// True when an open Switch Window ⌘K menu still points at the same window and unchanged
+/// window-derived labels (`Quit <app>`, `Minimize`/`Restore Window`) after a list refresh.
+priv fn windows_same_action_target(prev: Option<OpenWindow>, next: Option<OpenWindow>, is_macos: bool) -> bool {
+    match prev {
+        .None => next is .None
+        .Some(p) => match next {
+            .None => false
+            .Some(n) => {
+                if p.wid == 0 || p.wid != n.wid || p.pid != n.pid { return false }
+                if p.app != n.app || p.minimized != n.minimized { return false }
+                if is_macos && p.wid >= WIN_SYNTHETIC_WID_BASE { return p.title == n.title }
+                true
+            }
+        }
+    }
 }
 
 @derive(Copy)
@@ -86,10 +135,10 @@ priv fn windows_parse_tsv(raw: str) -> Vec<OpenWindow> {
             pid,
             bundle: f[3].clone(),
             app: app.clone(),
-            app_lower: std.text.lower(app),
+            app_lower: idx_lower(app),
             app_path: f[5].clone(),
             title: title.clone(),
-            title_lower: std.text.lower(title),
+            title_lower: idx_lower(title),
             on_screen: (flags & WIN_FLAG_ON_SCREEN) != 0,
             minimized: (flags & WIN_FLAG_MINIMIZED) != 0,
             frontmost_app: (flags & WIN_FLAG_FRONTMOST) != 0,
@@ -152,7 +201,7 @@ priv fn windows_filter(items: Vec<OpenWindow>, query: str, same_app_pid: u64) ->
         }
         return out
     }
-    let terms = split_query_terms(std.text.lower(trimmed))
+    let terms = split_query_terms(trimmed)
     let hits: Vec<WinHit> = []
     for i: u64 in 0..items.len() {
         if same_app_pid != 0 && items[i].pid != same_app_pid { continue }

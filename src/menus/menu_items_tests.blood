@@ -77,12 +77,34 @@ test "menu_shortcut_label normalizes Windows UI Automation AcceleratorKey chords
     assert menu_shortcut_label(8, "Ctrl+Shift+S") == "Ctrl Shift S"
     assert menu_shortcut_label(8, "Alt+F4") == "Alt F4"
     assert menu_shortcut_label(8, "F5") == "F5"
+    assert menu_shortcut_label(8, "Ctrl++") == "Ctrl +"
+    assert menu_shortcut_label(8, "Ctrl+-") == "Ctrl -"
+    assert menu_shortcut_label(8, "Ctrl+Shift++") == "Ctrl Shift +"
+    assert menu_shortcut_label(8, "Ctrl + +") == "Ctrl +"
+    assert menu_shortcut_label(8, "+") == "+"
+    let zoom = "MENU_ITEMS_V1\t9\twinmerge.exe\tWinMerge\t\t0\t1\nP\t0\t2\tView\nI\t1\t0\t1\t8\tCtrl++\tZoom In\nI\t1\t1\t1\t8\tCtrl+-\tZoom Out\n"
+    if menu_items_parse_tsv(zoom) is .Some(zp) {
+        assert zp.items.len() == 2
+        assert zp.items[0].shortcut == "Ctrl +"
+        assert zp.items[1].shortcut == "Ctrl -"
+    } else {
+        assert false
+    }
     let raw = "MENU_ITEMS_V1	7	win:1:app	App		0
 P	0	0	File
 I	1	0	1	8	Ctrl+S	Save
 "
     if menu_items_parse_tsv(raw) is .Some(p) {
         assert p.items.len() == 1 && p.items[0].shortcut == "Ctrl S" && p.items[0].title == "Save"
+    } else {
+        assert false
+    }
+    let uia = "MENU_ITEMS_V1\t9\twin:9:1:0\tDemo\tC:/Demo.exe\t0\t1\nP\t0\t0\tFile\nI\t1\t0\t1\t8\tCtrl+N\tNew\nI\t1\t1\t1\t8\tCtrl+S\tSave\nP\t0\t1\tEdit\nI\t1\t0\t1\t8\tCtrl+Z\tUndo\n"
+    if menu_items_parse_tsv(uia) is .Some(p) {
+        assert p.items.len() == 3
+        assert p.items[0].path == "File › New" && p.items[0].shortcut == "Ctrl N"
+        assert p.items[1].path == "File › Save" && p.items[1].shortcut == "Ctrl S"
+        assert p.items[2].path == "Edit › Undo" && p.items[2].shortcut == "Ctrl Z"
     } else {
         assert false
     }

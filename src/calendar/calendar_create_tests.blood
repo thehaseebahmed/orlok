@@ -45,7 +45,7 @@ test "parse_calendar_draft handles tomorrow, hour, duration and explicit for cla
     assert d.year == 2027 && d.month == 3 && d.day == 16
     assert d.hour == 13 && d.minute == 0 && d.duration_min == 60
     assert d.recurrence is CalendarRecurrence.None && !d.all_day
-    assert CalendarDraft.summary(d, days_from_civil(2027, 3, 15)) == "Tomorrow · 1:00 PM – 2:00 PM (1h)"
+    assert CalendarDraft.summary(d, days_from_civil(2027, 3, 15), LocaleFormat {}, 0) == "Tomorrow · 1:00 PM – 2:00 PM (1h)"
 
     let d2 = cal_draft("1:1 with Bob next friday at 3:30pm for 45m")
     assert d2.title == "1:1 with Bob"
@@ -61,7 +61,7 @@ test "standup every weekday 10am is Weekly Mon-Fri and first occurrence is the n
     assert wd.weekday_mask == 0x3e
     // 10:00 has already begun on the Monday anchor, so the first occurrence is Tuesday.
     assert wd.year == 2027 && wd.month == 3 && wd.day == 16
-    assert CalendarDraft.summary(wd, days_from_civil(2027, 3, 15)) == "Every weekday · 10:00 AM – 11:00 AM (1h)"
+    assert CalendarDraft.summary(wd, days_from_civil(2027, 3, 15), LocaleFormat {}, 0) == "Every weekday · 10:00 AM – 11:00 AM (1h)"
 
     let sat = cal_draft_at("standup every weekday 10am", cal_test_sat())
     assert sat.title == "standup" && sat.year == 2027 && sat.month == 3 && sat.day == 15
@@ -258,7 +258,7 @@ test "other recurrence forms and pack_recur bit layout" {
 test "weekday lists take commas and conjunctions but leave a trailing conjunction in the title" {
     let commas = cal_draft("gym every mon, wed, fri 7am")
     assert commas.title == "gym" && commas.recurrence is CalendarRecurrence.Weekly && commas.weekday_mask == 0x2a
-    assert CalendarDraft.summary(commas, days_from_civil(2027, 3, 15)) == "Every Mon, Wed, Fri · 7:00 AM – 8:00 AM (1h)"
+    assert CalendarDraft.summary(commas, days_from_civil(2027, 3, 15), LocaleFormat {}, 0) == "Every Mon, Wed, Fri · 7:00 AM – 8:00 AM (1h)"
 
     let and = cal_draft("gym every Monday and Wednesday 7am")
     assert and.title == "gym" && and.weekday_mask == 0x0a
@@ -434,4 +434,74 @@ test "calendar root query strips only the leading trigger and keeps trigger-like
     let spans = CalSpans {}
     assert cal_parse_input(staged, now, 0, mut spans) is .Some(sd) && sd.title == "New Event Planning"
     assert staged[spans.title.start..spans.title.end] == "New Event Planning"
+}
+
+test "dotted a.m. and p.m. parse identically to am and pm" {
+    let now = cal_test_now()
+    let pairs = [
+        ("Meeting tomorrow at 3:00 p.m.", "Meeting tomorrow at 3:00 pm"),
+        ("Meeting tomorrow 3:00-5:00 p.m.", "Meeting tomorrow 3:00-5:00 pm"),
+        ("Meeting tomorrow 3:00 p.m. to 4:00 p.m.", "Meeting tomorrow 3:00 pm to 4:00 pm"),
+        ("Meeting tomorrow 3 to 5 p.m.", "Meeting tomorrow 3 to 5 pm"),
+        ("Meeting tomorrow 3:00 to 5:00 p.m.", "Meeting tomorrow 3:00 to 5:00 pm"),
+        ("Dinner tomorrow 7:30 P.M. for 2h", "Dinner tomorrow 7:30 PM for 2h"),
+        ("Meeting tomorrow 3 p.m.", "Meeting tomorrow 3 pm"),
+        ("Meeting tomorrow 3:00p.m.", "Meeting tomorrow 3:00pm"),
+        ("Meeting tomorrow at 12:15 a.m.", "Meeting tomorrow at 12:15 am"),
+        ("Standup tomorrow at 9:00 A.M.", "Standup tomorrow at 9:00 AM"),
+    ]
+    for (dotted, plain) in pairs {
+        let a = cal_draft(dotted)
+        let b = cal_draft(plain)
+        assert a.title == b.title && a.hour == b.hour && a.minute == b.minute && a.duration_min == b.duration_min
+    }
+    let raw = "Meeting tomorrow at 3:00 p.m."
+    let spans = CalSpans {}
+    assert cal_parse_input(raw, now, 0, mut spans) is .Some(d) && d.title == "Meeting" && d.hour == 15 && d.minute == 0
+    assert raw[spans.time.start..spans.time.end] == "3:00 p.m."
+
+    let h24 = cal_draft("Meeting tomorrow at 3:00")
+    assert h24.title == "Meeting" && h24.hour == 3 && h24.minute == 0
+}
+
+test "time ranges ending at midnight close the day while backwards and zero-length ranges stay rejected" {
+    let now = cal_test_now()
+    for q in [
+        "Party tomorrow 8pm to midnight",
+        "Party tomorrow 8pm-12am",
+        "Party tomorrow 8pm–12am",
+        "Party tomorrow 8pm to 12:00 am",
+        "Party tomorrow 20:00-00:00",
+        "Party tomorrow 8-12am",
+        "Party tomorrow 8 to 12 am",
+    ] {
+        let spans = CalSpans {}
+        if cal_parse_input(q, now, 0, mut spans) is .Some(d) {
+            assert d.title == "Party" && d.hour == 20 && d.minute == 0 && d.duration_min == 240 && d.wall_clock_end
+            assert calendar_time_label(d, 0) == "20:00–00:00 (+1 day)"
+        } else {
+            assert false
+        }
+    }
+    for bad in ["sync 3pm to 2pm", "Party tomorrow midnight to midnight", "Party tomorrow 12am-12am", "Party tomorrow 11pm-1am"] {
+        let spans = CalSpans {}
+        assert cal_parse_input(bad, now, 0, mut spans) is .None
+        assert spans.invalid_time
+    }
+}
+
+test "en dash time ranges parse with and without spaces and keep hyphenated titles" {
+    let now = cal_test_now()
+    for q in ["Party tomorrow 5pm-6pm", "Party tomorrow 5pm – 6pm", "Party tomorrow 5pm–6pm", "Party tomorrow 17:00–18:00", "Party tomorrow 5–6 pm"] {
+        if parse_calendar_draft(q, now, 0) is .Some(d) {
+            assert d.title == "Party" && d.hour == 17 && d.minute == 0 && d.duration_min == 60
+            assert calendar_time_label(d, 0) == "17:00–18:00"
+        } else {
+            assert false
+        }
+    }
+    let follow = cal_draft("follow-up tomorrow 5pm–6pm")
+    assert follow.title == "follow-up" && follow.hour == 17 && follow.duration_min == 60
+    assert cal_rejects("Party tomorrow 5pm–")
+    assert cal_rejects("Party tomorrow –6pm")
 }

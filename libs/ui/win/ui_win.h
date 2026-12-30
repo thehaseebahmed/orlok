@@ -250,6 +250,14 @@ bool     ui_gpu_upload_external_pixels(
     const uint8_t *pixels, uint64_t pixels_len,
     uint32_t w, uint32_t h, uint32_t row_bytes, uint32_t order
 );
+// Updates [rx, rx+rw) x [ry, ry+rh) of an existing external texture in place when its dimensions
+// and pixel format match; otherwise allocates and uploads the full w x h image from pixels.
+bool     ui_gpu_upload_external_pixels_rect(
+    UiGpu *g, uint32_t slot,
+    const uint8_t *pixels, uint64_t pixels_len,
+    uint32_t w, uint32_t h, uint32_t row_bytes, uint32_t order,
+    uint32_t rx, uint32_t ry, uint32_t rw, uint32_t rh
+);
 bool     ui_gpu_clear_external_texture(UiGpu *g, uint32_t slot);
 UiText  *ui_gpu_text(UiGpu *g);
 // Pixel size query & readback: dst == NULL || dst_cap == 0 returns ((px_w << 32) | px_h)
@@ -274,6 +282,10 @@ uint64_t ui_gpu_swapchain_gen(const UiGpu *g);
 // device-lost, non-waitable, or already acquired), and marks that token acquired after a wait.
 void    *ui_gpu_frame_latency_handle(const UiGpu *g);
 void     ui_gpu_note_frame_latency_ready(UiGpu *g);
+bool     ui_gpu_try_acquire_frame_latency(UiGpu *g);
+// Formats the most recent onscreen (or headless) frame's stage timings into buf (NUL-terminated).
+// Returns ASCII bytes written excluding NUL, or 0 if no frame has completed yet.
+uint64_t ui_gpu_format_present_diag(const UiGpu *g, char *buf, size_t cap);
 // Diagnostics & DXGI_ERROR_DEVICE_REMOVED recovery hook.
 bool     ui_gpu_is_warp(const UiGpu *g);
 uint64_t ui_gpu_device_removed_count(const UiGpu *g);
@@ -318,6 +330,8 @@ void     blood_win_wake_ui(void);
 // Returns the live Win32 HWND (opaque void*) owning host, or NULL when invalid or headless.
 // Safe to pass to blood_win_set_titlebar, blood_win_set_window_opacity, and blood_win_set_window_icon.
 void    *blood_win_hwnd_for_host(uint64_t host);
+// Copies the latest D3D12 present-stage timing summary for host into buf; returns byte length or 0.
+uint64_t blood_win_present_diag(uint64_t host, uint8_t *buf, uint64_t cap);
 // Sets whole-window opacity in [0.0f, 1.0f] for the live Blood UI window owning hwnd (opaque HWND)
 // via DirectComposition (IDCompositionEffectGroup) or layered-window alpha on the HWND fallback.
 // Must be called on the window's owner thread. Clamps finite/infinite alpha; rejects NULL or NaN.
@@ -439,6 +453,9 @@ typedef struct UiWinIconTile {
 uint32_t        blood_win_icon_provider_present(void);
 UiWinIconAtlas *blood_win_icon_atlas_create(void);
 void            blood_win_icon_atlas_destroy(UiWinIconAtlas *a);
+// Enables or disables background extraction for slow disk/Shell icons; wakes host when ready.
+// Defaults to synchronous so headless/one-shot renders and unit tests resolve immediately.
+void            blood_win_icon_atlas_set_async(UiWinIconAtlas *a, uint64_t host, bool enabled);
 void            blood_win_icon_atlas_begin_frame(UiWinIconAtlas *a);
 bool            blood_win_icon_atlas_lookup(
     UiWinIconAtlas *a, uint8_t base_kind, uint8_t weight,
@@ -448,6 +465,13 @@ bool            blood_win_icon_atlas_lookup(
 );
 // Returns the straight-alpha RGBA8 atlas pixels when dirty (or force_all is true), else NULL.
 const uint8_t  *blood_win_icon_atlas_take_dirty(UiWinIconAtlas *a, bool force_all, uint32_t *out_dim);
+// Same as take_dirty, also returning the dirty bounding box (x, y, w, h) and whether it covers
+// the full atlas (first upload, reset, or force_all).
+const uint8_t  *blood_win_icon_atlas_take_dirty_rect(
+    UiWinIconAtlas *a, bool force_all, uint32_t *out_dim,
+    uint32_t *out_x, uint32_t *out_y, uint32_t *out_w, uint32_t *out_h,
+    bool *out_full
+);
 void            blood_win_icon_atlas_evict(UiWinIconAtlas *a, const uint8_t *key, uint32_t key_len);
 // Optional notification invoked when Windows broadcasts WM_SETTINGCHANGE (ImmersiveColorSet).
 void            blood_win_on_appearance_change(uint64_t host);

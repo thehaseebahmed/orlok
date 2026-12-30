@@ -279,6 +279,20 @@ test "glass config tsv round-trips built-ins and custom slots and detects light 
     assert glass_theme(GlassConfig { preset: GlassPreset.Custom1 }) == Theme.Dark
 }
 
+test "glass config tsv rejects NaN and Inf and clamps out-of-range floats" {
+    let def = GlassConfig {}
+    let bad = GlassConfig.decode_tsv("preset\t4\nfill_alpha\tNaN\nbackdrop_frost\tinf\nnative_tint\t-inf\nglass_opacity\t-0.5\nrim_alpha\t1e300\nedge_band_px\t999\n")
+    assert bad.fill_alpha == def.fill_alpha
+    assert bad.backdrop_frost == def.backdrop_frost
+    assert bad.native_tint == def.native_tint
+    assert bad.glass_opacity == 0.0
+    assert bad.rim_alpha == 1.0
+    assert bad.edge_band_px == 28.0
+    let low_band = GlassConfig.decode_tsv("preset\t4\nedge_band_px\t-4\n")
+    assert low_band.edge_band_px == 2.0
+    assert GlassConfig.encode_tsv(bad).len() > 0
+}
+
 test "a saved built-in glass loads this build's preset values, and a Custom glass keeps its own" {
     let stale = GlassConfig.encode_tsv(GlassConfig { preset: GlassPreset.Dusk, edge_glow: 0.02, rim_focus: 0.3, pill_fill: 0.015 })
     let fresh = glass_refresh_builtin(GlassConfig.decode_tsv(stale), Theme.Dark)

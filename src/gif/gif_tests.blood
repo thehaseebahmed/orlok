@@ -102,13 +102,62 @@ test "GIF names come from the caption, the post, the link or the file, as safe s
     assert gif_file_stem("./clip.mp4") == "clip" && gif_file_stem("clip.mp4") == "clip"
 }
 
+test "GIF names and labels split backslashes only on Windows" {
+    let .Some(r) = gif_parse_request_on("C:\\Users\\me\\Videos\\standup.mp4 2-8", true) else { assert false; return () }
+    assert gif_base_name_on(r, true) == "standup"
+    assert r.source.label_on(true) == "standup.mp4"
+
+    let .Some(long_r) = gif_parse_request_on("\"C:\\Users\\firstname.lastname\\OneDrive - Contoso\\Recordings\\2026\\retro.mp4\"", true) else { assert false; return () }
+    assert gif_base_name_on(long_r, true) == "retro"
+    assert long_r.source.label_on(true) == "retro.mp4"
+
+    let .Some(unc) = gif_parse_request_on("\\\\nas\\media\\standup.mp4", true) else { assert false; return () }
+    assert gif_base_name_on(unc, true) == "standup" && unc.source.label_on(true) == "standup.mp4"
+
+    let rel = GifRequest { source: GifSource.Local { path: ".\\Videos\\standup.mp4" } }
+    assert gif_base_name_on(rel, true) == "standup" && rel.source.label_on(true) == "standup.mp4"
+
+    let .Some(fwd) = gif_parse_request_on("C:/Videos/standup.mp4 2-8", true) else { assert false; return () }
+    assert gif_base_name_on(fwd, true) == "standup" && fwd.source.label_on(true) == "standup.mp4"
+    assert gif_file_leaf_on("C:\\", true) == "" && gif_file_leaf_on("/", false) == ""
+
+    // On POSIX, a literal backslash (including a trailing one) stays part of the file name.
+    assert gif_file_leaf_on("/tmp/a\\b.mp4", false) == "a\\b.mp4"
+    assert gif_file_leaf_on("/tmp/trail\\", false) == "trail\\"
+    let posix_bs = GifRequest { source: GifSource.Local { path: "/tmp/a\\b.mp4" } }
+    assert posix_bs.source.label_on(false) == "a\\b.mp4" && gif_base_name_on(posix_bs, false) == "a-b"
+}
+
+test "GIF file:// URLs strip the leading slash before a Windows drive letter on Windows" {
+    let .Some(r) = gif_parse_request_on("file:///D:/Videos/standup.mp4 2-8", true) else { assert false; return () }
+    assert r.source == GifSource.Local { path: "D:/Videos/standup.mp4" }
+    assert r.start_ms == 2000 && r.end_ms == 8000
+
+    let .Some(sp) = gif_parse_request_on("file:///D:/My%20Videos/standup.mp4", true) else { assert false; return () }
+    assert sp.source == GifSource.Local { path: "D:/My Videos/standup.mp4" }
+
+    assert gif_parse_source_on("file:///d%3A/Videos/clip.mp4", true) == Option<GifSource>.Some(GifSource.Local { path: "d:/Videos/clip.mp4" })
+    assert gif_parse_source_on("D:/Videos/standup.mp4", true) == Option<GifSource>.Some(GifSource.Local { path: "D:/Videos/standup.mp4" })
+    assert gif_parse_source_on("file:///tmp/my%20clip.mp4", false) == Option<GifSource>.Some(GifSource.Local { path: "/tmp/my clip.mp4" })
+    assert gif_parse_source_on("file:///D:/Videos/standup.mp4", false) == Option<GifSource>.Some(GifSource.Local { path: "/D:/Videos/standup.mp4" })
+}
+
 priv const GIF_FX_TWO: str = "{\"code\":200,\"message\":\"OK\",\"tweet\":{\"id\":\"2132360215660220769\",\"media\":{\"all\":[{\"type\":\"photo\",\"url\":\"https://pbs.twimg.com/media/a.jpg\"},{\"type\":\"gif\",\"url\":\"https://video.twimg.com/tweet_video/A.mp4\",\"width\":544},{\"type\":\"video\",\"url\":\"https://video.twimg.com/ext_tw_video/B.mp4\"}],\"videos\":[]}}}"
 
 test "fxtwitter answers resolve to the chosen video or explain why not" {
     assert gif_fxtwitter_url("jack", "20") == "https://api.fxtwitter.com/jack/status/20"
     assert gif_parse_fxtwitter(GIF_FX_TWO, 0) == FxPick.Video { url: "https://video.twimg.com/tweet_video/A.mp4", index: 1, count: 2 }
-    assert gif_parse_fxtwitter(GIF_FX_TWO, 2) == FxPick.Video { url: "https://video.twimg.com/ext_tw_video/B.mp4", index: 2, count: 2 }
-    assert gif_parse_fxtwitter(GIF_FX_TWO, 3) == FxPick.Failed { reason: "This post has only 2 videos." }
+    assert gif_parse_fxtwitter(GIF_FX_TWO, 1) == FxPick.Failed { reason: "Item 1 in this post isn’t a video or GIF." }
+    assert gif_parse_fxtwitter(GIF_FX_TWO, 2) == FxPick.Video { url: "https://video.twimg.com/tweet_video/A.mp4", index: 1, count: 2 }
+    assert gif_parse_fxtwitter(GIF_FX_TWO, 3) == FxPick.Video { url: "https://video.twimg.com/ext_tw_video/B.mp4", index: 2, count: 2 }
+    assert gif_parse_fxtwitter(GIF_FX_TWO, 4) == FxPick.Failed { reason: "This post has only 3 media items." }
+    let photo_then_video = "{\"code\":200,\"tweet\":{\"media\":{\"all\":[{\"type\":\"photo\",\"url\":\"https://pbs.twimg.com/media/a.jpg\"},{\"type\":\"video\",\"url\":\"https://video.twimg.com/v.mp4\"}]}}}"
+    assert gif_parse_fxtwitter(photo_then_video, 1) == FxPick.Failed { reason: "Item 1 in this post isn’t a video or GIF." }
+    assert gif_parse_fxtwitter(photo_then_video, 2) == FxPick.Video { url: "https://video.twimg.com/v.mp4", index: 1, count: 1 }
+    assert gif_parse_fxtwitter(photo_then_video, 3) == FxPick.Failed { reason: "This post has only 2 media items." }
+    let two_videos = "{\"code\":200,\"tweet\":{\"media\":{\"all\":[{\"type\":\"video\",\"url\":\"https://video.twimg.com/a.mp4\"},{\"type\":\"video\",\"url\":\"https://video.twimg.com/b.mp4\"}]}}}"
+    assert gif_parse_fxtwitter(two_videos, 2) == FxPick.Video { url: "https://video.twimg.com/b.mp4", index: 2, count: 2 }
+    assert gif_parse_fxtwitter(two_videos, 3) == FxPick.Failed { reason: "This post has only 2 videos." }
     let only_videos = "{\"code\":200,\"tweet\":{\"media\":{\"videos\":[{\"type\":\"video\",\"url\":\"https://video.twimg.com/v.mp4\"}]}}}"
     assert gif_parse_fxtwitter(only_videos, 0) == FxPick.Video { url: "https://video.twimg.com/v.mp4", index: 1, count: 1 }
     assert gif_parse_fxtwitter(only_videos, 2) == FxPick.Failed { reason: "This post has only one video." }
@@ -156,7 +205,12 @@ test "GIF encodes use the two-pass palette filtergraph, trim arguments and a quo
     let no_font = gif_filter_graph(gif_level(0), "/tmp/w/caption.txt", 7, "")
     assert no_font.contains(",drawtext=textfile='/tmp/w/caption.txt':expansion=none:fontcolor=white:")
     assert gif_test_before(c, "drawtext", "split[a][b]")
-    assert gif_ff_quote("it's") == "'it'\\''s'"
+    assert gif_ff_quote("it's") == "'it\\'\\''s'"
+    assert gif_ff_quote("C:/Windows/Fonts/impact.ttf") == "'C\\:/Windows/Fonts/impact.ttf'"
+    assert gif_ff_quote("C:\\Users\\o'brien\\caption.txt") == "'C\\:\\\\Users\\\\o\\'\\''brien\\\\caption.txt'"
+    assert gif_ff_quote("/tmp/a,b;c[d]/caption.txt") == "'/tmp/a,b;c[d]/caption.txt'"
+    let win = gif_filter_graph(gif_level(0), "C:\\Users\\o'brien\\cache\\gif-work\\job-1/caption.txt", 5, "C:/Windows/Fonts/impact.ttf")
+    assert win.contains(",drawtext=textfile='C\\:\\\\Users\\\\o\\'\\''brien\\\\cache\\\\gif-work\\\\job-1/caption.txt':expansion=none:fontfile='C\\:/Windows/Fonts/impact.ttf':fontcolor=white:")
     assert gif_seconds_arg(0) == "0" && gif_seconds_arg(1500) == "1.5" && gif_seconds_arg(2005) == "2.005" && gif_seconds_arg(2050) == "2.05" && gif_seconds_arg(30000) == "30"
     assert gif_caption_fonts(Platform.MacOS)[0].contains("Impact") && gif_caption_fonts(Platform.Linux).len() > 2
 }
@@ -176,14 +230,14 @@ priv fn gif_test_argv(step: Option<GifStep>) -> str {
 
 test "the GIF step machine fetches an X post, downloads its video, then shrinks until it fits" {
     let j = GifJob {}
-    let req = gif_parse_request("https://x.com/vishalvinjapuri/status/2132360215660220769/video/2") ?? return ()
+    let req = gif_parse_request("https://x.com/vishalvinjapuri/status/2132360215660220769/video/3") ?? return ()
     let s1 = gif_test_argv(GifJob.begin(mut j, req, "/w", GIF_DEFAULT_MAX_BYTES, "", ""))
     assert j.stage is GifStage.Fetching && j.busy() && j.tool is GifTool.Curl
-    assert s1 == "curl -sSL --max-time 30 -A $BRAND_NAME -o /w/post.json https://api.fxtwitter.com/vishalvinjapuri/status/2132360215660220769"
-    assert j.status() == "Finding the video in @vishalvinjapuri · video 2’s post…"
+    assert s1 == "curl -sSL --proto =https --proto-redir =https --max-redirs 5 --max-time 30 -A $BRAND_NAME -o /w/post.json https://api.fxtwitter.com/vishalvinjapuri/status/2132360215660220769"
+    assert j.status() == "Finding the video in @vishalvinjapuri · video 3’s post…"
     let s2 = gif_test_argv(GifJob.advance(mut j, 0, "", GIF_FX_TWO, 0, Platform.Linux))
     assert j.stage is GifStage.Downloading && j.note == "video 2 of 2" && j.status() == "Downloading video 2 of 2…"
-    assert s2 == "curl -fsSL --max-time 240 --max-filesize 209715200 -A $BRAND_NAME -o /w/source.media https://video.twimg.com/ext_tw_video/B.mp4"
+    assert s2 == "curl -fsSL --proto =https,http --proto-redir =https,http --max-redirs 5 --max-time 240 --max-filesize 209715200 -A $BRAND_NAME -o /w/source.media https://video.twimg.com/ext_tw_video/B.mp4"
     let s3 = GifJob.advance(mut j, 0, "", "", 0, Platform.Linux) ?? return ()
     assert j.stage is GifStage.Encoding && s3.tool is GifTool.Ffmpeg && j.status() == "Encoding 480px · 15 fps…"
     assert std.text.join(s3.argv, " ").starts_with("ffmpeg -hide_banner -loglevel error -nostdin -y -t 30 -i /w/source.media -an -filter_complex fps=15,")
@@ -254,6 +308,14 @@ test "GIF tool failures say what is missing and how to install it" {
     let _ = GifJob.begin(mut x, xr, "/w", GIF_DEFAULT_MAX_BYTES, "", "")
     let _ = GifJob.advance(mut x, 0, "", "{\"code\":404}", 0, Platform.Linux)
     assert x.stage is GifStage.Failed && x.error == "That post doesn’t exist or is private."
+    // yt-dlp exits 0 when --max-filesize aborts a download; fail with the size error instead of encoding.
+    let big_msg = "[generic] video: Downloading webpage\nFile is larger than max-filesize (262144000 bytes > 209715200 bytes). Aborting.\n"
+    let big = GifJob {}
+    let br = gif_parse_request("https://example.com/video") ?? return ()
+    let _ = GifJob.begin(mut big, br, "/w", GIF_DEFAULT_MAX_BYTES, "", "")
+    assert GifJob.advance(mut big, 0, big_msg, "", 0, Platform.Linux) is .None
+    assert big.stage is GifStage.Failed && big.error == "The video is larger than 200 MB." && big.encodes == 0
+    assert gif_tool_error(GifTool.YtDlp, 1, big_msg, Platform.Linux) == "The video is larger than 200 MB."
     let e = GifJob {}
     let er = gif_parse_request("/m/a.mp4") ?? return ()
     let _ = GifJob.begin(mut e, er, "/w", GIF_DEFAULT_MAX_BYTES, "", "")
@@ -266,11 +328,11 @@ test "GIF summary reports the saved GIF header width instead of the ladder cap" 
     let g87: Vec<u8> = ['G', 'I', 'F', '8', '7', 'a', 0x40, 0x01, 0xf0, 0x00]
     let bad_ver: Vec<u8> = ['G', 'I', 'F', '8', '8', 'a', 0xa0, 0x00, 0x5a, 0x00]
     let short: Vec<u8> = ['G', 'I', 'F', '8', '9', 'a', 0xa0, 0x00]
-    assert gif_header_width(g89.view_of()) == 160
-    assert gif_header_width(g87.view_of()) == 320
-    assert gif_header_width(bad_ver.view_of()) == 0
-    assert gif_header_width(short.view_of()) == 0
-    assert gif_header_width(std.bytes.of_str("not a gif!").view_of()) == 0
+    assert gif_probe_dims(g89.view_of()) == .Some((160, 90))
+    assert gif_probe_dims(g87.view_of()) == .Some((320, 240))
+    assert gif_probe_dims(bad_ver.view_of()) is .None
+    assert gif_probe_dims(short.view_of()) is .None
+    assert gif_probe_dims(std.bytes.of_str("not a gif!").view_of()) is .None
 
     let j = GifJob {}
     let .Some(req) = gif_parse_request("/m/narrow.mp4") else { assert false; return () }

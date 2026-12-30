@@ -26,11 +26,26 @@
 #define SNIP_RING_UTF16_CAP    64u
 #define SNIP_KW_MAX_UTF16      32u
 #define SNIP_MAX_TEMPLATE_UTF8 16384u
-#define SNIP_AUTOEXPAND_MAX    32768u
+#define SNIP_AUTOEXPAND_MAX    (262144u + SNIP_MAX_TEMPLATE_UTF8)
 #define SNIP_MAX_RULES         512u
 #define SNIP_IDLE_RESET_NS     5000000000uLL
 #define SNIP_PENDING_TTL_NS    2000000000uLL
 #define SNIP_CURSOR_MAX        1024uLL
+
+static inline bool snip_is_word_char(UTF32Char c) {
+    if (c < 0x80u) return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+    return CFCharacterSetIsLongCharacterMember(CFCharacterSetGetPredefined(kCFCharacterSetAlphaNumeric), c);
+}
+
+static inline bool snip_utf16_ends_word(const unichar *buf, uint32_t len) {
+    if (len == 0u) return false;
+    UTF32Char c = buf[len - 1u];
+    if (len >= 2u && CFStringIsSurrogateLowCharacter((UniChar)c) &&
+        CFStringIsSurrogateHighCharacter(buf[len - 2u])) {
+        c = CFStringGetLongCharacterForSurrogatePair(buf[len - 2u], (UniChar)c);
+    }
+    return snip_is_word_char(c);
+}
 
 @interface SwitchbladeSnippetRule : NSObject
 @property (nonatomic, copy) NSData *templateUtf8;
@@ -49,10 +64,12 @@
         _templateUtf8 = [tplUtf8 copy];
         _kwLen = kw.length;
         [kw getCharacters:_kwBuf range:NSMakeRange(0, _kwLen)];
-        unichar c0 = _kwBuf[0];
-        _requiresWordBoundary = (c0 >= 'a' && c0 <= 'z') ||
-                                (c0 >= 'A' && c0 <= 'Z') ||
-                                (c0 >= '0' && c0 <= '9');
+        UTF32Char c0 = _kwBuf[0];
+        if (_kwLen >= 2u && CFStringIsSurrogateHighCharacter(_kwBuf[0]) &&
+            CFStringIsSurrogateLowCharacter(_kwBuf[1])) {
+            c0 = CFStringGetLongCharacterForSurrogatePair(_kwBuf[0], _kwBuf[1]);
+        }
+        _requiresWordBoundary = snip_is_word_char(c0);
     }
     return self;
 }
@@ -101,9 +118,6 @@ static bool             g_snip_installing;
 static void snip_teardown_on_main(void);
 static bool snip_install_on_main(void);
 
-static inline bool snip_unichar_is_ascii_alnum(unichar c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
-}
 
 static uint64_t snip_now_ns(void) {
     static mach_timebase_info_data_t tb = {0, 0};
@@ -310,8 +324,7 @@ static CGEventRef snip_event_tap_cb(CGEventTapProxy proxy, CGEventType type, CGE
         UniChar rep[4];
         UniCharCount rep_len = 0;
         CGEventKeyboardGetUnicodeString(event, 4, &rep_len, rep);
-        bool boundary = (kc == (CGKeyCode)51) || (rep_len == 0) ||
-                        !snip_unichar_is_ascii_alnum(rep[rep_len - 1u]);
+        bool boundary = (kc == (CGKeyCode)51) || !snip_utf16_ends_word(rep, (uint32_t)rep_len);
         pthread_mutex_lock(&g_snip_mu);
         snip_clear_buffer_locked();
         g_snip_boundary_before = boundary;
@@ -320,10 +333,15 @@ static CGEventRef snip_event_tap_cb(CGEventTapProxy proxy, CGEventType type, CGE
         return event;
     }
 
-    // Backspace pops one character (or UTF-16 surrogate pair) from the sliding buffer.
+    // Plain Backspace pops one character (or UTF-16 surrogate pair). Modified Backspace
+    // (Option+Delete, Shift+Delete, Fn+Delete) deletes an app-defined span or forward, so clear.
     if (kc == (CGKeyCode)51) {
+        const CGEventFlags mod_delete = kCGEventFlagMaskAlternate |
+                                        kCGEventFlagMaskShift |
+                                        kCGEventFlagMaskSecondaryFn;
         pthread_mutex_lock(&g_snip_mu);
-        if (g_snip_last_key_ns > 0uLL && now_ns > g_snip_last_key_ns && (now_ns - g_snip_last_key_ns) > SNIP_IDLE_RESET_NS) {
+        if ((flags & mod_delete) != 0 ||
+            (g_snip_last_key_ns > 0uLL && now_ns > g_snip_last_key_ns && (now_ns - g_snip_last_key_ns) > SNIP_IDLE_RESET_NS)) {
             snip_clear_buffer_locked();
         } else {
             if (g_snip_buf_len > 0u) {
@@ -369,15 +387,18 @@ static CGEventRef snip_event_tap_cb(CGEventTapProxy proxy, CGEventType type, CGE
 
     pthread_mutex_lock(&g_snip_mu);
     if (g_snip_last_key_ns > 0uLL && now_ns > g_snip_last_key_ns && (now_ns - g_snip_last_key_ns) > SNIP_IDLE_RESET_NS) {
+        bool boundary = (g_snip_buf_len > 0u)
+            ? !snip_utf16_ends_word(g_snip_buf, g_snip_buf_len)
+            : g_snip_boundary_before;
         snip_clear_buffer_locked();
+        g_snip_boundary_before = boundary;
     }
     g_snip_last_key_ns = now_ns;
 
     uint32_t add_n = (uint32_t)typed_len;
     if (g_snip_buf_len + add_n > SNIP_RING_UTF16_CAP) {
         uint32_t drop = (g_snip_buf_len + add_n) - SNIP_RING_UTF16_CAP;
-        unichar last_dropped = g_snip_buf[drop - 1u];
-        g_snip_boundary_before = !snip_unichar_is_ascii_alnum(last_dropped);
+        g_snip_boundary_before = !snip_utf16_ends_word(g_snip_buf, drop);
         memmove(g_snip_buf, g_snip_buf + drop, (size_t)(g_snip_buf_len - drop) * sizeof(unichar));
         g_snip_buf_len -= drop;
     }
@@ -392,7 +413,7 @@ static CGEventRef snip_event_tap_cb(CGEventTapProxy proxy, CGEventType type, CGE
         if (rule.requiresWordBoundary) {
             bool at_boundary = (start == 0u)
                 ? g_snip_boundary_before
-                : !snip_unichar_is_ascii_alnum(g_snip_buf[start - 1u]);
+                : !snip_utf16_ends_word(g_snip_buf, start);
             if (!at_boundary) continue;
         }
         matched_tpl = rule.templateUtf8;
@@ -743,9 +764,7 @@ uint64_t switchblade_mac_snippets_apply(uint64_t host, const uint8_t *text, uint
     pthread_mutex_unlock(&g_snip_mu);
 
     if (!inflight.active || switchblade_desktop_live_host(host) == 0uLL) return 0uLL;
-    if (!text || text_len == 0uLL || text_len > SNIP_AUTOEXPAND_MAX || cursor_back > SNIP_CURSOR_MAX) {
-        return 0uLL;
-    }
+    if (!text || text_len == 0uLL || text_len > SNIP_AUTOEXPAND_MAX) return 0uLL;
     if (inflight.kw_len < 2u || inflight.kw_len > SNIP_KW_MAX_UTF16 ||
         snip_is_stale(inflight.at_ns, snip_now_ns()) ||
         atomic_load_explicit(&g_snip_epoch, memory_order_acquire) != inflight.epoch) {
@@ -761,7 +780,8 @@ uint64_t switchblade_mac_snippets_apply(uint64_t host, const uint8_t *text, uint
             !snip_target_is_safe(inflight.pid)) {
             return 0uLL;
         }
-        switchblade_desktop_expand_snippet_for_pid(inflight.pid, (NSUInteger)inflight.kw_len, expanded, cursor_back);
+        uint64_t step_back = (cursor_back <= SNIP_CURSOR_MAX) ? cursor_back : 0uLL;
+        switchblade_desktop_expand_snippet_for_pid(inflight.pid, (NSUInteger)inflight.kw_len, expanded, step_back);
         return 1uLL;
     }
 }

@@ -293,6 +293,87 @@ static void test_distinct_keyboard_maps(void) {
     assert(finish(0, nil, nil) == 0 && !marked());
 }
 
+static void test_unrelated_external_remaps(void) {
+    NSArray *isoSwap = @[
+        @{@"HIDKeyboardModifierMappingSrc": @0x700000035, @"HIDKeyboardModifierMappingDst": @0x700000064},
+        @{@"HIDKeyboardModifierMappingSrc": @0x700000064, @"HIDKeyboardModifierMappingDst": @0x700000035},
+    ];
+    NSString *emptyRestore = @"{\"UserKeyMapping\":[]}";
+    // Empty baseline: another utility adds an unrelated ISO swap while Caps Lock -> F18 stays intact.
+    current = @[];
+    assert(finish(1, apply, emptyRestore) == SWITCHBLADE_HYPERKEY_ACTIVE && armed);
+    NSArray *withSwap = [hk_decode(apply) arrayByAddingObjectsFromArray:isoSwap];
+    current = withSwap;
+    int writesBefore = attempts;
+    g_hk_next_check = 0;
+    (void)pollStatus(1);
+    drain();
+    assert(pollStatus(1) == SWITCHBLADE_HYPERKEY_ACTIVE && armed && switchblade_hyperkey_consuming());
+    assert(attempts == writesBefore && [current isEqual:withSwap]);
+    // Tap-only option changes also keep the unrelated swap untouched.
+    assert(finish(7, nil, nil) == SWITCHBLADE_HYPERKEY_ACTIVE && shiftOn && attempts == writesBefore);
+    // A hotplugged empty second keyboard gets our map while the first keeps its ISO swap.
+    second = @[];
+    g_hk_next_check = 0;
+    (void)pollStatus(7);
+    drain();
+    assert(pollStatus(7) == SWITCHBLADE_HYPERKEY_ACTIVE && [current isEqual:withSwap] && [second isEqual:hk_decode(apply)]);
+    // Disabling removes only Caps Lock -> F18 and preserves the ISO swap.
+    assert(finish(0, nil, nil) == 0 && !armed && !marked());
+    assert([current isEqual:isoSwap] && [second isEqual:@[]]);
+    second = nil;
+
+    // Non-empty baseline (Caps Lock -> Escape): disable and source-key switch both preserve the ISO swap.
+    current = hk_decode(restore);
+    assert(finish(1, apply, restore) == SWITCHBLADE_HYPERKEY_ACTIVE && armed);
+    current = [hk_decode(apply) arrayByAddingObjectsFromArray:isoSwap];
+    NSString *right = @"{\"UserKeyMapping\":[{\"HIDKeyboardModifierMappingSrc\":0x700000039,\"HIDKeyboardModifierMappingDst\":0x700000029},{\"HIDKeyboardModifierMappingSrc\":0x7000000E7,\"HIDKeyboardModifierMappingDst\":0x70000006D}]}";
+    assert(finish(17, right, restore) == SWITCHBLADE_HYPERKEY_ACTIVE && armed);
+    NSArray *expectedRight = [[hk_decode(restore) arrayByAddingObjectsFromArray:isoSwap]
+        arrayByAddingObject:@{@"HIDKeyboardModifierMappingSrc": @0x7000000E7, @"HIDKeyboardModifierMappingDst": @0x70000006D}];
+    assert([current isEqual:expectedRight]);
+    assert(finish(0, nil, nil) == 0 && !armed && !marked());
+    assert([current isEqual:[hk_decode(restore) arrayByAddingObjectsFromArray:isoSwap]]);
+
+    // Crash recovery with a stale marker preserves unrelated entries added before exit.
+    current = hk_decode(restore);
+    assert(finish(1, apply, restore) == SWITCHBLADE_HYPERKEY_ACTIVE && armed);
+    current = [hk_decode(apply) arrayByAddingObjectsFromArray:isoSwap];
+    dispatch_sync(hk_queue(), ^{
+        g_hk_apply = g_hk_restore = nil;
+        hk_release();
+        armed = false;
+        atomic_store(&g_hk_consuming, false);
+    });
+    assert(finish(0, nil, nil) == 0 && !armed && !marked());
+    assert([current isEqual:[hk_decode(restore) arrayByAddingObjectsFromArray:isoSwap]]);
+
+    // Same-key conflict: another app overrides Caps Lock (or duplicates it) -> fail closed without clobbering.
+    current = hk_decode(restore);
+    assert(finish(1, apply, restore) == SWITCHBLADE_HYPERKEY_ACTIVE && armed);
+    NSArray *takenOver = [@[@{@"HIDKeyboardModifierMappingSrc": @0x700000039,
+                              @"HIDKeyboardModifierMappingDst": @0x7000000E0}]
+        arrayByAddingObjectsFromArray:isoSwap];
+    current = takenOver;
+    int fbBefore = fallbacks;
+    g_hk_next_check = 0;
+    (void)pollStatus(1);
+    drain();
+    assert(pollStatus(1) == SWITCHBLADE_HYPERKEY_FAILED && !armed && !switchblade_hyperkey_consuming());
+    assert([current isEqual:takenOver] && marked() && fallbacks == fbBefore);
+    current = hk_decode(restore);
+    assert(finish(0, nil, nil) == 0 && !marked());
+
+    // Switching to a source key another app remapped fails closed and preserves the foreign entry.
+    assert(finish(1, apply, restore) == SWITCHBLADE_HYPERKEY_ACTIVE && armed);
+    NSDictionary *foreignRight = @{@"HIDKeyboardModifierMappingSrc": @0x7000000E7,
+                                   @"HIDKeyboardModifierMappingDst": @0x700000029};
+    current = [hk_decode(apply) arrayByAddingObject:foreignRight];
+    assert(finish(17, right, restore) == SWITCHBLADE_HYPERKEY_FAILED && !armed && !marked());
+    assert([current isEqual:[hk_decode(restore) arrayByAddingObject:foreignRight]]);
+    current = hk_decode(restore);
+}
+
 static void test_bounded_and_latest(void) {
     blocked = dispatch_semaphore_create(0);
     resume = dispatch_semaphore_create(0);
@@ -336,6 +417,7 @@ int main(void) {
         test_options_and_hardware();
         test_failures_and_crash();
         test_distinct_keyboard_maps();
+        test_unrelated_external_remaps();
         test_bounded_and_latest();
         // Fast user switching pauses Hyperkey, restores the keyboard map, and avoids re-arming until active.
         current = hk_decode(restore);

@@ -1,5 +1,5 @@
-/// Pure-Blood Markdown layout for Chat: block and inline parsing, the calibrated SF Pro / SF Mono
-/// width table, and single-line spans that never exceed 80 UTF-8 bytes. Pure, no host calls.
+/// Pure-Blood layout for Chat over the shared `markdown.blood` parser: the calibrated SF Pro / SF Mono
+/// width table and single-line spans that never exceed 80 UTF-8 bytes. Pure, no host calls.
 namespace switchblade
 
 priv const CHAT_CONTENT_W: f32 = PANEL_W - SPINE_X * 2.0
@@ -20,6 +20,7 @@ priv const CHAT_CHIP_PAD: f32 = 4.0
 priv const CHAT_LIST_X: f32 = 4.0
 priv const CHAT_BULLET_W: f32 = 12.0
 priv const CHAT_LIST_NUM_W: f32 = 18.0
+priv const CHAT_LIST_NUM_GAP: f32 = 5.5
 priv const CHAT_LIST_LEVEL_W: f32 = 16.0
 priv const CHAT_MONO_ADV: f32 = 7.42
 priv const CHAT_MAX_SPAN_BYTES: u64 = 80
@@ -138,7 +139,7 @@ priv struct ChatLayoutCx {
     l_fence_header: bool = false
     l_fence_lang: str = ""
     pending_gap: bool = false
-    fence_open: bool = false
+    fence_open: Option<MdFence> = .None
     fence_lang: str = ""
     fence_dialect: SyntaxDialect = SyntaxDialect.Generic
     fence_in_block: bool = false
@@ -253,11 +254,15 @@ priv fn cx_put_hard(mut cx: ChatLayoutCx, word: str, style: ChatRunStyle) {
         let step: u64 = std.text.scalar_len(word.byte(at))
         let nx: u64 = if step == 0 || at + step > word.len() { at + 1 } else { at + step }
         let cw: f32 = chat_approx_width(word[at..nx], style.weight)
-        if at > start && (cx.x + piece_w + cw > cx.right || nx - start > CHAT_MAX_SPAN_BYTES) {
+        let overflow = cx.x + piece_w + cw > cx.right
+        if at > start && (overflow || nx - start > CHAT_MAX_SPAN_BYTES) {
             cx_put(mut cx, word[start..at].clone(), piece_w, style)
-            cx_flush_line(mut cx)
+            if overflow { cx_flush_line(mut cx) }
             start = at
             piece_w = 0.0
+        }
+        if cx.x + piece_w + cw > cx.right && cx.x > cx.indent + 0.5 {
+            cx_flush_line(mut cx)
         }
         piece_w = piece_w + cw
         at = nx
@@ -292,70 +297,18 @@ priv fn cx_put_text(mut cx: ChatLayoutCx, text: str, style: ChatRunStyle) {
     }
 }
 
-priv fn chat_close_at(line: str, marker: str, from: u64) -> u64 {
-    find_sub_from(line, marker, from) ?? line.len()
-}
-
-/// The closing `*` of a single-star emphasis opened at `i`, or `line.len` when there is none: the
-/// run hugs its text (no space inside either star) and neither star belongs to a `**` pair, so
-/// `2 * 3 * 4` and bold markers stay literal.
-priv fn chat_emphasis_end(line: str, i: u64) -> u64 {
-    let n = line.len()
-    let opens = line.byte(i) == '*' && i + 1 < n && line.byte(i + 1) != '*' && line.byte(i + 1) != ' ' && (i == 0 || line.byte(i - 1) != '*')
-    if !opens { return n }
-    let close = chat_close_at(line, "*", i + 1)
-    if close < n && line.byte(close - 1) != ' ' && (close + 1 >= n || line.byte(close + 1) != '*') { close } else { n }
-}
-
-/// Inline Markdown: backtick code chips, double-star bold and single-star italic runs over a base
-/// style; unclosed markers stay literal.
+/// Inline Markdown over a base style: code chips, bold and italic. Links stay literal in Chat.
 priv fn cx_put_inline(mut cx: ChatLayoutCx, line: str, base: ChatRunStyle, strong: ChatRunStyle) {
-    let n: u64 = line.len()
-    let i: u64 = 0
-    let run: u64 = 0
-    while i < n {
-        let b: u8 = line.byte(i)
-        let is_star2: bool = b == '*' && i + 1 < n && line.byte(i + 1) == '*'
-        let code_end: u64 = if b == '`' { chat_close_at(line, "`", i + 1) } else { n }
-        let bold_end: u64 = if is_star2 { chat_close_at(line, "**", i + 2) } else { n }
-        let em_end: u64 = if b == '*' && !is_star2 { chat_emphasis_end(line, i) } else { n }
-        if b == '`' && code_end < n && code_end > i + 1 {
-            if i > run { cx_put_text(mut cx, line[run..i], base) }
-            cx_put_text(mut cx, line[(i + 1)..code_end], chat_style_code_chip())
-            i = code_end + 1
-            run = i
-        } else if is_star2 && bold_end < n && bold_end > i + 2 {
-            if i > run { cx_put_text(mut cx, line[run..i], base) }
-            cx_put_text(mut cx, line[(i + 2)..bold_end], strong)
-            i = bold_end + 2
-            run = i
-        } else if em_end < n {
-            if i > run { cx_put_text(mut cx, line[run..i], base) }
-            cx_put_text(mut cx, line[(i + 1)..em_end], chat_style_emphasis(base))
-            i = em_end + 1
-            run = i
-        } else {
-            i = i + 1
+    for run in md_inline_runs(line, false) {
+        let style = match run.style {
+            MdStyle.Plain => base
+            MdStyle.Strong => strong
+            MdStyle.Emphasis => chat_style_emphasis(base)
+            MdStyle.StrongEmphasis => chat_style_emphasis(strong)
+            MdStyle.Code => chat_style_code_chip()
         }
+        cx_put_text(mut cx, run.text, style)
     }
-    if n > run { cx_put_text(mut cx, line[run..n], base) }
-}
-
-priv fn chat_count_lead(s: str, b: u8) -> u64 {
-    let i: u64 = 0
-    while i < s.len() && s.byte(i) == b { i = i + 1 }
-    i
-}
-
-priv fn chat_is_rule(t: str) -> bool {
-    t.len() >= 3 && (chat_count_lead(t, '-') == t.len() || chat_count_lead(t, '*') == t.len() || chat_count_lead(t, '_') == t.len())
-}
-
-/// Digits then ". " at the start of t: the byte length of the marker, else 0.
-priv fn chat_ordered_marker(t: str) -> u64 {
-    let d: u64 = 0
-    while d < t.len() && d < 4 && std.text.is_ascii_digit(t.byte(d)) { d = d + 1 }
-    if d > 0 && d + 1 < t.len() && t.byte(d) == '.' && t.byte(d + 1) == ' ' { d + 2 } else { 0 }
 }
 
 priv fn cx_fence_code_line(mut cx: ChatLayoutCx, src: str) {
@@ -374,13 +327,19 @@ priv fn cx_fence_code_line_expanded(mut cx: ChatLayoutCx, line: str) {
         cx_flush_line(mut cx)
     } else {
         let spans: Vec<SyntaxSpan> = syntax_tokenize_line(line, cx.fence_dialect, mut cx.fence_in_block)
+        let max_w: f32 = std.num.max(cx.right - CHAT_FENCE_PAD_X * 2.0, 0.0)
         let at: u64 = 0
         while at < line.len() {
             let start: u64 = at
             let cols: u64 = 0
+            let row_w: f32 = 0.0
             while at < line.len() && cols < CHAT_CODE_COLS {
                 let step: u64 = std.text.scalar_len(line.byte(at))
-                at = if step == 0 || at + step > line.len() { at + 1 } else { at + step }
+                let nx: u64 = if step == 0 || at + step > line.len() { at + 1 } else { at + step }
+                let cw: f32 = chat_approx_width(line[at..nx], 4)
+                if at > start && row_w + cw > max_w { break () }
+                row_w = row_w + cw
+                at = nx
                 cols = cols + 1
             }
             cx_put_code_slice(mut cx, line, spans, start, at)
@@ -391,9 +350,9 @@ priv fn cx_fence_code_line_expanded(mut cx: ChatLayoutCx, line: str) {
     cx.x = 0.0
 }
 
-priv fn cx_fence_open(mut cx: ChatLayoutCx, lang: str) {
+priv fn cx_fence_open(mut cx: ChatLayoutCx, fence: MdFence, lang: str) {
     cx_begin_block(mut cx, 0.0)
-    cx.fence_open = true
+    cx.fence_open = .Some(fence)
     cx.fence_lang = lang.clone()
     cx.fence_dialect = syntax_from_fence_lang(lang)
     cx.fence_in_block = false
@@ -417,7 +376,7 @@ priv fn cx_fence_close(mut cx: ChatLayoutCx) {
     })
     cx.y = cx.y + CHAT_FENCE_BOT_PAD
     cx.fence_count = cx.fence_count + 1
-    cx.fence_open = false
+    cx.fence_open = .None
     cx.fence_lang = ""
     cx.fence_dialect = SyntaxDialect.Generic
     cx.fence_in_block = false
@@ -427,15 +386,17 @@ priv fn cx_fence_close(mut cx: ChatLayoutCx) {
 }
 
 /// Headings: Semibold Title ink with 10 pt above (none at the top of an answer) and 4 pt below.
-priv fn cx_md_heading(mut cx: ChatLayoutCx, t: str, hashes: u64) {
+priv fn cx_md_heading(mut cx: ChatLayoutCx, text: str) {
     if !cx.at_answer_start { cx.y = cx.y + CHAT_HEAD_TOP }
     cx.pending_gap = false
     cx_begin_block(mut cx, 0.0)
-    cx_put_inline(mut cx, std.text.trim(t[hashes..t.len()]), chat_style_heading(), chat_style_heading())
+    cx_put_inline(mut cx, text, chat_style_heading(), chat_style_heading())
     cx_end_block(mut cx)
     cx.y = cx.y + CHAT_HEAD_BOT
     cx.no_gap = true
 }
+
+priv fn cx_list_x(level: u64) -> f32 { CHAT_LIST_X + level.to_f32() * CHAT_LIST_LEVEL_W }
 
 priv fn cx_md_list_item(mut cx: ChatLayoutCx, list_x: f32, marker: str, body: str, marker_w: f32) {
     cx_begin_block(mut cx, list_x)
@@ -453,55 +414,35 @@ priv fn cx_md_para(mut cx: ChatLayoutCx, indent: f32, body: str, base: ChatRunSt
     cx_end_block(mut cx)
 }
 
-priv fn chat_is_bullet(t: str) -> bool {
-    t.len() >= 2 && (t.byte(0) == '-' || t.byte(0) == '*' || t.byte(0) == '+') && t.byte(1) == ' '
-}
-
-priv fn cx_md_block(mut cx: ChatLayoutCx, t: str, lead: u64) {
-    cx_flags(mut cx, false, false, false)
-    let hashes: u64 = chat_count_lead(t, '#')
-    let level: u64 = std.num.min(lead / 2, 3)
-    let list_x: f32 = CHAT_LIST_X + level.to_f32() * CHAT_LIST_LEVEL_W
-    let num_len: u64 = chat_ordered_marker(t)
-    if hashes >= 1 && hashes <= 6 && hashes < t.len() && t.byte(hashes) == ' ' {
-        cx_md_heading(mut cx, t, hashes)
-    } else if chat_is_bullet(t) {
-        cx_md_list_item(mut cx, list_x, "•", std.text.trim(t[2..t.len()]), CHAT_BULLET_W)
-    } else if num_len > 0 {
-        cx_md_list_item(mut cx, list_x, t[0..(num_len - 1)].clone(), std.text.trim(t[num_len..t.len()]), CHAT_LIST_NUM_W)
-    } else if t.byte(0) == '>' {
-        cx_md_para(mut cx, CHAT_FENCE_PAD_X, std.text.trim(t[1..t.len()]), chat_style_quiet())
-    } else {
-        cx_md_para(mut cx, 0.0, t, chat_style_body())
+priv fn cx_md_line(mut cx: ChatLayoutCx, src: str) {
+    let line: str = strip_cr(src)
+    if cx.fence_open is .Some(open) {
+        if md_fence_closes(open, line) {
+            cx_fence_close(mut cx)
+        } else {
+            let code = md_strip_fence_indent(line, open.indent)
+            cx.fence_parts.push(code.clone())
+            cx_fence_code_line(mut cx, code)
+        }
+        return ()
+    }
+    let block = md_block(line)
+    match block {
+        .Fence { fence, lang } => cx_fence_open(mut cx, fence, lang)
+        .Blank | .Rule => if cx.lines.len() > 0 && !cx.at_answer_start { cx.pending_gap = true }
+        _ => cx_md_block(mut cx, block)
     }
 }
 
-priv fn chat_is_fence_marker(t: str) -> bool {
-    t.len() >= 3 && t.byte(0) == '`' && t.byte(1) == '`' && t.byte(2) == '`'
-}
-
-/// Language tag after an opening fence marker.
-priv fn chat_fence_lang(t: str) -> str {
-    std.text.trim(t[3..t.len()])
-}
-
-priv fn cx_md_line(mut cx: ChatLayoutCx, src: str) {
-    let line: str = strip_cr(src)
-    let lead: u64 = chat_count_lead(line, ' ')
-    let t: str = std.text.trim(line)
-    if chat_is_fence_marker(t) {
-        if cx.fence_open {
-            cx_fence_close(mut cx)
-        } else {
-            cx_fence_open(mut cx, chat_fence_lang(t))
-        }
-    } else if cx.fence_open {
-        cx.fence_parts.push(line.clone())
-        cx_fence_code_line(mut cx, line)
-    } else if t.len() == 0 || chat_is_rule(t) {
-        if cx.lines.len() > 0 && !cx.at_answer_start { cx.pending_gap = true }
-    } else {
-        cx_md_block(mut cx, t, lead)
+priv fn cx_md_block(mut cx: ChatLayoutCx, block: MdBlock) {
+    cx_flags(mut cx, false, false, false)
+    match block {
+        .Heading { text, .. } => cx_md_heading(mut cx, text)
+        .Bullet { level, text } => cx_md_list_item(mut cx, cx_list_x(level), "•", text, CHAT_BULLET_W)
+        .Ordered { level, marker, text } => cx_md_list_item(mut cx, cx_list_x(level), marker, text, std.num.max(chat_approx_width(marker, 0) + CHAT_LIST_NUM_GAP, CHAT_LIST_NUM_W))
+        .Quote { text } => cx_md_para(mut cx, CHAT_FENCE_PAD_X, text, chat_style_quiet())
+        .Para { text } => cx_md_para(mut cx, 0.0, text, chat_style_body())
+        .Fence { .. } | .Blank | .Rule => ()
     }
 }
 
@@ -519,10 +460,17 @@ priv fn cx_layout_turn(mut cx: ChatLayoutCx, turn: ChatTurn, idx: u32) {
         cx_put_text(mut cx, turn.context_label, chat_style_quiet())
         cx_end_block(mut cx)
     }
-    for ul in std.text.split(turn.user_prompt, "\n") {
+    if turn.attachments.len() > 0 {
         cx_begin_block(mut cx, CHAT_CARD_PAD_X)
-        cx_put_text(mut cx, std.text.trim(ul), chat_style_strong())
+        cx_put_text(mut cx, chat_attachments_badge_label(turn.attachments), chat_style_quiet())
         cx_end_block(mut cx)
+    }
+    if turn.user_prompt.len() > 0 {
+        for ul in std.text.split(turn.user_prompt, "\n") {
+            cx_begin_block(mut cx, CHAT_CARD_PAD_X)
+            cx_put_text(mut cx, std.text.trim(ul), chat_style_strong())
+            cx_end_block(mut cx)
+        }
     }
     cx.y = cx.y + CHAT_CARD_PAD_Y
     cx.cards.push(ChatUserCard { turn_idx: idx, top_y: card_top, bot_y: cx.y })
@@ -534,7 +482,7 @@ priv fn cx_layout_turn(mut cx: ChatLayoutCx, turn: ChatTurn, idx: u32) {
         for ml in std.text.split(turn.raw_md, "\n") {
             cx_md_line(mut cx, ml)
         }
-        if cx.fence_open { cx_fence_close(mut cx) }
+        if cx.fence_open is .Some(_) { cx_fence_close(mut cx) }
     }
     cx.pending_gap = false
 }

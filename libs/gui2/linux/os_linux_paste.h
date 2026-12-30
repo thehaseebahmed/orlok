@@ -3,10 +3,14 @@
 #pragma once
 
 #include "os_linux_internal.h"
+#include <sys/socket.h>
+#include <sys/un.h>
 
 #define OS_LIN_LEFT_KEYS_MAX        1024uLL
 #define OS_LIN_LEFT_KEY_CHUNK       64u
-#define OS_LIN_PASTE_DELAY_NS       90000000L
+#define OS_LIN_PASTE_DELAY_NS       220000000L
+#define OS_LIN_WTYPE_MOD_DELAY_MS   "50"
+#define OS_LIN_PASTE_ARGV_CAP       16u
 #define OS_LIN_ARROW_DELAY_NS       50000000L
 #define OS_LIN_FOCUS_RETRY_NS       20000000L
 #define OS_LIN_FOCUS_RETRY_MAX      4
@@ -147,18 +151,22 @@ static inline bool os_lin_active_app_is_terminal(void) {
 
 // Populate a NULL-terminated argv for Ctrl+V (or Ctrl+Shift+V in terminals; Shift+Insert is
 // avoided because several terminals paste PRIMARY instead of CLIPBOARD). Returns argc, or 0 on
-// error. ydotool keycodes match <linux/input-event-codes.h>: KEY_LEFTCTRL=29, KEY_LEFTSHIFT=42,
-// KEY_V=47.
+// error. wtype pauses briefly after pressing modifiers so Wayland compositors register Ctrl before
+// the key press on a newly focused window (COSMIC skips wtype in pick_paste_tool; see #1127).
+// ydotool keycodes match
+// <linux/input-event-codes.h>: KEY_LEFTCTRL=29, KEY_LEFTSHIFT=42, KEY_V=47.
 static inline size_t os_lin_build_paste_argv(PasteTool tool, bool is_terminal, char **out, size_t cap) {
     if (!out || cap == 0) return 0;
     size_t k = 0;
     if (tool == PASTE_TOOL_WTYPE) {
-        size_t need = is_terminal ? 12u : 8u;
+        size_t need = is_terminal ? 14u : 10u;
         if (cap < need) return 0;
         out[k++] = (char *)"wtype";
         out[k++] = (char *)"-M";
         out[k++] = (char *)"ctrl";
         if (is_terminal) { out[k++] = (char *)"-M"; out[k++] = (char *)"shift"; }
+        out[k++] = (char *)"-s";
+        out[k++] = (char *)OS_LIN_WTYPE_MOD_DELAY_MS;
         out[k++] = (char *)"-k";
         out[k++] = (char *)"v";
         if (is_terminal) { out[k++] = (char *)"-m"; out[k++] = (char *)"shift"; }
@@ -212,15 +220,88 @@ static inline bool os_lin_run_paste_cmd(char *const argv[]) {
     return code == 0;
 }
 
+static inline bool os_lin_desktop_has_cosmic(const char *list) {
+    if (!list || !list[0]) return false;
+    const char *p = list;
+    for (;;) {
+        const char *colon = strchr(p, ':');
+        const char *s = p;
+        const char *e = colon ? colon : p + strlen(p);
+        while (s < e && (*s == ' ' || *s == '\t')) s++;
+        while (e > s && (e[-1] == ' ' || e[-1] == '\t')) e--;
+        if ((size_t)(e - s) == 6u && strncasecmp(s, "cosmic", 6u) == 0) return true;
+        if (!colon) break;
+        p = colon + 1;
+    }
+    return false;
+}
+
+// Match COSMIC from XDG_CURRENT_DESKTOP, falling back to XDG_SESSION_DESKTOP only when
+// XDG_CURRENT_DESKTOP is unset or empty so a nested compositor keeps its own identity.
+static inline bool os_lin_is_cosmic_desktop(void) {
+    const char *cur = getenv("XDG_CURRENT_DESKTOP");
+    if (cur && cur[0] != '\0') return os_lin_desktop_has_cosmic(cur);
+    return os_lin_desktop_has_cosmic(getenv("XDG_SESSION_DESKTOP"));
+}
+
+// Resolve the daemon socket path using ydotool 1.x's precedence (YDOTOOL_SOCKET, then
+// $XDG_RUNTIME_DIR/.ydotool_socket, then /tmp/.ydotool_socket). A set-but-empty variable
+// returns false because ydotool itself does not fall back past a set variable.
+static inline bool os_lin_ydotool_socket_path(char *out, size_t cap) {
+    if (!out || cap < 2u) return false;
+    const char *ys = getenv("YDOTOOL_SOCKET");
+    const char *xrd = getenv("XDG_RUNTIME_DIR");
+    int n = 0;
+    if (ys != NULL) {
+        if (ys[0] == '\0') return false;
+        n = snprintf(out, cap, "%s", ys);
+    } else if (xrd != NULL) {
+        if (xrd[0] == '\0') return false;
+        n = snprintf(out, cap, "%s/.ydotool_socket", xrd);
+    } else {
+        n = snprintf(out, cap, "%s", "/tmp/.ydotool_socket");
+    }
+    return n > 0 && (size_t)n < cap;
+}
+
+// Probe whether ydotoold is bound and writable at the resolved AF_UNIX SOCK_DGRAM socket.
+// connect() on a Unix datagram socket checks for a live receiver and permissions without
+// sending any bytes to the daemon.
+static inline bool os_lin_ydotoold_reachable(void) {
+    struct sockaddr_un sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sun_family = AF_UNIX;
+    // ydotool 1.x passes sizeof(sa.sun_path) - 1 to snprintf; reject paths it would truncate.
+    if (!os_lin_ydotool_socket_path(sa.sun_path, sizeof(sa.sun_path) - 1u)) return false;
+    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return false;
+    bool ok = connect(fd, (const struct sockaddr *)&sa, sizeof(sa)) == 0;
+    close(fd);
+    return ok;
+}
+
 // Returns PASTE_TOOL_NONE when no paste can be synthesized: under Wayland only wtype or ydotool
-// can inject into a native client, so a missing pair means the paste-back must fail immediately.
+// can inject into a native client, so a missing tool means the paste-back must fail immediately
+// and let callers fall back to copying. On COSMIC, wtype is skipped because its
+// zwp_virtual_keyboard_v1 path drops Ctrl after a key from another keyboard (typing a bare "v")
+// and sends mods_locked without Num Lock, turning Num Lock off (#1127); use ydotool only when
+// ydotoold is reachable.
 static inline PasteTool pick_paste_tool(void) {
     const char *wl = getenv("WAYLAND_DISPLAY");
     bool is_wl = wl != NULL && wl[0] != '\0';
-    if (is_wl && os_lin_has_cmd("wtype")) return PASTE_TOOL_WTYPE;
-    if (is_wl && os_lin_has_cmd("ydotool")) return PASTE_TOOL_YDOTOOL;
+    if (is_wl) {
+        if (os_lin_is_cosmic_desktop()) {
+            if (os_lin_has_cmd("ydotool") && os_lin_ydotoold_reachable()) {
+                return PASTE_TOOL_YDOTOOL;
+            }
+            return PASTE_TOOL_NONE;
+        }
+        if (os_lin_has_cmd("wtype")) return PASTE_TOOL_WTYPE;
+        if (os_lin_has_cmd("ydotool")) return PASTE_TOOL_YDOTOOL;
+        return PASTE_TOOL_NONE;
+    }
     // xdotool only reaches X11 clients; under Wayland it cannot deliver the paste.
-    if (!is_wl && os_lin_has_cmd("xdotool")) return PASTE_TOOL_XDOTOOL;
+    if (os_lin_has_cmd("xdotool")) return PASTE_TOOL_XDOTOOL;
     return PASTE_TOOL_NONE;
 }
 
@@ -260,9 +341,11 @@ static inline void os_lin_inject_left_keys(uint64_t host, PasteTool tool, uint64
 }
 
 // Wait for the clipboard writer to claim the selection (failing closed on error or timeout so
-// stale clipboard contents are never pasted) and for at least 90ms so Switchblade hides and focus
-// returns to the target window, then dispatch Ctrl+V (or Ctrl+Shift+V for terminals), step the
-// caret back for {cursor} when requested, and post one signed PasteDispatched event.
+// stale clipboard contents are never pasted) and for at least OS_LIN_PASTE_DELAY_NS (220ms) so
+// Switchblade hides and focus returns to the target window (including newly opened windows on
+// compositors such as COSMIC where focus return can take ~170ms), then dispatch Ctrl+V (or
+// Ctrl+Shift+V for terminals), step the caret back for {cursor} when requested, and post one
+// signed PasteDispatched event.
 static inline void *paste_dispatch_thread(void *arg) {
     LinuxPasteJob job = *(LinuxPasteJob *)arg;
     free(arg);
@@ -291,7 +374,7 @@ static inline void *paste_dispatch_thread(void *arg) {
     if (gui2_linux_shell_is_headless(job.host)) return NULL;
 
     bool is_terminal = os_lin_active_app_is_terminal();
-    char *argv[12];
+    char *argv[OS_LIN_PASTE_ARGV_CAP];
     bool ok = os_lin_build_paste_argv(job.tool, is_terminal, argv, sizeof(argv) / sizeof(argv[0])) > 0 &&
               os_lin_run_paste_cmd(argv);
     if (ok && job.cursor_back > 0uLL && job.cursor_back <= OS_LIN_LEFT_KEYS_MAX) {

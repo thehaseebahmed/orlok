@@ -709,6 +709,19 @@ uint64_t switchblade_mac_update_stage(
     return 1;
 }
 
+static NSString *upd_confined_stage_dir(NSString *p) {
+    if (!p || p.length == 0 || [p containsString:@".."]) return nil;
+    NSString *rootOrlok = [[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/" BRAND_NAME "/Updates"] stringByStandardizingPath];
+    NSString *rootLegacy = [[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/Switchblade/Updates"] stringByStandardizingPath];
+    NSString *clean = [p stringByStandardizingPath];
+    NSString *parent = [clean stringByDeletingLastPathComponent];
+    if (!([parent isEqualToString:rootOrlok] || [parent isEqualToString:rootLegacy])) return nil;
+    if (!([clean.lastPathComponent hasPrefix:@"" BRAND_CLI "-update-"] || [clean.lastPathComponent hasPrefix:@"switchblade-update-"])) return nil;
+    struct stat st;
+    if (lstat(clean.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) return nil;
+    return clean;
+}
+
 uint64_t switchblade_mac_update_install(
     uint64_t host,
     const uint8_t *staged_app_b, uint64_t staged_app_len,
@@ -718,13 +731,13 @@ uint64_t switchblade_mac_update_install(
     const uint8_t *sha_b, uint64_t sha_len
 ) {
     uint64_t h = switchblade_desktop_live_host(host);
-    if (!h || staged_app_len == 0 || dest_app_len == 0 || ver_len == 0) return 0;
+    if (!h || staged_app_len == 0 || dest_app_len == 0 || ver_len == 0 || staged_dir_len > UPD_PATH_MAX) return 0;
     NSString *stagedApp = g2_ns_from_utf8(staged_app_b, staged_app_len);
-    NSString *stagedDir = staged_dir_len > 0 ? g2_ns_from_utf8(staged_dir_b, staged_dir_len) : nil;
+    NSString *stagedDir = staged_dir_len > 0 ? upd_confined_stage_dir(g2_ns_from_utf8(staged_dir_b, staged_dir_len)) : nil;
     NSString *destApp = g2_ns_from_utf8(dest_app_b, dest_app_len);
     NSString *verStr = g2_ns_from_utf8(ver_b, ver_len);
     NSString *shaStr = sha_len > 0 ? g2_ns_from_utf8(sha_b, sha_len) : @"";
-    if (!stagedApp || !destApp || !verStr) return 0;
+    if (!stagedApp || !destApp || !verStr || (staged_dir_len > 0 && !stagedDir)) return 0;
     dispatch_async(upd_queue(), ^{
         @autoreleasepool {
             NSFileManager *fm = [NSFileManager defaultManager];
@@ -763,14 +776,8 @@ uint64_t switchblade_mac_update_install(
 uint64_t switchblade_mac_update_remove_dir(const uint8_t *path_b, uint64_t path_len) {
     if (!path_b || path_len == 0 || path_len > UPD_PATH_MAX) return 0;
     @autoreleasepool {
-        NSString *p = g2_ns_from_utf8(path_b, path_len);
-        if (!p || [p containsString:@".."]) return 0;
-        NSString *expectedOrlok = [[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/" BRAND_NAME "/Updates"] stringByStandardizingPath];
-        NSString *expectedLegacy = [[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/Switchblade/Updates"] stringByStandardizingPath];
-        NSString *clean = [p stringByStandardizingPath];
-        NSString *parent = [clean stringByDeletingLastPathComponent];
-        if (!([parent isEqualToString:expectedOrlok] || [parent isEqualToString:expectedLegacy])) return 0;
-        if (!([clean.lastPathComponent hasPrefix:@"" BRAND_CLI "-update-"] || [clean.lastPathComponent hasPrefix:@"switchblade-update-"])) return 0;
+        NSString *clean = upd_confined_stage_dir(g2_ns_from_utf8(path_b, path_len));
+        if (!clean) return 0;
         return [[NSFileManager defaultManager] removeItemAtPath:clean error:nil] ? 1 : 0;
     }
 }

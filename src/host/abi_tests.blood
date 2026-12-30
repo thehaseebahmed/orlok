@@ -294,11 +294,14 @@ test "switchblade_abi.h mirrors every Menu, Tick and thread kind the host names"
             AbiCode { name: "SWITCHBLADE_MENU_MENU_ITEMS_READY", code: MENU_MENU_ITEMS_READY },
             AbiCode { name: "SWITCHBLADE_MENU_SCHEDULE_CREATE_DONE", code: MENU_SCHEDULE_CREATE_DONE },
             AbiCode { name: "SWITCHBLADE_MENU_HTTP_READY", code: MENU_HTTP_READY },
+            AbiCode { name: "SWITCHBLADE_MENU_FILES_DROPPED", code: MENU_FILES_DROPPED },
+            AbiCode { name: "SWITCHBLADE_MENU_SCREEN_CAPTURE_READY", code: MENU_SCREEN_CAPTURE_READY },
             AbiCode { name: "SWITCHBLADE_MENU_CONTACTS_READY", code: MENU_CONTACTS_READY },
             AbiCode { name: "SWITCHBLADE_MENU_APPEARANCE_CHANGED", code: MENU_APPEARANCE_CHANGED },
             AbiCode { name: "SWITCHBLADE_MENU_TILING_CHANGED", code: MENU_TILING_CHANGED },
             AbiCode { name: "SWITCHBLADE_MENU_TILING_GO", code: MENU_TILING_GO },
             AbiCode { name: "SWITCHBLADE_MENU_AUDIO_READY", code: MENU_AUDIO_READY },
+            AbiCode { name: "SWITCHBLADE_MENU_HOTKEY_STATUS", code: MENU_HOTKEY_STATUS },
             AbiCode { name: "SWITCHBLADE_MENU_STORAGE_READY", code: MENU_STORAGE_READY },
             AbiCode { name: "SWITCHBLADE_MENU_PASTE_DISPATCHED", code: MENU_PASTE_DISPATCHED },
             AbiCode { name: "SWITCHBLADE_MENU_PASTE_PARTIAL", code: MENU_PASTE_PARTIAL },
@@ -405,6 +408,7 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
             "switchblade_mac_snippets_apply",
             "switchblade_mac_set_summon_keys",
             "switchblade_mac_set_hotkey_recorder",
+            "switchblade_mac_read_summon_hotkey",
             "switchblade_mac_set_cmd_tab_switcher",
             "switchblade_mac_windows_request",
             "switchblade_mac_windows_read",
@@ -444,6 +448,7 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
             "switchblade_mac_ai_paste_back",
             "switchblade_mac_sysmon_read",
             "switchblade_mac_clipboard_watch",
+            "switchblade_mac_present_diag",
             "switchblade_mac_clipboard_read_rich", "switchblade_mac_write_clipboard_rich", "switchblade_mac_ax_paste_back_rich", "switchblade_mac_ax_paste_back_secret", "switchblade_mac_ax_paste_back_file",
             "switchblade_mac_storage_scan",
             "switchblade_mac_system_is_dark",
@@ -451,6 +456,7 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
             "switchblade_mac_storage_trash",
             "switchblade_mac_pick_import",
             "switchblade_mac_import_review",
+            "switchblade_mac_import_password",
         ] {
             assert abi.contains(" ${sym}(") && host.contains("\"${sym}\"") && (linux_c.contains(" ${sym}(") || linux_net_c.contains(" ${sym}("))
         }
@@ -465,11 +471,15 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
         assert win_panel.contains(" switchblade_mac_reset_panel_position(")
         let lin_clip: str = std.sys.Fs.read_text("libs/gui2/linux/os_linux_clip.c")?
         let win_clip: str = std.sys.Fs.read_text("libs/switchblade_host/win/clip_win.c")?
-        assert lin_clip.contains(" switchblade_mac_read_clipboard_for_paste(") && lin_clip.contains(" switchblade_mac_ax_paste_back_file(")
-        assert win_clip.contains(" switchblade_mac_read_clipboard_for_paste(") && win_clip.contains(" switchblade_mac_ax_paste_back_file(")
+        assert lin_clip.contains(" switchblade_mac_read_clipboard_for_paste(") && lin_clip.contains(" switchblade_mac_read_clipboard_image(") && lin_clip.contains(" switchblade_mac_drop_read(") && lin_clip.contains(" switchblade_mac_ax_paste_back_file(")
+        assert win_clip.contains(" switchblade_mac_read_clipboard_for_paste(") && win_clip.contains(" switchblade_mac_read_clipboard_image(") && win_clip.contains(" switchblade_mac_drop_read(") && win_clip.contains(" switchblade_mac_ax_paste_back_file(")
         let lin_bm: str = std.sys.Fs.read_text("libs/gui2/linux/bookmarks_linux.c")?
         let win_bm: str = std.sys.Fs.read_text("libs/switchblade_host/win/bookmarks_win.c")?
         assert lin_bm.contains(" switchblade_mac_firefox_bookmarks_read(") && win_bm.contains(" switchblade_mac_firefox_bookmarks_read(")
+        let lin_tools: str = std.sys.Fs.read_text("libs/gui2/linux/os_linux_scripts_tools.c")?
+        let win_stubs: str = std.sys.Fs.read_text("libs/switchblade_host/win/stubs_win.c")?
+        assert lin_tools.contains(" switchblade_mac_screen_capture(") && lin_tools.contains(" switchblade_mac_screen_capture_read(")
+        assert win_stubs.contains(" switchblade_mac_screen_capture(") && win_stubs.contains(" switchblade_mac_screen_capture_read(")
         for ui_sym in [
             "blood_ui_present_frame",
             "blood_ui_poll",
@@ -536,6 +546,8 @@ test "every Menu event code maps to its HostMenuEvent" {
     assert host_menu_event(ui.HostEvent { a: MENU_CONTROL_REQ, ..ev }) == HostMenuEvent.ControlReq
     assert host_menu_event(ui.HostEvent { a: MENU_DICT_READY, ..ev }) == HostMenuEvent.DictReady
     assert host_menu_event(ui.HostEvent { a: MENU_HTTP_READY, ..ev }) == HostMenuEvent.HttpReady
+    assert host_menu_event(ui.HostEvent { a: MENU_FILES_DROPPED, ..ev }) == HostMenuEvent.FilesDropped
+    assert host_menu_event(ui.HostEvent { a: MENU_SCREEN_CAPTURE_READY, ..ev }) == HostMenuEvent.ScreenCaptureReady
     assert host_menu_event(ui.HostEvent { a: MENU_TABS_READY, ..ev }) == HostMenuEvent.TabsReady
     assert host_menu_event(ui.HostEvent { a: MENU_UNINSTALL_SCAN_READY, ..ev }) == HostMenuEvent.UninstallScanReady
     assert host_menu_event(ui.HostEvent { a: MENU_UNINSTALL_DONE, ..ev }) == HostMenuEvent.UninstallDone
@@ -545,6 +557,7 @@ test "every Menu event code maps to its HostMenuEvent" {
     assert host_menu_event(ui.HostEvent { a: MENU_CONTACTS_READY, ..ev }) == HostMenuEvent.ContactsReady
     assert host_menu_event(ui.HostEvent { a: MENU_STORAGE_READY, ..ev }) == HostMenuEvent.StorageReady
     assert host_menu_event(ui.HostEvent { a: MENU_AUDIO_READY, ..ev }) == HostMenuEvent.AudioReady
+    assert host_menu_event(ui.HostEvent { a: MENU_HOTKEY_STATUS, ..ev }) == HostMenuEvent.HotkeyStatus
     assert host_menu_event(ui.HostEvent { a: MENU_MEDIA_READY, ..ev }) == HostMenuEvent.MediaReady
     assert host_menu_event(ui.HostEvent { a: MENU_APPS_READY, ..ev }) == HostMenuEvent.AppsReady
     assert host_menu_event(ui.HostEvent { a: MENU_SYSTEM_WAKE, ..ev }) == HostMenuEvent.SystemWake
@@ -659,15 +672,15 @@ test "Linux shell emits the AppKit/ui key codes that ui_helpers.blood decodes" {
         for needle in [
             "if (sym == XKB_KEY_BackSpace) return 127;",
             "if (sym == XKB_KEY_space) return 32;",
-            "if (sym == XKB_KEY_Up) return 0xF700;",
-            "if (sym == XKB_KEY_Down) return 0xF701;",
-            "if (sym == XKB_KEY_Left) return 0xF702;",
-            "if (sym == XKB_KEY_Right) return 0xF703;",
-            "if (sym == XKB_KEY_Delete) return 0xF728;",
-            "if (sym == XKB_KEY_Home) return 0xF729;",
-            "if (sym == XKB_KEY_End) return 0xF72B;",
-            "if (sym == XKB_KEY_Page_Up) return 0xF72C;",
-            "if (sym == XKB_KEY_Page_Down) return 0xF72D;",
+            "if (sym == XKB_KEY_Up || sym == XKB_KEY_KP_Up) return 0xF700;",
+            "if (sym == XKB_KEY_Down || sym == XKB_KEY_KP_Down) return 0xF701;",
+            "if (sym == XKB_KEY_Left || sym == XKB_KEY_KP_Left) return 0xF702;",
+            "if (sym == XKB_KEY_Right || sym == XKB_KEY_KP_Right) return 0xF703;",
+            "if (sym == XKB_KEY_Delete || sym == XKB_KEY_KP_Delete) return 0xF728;",
+            "if (sym == XKB_KEY_Home || sym == XKB_KEY_KP_Home) return 0xF729;",
+            "if (sym == XKB_KEY_End || sym == XKB_KEY_KP_End) return 0xF72B;",
+            "if (sym == XKB_KEY_Page_Up || sym == XKB_KEY_KP_Page_Up) return 0xF72C;",
+            "if (sym == XKB_KEY_Page_Down || sym == XKB_KEY_KP_Page_Down) return 0xF72D;",
             "sym >= XKB_KEY_F1 && sym <= XKB_KEY_F20)",
             ".kind = GUI2_EV_KEY",
         ] {

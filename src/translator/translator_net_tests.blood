@@ -448,3 +448,126 @@ test "Translate runs on Pi when Pi is the engine and never calls OpenCode or Goo
         assert st.live.http.pi.outbox.len() > 0
     } }
 }
+
+priv fn tr_test_swap_after_google(text: str, dst: u64, reply: str) -> str needs { AppServices, HttpSimControl, std.sys.Clock, std.sys.Process, std.sys.Fs } {
+    HttpSimControl.reset()
+    let host = HostHandle { raw: 1 }
+    let vs = LauncherViewState.new()
+    let st = test_launcher(ViewMode.Translate, false)
+    st.home = ""
+    st.live.translator.src_lang = TR_LANG_DETECT
+    st.live.translator.dst_lang = dst
+    st.live.translator.pending = TrRequest { text: text.clone(), src: TR_LANG_DETECT, dst }
+    app_set_query_plain(mut st, text)
+    app_tr_google(mut st, host)
+    let id = HttpSimControl.requests()[0].req_id
+    HttpSimControl.push_event(sim_http_resp(id, 200, reply, 0), false)
+    app_http_on_ready(mut st, mut vs, host, 100)
+    let label = tr_source_label(st.live.translator)
+    app_tr_swap(mut st, host, 200)
+    "$label; ${tr_lang_name(st.live.translator.src_lang)} -> ${tr_lang_name(st.live.translator.dst_lang)}"
+}
+
+test "Google fallback maps legacy iw detection to Hebrew for the label and Swap" {
+    provide { std.sys.Host, HttpSimStore, AppTest } { provide { Http.Sim, Clipboard.None, Windows.None, Apps.None } {
+        let fr = tr_test_swap_after_google("Bonjour le monde", TR_LANG_ENGLISH, "[[[\"hello world\",\"Bonjour le monde\"]],null,\"fr\"]")
+        assert fr == "French (Detected); English -> French"
+        let he = tr_test_swap_after_google("שלום עולם", TR_LANG_ENGLISH, "[[[\"hello world\",\"שלום עולם\"]],null,\"iw\"]")
+        assert he == "Hebrew (Detected); English -> Hebrew"
+        let fr_idx = tr_lang_find("fr") ?? TR_DEFAULT_TARGET
+        let he_fr = tr_test_swap_after_google("שלום עולם", fr_idx, "[[[\"bonjour le monde\",\"שלום עולם\"]],null,\"iw\"]")
+        assert he_fr == "Hebrew (Detected); French -> Hebrew"
+    } }
+}
+
+/// Test-only `Shell` layer that refuses URL opens so browser-fallback error handling is exercised.
+priv layer Shell.TrOpenFail: Shell {
+    fn open_url(url: str) -> bool { let _ = url; false }
+    fn open_path(path: str, reveal: bool) -> bool { let _ = path; let _ = reveal; false }
+    fn open_in_editor(path: str) { let _ = path }
+    fn open_in_terminal(path: str) -> bool { let _ = path; false }
+    fn run_process(prog: str, proc_args: Vec<str>) -> bool { let _ = prog; let _ = proc_args.len(); false }
+    fn run_process_timeout(program: str, arguments: Vec<str>, timeout_ms: u64) -> bool { let _ = program; let _ = arguments.len(); let _ = timeout_ms; false }
+    fn quicklook(host: HostHandle, path: str) -> bool { let _ = host; let _ = path; false }
+    fn pick_color(host: HostHandle) -> bool { let _ = host; false }
+    fn pick_import(host: HostHandle) -> str { let _ = host; "" }
+    fn review_import(host: HostHandle, plan: ImportPlan, expanding: bool) -> bool { let _ = host; let _ = plan; let _ = expanding; false }
+    fn open_dialog_target(host: HostHandle) -> OpenDialogTarget { let _ = host; OpenDialogTarget {} }
+    fn open_dialog_use(host: HostHandle, expected_seq: u64, path: str) -> bool { let _ = host; let _ = expected_seq; let _ = path; false }
+    fn image_to_png(host: HostHandle, req_id: u64, data: [u8], max_w: u64, max_h: u64, dest_path: str) -> bool { let _ = host; let _ = req_id; let _ = data.len(); let _ = max_w; let _ = max_h; let _ = dest_path; false }
+}
+
+test "Google fallback reports overlong non-Latin text and failed browser opens honestly" {
+    let prefix = "https://example.com/"
+    let u4095 = "$prefix${std.text.repeat("a", 4075)}"
+    let u4096 = "$prefix${std.text.repeat("a", 4076)}"
+    assert u4095.len() == 4095 && open_url_allowed(u4095)
+    assert u4096.len() == 4096 && !open_url_allowed(u4096)
+
+    provide { std.sys.Host, HttpSimStore, AppTest } { provide { Http.Sim } {
+        let host = HostHandle { raw: 1 }
+        // Texts whose percent-encoded GET URL fits within HTTP_MAX_URL_LEN are still sent.
+        for (unit, times) in [("Hello, big world. ", 261u64), ("駅で会いましょう。", 88), ("Привет, мир. ", 109)] {
+            HttpSimControl.reset()
+            let text = std.text.repeat(unit, times)
+            let st = test_launcher(ViewMode.Translate, false)
+            st.home = ""
+            st.live.translator.pending = TrRequest { text, src: TR_LANG_DETECT, dst: 2 }
+            app_tr_google(mut st, host)
+            assert HttpSimControl.requests().len() == 1
+            assert st.live.translator.status == TrStatus.Translating && st.live.translator.error == ""
+        }
+
+        // Non-Latin texts under TR_MAX_SOURCE whose encoded URL exceeds HTTP_MAX_URL_LEN cannot
+        // be fetched or opened in the browser (>= 4096 bytes), so report that they are too long.
+        for (unit, times) in [("駅で会いましょう。", 107u64), ("Привет, мир. ", 131)] {
+            for automatic in [false, true] {
+                HttpSimControl.reset()
+                let text = std.text.repeat(unit, times)
+                assert text.len() < TR_MAX_SOURCE
+                assert tr_google_url(TR_LANG_DETECT, 2, text).len() >= OPEN_URL_MAX_BYTES
+                let st = test_launcher(ViewMode.Translate, false)
+                st.home = ""
+                st.live.translator.automatic = automatic
+                st.live.translator.pending = TrRequest { text, src: TR_LANG_DETECT, dst: 2 }
+                app_tr_google(mut st, host)
+                assert HttpSimControl.requests().len() == 0
+                assert st.live.translator.status == TrStatus.Failed
+                assert st.live.translator.error.contains("too long")
+                assert !st.live.translator.error.contains("opened in the browser")
+            }
+        }
+    } }
+
+    // When HTTP cannot send, short text reports opened only if Shell.open_url succeeds, and
+    // text whose browser URL reaches OPEN_URL_MAX_BYTES reports too long.
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 1 }
+        let ok_st = test_launcher(ViewMode.Translate, false)
+        ok_st.home = ""
+        ok_st.live.translator.pending = TrRequest { text: "Hello", src: TR_LANG_DETECT, dst: 2 }
+        app_tr_google(mut ok_st, host)
+        assert ok_st.live.translator.status == TrStatus.Failed
+        assert ok_st.live.translator.error == "OpenCode isn't reachable, so Google Translate opened in the browser"
+
+        let long_en = std.text.repeat("Hello, big world. ", 261)
+        assert tr_google_url(TR_LANG_DETECT, 2, long_en).len() >= OPEN_URL_MAX_BYTES
+        let long_st = test_launcher(ViewMode.Translate, false)
+        long_st.home = ""
+        long_st.live.translator.pending = TrRequest { text: long_en, src: TR_LANG_DETECT, dst: 2 }
+        app_tr_google(mut long_st, host)
+        assert long_st.live.translator.status == TrStatus.Failed
+        assert long_st.live.translator.error.contains("too long")
+        assert !long_st.live.translator.error.contains("opened in the browser")
+
+        provide { Shell.TrOpenFail } {
+            let fail_st = test_launcher(ViewMode.Translate, false)
+            fail_st.home = ""
+            fail_st.live.translator.pending = TrRequest { text: "Hello", src: TR_LANG_DETECT, dst: 2 }
+            app_tr_google(mut fail_st, host)
+            assert fail_st.live.translator.status == TrStatus.Failed
+            assert fail_st.live.translator.error == "OpenCode isn't reachable, and Google Translate couldn't open in the browser."
+            assert !fail_st.live.translator.error.contains("opened in the browser")
+        }
+    }
+}

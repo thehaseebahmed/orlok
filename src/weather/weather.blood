@@ -73,6 +73,8 @@ pub struct WeatherState {
     /// Unrounded forecast readings captured when converting away from the forecast's source units,
     /// so toggling °F/°C and back restores the exact observation without rounding drift.
     pub source_reading: Option<WeatherSourceReading> = .None
+    /// True when an existing `weather.tsv` could not be read (blocks saves until reloaded).
+    pub prefs_read_failed: bool = false
 }
 
 @derive(Copy)

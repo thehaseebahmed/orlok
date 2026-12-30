@@ -98,6 +98,7 @@ priv fn app_handle_mode_nav(mut st: LauncherState, mut vs: LauncherViewState, ho
         }
         ViewMode.SystemMonitor => app_sysmon_handle_key(mut st, mut vs, host, key, mods, now_ns)
         ViewMode.Translate => app_tr_handle_key(mut st, host, key, mods, now_ns)
+        ViewMode.Scratchpad => ()
         ViewMode.Weather => {
             if mods.cmd && key == 'u' {
                 app_exec_weather_action(mut st, host, RowActionKind.WeatherToggleUnits, now_ns)
@@ -229,7 +230,7 @@ priv fn app_handle_mode_nav(mut st: LauncherState, mut vs: LauncherViewState, ho
                 app_chat_paste_back(mut st, host, now_ns)
             } else if key == KEY_RETURN {
                 let trimmed: str = std.text.trim(st.query)
-                if trimmed.len() > 0 {
+                if trimmed.len() > 0 || st.chat.attachments.len() > 0 {
                     app_chat_submit(mut st, host, trimmed, now_ns)
                 } else if app_ai_result_open(st) && st.chat.phase == ChatPhase.Complete {
                     app_ai_paste_result(mut st, host, now_ns)
@@ -290,7 +291,11 @@ priv fn app_handle_mode_nav(mut st: LauncherState, mut vs: LauncherViewState, ho
                 app_step_list(mut st, mut vs, ql_list_viewport(st.catalog.quicklink_indices.len()), key, mods, now_ns)
             }
         }
-        ViewMode.Settings => if !app_settings_key(mut st, mut vs, host, nav_arrow_key(key, mods), now_ns) { app_step_list(mut st, mut vs, settings_state_viewport(st), key, mods, now_ns) }
+        ViewMode.Settings => {
+            let k = nav_arrow_key(key, mods)
+            let mod_arrow = (k == KEY_LEFT || k == KEY_RIGHT) && (mods.cmd || mods.alt || mods.shift || mods.ctrl)
+            if mod_arrow || !app_settings_key(mut st, mut vs, host, k, now_ns) { app_step_list(mut st, mut vs, settings_state_viewport(st), key, mods, now_ns) }
+        }
         ViewMode.AppIcon => { let _ = app_studio3d_key(mut st, mut vs, host, key, mods.cmd, now_ns) }
         ViewMode.Camera | ViewMode.Onboarding => ()
     }

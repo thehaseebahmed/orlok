@@ -272,7 +272,7 @@ static bool http_crack_url_checked(
     free(wurl);
     bool is_https = (uc.nScheme == INTERNET_SCHEME_HTTPS);
     if (!cracked || (!is_https && uc.nScheme != INTERNET_SCHEME_HTTP) || uc.dwHostNameLength == 0u ||
-        (pub_only && (uc.dwUserNameLength > 0u || uc.dwPasswordLength > 0u))) {
+        (pub_only && (!is_https || uc.dwUserNameLength > 0u || uc.dwPasswordLength > 0u))) {
         return false;
     }
     if (port_out) *port_out = uc.nPort;

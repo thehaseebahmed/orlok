@@ -318,7 +318,6 @@ priv fn view_emit_settings_row(mut vs: LauncherViewState, s: SettingsSnapshot, r
         SettingRow.LabsExpandMotion => view_emit_settings_value(mut vs, cy, if s.labs_expand_spring { "Spring" } else { "Instant" }, is_sel, clip)
         SettingRow.LabsHideRowTypes => view_emit_widget_switch(mut vs, cy, s.labs_hide_row_types, clip)
         SettingRow.LabsInlineGhost => view_emit_widget_switch(mut vs, cy, s.labs_inline_ghost, clip)
-        SettingRow.LabsGifMode => view_emit_widget_switch(mut vs, cy, s.labs_gif_mode, clip)
     }
 }
 
@@ -333,7 +332,7 @@ priv fn settings_enter_label(row: SettingRow) -> str {
         SettingRow.DefaultCurrency => "Choose"
         SettingRow.OpenCodeCliHint => "Copy"
         SettingRow.SummonHotkey => "Change"
-        SettingRow.CmdTabSwitcher | SettingRow.HotkeyToggleVisibility | SettingRow.LoginItem | SettingRow.DockIcon | SettingRow.MenuBarIcon | SettingRow.MeetingNotifications | SettingRow.SnippetsAutoExpand | SettingRow.ClipboardHistory | SettingRow.ClipIgnoreSecrets | SettingRow.LinkPreviews | SettingRow.ClipInSearch | SettingRow.FilesInSearch | SettingRow.ScreenShare | SettingRow.GlassKnobs | SettingRow.AutoUpdates | SettingRow.LabsHideRowTypes | SettingRow.LabsInlineGhost | SettingRow.LabsGifMode => "Toggle"
+        SettingRow.CmdTabSwitcher | SettingRow.HotkeyToggleVisibility | SettingRow.LoginItem | SettingRow.DockIcon | SettingRow.MenuBarIcon | SettingRow.MeetingNotifications | SettingRow.SnippetsAutoExpand | SettingRow.ClipboardHistory | SettingRow.ClipIgnoreSecrets | SettingRow.LinkPreviews | SettingRow.ClipInSearch | SettingRow.FilesInSearch | SettingRow.ScreenShare | SettingRow.GlassKnobs | SettingRow.AutoUpdates | SettingRow.LabsHideRowTypes | SettingRow.LabsInlineGhost => "Toggle"
         SettingRow.CheckUpdates => "Check"
         SettingRow.PiSetup | SettingRow.PiOAuth | SettingRow.PiLocalModels | SettingRow.ExtensionsFolder | SettingRow.AppIcon | SettingRow.ImportLauncher | SettingRow.SendFeedback | SettingRow.Widgets | SettingRow.Accessibility | SettingRow.Camera | SettingRow.Calendar | SettingRow.Contacts => "Open"
     }
@@ -385,7 +384,7 @@ priv fn render_settings_view(
         if !s.filtering && s.tab == SettingsSection.Hotkeys {
             view_emit_hotkeys_tab_note(mut vs, s.hotkey_rows, s.summon_conflict, lv, scroll_y, list_clip)
             if s.platform.is_linux() {
-                let lnote = summon_hotkey_linux_note(s.summon_registered)
+                let lnote = summon_hotkey_linux_note(s.summon_registered, s.summon_hyprland)
                 let link = if s.summon_registered { Ink.Faint } else { Ink.Warn }
                 if lv.sections.len() > 0 {
                     if hotkey_conflict_count(s.hotkey_rows) == 0 {

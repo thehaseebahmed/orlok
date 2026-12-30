@@ -101,7 +101,7 @@ priv fn clip_decode_row_into(mut h: ClipboardHistory, line: str) {
                 if txt.len() <= CLIP_MAX_BYTES {
                     e.ocr_done = true
                     e.ocr_text = txt
-                    e.lower = clip_image_lower(e.img_w, e.img_h, e.image_path, e.ocr_text)
+                    e.lower = clip_image_lower(e.img_w, e.img_h, e.ocr_text)
                 }
             }
             h.items.push(e)

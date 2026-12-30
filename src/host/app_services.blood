@@ -5,9 +5,13 @@ namespace switchblade
 /// Core swappable desktop services shared across launcher orchestration.
 /// Leaf modules should still name only the single service they use (e.g. `needs { Http }`).
 /// OS-backed entropy source for sandboxed WASM plugins (`OP_RANDOM_BYTES`).
+/// Returns `[]` on OS RNG failure or a short read; `plugin.host` rejects any
+/// length mismatch for `count > 0` with `ErrorKind.Io`.
 pub layer PluginEntropyLive: plugin.host.Entropy needs { std.sys.Random } {
     fn bytes(count: u32) -> Vec<u8> {
-        std.sys.Random.bytes(count.to_u64()) ?? []
+        let want = count.to_u64()
+        let out = std.sys.Random.bytes(want) ?? return []
+        if out.len() == want { out } else { [] }
     }
 }
 

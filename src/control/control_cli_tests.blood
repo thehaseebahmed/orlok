@@ -524,3 +524,223 @@ test "ctl status reports summon_hotkey and summon_hotkey_bound live and offline,
     assert raw.contains("$BRAND_CLI --toggle")
     assert raw.contains("custom per-item hotkeys")
 }
+
+/// Test-only `ControlSocket` layer that records the last outbound JSON request to `out_path`.
+priv layer CtlCaptureSocket(move out_path: str): ControlSocket needs { std.sys.Fs } {
+    fn start_at(_host: HostHandle, _path: str) -> bool { false }
+    fn stop(_host: HostHandle) {}
+    fn take(_host: HostHandle) -> Option<(u64, str)> { .None }
+    fn reply(_host: HostHandle, _req_id: u64, _resp: str) {}
+    fn call(_path: str, req_json: str) -> Option<str> {
+        let _ = std.sys.write_text(out_path, req_json) ?? ()
+        .Some("{\"ok\":true,\"data\":{}}")
+    }
+    fn stdin_readline() -> Option<str> { .None }
+    fn hot_request(_req_id: u64, _path: str) -> bool { false }
+}
+
+test "ctl_resolve_cli_path_in resolves POSIX, Windows drive/UNC, and tilde paths cleanly" {
+    let posix = std.path.PathFlavor.Posix
+    assert ctl_resolve_cli_path_in(posix, "", "/tmp/work", "/tmp/home") == ""
+    assert ctl_resolve_cli_path_in(posix, "   ", "/tmp/work", "/tmp/home") == ""
+    assert ctl_resolve_cli_path_in(posix, "snippets.json", "/tmp/example/work", "/tmp/example") == "/tmp/example/work/snippets.json"
+    assert ctl_resolve_cli_path_in(posix, "./out.png", "/tmp/example/work", "/tmp/example") == "/tmp/example/work/out.png"
+    assert ctl_resolve_cli_path_in(posix, "../other/out.png", "/tmp/example/work", "/tmp/example") == "/tmp/example/other/out.png"
+    assert ctl_resolve_cli_path_in(posix, "sub/out.png", "/", "/tmp/example") == "/sub/out.png"
+    assert ctl_resolve_cli_path_in(posix, "/abs/out.png", "/tmp/example/work", "/tmp/example") == "/abs/out.png"
+    assert ctl_resolve_cli_path_in(posix, " /abs/out.png ", "/tmp/example/work", "/tmp/example") == "/abs/out.png"
+    assert ctl_resolve_cli_path_in(posix, "out.png", "", "/tmp/example") == "out.png"
+    assert ctl_resolve_cli_path_in(posix, "~", "/tmp/example/work", "/tmp/example/") == "/tmp/example"
+    assert ctl_resolve_cli_path_in(posix, "~/", "/tmp/example/work", "/tmp/example") == "/tmp/example"
+    assert ctl_resolve_cli_path_in(posix, "~/work/./a/../b.json", "/other", "/tmp/example/") == "/tmp/example/work/b.json"
+    assert ctl_resolve_cli_path_in(posix, "~//work/b.json", "/other", "/tmp/example") == "/tmp/example/work/b.json"
+    assert ctl_resolve_cli_path_in(posix, "~/b.json", "/other", "/") == "/b.json"
+    assert ctl_resolve_cli_path_in(posix, "~/b.json", "/other", "") == "~/b.json"
+    assert ctl_resolve_cli_path_in(posix, "~other/b.json", "/tmp/work", "/tmp/example") == "/tmp/work/~other/b.json"
+
+    let win = std.path.PathFlavor.Windows
+    let wcwd = "C:\\Users\\alex\\work"
+    let whome = "C:\\Users\\alex\\"
+    assert ctl_resolve_cli_path_in(win, "snippets.json", wcwd, whome) == "C:\\Users\\alex\\work\\snippets.json"
+    assert ctl_resolve_cli_path_in(win, ".\\out.png", wcwd, whome) == "C:\\Users\\alex\\work\\out.png"
+    assert ctl_resolve_cli_path_in(win, "..\\out.png", wcwd, whome) == "C:\\Users\\alex\\out.png"
+    assert ctl_resolve_cli_path_in(win, "sub/out.png", wcwd, whome) == "C:\\Users\\alex\\work\\sub\\out.png"
+    assert ctl_resolve_cli_path_in(win, "C:\\abs\\out.png", wcwd, whome) == "C:\\abs\\out.png"
+    assert ctl_resolve_cli_path_in(win, "D:/abs/out.png", wcwd, whome) == "D:/abs/out.png"
+    assert ctl_resolve_cli_path_in(win, "\\\\server\\share\\out.png", wcwd, whome) == "\\\\server\\share\\out.png"
+    assert ctl_resolve_cli_path_in(win, "//server/share/out.png", wcwd, whome) == "//server/share/out.png"
+    assert ctl_resolve_cli_path_in(win, "\\\\?\\C:\\abs\\out.png", wcwd, whome) == "\\\\?\\C:\\abs\\out.png"
+    assert ctl_resolve_cli_path_in(win, "\\out.png", wcwd, whome) == "C:\\out.png"
+    assert ctl_resolve_cli_path_in(win, "/out.png", wcwd, whome) == "C:\\out.png"
+    assert ctl_resolve_cli_path_in(win, "c:out.png", wcwd, whome) == "C:\\Users\\alex\\work\\out.png"
+    assert ctl_resolve_cli_path_in(win, "D:out.png", wcwd, whome) == "D:out.png"
+    assert ctl_resolve_cli_path_in(win, "\\\\server", wcwd, whome) == "\\\\server"
+    assert ctl_resolve_cli_path_in(win, "out.png", "\\\\srv\\share\\work", whome) == "\\\\srv\\share\\work\\out.png"
+    assert ctl_resolve_cli_path_in(win, "\\out.png", "\\\\srv\\share\\work", whome) == "\\\\srv\\share\\out.png"
+    assert ctl_resolve_cli_path_in(win, "~", wcwd, whome) == "C:\\Users\\alex"
+    assert ctl_resolve_cli_path_in(win, "~/out.png", wcwd, whome) == "C:\\Users\\alex\\out.png"
+    assert ctl_resolve_cli_path_in(win, "~\\out.png", wcwd, whome) == "C:\\Users\\alex\\out.png"
+    assert ctl_resolve_cli_path_in(win, "~\\\\out.png", wcwd, whome) == "C:\\Users\\alex\\out.png"
+    assert ctl_resolve_cli_path_in(win, "~\\out.png", wcwd, "C:\\") == "C:\\out.png"
+}
+
+test "ctl CLI resolves relative paths against caller cwd before sending over the socket" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let tmp = std.os.temp_dir("/tmp", "sb_ctl_cwd")?
+        defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
+        let cap = "$tmp/req.json"
+        let cwd = std.sys.Fs.resolve(".")?
+        let flavor = std.path.host_flavor()
+        let user_home = get_home_dir()
+        // Pass a SWITCHBLADE_HOME-prefixed store token to confirm `~` expands against the real user home.
+        let iso_home = resolve_store_home("/nonexistent/user", tmp)
+        provide { CtlCaptureSocket(cap.clone()) } {
+            assert cli_try_run_subcommand(["ctl", "--socket", "$tmp/s.sock", "screenshot", "out.png"], iso_home) is .Some(0)
+            let shot = json_parse(std.sys.Fs.read_text(cap)?) ?? std.json.Value.Null
+            assert json_str(shot, "path") == std.path.normalize_in(flavor, std.path.join_in(flavor, cwd, "out.png"))
+
+            assert cli_try_run_subcommand(["ctl", "--socket", "$tmp/s.sock", "screenshot", "   "], iso_home) is .Some(0)
+            let blank = json_parse(std.sys.Fs.read_text(cap)?) ?? std.json.Value.Null
+            assert json_str(blank, "path") == ""
+
+            assert cli_try_run_subcommand(["ctl", "--socket", "$tmp/s.sock", "import", "snippets.json", "--dry-run"], iso_home) is .Some(0)
+            let imp = json_parse(std.sys.Fs.read_text(cap)?) ?? std.json.Value.Null
+            assert json_str(imp, "path") == std.path.normalize_in(flavor, std.path.join_in(flavor, cwd, "snippets.json"))
+
+            if user_home.len() > 0 {
+                assert cli_try_run_subcommand(["ctl", "--socket", "$tmp/s.sock", "screenshot", "~/shot.png"], iso_home) is .Some(0)
+                let tilde = json_parse(std.sys.Fs.read_text(cap)?) ?? std.json.Value.Null
+                let expected = ctl_resolve_cli_path_in(flavor, "~/shot.png", cwd, user_home)
+                assert json_str(tilde, "path") == expected
+                assert !json_str(tilde, "path").contains("SWITCHBLADE_HOME=")
+            }
+
+            assert cli_try_run_subcommand(["ctl", "--socket", "$tmp/s.sock", "reload", "lib.dylib"], iso_home) is .Some(0)
+            let rel = json_parse(std.sys.Fs.read_text(cap)?) ?? std.json.Value.Null
+            assert json_str(rel, "path") == std.path.normalize_in(flavor, std.path.join_in(flavor, cwd, "lib.dylib"))
+
+            assert cli_try_run_subcommand(["ctl", "--socket", "$tmp/s.sock", "reload-shaders", "--dir", "shaders"], iso_home) is .Some(0)
+            let sh = json_parse(std.sys.Fs.read_text(cap)?) ?? std.json.Value.Null
+            assert json_str(sh, "dir") == std.path.normalize_in(flavor, std.path.join_in(flavor, cwd, "shaders"))
+
+            assert cli_try_run_subcommand(["ctl", "--socket", "$tmp/s.sock", "reload-shaders"], iso_home) is .Some(0)
+            let sh_empty = json_parse(std.sys.Fs.read_text(cap)?) ?? std.json.Value.Null
+            assert json_str(sh_empty, "dir") == ""
+        }
+    }
+}
+
+test "MCP switchblade_import and switchblade_screenshot resolve relative paths against caller cwd (#1025)" {
+    let posix = std.path.PathFlavor.Posix
+    let p_shot = mcp_build_ctl_request_in("switchblade_screenshot", json_parse("{\"path\":\"./out.png\"}") ?? std.json.Value.Null, posix, "/tmp/example/work", "/tmp/example") ?? ""
+    assert json_str(json_parse(p_shot) ?? std.json.Value.Null, "path") == "/tmp/example/work/out.png"
+    let p_imp = mcp_build_ctl_request_in("switchblade_import", json_parse("{\"path\":\"../snippets.json\",\"dry_run\":true,\"format\":\"json\"}") ?? std.json.Value.Null, posix, "/tmp/example/work", "/tmp/example") ?? ""
+    let p_imp_v = json_parse(p_imp) ?? std.json.Value.Null
+    assert json_str(p_imp_v, "path") == "/tmp/example/snippets.json" && json_bool(p_imp_v, "dry_run", false) && json_str(p_imp_v, "format") == "json"
+    let p_tilde = mcp_build_ctl_request_in("switchblade_import", json_parse("{\"path\":\"~/export.json\"}") ?? std.json.Value.Null, posix, "/tmp/other", "/tmp/example") ?? ""
+    assert json_str(json_parse(p_tilde) ?? std.json.Value.Null, "path") == "/tmp/example/export.json"
+    let p_abs = mcp_build_ctl_request_in("switchblade_screenshot", json_parse("{\"path\":\"/abs/out.png\"}") ?? std.json.Value.Null, posix, "/tmp/example/work", "/tmp/example") ?? ""
+    assert json_str(json_parse(p_abs) ?? std.json.Value.Null, "path") == "/abs/out.png"
+
+    let win = std.path.PathFlavor.Windows
+    let w_shot = mcp_build_ctl_request_in("switchblade_screenshot", json_parse("{\"path\":\"out.png\"}") ?? std.json.Value.Null, win, "C:\\Users\\alex\\work", "C:\\Users\\alex") ?? ""
+    assert json_str(json_parse(w_shot) ?? std.json.Value.Null, "path") == "C:\\Users\\alex\\work\\out.png"
+
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let tmp = std.os.temp_dir("/tmp", "sb_mcp_cwd")?
+        defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
+        let cap = "$tmp/req.json"
+        let cwd = std.sys.Fs.resolve(".")?
+        let flavor = std.path.host_flavor()
+        let user_home = get_home_dir()
+        let iso_home = resolve_store_home("/nonexistent/user", tmp)
+        let sock = "$tmp/s.sock"
+        provide { CtlCaptureSocket(cap.clone()) } {
+            let shot_line = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"switchblade_screenshot\",\"arguments\":{\"path\":\"out.png\"}}}"
+            let shot_resp = mcp_handle_line(iso_home, sock, shot_line) ?? ""
+            assert shot_resp.contains("\"isError\":false")
+            let shot = json_parse(std.sys.Fs.read_text(cap)?) ?? std.json.Value.Null
+            assert json_str(shot, "path") == std.path.normalize_in(flavor, std.path.join_in(flavor, cwd, "out.png"))
+
+            let blank_line = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"switchblade_screenshot\",\"arguments\":{\"path\":\"   \"}}}"
+            assert (mcp_handle_line(iso_home, sock, blank_line) ?? "").contains("\"isError\":false")
+            let blank = json_parse(std.sys.Fs.read_text(cap)?) ?? std.json.Value.Null
+            assert json_str(blank, "path") == ""
+
+            let imp_line = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"switchblade_import\",\"arguments\":{\"path\":\"snippets.json\",\"dry_run\":true}}}"
+            assert (mcp_handle_line(iso_home, sock, imp_line) ?? "").contains("\"isError\":false")
+            let imp = json_parse(std.sys.Fs.read_text(cap)?) ?? std.json.Value.Null
+            assert json_str(imp, "path") == std.path.normalize_in(flavor, std.path.join_in(flavor, cwd, "snippets.json"))
+
+            if user_home.len() > 0 {
+                let tilde_line = "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"switchblade_import\",\"arguments\":{\"path\":\"~/snippets.json\"}}}"
+                assert (mcp_handle_line(iso_home, sock, tilde_line) ?? "").contains("\"isError\":false")
+                let tilde = json_parse(std.sys.Fs.read_text(cap)?) ?? std.json.Value.Null
+                assert json_str(tilde, "path") == ctl_resolve_cli_path_in(flavor, "~/snippets.json", cwd, user_home)
+                assert !json_str(tilde, "path").contains("SWITCHBLADE_HOME=")
+            }
+        }
+    }
+}
+
+test "ctl run executes snippets without --allow-private while search and snippets.list still withhold them" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, false)
+        st.demo = false
+        st.headless = false
+        st.rt.allow_private = false
+        st.visible = false
+        st.catalog.cmds = builtin_commands()
+        st.catalog.quicklinks = builtin_quicklinks()
+        st.catalog.snippets = SnippetStore.demo()
+        let _ = SnippetStore.add(mut st.catalog.snippets, SnippetInput { keyword: ";zsig", name: "Zed Signoff", symbol: "text.quote", content: "Best, Zed" })
+        assert st.is_live() && st.redacts_private()
+
+        // Default fallbacks (Search Files first): `;sig` runs Email Sign-off instead of Search Files.
+        let r_def = ctl_dispatch_live(mut st, mut vs, host, ctl_req_json("run", CtlRunArgs { command: ";sig", reveal: false }), 100)
+        assert ctl_response_is_ok(r_def)
+        let d_def = json_get(json_parse(r_def) ?? std.json.Value.Null, "data") ?? std.json.Value.Null
+        assert json_str(d_def, "kind") == "snippet"
+        assert json_str(d_def, "ran") == "Email Sign-off"
+        assert json_str(d_def, "key") == "snip:;sig"
+        assert !json_bool(d_def, "visible", true)
+        assert !r_def.contains("Search Files") && !r_def.contains("Thanks so much")
+        assert st.scope is SearchScope.Root && !st.visible
+        assert UsageStore.has_item(st.catalog.usage, "snip:;sig")
+
+        // Google first: `;sig` and a user-added `;zsig` run the snippets instead of opening Google.
+        OverrideStore.set_fallback_keys(mut st.overrides, ["ql:g", "ql:gh"])
+        let r_g = ctl_dispatch_live(mut st, mut vs, host, ctl_req_json("run", CtlRunArgs { command: ";sig", reveal: false }), 200)
+        assert ctl_response_is_ok(r_g)
+        let d_g = json_get(json_parse(r_g) ?? std.json.Value.Null, "data") ?? std.json.Value.Null
+        assert json_str(d_g, "kind") == "snippet" && json_str(d_g, "key") == "snip:;sig"
+        assert !r_g.contains("google.com") && !r_g.contains("Search Google")
+
+        let r_z = ctl_dispatch_live(mut st, mut vs, host, ctl_req_json("run", CtlRunArgs { command: ";zsig", reveal: false }), 300)
+        assert ctl_response_is_ok(r_z)
+        let d_z = json_get(json_parse(r_z) ?? std.json.Value.Null, "data") ?? std.json.Value.Null
+        assert json_str(d_z, "kind") == "snippet" && json_str(d_z, "ran") == "Zed Signoff" && json_str(d_z, "key") == "snip:;zsig"
+        assert !r_z.contains("google.com") && !r_z.contains("Best, Zed")
+        assert UsageStore.has_item(st.catalog.usage, "snip:;zsig")
+
+        // Non-demo headless daemon: running by snippet name also resolves the snippet.
+        st.headless = true
+        let r_name = ctl_dispatch_live(mut st, mut vs, host, ctl_req_json("run", CtlRunArgs { command: "Email Sign-off", reveal: false }), 400)
+        assert ctl_response_is_ok(r_name)
+        let d_name = json_get(json_parse(r_name) ?? std.json.Value.Null, "data") ?? std.json.Value.Null
+        assert json_str(d_name, "kind") == "snippet" && json_str(d_name, "key") == "snip:;sig"
+        assert !r_name.contains("google.com") && !r_name.contains("Search Files")
+
+        // Privacy controls: `ctl search` and `ctl snippets list` still withhold snippets.
+        st.headless = false
+        for q in ["sig", ";sig", "zsig"] {
+            let r_s = ctl_dispatch_live(mut st, mut vs, host, ctl_req_json("search", CtlSearchArgs { query: q.clone(), limit: 10 }), 500)
+            assert ctl_response_is_ok(r_s)
+            assert !r_s.contains("\"kind\":\"snippet\"") && !r_s.contains("Email Sign-off") && !r_s.contains("Zed Signoff") && !r_s.contains("Best, Zed")
+        }
+        let r_list = ctl_dispatch_live(mut st, mut vs, host, ctl_op_req_json("snippets.list"), 600)
+        assert !ctl_response_is_ok(r_list) && r_list.contains("privacy_gate") && !r_list.contains("Best, Zed")
+    }
+}

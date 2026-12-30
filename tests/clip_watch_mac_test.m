@@ -182,6 +182,16 @@ bool ax_is_password_manager_bundle(NSString *bid) {
     return g_fake_front_is_pm && bid != nil && [bid isEqualToString:g_fake_front_bundle];
 }
 void *blood_mac_nswindow(uint64_t host) { (void)host; return NULL; }
+void blood_mac_set_file_drop_handler(uint64_t host, UiFileDropFn fn, void *ctx) {
+    (void)host; (void)fn; (void)ctx;
+}
+void switchblade_desktop_notify_host(uint64_t host, int32_t menu_a) {
+    (void)host; (void)menu_a;
+}
+uint64_t switchblade_mac_write_private_file(const uint8_t *path, uint64_t path_len, const uint8_t *data, uint64_t data_len) {
+    (void)path; (void)path_len; (void)data; (void)data_len;
+    return 0;
+}
 uint64_t gui2_sys_write_pasteboard_image(const uint8_t *path, uint64_t path_len) {
     (void)path; (void)path_len;
     return 0;
@@ -651,6 +661,45 @@ int main(void) {
         g_use_fake_items = false;
         g_fake_items = nil;
         g_last_written_item = nil;
+
+        // 20. #653: clipboard_poll never floors an oversized multi-byte copy down to cap.
+        {
+            const size_t max_bytes = 262144u;
+            const size_t poll_cap = max_bytes + 5u;
+            uint8_t *big = (uint8_t *)malloc(poll_cap);
+            assert(big != NULL);
+            NSString *exact = [@"" stringByPaddingToLength:max_bytes withString:@"a" startingAtIndex:0];
+
+            g_fake_concealed = false;
+            g_fake_extra_types = nil;
+            g_fake_text = exact;
+            g_fake_cc++;
+            assert(switchblade_mac_clipboard_poll(7u, big, max_bytes + 1u) == max_bytes);
+
+            // 262,144 'a' + U+00E9 (262,146 UTF-8 bytes) exceeds cap=262,145: rejected, not floored
+            // to 262,144, and marked seen so a paired PNG is not captured instead.
+            g_fake_text = [exact stringByAppendingString:@"\u00e9"];
+            g_fake_extra_types = @[NSPasteboardTypePNG];
+            g_fake_image_save_ret = 4u;
+            g_fake_cc++;
+            assert(switchblade_mac_clipboard_poll(7u, big, max_bytes + 1u) == 0u);
+            assert(switchblade_mac_clipboard_poll_image(7u, (const uint8_t *)".", 1u, buf, sizeof(buf)) == 0u);
+            g_fake_extra_types = nil;
+            g_fake_image_save_ret = 0u;
+
+            // With CLIP_POLL_CAP (262,149), 262,146 bytes surface (> 262,144) and 262,150 returns 0.
+            g_fake_cc++;
+            assert(switchblade_mac_clipboard_poll(7u, big, poll_cap) == max_bytes + 2u);
+            g_fake_text = [exact stringByAppendingString:@"123456"];
+            g_fake_cc++;
+            assert(switchblade_mac_clipboard_poll(7u, big, poll_cap) == 0u);
+
+            // Follow-up short copy still records.
+            g_fake_text = @"ok";
+            g_fake_cc++;
+            assert(switchblade_mac_clipboard_poll(7u, big, poll_cap) == 2u && memcmp(big, "ok", 2u) == 0);
+            free(big);
+        }
 
         atomic_store(&g_desktop, NULL);
         free(d);
