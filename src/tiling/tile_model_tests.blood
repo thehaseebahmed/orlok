@@ -352,6 +352,19 @@ test "a second display shows its own workspace and gives it back when it is unpl
     assert m.shown[1] == 1 && dk_frame(d, 2) == ui.Rect.new(1608.0, 38.0, 1584.0, 884.0)
 }
 
+test "the menu bar tells the active, the shown, the used and the empty workspaces apart" {
+    let d = dk_new()
+    d.displays.push(dk_display("two", 1600.0))
+    dk_open(mut d, 1)
+    dk_open(mut d, 2)
+    let m = dk_start(mut d)
+    assert tile_bar(m) == "aseee"
+    assert dk_key(mut d, mut m, TileCommand.Send { space: 3 })
+    assert tile_bar(m) == "oseae"
+    let _ = tile_stop(mut m)
+    assert tile_bar(m) == ""
+}
+
 test "many windows spread over the workspaces when tiling starts" {
     let d = dk_new()
     for w: u64 in 1..11 { dk_open(mut d, w) }

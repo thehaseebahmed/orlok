@@ -10,6 +10,8 @@ pub struct TilingState {
     pub owner: u64 = 0
     /// The saved list of windows to bring back after a crash.
     pub ledger: str = ""
+    /// What the menu bar shows.
+    pub bar: str = ""
 }
 
 /// Hotkey ids from here on belong to tiling: one per entry of `tiling_keys`.
@@ -109,6 +111,7 @@ priv fn app_tiling_sync(mut st: LauncherState, host: HostHandle) needs { Tiling,
         // The windows can't be moved any more; the list stays for the next start.
         st.live.tiling = TilingState {}
         tiling_drop_keys(host)
+        Tiling.bar(host, "")
         let _ = Tiling.stop(host, 0)
         return ()
     }
@@ -133,6 +136,7 @@ priv fn tiling_drop_keys(host: HostHandle) needs { Input } {
 priv fn app_tiling_stop(mut st: LauncherState, host: HostHandle) needs { Tiling, Input, Store } {
     if !st.live.tiling.starting && !st.live.tiling.model.on { return () }
     tiling_drop_keys(host)
+    Tiling.bar(host, "")
     let back = tile_stop(mut st.live.tiling.model)
     if back.len() > 0 { let _ = Tiling.apply(host, tiling_moves_text(st.live.tiling.model.sent, back)) }
     // Windows of an app that doesn't answer are still away: keep the list, so that the guard or the
@@ -175,9 +179,19 @@ priv fn app_tiling_on_report(mut st: LauncherState, host: HostHandle, now_ns: u6
     app_tiling_act(mut st, host)
 }
 
+/// A click on a workspace in the menu bar.
+priv fn app_tiling_go(mut st: LauncherState, host: HostHandle, space: i32, now_ns: u64) needs { Tiling, Store } {
+    if space >= 0 && tile_run(mut st.live.tiling.model, TileCommand.Go { space: space.to_u64() }, now_ns / 1000000) { app_tiling_act(mut st, host) }
+}
+
 /// Send the missing moves, after saving where every window came from.
 priv fn app_tiling_act(mut st: LauncherState, host: HostHandle) needs { Tiling, Store } {
     let moves = tile_plan(mut st.live.tiling.model)
+    let bar = tile_bar(st.live.tiling.model)
+    if bar != st.live.tiling.bar {
+        Tiling.bar(host, bar)
+        st.live.tiling.bar = bar
+    }
     let ledger = "${st.live.tiling.owner}\n${tile_ledger(st.live.tiling.model)}"
     if ledger != st.live.tiling.ledger {
         // Never hide a window that couldn't be brought back.
