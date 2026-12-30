@@ -537,7 +537,7 @@ test "oc_macos terminal launch script resolves CLI, quotes paths, cleans up, and
         let d = "$"
         assert shell_exec_ok("/bin/sh", ["-c", "for u in mktemp chmod rm rmdir; do p=\"${d}(command -v \"${d}u\")\" && ln -s \"${d}p\" \"$bin/${d}u\"; done"])
         let open_stub = "$bin/open"
-        let _ = (try std.sys.Fs.write(open_stub, std.bytes.of_str("#!/bin/sh\nprintf '%s\\n' \"${d}*\" >> '$log'\ncase \"${d}{OPEN_MODE:-ok}\" in fail) exit 1 ;; term) [ \"${d}1\" = \"-a\" ] && [ \"${d}2\" = \"Terminal\" ] || exit 1; shift 2 ;; esac\n[ -x \"${d}1\" ] || exit 1\n\"${d}1\"\n"))).ok()
+        let _ = (try std.sys.Fs.write(open_stub, std.bytes.of_str("#!/bin/sh\nprintf '%s\\n' \"${d}*\" >> '$log'\ncase \"${d}{OPEN_MODE:-ok}\" in fail) exit 1 ;; term) [ \"${d}1\" = \"-a\" ] && [ \"${d}2\" = \"Terminal\" ] || exit 1; shift 2 ;; esac\n[ -x \"${d}1\" ] || exit 1\n(cd -- \"${d}{1%/*}\" && if [ \"${d}{OPEN_REL:-0}\" = 1 ]; then ./\"${d}{1##*/}\"; else \"${d}1\"; fi)\n"))).ok()
         assert shell_exec_ok("/bin/chmod", ["0755", open_stub.clone()])
         let env_base = "export PATH='$bin' HOME='$tmp/home' TMPDIR='$work/'"
         let script = oc_macos_term_launch_script_with(open_stub, brew)
@@ -545,15 +545,23 @@ test "oc_macos terminal launch script resolves CLI, quotes paths, cleans up, and
         assert !ocmt_run_sh(script, env_base, "ses_abc123")
         assert !(std.sys.Fs.exists(log) ?? false)
         // CLI in fallback dir (like /opt/homebrew/bin) -> writes 0700 .command, runs it, and self-removes.
-        let _ = (try std.sys.Fs.write("$brew/opencode", std.bytes.of_str("#!/bin/sh\nprintf '%s\\n' \"${d}*\" > '$runlog'\n"))).ok()
+        let _ = (try std.sys.Fs.write("$brew/opencode", std.bytes.of_str("#!/bin/sh\ncwd=\"${d}(pwd -P)\" || exit 1\n[ -d \"${d}cwd\" ] || exit 1\nprintf '%s|%s\\n' \"${d}cwd\" \"${d}*\" > '$runlog'\n"))).ok()
         assert shell_exec_ok("/bin/chmod", ["0755", "$brew/opencode"])
         assert !ocmt_run_sh(script, env_base, "ses_bad;rm")
+        // Missing HOME falls back to / before deleting the temp folder (never starts in a deleted cwd, #1178).
         assert ocmt_run_sh(script, env_base, "ses_abc123")
-        assert std.text.trim((try std.sys.Fs.read_text(runlog)).ok() ?? "") == "--session ses_abc123"
+        assert std.text.trim((try std.sys.Fs.read_text(runlog)).ok() ?? "") == "/|--session ses_abc123"
+        assert (try std.sys.Fs.list(work)) is .Ok(entries) && entries.len() == 0
+        // Existing HOME is used as cwd, even when the terminal runs the .command file via a relative path.
+        let home = "$tmp/home"
+        let _ = (try std.sys.Fs.make_dir_all(home)).ok()
+        let home_real = (try std.sys.Fs.resolve(home)).ok() ?? home.clone()
+        assert ocmt_run_sh(script, "$env_base OPEN_REL=1", "ses_home_2")
+        assert std.text.trim((try std.sys.Fs.read_text(runlog)).ok() ?? "") == "$home_real|--session ses_home_2"
         assert (try std.sys.Fs.list(work)) is .Ok(entries) && entries.len() == 0
         // Default open fails, -a Terminal fallback succeeds.
         assert ocmt_run_sh(script, "$env_base OPEN_MODE=term", "ses_term_9")
-        assert std.text.trim((try std.sys.Fs.read_text(runlog)).ok() ?? "") == "--session ses_term_9"
+        assert std.text.trim((try std.sys.Fs.read_text(runlog)).ok() ?? "") == "$home_real|--session ses_term_9"
         // Both open calls fail -> false and temp dir is cleaned up.
         assert !ocmt_run_sh(script, "$env_base OPEN_MODE=fail", "ses_fail_1")
         assert (try std.sys.Fs.list(work)) is .Ok(entries) && entries.len() == 0

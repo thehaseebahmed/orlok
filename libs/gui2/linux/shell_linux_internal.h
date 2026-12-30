@@ -47,6 +47,7 @@ struct xkb_keymap;
 struct xkb_state;
 struct xkb_compose_state;
 struct SbHotkeyMgr;
+struct SbWlClipState;
 
 #define INBOX_CAP 256u
 #define SB_MAX_WL_OUTPUTS 16u
@@ -128,6 +129,8 @@ typedef struct LinuxShell {
     struct sb_zwlr_layer_surface_v1          *wl_layer_surf;
     struct sb_zwp_text_input_manager_v3      *wl_ti_mgr;
     struct sb_zwp_text_input_v3              *wl_ti;
+    struct SbWlClipState                     *wl_clip;
+    bool                                      wl_has_data_control;
     struct sb_wp_cursor_shape_manager_v1     *wl_cursor_shape_mgr;
     struct sb_wp_cursor_shape_device_v1      *wl_cursor_shape_dev;
     struct wl_surface                        *wl_cursor_surf;

@@ -257,6 +257,29 @@ static NSString *hk_encode(NSArray *maps) {
     return hk_string(data.bytes, data.length);
 }
 
+// Sorts a valid mapping with unique Src keys by Src so equality and readback
+// sets ignore array order. Invalid maps and maps with duplicate Src keys stay
+// in their original order because HID precedence may depend on order.
+static NSArray *hk_canonical_map(NSArray *maps) {
+    if (!maps || maps.count < 2 || !hk_valid_maps(maps)) return maps;
+    NSMutableSet *seen = [NSMutableSet setWithCapacity:maps.count];
+    for (NSDictionary *pair in maps) {
+        NSNumber *src = pair[@kIOHIDKeyboardModifierMappingSrcKey];
+        if ([seen containsObject:src]) return maps;
+        [seen addObject:src];
+    }
+    return [maps sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [a[@kIOHIDKeyboardModifierMappingSrcKey] compare:b[@kIOHIDKeyboardModifierMappingSrcKey]];
+    }];
+}
+
+static bool hk_maps_equal(NSArray *a, NSArray *b) {
+    if (!a || !b) return false;
+    if ([a isEqual:b]) return true;
+    if (a.count != b.count || !hk_valid_maps(a) || !hk_valid_maps(b)) return false;
+    return [hk_canonical_map(a) isEqual:hk_canonical_map(b)];
+}
+
 // Never accept a valid but unrelated document as proof of the selected key.
 static bool hk_matches(NSArray *maps, NSArray *original, uint64_t key) {
     NSNumber *source = hk_source(key);
@@ -267,7 +290,7 @@ static bool hk_matches(NSArray *maps, NSArray *original, uint64_t key) {
     }
     [expected addObject:@{ @kIOHIDKeyboardModifierMappingSrcKey: source,
                            @kIOHIDKeyboardModifierMappingDstKey: @(HK_F18_USAGE) }];
-    return [maps isEqual:expected];
+    return hk_maps_equal(maps, expected);
 }
 
 static NSArray *hk_service_map(IOHIDServiceClientRef svc) {
@@ -279,7 +302,7 @@ static NSArray *hk_service_map(IOHIDServiceClientRef svc) {
 // taken over. Only replace our own mapping, the baseline, or a reset service.
 static bool hk_replaceable(NSArray *maps, NSArray *original) {
     if (!maps) return false;
-    if (!maps.count || [maps isEqual:original]) return true;
+    if (!maps.count || hk_maps_equal(maps, original)) return true;
     for (uint64_t key = 0; key < 3; key++) {
         if (hk_matches(maps, original, key)) return true;
     }
@@ -330,11 +353,11 @@ static NSArray *hk_current(void) {
     for (id item in keyboards) {
         IOHIDServiceClientRef svc = (__bridge IOHIDServiceClientRef)item;
         NSArray *maps = hk_service_map(svc);
-        if (!maps || (common && ![common isEqual:maps])) {
+        if (!maps || (common && !hk_maps_equal(common, maps))) {
             common = nil;
             break;
         }
-        common = maps;
+        if (!common) common = maps;
     }
     CFRelease(client);
     return common;
@@ -354,7 +377,7 @@ static bool hk_readback_matches(NSCountedSet *expected) {
     for (id item in keyboards) {
         NSArray *maps = hk_service_map((__bridge IOHIDServiceClientRef)item);
         if (!maps) { valid = false; break; }
-        [actual addObject:maps];
+        [actual addObject:hk_canonical_map(maps)];
     }
     CFRelease(client);
     return valid && [actual isEqual:expected];
@@ -366,7 +389,7 @@ static bool hk_set_mapping(NSString *doc, NSNumber *new_source) {
     NSArray *maps = hk_decode(doc);
     g_hk_failure = SWITCHBLADE_HYPERKEY_FAILED;
     if (!maps) return false;
-    if ([hk_current() isEqual:maps]) return true;
+    if (hk_maps_equal(hk_current(), maps)) return true;
     if (g_hk_failure == SWITCHBLADE_HYPERKEY_NO_KEYBOARD) return false;
     IOHIDEventSystemClientRef client = IOHIDEventSystemClientCreateSimpleClient(kCFAllocatorDefault);
     if (!client) return false;
@@ -382,9 +405,9 @@ static bool hk_set_mapping(NSString *doc, NSNumber *new_source) {
             conflict = true;
             continue;
         }
-        if (![target isEqual:maps]) had_extra = true;
-        [expected addObject:target];
-        if (![target isEqual:before]) {
+        if (!hk_maps_equal(target, maps)) had_extra = true;
+        [expected addObject:hk_canonical_map(target)];
+        if (!hk_maps_equal(target, before)) {
             (void)IOHIDServiceClientSetProperty(svc, CFSTR(kIOHIDUserKeyUsageMapKey), (__bridge CFArrayRef)target);
             wrote = true;
         }
@@ -543,11 +566,11 @@ static uint64_t hk_run(uint64_t generation, uint64_t config, NSString *marker, N
     NSArray *original = hk_decode(restore);
     if (!hk_matches(hk_decode(apply), original, key)) return g_hk_failure;
     if (g_hk_restore) {
-        if (![original isEqual:hk_decode(g_hk_restore)]) return g_hk_failure;
+        if (!hk_maps_equal(original, hk_decode(g_hk_restore))) return g_hk_failure;
     } else {
         // Check for drift since Blood read the snapshot; never overwrite an
         // unknown mapping or write anything without durable undo.
-        if (![original isEqual:hk_current()] || !hk_latest(generation) || !hk_marker_write(marker, restore)) return g_hk_failure;
+        if (!hk_maps_equal(original, hk_current()) || !hk_latest(generation) || !hk_marker_write(marker, restore)) return g_hk_failure;
         g_hk_restore = restore;
         hk_guard_start(restore, marker);
     }

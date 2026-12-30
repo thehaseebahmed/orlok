@@ -4,7 +4,7 @@
 
 ## Requirements and download
 
-Current stable release: 0.1.19.
+Current stable release: 0.1.20.
 
 - macOS 15 or later on Apple Silicon. Signed, notarized and updated in the background. About 12 MB installed.
   - [Disk image, 9.7 MB](https://anoma.ly/release/switchblade/desktop/stable/macos-arm64-dmg)
@@ -20,7 +20,7 @@ Current stable release: 0.1.19.
   - [RPM, 10.2 MB](https://anoma.ly/release/switchblade/desktop/stable/linux-x64-rpm)
   - Homebrew: `brew install --cask anomalyco/tap/switchblade`
   - [AUR (`switchblade-bin`)](https://aur.archlinux.org/packages/switchblade-bin): `yay -S switchblade-bin`
-  - [Standalone executable, 21.1 MB](https://anoma.ly/release/switchblade/desktop/stable/linux-x64)
+  - [Standalone executable, 21.2 MB](https://anoma.ly/release/switchblade/desktop/stable/linux-x64)
 
 Linux requires glibc 2.38 or newer. Make the AppImage or executable runnable with `chmod +x` and run `switchblade --background`. The built-in Summon Hotkey defaults to `Alt+Space` on X11 and on Wayland compositors with the `GlobalShortcuts` portal (configurable in onboarding, Settings › Hotkeys, or `switchblade ctl config set summon_hotkey <chord>`). When the portal is unavailable, bind a compositor shortcut to `switchblade --toggle`.
 

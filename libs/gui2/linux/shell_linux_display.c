@@ -203,9 +203,9 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
     if (strcmp(iface, wl_compositor_interface.name) == 0) s->wl_comp = wl_registry_bind(reg, name, &wl_compositor_interface, ver < 4 ? ver : 4);
     else if (strcmp(iface, xdg_wm_base_interface.name) == 0) { s->xdg_base = wl_registry_bind(reg, name, &xdg_wm_base_interface, ver < 2 ? ver : 2); xdg_wm_base_add_listener(s->xdg_base, &xdg_base_l, s); }
 #ifdef WL_POINTER_AXIS_VALUE120_SINCE_VERSION
-    else if (strcmp(iface, wl_seat_interface.name) == 0) { s->wl_seat = wl_registry_bind(reg, name, &wl_seat_interface, ver < 8 ? ver : 8); wl_seat_add_listener(s->wl_seat, &seat_l, s); sb_sh_wl_ime_maybe_create(s); }
+    else if (strcmp(iface, wl_seat_interface.name) == 0) { s->wl_seat = wl_registry_bind(reg, name, &wl_seat_interface, ver < 8 ? ver : 8); wl_seat_add_listener(s->wl_seat, &seat_l, s); sb_sh_wl_ime_maybe_create(s); sb_sh_wl_clip_maybe_create(s); }
 #else
-    else if (strcmp(iface, wl_seat_interface.name) == 0) { s->wl_seat = wl_registry_bind(reg, name, &wl_seat_interface, ver < 5 ? ver : 5); wl_seat_add_listener(s->wl_seat, &seat_l, s); sb_sh_wl_ime_maybe_create(s); }
+    else if (strcmp(iface, wl_seat_interface.name) == 0) { s->wl_seat = wl_registry_bind(reg, name, &wl_seat_interface, ver < 5 ? ver : 5); wl_seat_add_listener(s->wl_seat, &seat_l, s); sb_sh_wl_ime_maybe_create(s); sb_sh_wl_clip_maybe_create(s); }
 #endif
     else if (strcmp(iface, wl_output_interface.name) == 0) sb_sh_wl_output_add(s, reg, name, ver);
     else sb_sh_wl_bind_ext_global(s, reg, name, iface, ver);
@@ -304,7 +304,7 @@ static void wayland_cleanup(LinuxShell *s) {
     if (s->wl_kbd) { wl_keyboard_destroy(s->wl_kbd); s->wl_kbd = NULL; }
     sb_sh_wl_cursor_release_ptr(s);
     if (s->wl_ptr) { wl_pointer_destroy(s->wl_ptr); s->wl_ptr = NULL; }
-    sb_sh_wl_ime_destroy(s);
+    sb_sh_wl_ime_destroy(s); sb_sh_wl_clip_destroy(s);
     if (s->wl_seat) { wl_seat_destroy(s->wl_seat); s->wl_seat = NULL; }
     sb_sh_wl_outputs_destroy(s);
     sb_sh_wl_destroy_ext_globals(s);

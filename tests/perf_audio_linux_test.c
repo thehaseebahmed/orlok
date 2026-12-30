@@ -752,6 +752,8 @@ static void test_reduced_motion(const char *root) {
     printf("PASS test_reduced_motion\n");
 }
 
+#include "wl_clip_offer_test_cases.h"
+
 int main(void) {
     char root[] = "/tmp/sb-perf-audio-XXXXXX";
     CHECK(mkdtemp(root) != NULL);
@@ -759,6 +761,7 @@ int main(void) {
     test_icon_atlas_grow();
     test_fc_face_index();
     test_clip_gen_gate(root);
+    test_wl_data_device_offer_poll(root);
     test_audio_read(root);
     test_reduced_motion(root);
     char cmd[256];
