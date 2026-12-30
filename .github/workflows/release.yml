@@ -5,6 +5,7 @@ name: Release
 # - publishing a GitHub release by hand attaches the files to that release;
 # - a pull request that touches packaging, or a manual run, publishes nothing;
 #   its files are on the run's page.
+# Installed copies then find the new version by themselves (docs/UPDATES.md).
 on:
   push:
     branches: [dev]
@@ -33,17 +34,13 @@ defaults:
   run:
     shell: bash
 
-env:
-  # Not "stable" or "dev": those turn on upstream's updater, which would replace
-  # Orlok with Switchblade from anoma.ly.
-  ORLOK_BUILD_CHANNEL: github
-
 jobs:
   version:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       version: ${{ steps.version.outputs.version }}
+      channel: ${{ steps.version.outputs.channel }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,8 +49,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
+          EVENT: ${{ github.event_name }}
         run: |
           version=${TAG#v}
+          # What the build follows once it is installed: merges to dev, or full
+          # releases. A build that isn't published ("github") follows nothing.
+          case "$EVENT" in push) channel=dev ;; release) channel=stable ;; *) channel=github ;; esac
           if [ -z "$version" ]; then
             # The patch after the newest full release, so test builds sort above it.
             next=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --paginate --jq '.[].ref' |
@@ -64,6 +65,7 @@ jobs:
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.]*)?$ ]] ||
             { echo "::error::Tag the release like v1.2.3 or v1.2.3-beta.1, not '$TAG'."; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
           echo "Orlok $version" >> "$GITHUB_STEP_SUMMARY"
 
   macos:
@@ -73,6 +75,7 @@ jobs:
     timeout-minutes: 90
     env:
       ORLOK_VERSION: ${{ needs.version.outputs.version }}
+      ORLOK_BUILD_CHANNEL: ${{ needs.version.outputs.channel }}
       ORLOK_BUILD_NUMBER: ${{ github.run_number }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -129,6 +132,7 @@ jobs:
     timeout-minutes: 60
     env:
       ORLOK_VERSION: ${{ needs.version.outputs.version }}
+      ORLOK_BUILD_CHANNEL: ${{ needs.version.outputs.channel }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -171,6 +175,7 @@ jobs:
     timeout-minutes: 60
     env:
       ORLOK_VERSION: ${{ needs.version.outputs.version }}
+      ORLOK_BUILD_CHANNEL: ${{ needs.version.outputs.channel }}
       SOURCE_DATE_EPOCH: "1700000000"
       SWITCHBLADE_HEADLESS: "1"
     steps:
@@ -218,6 +223,8 @@ jobs:
           scripts/build-windows-installer.ps1 -SourceDir (Join-Path $stage $base) -OutDir $dist -Version $env:ORLOK_VERSION
           & "$env:SystemRoot\System32\tar.exe" -a -cf (Join-Path $dist "$base.zip") -C $stage $base
           if ($LASTEXITCODE -ne 0) { throw "tar.exe could not write $base.zip (exit $LASTEXITCODE)." }
+          # What an installed copy downloads to update itself.
+          Copy-Item (Join-Path $stage "$base\orlok.exe") (Join-Path $dist "$base-update.exe")
       - name: Install, run and uninstall
         shell: pwsh
         run: |
@@ -255,6 +262,7 @@ jobs:
             "Orlok-$VERSION-macos-arm64.zip" \
             "Orlok-$VERSION-windows-x64-setup.exe" \
             "Orlok-$VERSION-windows-x64.zip" \
+            "Orlok-$VERSION-windows-x64-update.exe" \
             "orlok-$VERSION-linux-x64.AppImage" \
             "orlok-$VERSION-linux-x64.deb" \
             "orlok-$VERSION-linux-x64.rpm" > SHA256SUMS.txt
@@ -274,3 +282,37 @@ jobs:
         run: |
           gh release create "v$VERSION" dist/* --prerelease --generate-notes \
             --title "Orlok $VERSION" --target "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY"
+
+  # Last, so that nobody is offered a version whose files aren't up. A beta
+  # published by hand is offered to nobody.
+  feed:
+    name: Offer the update
+    needs: [version, publish]
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'release' && !github.event.release.prerelease && !contains(needs.version.outputs.version, '-'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      CHANNEL: ${{ needs.version.outputs.channel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: orlok-*
+          path: dist
+          merge-multiple: true
+      - name: Sign the feed
+        env:
+          ORLOK_UPDATE_KEY: ${{ secrets.ORLOK_UPDATE_KEY }}
+        run: bash scripts/update-feed.sh dist "$VERSION" "$CHANNEL" "$GITHUB_RUN_NUMBER" "$RUNNER_TEMP/feed.json"
+      - name: Publish it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ ! -f "$RUNNER_TEMP/feed.json" ] || bash scripts/publish-update-feed.sh "$RUNNER_TEMP/feed.json" "$CHANNEL"
