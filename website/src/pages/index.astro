@@ -79,8 +79,12 @@ const homes = [
           </p>
           <div class="get" id="get">
             <p>
-              <Stamp seed={7}>Build from source</Stamp>
+              <Stamp seed={7}>Dev builds</Stamp>
             </p>
+            <div>
+              <p>New with every change, and less tested.</p>
+              <p class="hint" data-build hidden />
+            </div>
             <div class="tabs" role="group" aria-label="Your system" data-systems hidden>
               {installs.map(({ id, name }, i) => (
                 <button
@@ -93,19 +97,25 @@ const homes = [
                 </button>
               ))}
             </div>
-            {installs.map(({ id, where, line }) => (
-              <div class="line" data-system={id}>
-                <code>{line}</code>
-                <button type="button" class="copy" data-copy={line} hidden>
-                  Copy
-                </button>
-                <p>{where}</p>
+            {installs.map(({ id, files, needs, first }) => (
+              <div class="download" data-system={id}>
+                <p class="files">
+                  {files.map((file, i) => (
+                    <a class={i === 0 ? "button" : "link"} href={site.releases} data-file={file}>
+                      <span class={i === 0 ? undefined : "sr"}>Download </span>
+                      {file.slice(file.lastIndexOf("."))}
+                    </a>
+                  ))}
+                </p>
+                <p class="hint">
+                  {needs} {first}
+                </p>
               </div>
             ))}
           </div>
           <p class="actions">
-            <a class="link" href={site.install}>
-              Build guide <Arrow />
+            <a class="link" href={site.releases}>
+              All builds <Arrow />
             </a>
             <a class="link" href="#today">
               What works today
