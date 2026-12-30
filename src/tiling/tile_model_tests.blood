@@ -15,6 +15,7 @@ priv struct Desk {
     dropped: u64 = 0
     now: u64 = 10000
     moves: u64 = 0
+    raised: u64 = 0
 }
 
 priv fn dk_display(id: str, x: f32) -> TileDisplay {
@@ -53,6 +54,10 @@ priv fn dk_look(d: Desk) -> TileReport {
 
 priv fn dk_do(mut d: Desk, moves: Vec<TileMove>, sent: u64) {
     for m in moves {
+        if m.kind == TileMoveKind.Raise {
+            d.raised = d.raised + 1
+            continue
+        }
         if m.kind == TileMoveKind.Focus {
             d.focus = m.wid
             continue
@@ -303,6 +308,27 @@ test "dialogs float where their app puts them, and come back there after a switc
     assert dk_frame(d, 2) == at && d.focus == 2
 }
 
+test "a sticky window stays in place on every workspace, on top, and doesn't take the keys" {
+    let d = dk_new()
+    dk_open(mut d, 1)
+    dk_open(mut d, 2)
+    let m = dk_start(mut d)
+    assert dk_key(mut d, mut m, TileCommand.Stick)
+    let spot = dk_frame(d, 2)
+    assert spot.w == 523.0 && spot.x + spot.w == 1592.0 && dk_frame(d, 1).w == 1584.0
+    let raised = d.raised
+    assert dk_key(mut d, mut m, TileCommand.Go { space: 1 })
+    assert dk_frame(d, 2) == spot && dk_hidden(d, 1) && d.focus == 0 && d.raised > raised
+    assert tile_bar(m) == "oaeee"
+    dk_open(mut d, 3)
+    let _ = dk_settle(mut d, mut m)
+    assert dk_frame(d, 3).w == 1584.0 && dk_frame(d, 2) == spot
+    d.focus = 2
+    let _ = dk_settle(mut d, mut m)
+    assert dk_key(mut d, mut m, TileCommand.Stick) && dk_key(mut d, mut m, TileCommand.Go { space: 0 })
+    assert dk_hidden(d, 2) && d.focus == 1
+}
+
 test "minimized and full-screen windows give up their room and get it back" {
     let d = dk_new()
     for w: u64 in 1..4 { dk_open(mut d, w) }
@@ -383,6 +409,7 @@ priv fn dk_sound(d: Desk, m: TileModel) -> str {
         let seen: u64 = 0
         for s in m.spaces { if tile_has(s.tree, w.wid) { seen = seen + 1 } }
         if seen != (if w.floats { 0 } else { 1 }) { return "window ${w.wid} is in ${seen} trees" }
+        if w.sticky && !w.floats { return "sticky window ${w.wid} is tiled" }
         if w.out { continue }
         let shown = tile_display_of(m, w.space) is .Some
         if shown == dk_hidden(d, w.wid) { return "window ${w.wid} is hidden on a workspace that shows, or the other way round" }
@@ -423,7 +450,7 @@ test "two thousand random steps lose no window, overlap none and always come to 
         else if pick == 13 { let _ = tile_run(mut m, TileCommand.Focus { side }, d.now) }
         else if pick == 14 { let _ = tile_run(mut m, TileCommand.Move { side }, d.now) }
         else if pick == 15 { let _ = tile_run(mut m, TileCommand.Fill, d.now) }
-        else if pick == 16 { let _ = tile_run(mut m, TileCommand.Float, d.now) }
+        else if pick == 16 { let _ = tile_run(mut m, if r % 2 == 0 { TileCommand.Float } else { TileCommand.Stick }, d.now) }
         else if pick == 17 { let _ = tile_run(mut m, TileCommand.Grow, d.now) }
         else if pick == 18 && d.rows.len() > 0 { d.focus = d.rows[any].wid }
         else if pick == 19 && d.rows.len() > 0 { d.rows[any].flags = d.rows[any].flags ^ DK_MINIMIZED }
