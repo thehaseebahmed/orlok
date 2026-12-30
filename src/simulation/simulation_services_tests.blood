@@ -21,6 +21,8 @@ pub layer Clipboard.None: Clipboard {
     fn read_rich(host: HostHandle, fmt: ClipRichFormat) -> str { let _ = host; let _ = fmt; "" }
     fn poll_text(host: HostHandle, mut buf: [u8]) -> Option<str> { let _ = host; let _ = buf.len(); .None }
     fn poll_image_raw(host: HostHandle, home: str) -> Option<str> { let _ = host; let _ = home; .None }
+    fn read_paste_image(host: HostHandle, home: str) -> Option<str> { let _ = host; let _ = home; .None }
+    fn read_dropped_files(host: HostHandle) -> str { let _ = host; "" }
     fn source(host: HostHandle) -> (str, str) { let _ = host; ("", "") }
     fn start_paste(host: HostHandle, text: str, cursor_back: u64) -> u64 { let _ = host; let _ = text; let _ = cursor_back; 0 }
     fn start_paste_secret(host: HostHandle, text: str) -> u64 { let _ = host; let _ = text; 0 }
@@ -193,6 +195,8 @@ pub layer Clipboard.Sim: Clipboard needs { ClipboardSimControl } {
     fn read_rich(host: HostHandle, fmt: ClipRichFormat) -> str { let _ = host; ClipboardSimControl.read_rich(fmt) }
     fn poll_text(host: HostHandle, mut buf: [u8]) -> Option<str> { let _ = host; let _ = buf.len(); ClipboardSimControl.pop_poll_text() }
     fn poll_image_raw(host: HostHandle, home: str) -> Option<str> { let _ = host; if home.len() == 0 { .None } else { ClipboardSimControl.pop_poll_image() } }
+    fn read_paste_image(host: HostHandle, home: str) -> Option<str> { let _ = host; let _ = home; .None }
+    fn read_dropped_files(host: HostHandle) -> str { let _ = host; "" }
     fn source(host: HostHandle) -> (str, str) { let _ = host; ClipboardSimControl.get_source() }
     fn start_paste(host: HostHandle, text: str, cursor_back: u64) -> u64 { let _ = host; let _ = cursor_back; if text.len() == 0 { 0 } else { ClipboardSimControl.record_paste("paste", text) } }
     fn start_paste_secret(host: HostHandle, text: str) -> u64 { let _ = host; if text.len() == 0 { 0 } else { ClipboardSimControl.record_paste("paste_secret", text) } }
@@ -480,6 +484,9 @@ test "windows sim drives enumeration, focus/close/minimize, frame placement, and
         assert !st.visible && st.live.win_layout.history.len() == 1
         st.visible = true
         app_exec_window_action(mut st, host, RowActionKind.WinClose, 230)
+        assert st.live.windows.items.len() == 2 && st.overlay.toast == "Closing window…"
+        WindowsSimControl.set_windows_tsv("WINS_V1\nWIN\t43\t1002\tcom.apple.Safari\tSafari\t/Applications/Safari.app\tDocs\t1\t0\n")
+        app_windows_on_ready(mut st, host, 1002)
         assert st.live.windows.items.len() == 1 && st.overlay.toast == "Closed window"
 
         let moves: Vec<WinMove> = [WinMove { id: WinId { pid: 1001, wid: 42 }, before: rect, after: ui.Rect.new(0.0, 25.0, 720.0, 805.0) }]
@@ -652,6 +659,9 @@ test "top-level app_handle_key drives simulated Clipboard, Windows, and Clock on
             app_handle_key(mut st, mut vs, host, 'w', MOD_CMD, 1_000)
             let ops = WindowsSimControl.ops()
             assert ops.len() == 1 && ops[0] == "close:42:1001"
+            assert st.live.windows.items.len() == 2 && st.overlay.toast == "Closing window…"
+            WindowsSimControl.set_windows_tsv("WINS_V1\nWIN\t43\t1002\tcom.apple.Safari\tSafari\t/Applications/Safari.app\tDocs\t1\t0\n")
+            app_windows_on_ready(mut st, host, 1002)
             assert st.live.windows.items.len() == 1 && st.overlay.toast == "Closed window"
 
             WindowsSimControl.set_fail_ops(true)

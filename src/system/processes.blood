@@ -1,8 +1,12 @@
 /// Process list parsing, port and kill query detection, filtering, and compact metadata.
 namespace switchblade
 
-/// The largest process list kept from one native collector read.
-priv const PROC_MAX_ENTRIES: u64 = 256
+/// The largest process snapshot kept from one native collector read, matching the native
+/// 2048-slot CPU and port tables so idle servers stay searchable on busy machines.
+priv const PROC_MAX_ENTRIES: u64 = 2048
+
+/// The largest row count returned for an unfiltered or term-filtered Processes list.
+priv const PROC_VIEW_MAX: u64 = 256
 
 /// A colon port query needs four or five digits before it beats the emoji shortcode.
 priv const PROC_MIN_PORT_QUERY: u64 = 1000
@@ -95,9 +99,10 @@ priv fn proc_before(a: ProcessEntry, b: ProcessEntry) -> bool {
     }
 }
 
-/// Parses collector TSV, drops unusable rows and our own process, ranks all entries, then caps at PROC_MAX_ENTRIES.
+/// Parses collector TSV, drops unusable rows and our own process, ranks all entries, and caps at
+/// PROC_MAX_ENTRIES while retaining listening-port rows ahead of quieter non-listening ones.
 priv fn parse_processes_tsv(raw: str, self_pid: u32) -> Vec<ProcessEntry> {
-    let all: Vec<ProcessEntry> = Vec.with_capacity(PROC_MAX_ENTRIES)
+    let all: Vec<ProcessEntry> = Vec.with_capacity(PROC_VIEW_MAX)
     for line in std.text.split(raw, "\n") {
         if proc_parse_line(line, self_pid) is .Some(entry) {
             all.push(entry)
@@ -106,8 +111,24 @@ priv fn parse_processes_tsv(raw: str, self_pid: u32) -> Vec<ProcessEntry> {
     all.sort_by(|a: ProcessEntry, b: ProcessEntry| -> std.Ordering {
         if proc_before(a, b) { .Less } else if proc_before(b, a) { .Greater } else { .Equal }
     })
-    if all.len() > PROC_MAX_ENTRIES { all.truncate(PROC_MAX_ENTRIES) }
-    all
+    if all.len() <= PROC_MAX_ENTRIES { return all }
+    let listeners: u64 = 0
+    for p in all {
+        if p.port > 0 { listeners = listeners + 1 }
+    }
+    let non_listen_budget = if listeners >= PROC_MAX_ENTRIES { 0 } else { PROC_MAX_ENTRIES - listeners }
+    let kept: Vec<ProcessEntry> = Vec.with_capacity(PROC_MAX_ENTRIES)
+    let kept_non_listen: u64 = 0
+    for p in all {
+        if kept.len() >= PROC_MAX_ENTRIES { break }
+        if p.port > 0 {
+            kept.push(p.clone())
+        } else if kept_non_listen < non_listen_budget {
+            kept.push(p.clone())
+            kept_non_listen = kept_non_listen + 1
+        }
+    }
+    kept
 }
 
 /// Synthetic developer processes used in `--demo` mode so live processes never appear in demos.
@@ -275,16 +296,16 @@ priv fn proc_filter_terms(procs: Vec<ProcessEntry>, query: str) -> Vec<u64> {
     let hits: Vec<ProcHit> = []
     for i: u64 in 0..procs.len() {
         if proc_match_tier(procs[i], terms, body) is .Some(tier) {
-            hits.insert_top_k(move ProcHit { idx: i, tier }, procs.len(), |a: ProcHit, b: ProcHit| -> bool { proc_hit_before(procs, a, b) })
+            hits.insert_top_k(move ProcHit { idx: i, tier }, PROC_VIEW_MAX, |a: ProcHit, b: ProcHit| -> bool { proc_hit_before(procs, a, b) })
         }
     }
     [hit.idx for hit in hits]
 }
 
-/// Indices into `procs` for a port, kill, or multi-term query; empty means all.
+/// Indices into `procs` for a port, kill, or multi-term query; empty returns the busiest rows up to PROC_VIEW_MAX.
 priv fn filter_processes(procs: Vec<ProcessEntry>, query: str) -> Vec<u64> {
     let trimmed: str = std.text.trim(query)
-    if trimmed.len() == 0 { return proc_all_indices(procs.len()) }
+    if trimmed.len() == 0 { return proc_all_indices(std.num.min(procs.len(), PROC_VIEW_MAX)) }
     if parse_port_query(trimmed) is .Some(port) { return proc_filter_port(procs, port) }
     if parse_any_colon_port(trimmed) is .Some(port) { return proc_filter_port(procs, port) }
     proc_filter_terms(procs, trimmed)
@@ -293,15 +314,17 @@ priv fn filter_processes(procs: Vec<ProcessEntry>, query: str) -> Vec<u64> {
 /// Keep Root's CPU order intact. In Processes only, Tab reorders the unfiltered
 /// indices by memory, breaking ties by CPU and PID as in the original monitor.
 priv fn process_view_indices(procs: Vec<ProcessEntry>, query: str, by_memory: bool) -> Vec<u64> {
-    let indices = filter_processes(procs, query)
     if by_memory && query.len() == 0 {
+        let indices = proc_all_indices(procs.len())
         indices.sort_by(|a: u64, b: u64| -> std.Ordering {
             let ma = procs[a].mem_mb
             let mb = procs[b].mem_mb
             if ma != mb { std.Ord.cmp(mb, ma) } else { std.Ord.cmp(a, b) }
         })
+        if indices.len() > PROC_VIEW_MAX { indices.truncate(PROC_VIEW_MAX) }
+        return indices
     }
-    indices
+    filter_processes(procs, query)
 }
 
 priv fn process_sort_label(by_memory: bool) -> str {

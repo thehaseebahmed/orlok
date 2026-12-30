@@ -21,16 +21,18 @@ priv fn app_settings_set_accent(mut st: LauncherState, host: HostHandle, acc: Ac
 
 priv fn app_settings_set_app_icon(mut st: LauncherState, host: HostHandle, raw_slug: str, now_ns: u64) needs { AppServices } {
     let slug = normalize_app_icon(raw_slug)
-    let changed = slug != st.overrides.app_icon
-    st.overrides.app_icon = slug.clone()
-    if changed { save_override_store(st.home, st.overrides) }
-    let _ = host_apply_app_icon(slug, st.overrides.app_icon_blood)
-    if changed { host_haptic(host, HapticKind.Alignment) }
+    if slug != st.overrides.app_icon {
+        st.overrides.app_icon = slug.clone()
+        save_override_store(st.home, st.overrides)
+        let _ = host_apply_app_icon(slug, st.overrides.app_icon_blood)
+        host_haptic(host, HapticKind.Alignment)
+    }
     app_set_toast(mut st, "App Icon · ${app_icon_toast_label(slug, st.overrides.app_icon_blood)}", now_ns)
     st.dirty = true
 }
 
 priv fn app_toggle_app_icon_blood(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
+    if !app_icon_has_thread(st.overrides.app_icon) { return () }
     st.overrides.app_icon_blood = !st.overrides.app_icon_blood
     save_override_store(st.home, st.overrides)
     let _ = host_apply_app_icon(st.overrides.app_icon, st.overrides.app_icon_blood)
@@ -121,7 +123,7 @@ priv fn app_step_window_gaps(mut st: LauncherState, host: HostHandle, forward: b
     st.overrides.window_gaps_pt = win_gaps_step(st.overrides.window_gaps_pt, forward)
     save_override_store(st.home, st.overrides)
     host_haptic(host, HapticKind.Alignment)
-    app_set_toast(mut st, "Window gaps: ${win_gaps_label(st.overrides.window_gaps_pt)}", now_ns)
+    app_set_toast(mut st, "Window gaps: ${win_gaps_label(st.overrides.window_gaps_pt, st.platform)}", now_ns)
     st.dirty = true
 }
 

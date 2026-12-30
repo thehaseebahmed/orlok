@@ -225,6 +225,14 @@ test "a background paste run answers from its own transcript and cleans the repl
     assert ai_clean_answer("```a``` and\n```b```") == "```a``` and\n```b```"
     assert ai_clean_answer("  plain  ") == "plain"
     assert ai_clean_answer("\"a\" and \"b\"") == "\"a\" and \"b\""
+    assert ai_clean_answer("“Hello”") == "Hello"
+    assert tr_clean_answer("“Hello”") == "Hello"
+    let straight_two = "\"Hi,\" she said. \"Bye.\""
+    let curly_two = "“Hi,” she said. “Bye.”"
+    assert ai_clean_answer(straight_two) == straight_two
+    assert tr_clean_answer(straight_two) == straight_two
+    assert ai_clean_answer(curly_two) == curly_two
+    assert tr_clean_answer(curly_two) == curly_two
 }
 
 test "the bundled ai pack loads without any app and joins the selection palette" {
@@ -384,6 +392,29 @@ test "Mac selection handoff dismisses only an explicit run and cancellation wins
             app_ai_await_selection(mut st, host, cmd, "", 16, 350)
             app_ai_on_context(mut st, mut vs, host, ContextAttachment.parse_wire("7\t1\tApp\tid\t\t\t0\t16\n"), 400)
             assert st.overlay.toast.contains("nothing was sent") && st.live.ai.seq == 0
+        }
+    }
+}
+
+test "Linux selection capture tracks generation without hiding a visible panel" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let st = test_launcher(ViewMode.Root, true)
+            st.platform = Platform.Linux
+            st.visible = true
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            st.catalog.exts = ExtRegistry.demo()
+            let cmd = ExtRegistry.find_uri(st.catalog.exts, "ext:ai/fix-spelling-grammar") ?? return ()
+            app_ai_await_selection(mut st, host, cmd, "", 9, 100)
+            assert st.visible && st.live.ai.awaiting is .Some
+            app_ai_on_context(mut st, mut vs, host, ContextAttachment.parse_wire("2\t0\tFirefox\tfirefox\t\t\t3\t8\nold"), 120)
+            assert st.live.ai.awaiting is .Some && st.live.ai.seq == 0
+            app_ai_on_context(mut st, mut vs, host, ContextAttachment.parse_wire("1\t0\tFirefox\tfirefox\t\t\t0\t9\n"), 140)
+            assert st.live.ai.awaiting is .Some && st.live.ai.seq == 0
+            app_ai_on_context(mut st, mut vs, host, ContextAttachment.parse_wire("2\t0\tFirefox\tfirefox\t\t\t5\t9\nhello"), 160)
+            assert st.live.ai.awaiting is .None && st.live.ai.seq == 1
+            assert st.live.ai.paste_chat.ctx.selected_text == "hello"
         }
     }
 }

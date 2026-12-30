@@ -1,0 +1,302 @@
+/// Regression tests for plugin action shortcuts, grid Down on partial rows,
+/// multi-line TextArea paste, millisecond plugin clock, widget retry after failure,
+/// HTTP requests issued during Suspend, and hook session pruning on reload.
+namespace switchblade
+
+priv layer PrrSubsecClock: std.sys.Clock {
+    fn now() -> u64 { 42_000_000 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 1_700_000_000_456_789_000 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_d: std.time.Duration) { () }
+}
+
+/// Plugin that starts one HTTP request when it receives `Suspend` and logs every event.
+priv fn prr_suspend_http_wasm() -> Vec<u8> {
+    let data: Vec<u8> = []
+    let suspend_len = plugin.encode_event(.Suspend).len()
+    assert suspend_len != plugin.encode_event(.Resume).len()
+    let update_body: Vec<u8> = []
+    ptt_push_call(mut update_body, mut data, .LogWrite { level: .Info, message: "ev" })
+    // if (input_len == suspend_len) { HttpSend(...) }
+    update_body.push(0x20)
+    update_body.push(0x01)
+    ptt_push_i32(mut update_body, suspend_len.to_i32())
+    update_body.push(0x46)
+    update_body.push(0x04)
+    update_body.push(0x40)
+    ptt_push_call(mut update_body, mut data, .HttpSend(plugin.HttpRequest { url: "https://api.example.com/save" }))
+    update_body.push(0x0b)
+    ptt_push_i32(mut update_body, 1)
+    let view_body: Vec<u8> = []
+    let (p, l) = ptt_append_data(mut data, plugin.encode_view(plugin.list(items: [plugin.item("a", "Row")])))
+    ptt_push_write(mut view_body, p, l)
+    ptt_push_i32(mut view_body, 0)
+    ptt_build_wasm([0x42, 0x01], update_body, view_body, data)
+}
+
+test "plugin action shortcuts format as key symbols and trigger from view and menu" {
+    assert plugin_format_shortcut("primary+c") == "⌘C"
+    assert plugin_format_shortcut("primary+shift+c") == "⌘⇧C"
+    assert plugin_format_shortcut("cmd+backspace") == "⌘⌫"
+    assert plugin_format_shortcut("alt+cmd+backspace") == "⌥⌘⌫"
+    assert plugin_format_shortcut("ctrl+x") == "⌃X"
+    assert plugin_format_shortcut("opt+enter") == "⌥↵"
+    assert plugin_format_shortcut("⌘C") == "⌘C"
+    assert plugin_format_shortcut("") == ""
+    assert plugin_format_shortcut("unknown+thing") == "unknown+thing"
+    assert shortcut_keycap_labels(plugin_format_shortcut("primary+c")) == ["⌘", "C"]
+    assert view_key_label(true, "⌘") == "Ctrl"
+
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let st = test_launcher(ViewMode.Root, true)
+        st.visible = true
+        let vs = LauncherViewState.new()
+        let wasm = pur_seq_wasm([plugin.list(items: [plugin.item("a", "Row", actions: [
+            plugin.action("open", "Open"),
+            plugin.action("copy", "Copy", shortcut: "primary+c"),
+            plugin.action("extra", "Extra", shortcut: "alt+x"),
+            plugin.action("del", "Delete", shortcut: "cmd+backspace", destructive: true),
+        ])])])
+        app_plugin_spawn_bytes(mut st, mut vs, host, pur_meta(), wasm.view_of(), 1_000_000)
+
+        let acts = build_plugin_actions(mut st.live.plugin, 0)
+        assert acts[1].title == "Copy"
+        assert shortcut_keycap_labels(acts[1].shortcut) == ["⌘", "C"]
+
+        // From the list view.
+        app_handle_key(mut st, mut vs, host, 'c', MOD_CMD, 2_000_000)
+        assert ptt_log_count(st.live.plugin.inst) == 1
+
+        // From the actions menu (primary+c).
+        app_handle_key(mut st, mut vs, host, 'k', MOD_CMD, 3_000_000)
+        assert st.overlay.actions.open
+        app_handle_key(mut st, mut vs, host, 'c', MOD_CMD, 4_000_000)
+        assert !st.overlay.actions.open
+        assert ptt_log_count(st.live.plugin.inst) == 2
+
+        // Non-primary modifier chord (alt+x) from list and from actions menu.
+        app_handle_key(mut st, mut vs, host, 'x', MOD_ALT, 5_000_000)
+        assert ptt_log_count(st.live.plugin.inst) == 3
+        app_handle_key(mut st, mut vs, host, 'k', MOD_CMD, 6_000_000)
+        assert st.overlay.actions.open
+        app_handle_key(mut st, mut vs, host, 'x', MOD_ALT, 7_000_000)
+        assert !st.overlay.actions.open
+        assert ptt_log_count(st.live.plugin.inst) == 4
+
+        // Destructive cmd+backspace on empty query stages confirmation instead of firing.
+        app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_CMD, 8_000_000)
+        assert st.live.plugin.pending_confirm is .Some
+        assert ptt_log_count(st.live.plugin.inst) == 4
+
+        // Selected search query text still owns Cmd+C.
+        st.live.plugin.pending_confirm = .None
+        st.query = "Row"
+        st.input.query_anchor = 0
+        st.input.query_cursor = 3
+        app_handle_key(mut st, mut vs, host, 'c', MOD_CMD, 9_000_000)
+        assert ptt_log_count(st.live.plugin.inst) == 4
+
+        app_plugin_close(mut st, host)
+    }
+}
+
+test "Down in a plugin grid clamps onto a partly filled last row" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let st = test_launcher(ViewMode.Root, true)
+        st.visible = true
+        let vs = LauncherViewState.new()
+        let wasm = pur_seq_wasm([plugin.grid(items: pur_grid_items(7), columns: 5)])
+        app_plugin_spawn_bytes(mut st, mut vs, host, pur_meta(), wasm.view_of(), 1_000_000)
+
+        st.selected = 4
+        app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 2_000_000)
+        assert st.selected == 6
+
+        st.selected = 2
+        app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 3_000_000)
+        assert st.selected == 6
+
+        // Already on the partial last row: stays in place.
+        st.selected = 5
+        app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 4_000_000)
+        assert st.selected == 5
+
+        // Column with a tile directly below still steps straight down.
+        st.selected = 0
+        app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 5_000_000)
+        assert st.selected == 5
+
+        app_plugin_close(mut st, host)
+    }
+}
+
+test "Cmd+V in a plugin TextArea keeps all lines while Text stays single-line" {
+    provide { std.sys.Host, AppTest } {
+        provide { TransientPasteClip } {
+            let host = HostHandle { raw: 0 }
+            let st = test_launcher(ViewMode.Root, false)
+            st.visible = true
+            let vs = LauncherViewState.new()
+            let wasm = pur_seq_wasm([plugin.form([
+                .TextArea { id: "body", label: "Body", placeholder: "", value: "", error: "" },
+                .Text { id: "title", label: "Title", placeholder: "", value: "", error: "" },
+            ])])
+            app_plugin_spawn_bytes(mut st, mut vs, host, pur_meta(), wasm.view_of(), 1_000_000)
+
+            app_handle_key(mut st, mut vs, host, 'v', MOD_CMD, 2_000_000)
+            let body = match plugin_form_get_value(st.live.plugin, "body") { .Some(.Text(s)) => s, _ => "" }
+            assert body == "dictated one\ndictated two"
+
+            st.live.plugin.form_focus = 1
+            app_handle_key(mut st, mut vs, host, 'v', MOD_CMD, 3_000_000)
+            let title = match plugin_form_get_value(st.live.plugin, "title") { .Some(.Text(s)) => s, _ => "" }
+            assert title == "dictated line"
+
+            app_plugin_close(mut st, host)
+        }
+    }
+}
+
+test "plugin turn clocks preserve millisecond precision" {
+    provide { std.sys.Host, AppTest } {
+        provide { PrrSubsecClock } {
+            let host = HostHandle { raw: 0 }
+            let st = test_launcher(ViewMode.Root, true)
+            let want: i64 = 1_700_000_000_456
+            assert now_epoch_ms() == want
+            assert plugin_make_turn(st, host, 42_000_000).now_ms == want
+            assert plugin_root_make_turn(st, host, plugin.Grants {}, 42_000_000).now_ms == want
+            assert plugin_hook_make_turn(42_000_000).now_ms == want
+        }
+    }
+}
+
+test "a plugin widget is retried once refresh_s passes after a failed refresh" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let st = test_launcher(ViewMode.Root, false)
+        st.headless = false
+        st.visible = true
+        st.catalog.exts.packs = [wt_make_plugin_pack("demo", "Demo", "status", "Status", "star")]
+
+        app_plugin_refresh_widgets(mut st, host, 2_000, 2_000_000_000)
+        assert st.live.plugin_root.plugin_widgets.len() == 1
+        assert st.live.plugin_root.plugin_widgets[0].last_fetch_s == 2_000
+        assert st.live.plugin_root.plugin_widgets[0].trapped
+
+        // Before refresh_s (300 s) elapses, do not retry yet.
+        app_plugin_refresh_widgets(mut st, host, 2_100, 2_100_000_000_000)
+        assert st.live.plugin_root.plugin_widgets[0].last_fetch_s == 2_000
+
+        // Once refresh_s elapses, retry.
+        app_plugin_refresh_widgets(mut st, host, 5_600, 5_600_000_000_000)
+        assert st.live.plugin_root.plugin_widgets[0].last_fetch_s == 5_600
+
+        // A succeeding turn clears the trapped flag and restores the card.
+        let id = plugin_alloc_instance_id(mut st.live.plugin_root)
+        st.live.plugin_root.plugin_widgets[0].instance_id = id
+        let .Some(inst) = prt_spawn_view("demo", .Widget(plugin.WidgetCard { title: "Status", value: "OK" })) else {
+            assert false
+            return ()
+        }
+        assert app_plugin_widget_finish_turn(mut st, host, 0, id, "demo", true, move inst, [])
+        assert !st.live.plugin_root.plugin_widgets[0].trapped
+        assert st.live.plugin_root.plugin_widgets[0].card is .Some
+    }
+}
+
+test "HTTP requests issued during Suspend are sent or failed without leaking slots" {
+    let wasm = prr_suspend_http_wasm()
+    let meta = PluginLaunchMeta {
+        slug: "demo",
+        title: "Demo",
+        version: "0.1.0",
+        command: "open",
+        grants: plugin.Grants { http: ["api.example.com"] },
+    }
+
+    // When the host refuses to start the request, HttpDone(Err) is delivered and frees the slot.
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let st = test_launcher(ViewMode.Root, true)
+        st.visible = true
+        let vs = LauncherViewState.new()
+        app_plugin_spawn_bytes(mut st, mut vs, host, meta, wasm.view_of(), 1_000_000)
+        for i: u64 in 1..17 {
+            app_hide(mut st, host)
+            assert app_plugin_in_flight(st) == 0
+            assert st.live.plugin.req_map.len() == 0
+            app_summon(mut st, mut vs, host, 2_000_000 * i)
+        }
+        // Each cycle delivered Suspend + HttpDone(Err) + Resume = 3 events.
+        assert ptt_log_count(st.live.plugin.inst) == 48
+        app_plugin_close(mut st, host)
+    }
+
+    // When the host accepts the request, it is registered and cleared on response.
+    provide { std.sys.Host, AppTest } {
+        provide { DeepLinkHttpAccept } {
+            let host = HostHandle { raw: 1 }
+            let st = test_launcher(ViewMode.Root, true)
+            st.visible = true
+            let vs = LauncherViewState.new()
+            app_plugin_spawn_bytes(mut st, mut vs, host, meta, wasm.view_of(), 1_000_000)
+            app_hide(mut st, host)
+            assert app_plugin_in_flight(st) == 1
+            assert st.live.plugin.req_map.len() == 1
+            let (router_id, plugin_req_id) = st.live.plugin.req_map[0]
+            let instance_id = st.live.plugin.instance_id
+            let ev = pit_http_bytes(router_id, 200, "text/plain", ['o', 'k'], 0)
+            app_plugin_on_http(mut st, host, instance_id, plugin_req_id, ev, 3_000_000)
+            assert app_plugin_in_flight(st) == 0
+            assert st.live.plugin.req_map.len() == 0
+            assert ptt_log_count(st.live.plugin.inst) == 2
+            app_plugin_close(mut st, host)
+        }
+    }
+}
+
+test "app_plugin_hooks_prune drops live hook sessions on version or effective grant change" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let st = test_launcher(ViewMode.Root, true)
+        let hooks = ExtHooks { on_show: true, on_hide: true }
+        let base_grants = plugin.Grants { http: ["example.com"], store: true, clipboard: .ReadWrite }
+        let pack = eht_pack("h", "/wasm/h.wasm", hooks, base_grants)
+        pack.version = "1.0.0"
+        st.catalog.exts.packs = [pack.clone()]
+        st.live.plugin_root.hook_plugins = [PluginHookEntry {
+            slug: "h",
+            wasm_path: "/wasm/h.wasm",
+            version: "1.0.0",
+            hooks,
+            grants: plugin_hook_grants(base_grants),
+            instance_id: 7,
+        }]
+
+        // Changing only a grant stripped from hooks (clipboard) keeps the session.
+        st.catalog.exts.packs[0].wasm_grants = plugin.Grants { http: ["example.com"], store: true }
+        app_plugin_hooks_prune(mut st, host)
+        assert st.live.plugin_root.hook_plugins.len() == 1
+
+        // Tightening an effective hook grant drops the session.
+        st.catalog.exts.packs[0].wasm_grants = plugin.Grants { store: true }
+        app_plugin_hooks_prune(mut st, host)
+        assert st.live.plugin_root.hook_plugins.is_empty()
+
+        // Bumping version drops the session.
+        st.live.plugin_root.hook_plugins = [PluginHookEntry {
+            slug: "h",
+            wasm_path: "/wasm/h.wasm",
+            version: "1.0.0",
+            hooks,
+            grants: plugin_hook_grants(plugin.Grants { store: true }),
+            instance_id: 8,
+        }]
+        st.catalog.exts.packs[0].version = "1.0.1"
+        app_plugin_hooks_prune(mut st, host)
+        assert st.live.plugin_root.hook_plugins.is_empty()
+    }
+}

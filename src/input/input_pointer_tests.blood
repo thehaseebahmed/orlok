@@ -75,6 +75,7 @@ pub layer CaretPanelSpy: Panel needs { CaretPanelControl } {
     fn present_icons(host: HostHandle, mut fb: ui.FrameBuffers, mut icons: Vec<ui.IconRun>, mut text: std.bytes.Bytes, flags: u64) {
         let _ = host; let _ = fb.quads.len(); let _ = icons.len(); let _ = text.len(); let _ = flags
     }
+    fn present_diag(host: HostHandle) -> str { let _ = host; "" }
     fn render_screenshot(host: HostHandle, mut fb: ui.FrameBuffers, mut icons: Vec<ui.IconRun>, mut text: std.bytes.Bytes, path: str) -> bool {
         let _ = host; let _ = fb.quads.len(); let _ = icons.len(); let _ = text.len(); let _ = path; false
     }
@@ -101,6 +102,8 @@ pub layer CaretPanelSpy: Panel needs { CaretPanelControl } {
     fn confetti_fire(host: HostHandle, particles: [switchblade_host.ConfettiParticle], uniforms: [switchblade_host.ConfettiUniforms]) -> bool {
         let _ = host; let _ = particles.len(); let _ = uniforms.len(); false
     }
+    fn upload_image(host: HostHandle, id: u64, rgba: [u8], w: u64, h: u64) -> u64 { let _ = host; let _ = id; let _ = rgba.len(); let _ = w; let _ = h; 0 }
+    fn release_image(host: HostHandle, id: u64) { let _ = host; let _ = id }
     fn app_icon_path(slug: str) -> str { let _ = slug; "" }
 }
 

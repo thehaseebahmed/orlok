@@ -78,6 +78,159 @@ static inline int sb_sh_focus_clamp_wait_ms(const SbFocusBlur *fb, uint64_t now_
     return (timeout_ms > 0 && rem_ms < (uint64_t)timeout_ms) ? (int)rem_ms : timeout_ms;
 }
 
+// Wayland client-side key repeat state (wl_keyboard::repeat_info + key press/release).
+// Per the Wayland protocol, rate == 0 disables repeat immediately and must not re-arm
+// an already-held key until a later positive rate is followed by a fresh press.
+typedef struct {
+    int32_t  rate_hz;
+    int32_t  delay_ms;
+    bool     active;
+    uint32_t kc_xkb;
+    uint64_t next_ns;
+} SbWlKeyRepeat;
+
+static inline void sb_sh_wl_repeat_stop(SbWlKeyRepeat *r) {
+    r->active = false;
+    r->kc_xkb = 0u;
+    r->next_ns = 0uLL;
+}
+
+static inline void sb_sh_wl_repeat_init(SbWlKeyRepeat *r) {
+    r->rate_hz = 30;
+    r->delay_ms = 350;
+    sb_sh_wl_repeat_stop(r);
+}
+
+static inline void sb_sh_wl_repeat_set_info(SbWlKeyRepeat *r, int32_t rate, int32_t delay) {
+    r->rate_hz = rate > 0 ? rate : 0;
+    r->delay_ms = delay > 0 ? delay : 350;
+    if (r->rate_hz <= 0) sb_sh_wl_repeat_stop(r);
+}
+
+static inline void sb_sh_wl_repeat_press(SbWlKeyRepeat *r, uint32_t kc_xkb, bool key_repeats, uint64_t now_ns) {
+    if (!key_repeats || r->rate_hz <= 0) return;
+    int32_t dl = r->delay_ms > 0 ? r->delay_ms : 350;
+    r->active = true;
+    r->kc_xkb = kc_xkb;
+    r->next_ns = now_ns + (uint64_t)dl * 1000000uLL;
+}
+
+static inline void sb_sh_wl_repeat_release(SbWlKeyRepeat *r, uint32_t kc_xkb) {
+    if (r->active && r->kc_xkb == kc_xkb) sb_sh_wl_repeat_stop(r);
+}
+
+static inline bool sb_sh_wl_repeat_take(SbWlKeyRepeat *r, uint64_t now_ns, uint32_t *out_kc_xkb) {
+    if (!r->active) return false;
+    if (r->rate_hz <= 0) {
+        sb_sh_wl_repeat_stop(r);
+        return false;
+    }
+    if (now_ns < r->next_ns) return false;
+    uint64_t interval_ns = 1000000000uLL / (uint64_t)r->rate_hz;
+    if (interval_ns == 0uLL) interval_ns = 1uLL;
+    r->next_ns = now_ns + interval_ns;
+    if (out_kc_xkb) *out_kc_xkb = r->kc_xkb;
+    return true;
+}
+
+// X11/XCB auto-repeat tracker. With XKB DetectableAutoRepeat enabled, a held key sends
+// consecutive KeyPress events without a KeyRelease in between. Without it, the server
+// emits a synthetic KeyRelease/KeyPress pair sharing the same keycode and timestamp.
+typedef struct {
+    bool            detectable;
+    bool            has_last_rel;
+    uint8_t         last_rel_kc;
+    xcb_timestamp_t last_rel_time;
+    uint32_t        down[8];
+} SbXcbKeyRepeat;
+
+static inline void sb_sh_xcb_repeat_reset(SbXcbKeyRepeat *r) {
+    r->has_last_rel = false;
+    r->last_rel_kc = 0u;
+    r->last_rel_time = 0u;
+    memset(r->down, 0, sizeof(r->down));
+}
+
+static inline bool sb_sh_xcb_repeat_press(SbXcbKeyRepeat *r, uint8_t kc, xcb_timestamp_t t) {
+    if (r->detectable) {
+        uint32_t bit = 1u << (kc & 31u);
+        bool rep = (r->down[kc >> 5] & bit) != 0u;
+        r->down[kc >> 5] |= bit;
+        return rep;
+    }
+    bool rep = r->has_last_rel && r->last_rel_kc == kc && r->last_rel_time == t;
+    r->has_last_rel = false;
+    return rep;
+}
+
+static inline void sb_sh_xcb_repeat_release(SbXcbKeyRepeat *r, uint8_t kc, xcb_timestamp_t t) {
+    if (r->detectable) {
+        r->down[kc >> 5] &= ~(1u << (kc & 31u));
+        return;
+    }
+    r->has_last_rel = true;
+    r->last_rel_kc = kc;
+    r->last_rel_time = t;
+}
+
+// Root-window passive-grab hotkey repeat tracker. Kept separate from the panel's
+// SbXcbKeyRepeat so show/hide/focus changes caused by a hotkey do not reset it.
+// In X11, releasing the key that activated a GrabKey ends the grab, so any other
+// key still held will not deliver its KeyRelease to the root window.
+static inline void sb_sh_xcb_hk_reset(SbXcbKeyRepeat *r, uint8_t *grab_kc) {
+    sb_sh_xcb_repeat_reset(r);
+    if (grab_kc) *grab_kc = 0u;
+}
+
+static inline bool sb_sh_xcb_hk_should_fire(SbXcbKeyRepeat *r, uint8_t *grab_kc,
+                                            uint32_t hk_id, uint8_t kc, xcb_timestamp_t t) {
+    if (hk_id == 0u) return false;
+    if (r->detectable) {
+        bool same_ts_rep = r->has_last_rel && r->last_rel_kc == kc && r->last_rel_time == t && t != 0u;
+        r->has_last_rel = false;
+        if (grab_kc && *grab_kc == 0u) *grab_kc = kc;
+        bool down_rep = sb_sh_xcb_repeat_press(r, kc, t);
+        return !down_rep && !same_ts_rep;
+    }
+    return !sb_sh_xcb_repeat_press(r, kc, t);
+}
+
+static inline void sb_sh_xcb_hk_release(SbXcbKeyRepeat *r, uint8_t *grab_kc,
+                                        uint8_t kc, xcb_timestamp_t t) {
+    if (r->detectable) {
+        if (grab_kc && *grab_kc != 0u && kc == *grab_kc) {
+            sb_sh_xcb_repeat_reset(r);
+            *grab_kc = 0u;
+        } else {
+            sb_sh_xcb_repeat_release(r, kc, t);
+        }
+        // Also remember the release timestamp in case a server still emits a synthetic
+        // same-timestamp KeyRelease/KeyPress pair across a passive GrabKey.
+        r->has_last_rel = true;
+        r->last_rel_kc = kc;
+        r->last_rel_time = t;
+        return;
+    }
+    sb_sh_xcb_repeat_release(r, kc, t);
+}
+
+#define SB_SH_XCB_WIN_EVENT_MASK \
+    (XCB_EVENT_MASK_EXPOSURE | XCB_EVENT_MASK_STRUCTURE_NOTIFY | \
+     XCB_EVENT_MASK_KEY_PRESS | XCB_EVENT_MASK_KEY_RELEASE | XCB_EVENT_MASK_BUTTON_PRESS | \
+     XCB_EVENT_MASK_BUTTON_RELEASE | XCB_EVENT_MASK_POINTER_MOTION | \
+     XCB_EVENT_MASK_BUTTON_MOTION | XCB_EVENT_MASK_LEAVE_WINDOW | XCB_EVENT_MASK_FOCUS_CHANGE)
+
+// True when an X11 LeaveNotify should move the pointer off-panel to clear hover.
+// Skips child-window transitions, transient grabs, and leaves while button 1 is held
+// so scrollbar and text-selection drags keep tracking past the panel edge; the
+// matching NotifyUngrab leave after button release clears hover if still outside.
+static inline bool sb_sh_xcb_should_clear_hover(const xcb_leave_notify_event_t *ln, xcb_window_t win) {
+    if (!ln || win == 0u || ln->event != win) return false;
+    if (ln->detail == XCB_NOTIFY_DETAIL_INFERIOR) return false;
+    if (ln->mode != XCB_NOTIFY_MODE_NORMAL && ln->mode != XCB_NOTIFY_MODE_UNGRAB) return false;
+    return (ln->state & XCB_BUTTON_MASK_1) == 0u;
+}
+
 // Mirrors wl_pointer_axis / wl_pointer_axis_source numeric values so callers without
 // <wayland-client.h> (such as unit tests) can drive SbWlScrollFrame directly.
 enum {

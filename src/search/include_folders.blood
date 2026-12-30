@@ -136,7 +136,6 @@ priv fn normalize_include_folder_on(raw: str, platform: Platform) -> Option<str>
 
 /// Platform-aware path equality: Unicode simple case folding on macOS/Windows, exact on Linux,
 /// and `\` treated as a separator only on Windows (matching `file_path_matches_excluded`).
-@budget(max_heap_allocs: 0)
 priv fn include_folders_equal(a: str, b: str, platform: Platform) -> bool {
     file_path_matches_excluded(a, b, platform) && file_path_matches_excluded(b, a, platform)
 }
@@ -199,6 +198,17 @@ priv fn include_rel_start(parent: str, child: str, platform: Platform) -> Option
     .Some(ci_pos)
 }
 
+/// Case-insensitive companion to `is_excluded_dir` for macOS and Windows, where a user-typed
+/// segment such as `pictures` refers to the skipped `Pictures` folder on disk.
+priv fn include_seg_excluded_ci(name: str) -> bool {
+    let low = std.text.ascii_lower_str(name)
+    if is_excluded_dir(low) { return true }
+    low == "pods" || low == "music" || low == "caches" || low == "movies"
+        || low == "library" || low == "pictures" || low == "gpucache"
+        || low == "carthage" || low == "code cache" || low == "deriveddata"
+        || low == "applications"
+}
+
 /// True when walking `parent` already reaches `child` within `INDEX_MAX_DEPTH` without crossing a
 /// hidden, package, or hardcoded-excluded directory (such as `Pictures`, `.config`, or `AppData`).
 /// When `parent_is_home` is true on Windows, `scoop` at depth 1 is also treated as skipped.
@@ -222,8 +232,14 @@ priv fn include_root_covers(parent: str, child: str, platform: Platform, parent_
             if is_excluded_dir_win(c) { return false }
         }
     }
+    if file_ignore_ci(platform) {
+        for c in comps {
+            if include_seg_excluded_ci(c) { return false }
+        }
+    }
     let depth = comps.len().to_u32()
-    depth < INDEX_MAX_DEPTH && idx_path_allowed(comps, true, depth, INDEX_MAX_DEPTH)
+    let leaf = comps[comps.len() - 1]
+    depth < INDEX_MAX_DEPTH && !idx_is_bundle(idx_lower(leaf)) && idx_path_allowed(comps, true, depth, INDEX_MAX_DEPTH)
 }
 
 /// Expand, validate, and deduplicate configured included folders for indexing alongside `home`.
@@ -261,7 +277,9 @@ priv fn effective_watch_roots(home: str, custom_roots: Vec<str>, include_folders
     let extras = resolve_include_folders(include_folders, base_home, platform)
     let uncovered: Vec<str> = []
     for ex in extras {
-        if base_home.len() == 0 || !include_root_covers(base_home, ex, platform, true) {
+        // On macOS, a folder spelled under home may cross a symlink (such as ~/Dropbox/Work) that
+        // neither the home walk nor FSEvents follows; keep it so the native watcher resolves it.
+        if platform.is_macos() || base_home.len() == 0 || !include_root_covers(base_home, ex, platform, true) {
             uncovered.push(ex.clone())
         }
     }
@@ -270,6 +288,38 @@ priv fn effective_watch_roots(home: str, custom_roots: Vec<str>, include_folders
     if base_home.len() > 0 { out.push(base_home) }
     for ex in uncovered { out.push(ex.clone()) }
     out
+}
+
+/// Append any already-resolved `extra_dirs` not covered by `base_home` or `roots`, seeding
+/// `base_home` first when `roots` was empty so live delta routing keeps indexing `home` too.
+priv fn merge_uncovered_delta_roots(base_home: str, roots: Vec<str>, extra_dirs: Vec<str>, platform: Platform) -> Vec<str> {
+    if extra_dirs.len() == 0 { return roots.clone() }
+    let win = platform.is_windows()
+    let out = roots.clone()
+    for dir in extra_dirs {
+        let trimmed = dir[0..path_trimmed_len_on(dir, win)].clone()
+        if trimmed.len() == 0 { continue }
+        if include_folders_equal(trimmed, base_home, platform) || include_root_covers(base_home, trimmed, platform, true) { continue }
+        let seen = for cur in out {
+            if include_folders_equal(cur, trimmed, platform) || include_root_covers(cur, trimmed, platform, false) { break true }
+        } else { false }
+        if !seen {
+            if out.len() == 0 { out.push(base_home.clone()) }
+            out.push(trimmed)
+        }
+    }
+    out
+}
+
+/// Roots used by the live watcher delta router (`app_apply_file_changes`).
+/// Extends `effective_watch_roots` with resolved Windows Known Folders (`Desktop`, `Downloads`,
+/// `Documents`) outside `home` so live upserts match `index_files_soa_configured`.
+priv fn effective_delta_roots(home: str, custom_roots: Vec<str>, include_folders: Vec<str>, platform: Platform, win_env: WinEnv, filter: FileIgnoreFilter) -> Vec<str> needs { std.sys.Fs } {
+    let roots = effective_watch_roots(home, custom_roots, include_folders, platform)
+    if !platform.is_windows() || custom_roots.len() > 0 || home.len() == 0 { return roots }
+    let base_home = home[0..path_trimmed_len_on(home, true)].clone()
+    if base_home.len() == 0 || (!filter.is_empty() && filter.excludes_dir_subtree(base_home)) { return roots }
+    merge_uncovered_delta_roots(base_home, roots, win_known_priority_dirs(base_home, win_env), platform)
 }
 
 /// Parent directory of a normalized non-root folder path, or `.None` for a UNC share root

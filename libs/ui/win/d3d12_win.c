@@ -1,7 +1,9 @@
 // Owned D3D12 renderer for ui on Windows (libs/ui/win/d3d12_win.c):
-// - 1 shared ID3D12Device across windows, selected via IDXGIFactory6::EnumAdapterByGpuPreference
+// - 1 shared ID3D12Device across windows, preferring the hardware adapter driving the primary
+//   monitor (matched by QueryDisplayConfig adapter LUID, with IDXGIOutput fallback only when CCD
+//   is unavailable), then IDXGIFactory6::EnumAdapterByGpuPreference
 //   (DXGI_GPU_PREFERENCE_MINIMUM_POWER) + IDXGIAdapter1::GetDesc1 before D3D12CreateDevice
-//   (zero Optimus dGPU wakes), with clean EnumWarpAdapter fallback for headless CI.
+//   (zero Optimus dGPU wakes when the panel is wired to the iGPU), with EnumWarpAdapter fallback.
 // - Tightly bounded descriptor heaps: 1306-slot shader-visible SRV heap, 8-slot RTV heap,
 //   2 static root-signature samplers (0 sampler heap).
 // - Triple-buffered persistently mapped UPLOAD ring, 7 instanced scene PSOs
@@ -12,6 +14,12 @@
 // - Odd-width BGRA readback respecting D3D12_TEXTURE_DATA_PITCH_ALIGNMENT (256), live windowed
 //   readback/screenshot (direct from DComp scene target or transient replay on HWND), linear-space
 //   unpremultiplied PNG export, and DXGI_ERROR_DEVICE_REMOVED recovery.
+#ifndef WINVER
+#define WINVER 0x0A00
+#endif
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -28,6 +36,7 @@
 #define COBJMACROS
 #endif
 #include "ui_win.h"
+#include "adapter_select_win.h"
 #include "compat/ui_clips.h"
 #include "shaders_dxil.inc"
 
@@ -38,6 +47,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "frame_pacing_win.h"
 
 // Exact IID_IDXGIFactory6 from Windows SDK dxgi1_6.h (older Windows 10 SDKs such as
 // 10.0.19041.0 may not export it from dxguid.lib).
@@ -48,6 +58,7 @@ static const GUID UI_IID_IDXGIFactory6 = {
 #define RING_COUNT            3u
 #define SWAPCHAIN_BUFFERS     3u
 #define SWAPCHAIN_MAX_LATENCY 1u
+_Static_assert(SWAPCHAIN_MAX_LATENCY == 1u, "ui_fl_drain_surplus assumes MaxFrameLatency == 1");
 #define FRAME_LATENCY_WAIT_MS  100u
 #define FENCE_WAIT_TIMEOUT_MS  5000u
 #define MAX_QUADS          4096u
@@ -222,7 +233,7 @@ typedef struct UiWinShared {
 } UiWinShared;
 
 static SRWLOCK      g_dev_lock = SRWLOCK_INIT;
-static UiWinShared *g_current[2] = { NULL, NULL }; // [0] = default (min-power HW -> WARP), [1] = forced WARP
+static UiWinShared *g_current[2] = { NULL, NULL }; // [0] = default (primary-display HW -> min-power HW -> WARP), [1] = forced WARP
 static uint64_t     g_next_gen[2] = { 1uLL, 1uLL };
 static bool         g_debug_layer_init = false;
 static bool         g_debug_layer_on = false;
@@ -574,6 +585,235 @@ static bool env_is_one(const char *name) {
     return n == 1u && buf[0] == '1';
 }
 
+_Static_assert(
+    UI_WIN_DXGI_ADAPTER_FLAG_SOFTWARE == (uint32_t)DXGI_ADAPTER_FLAG_SOFTWARE,
+    "UI_WIN_DXGI_ADAPTER_FLAG_SOFTWARE must match DXGI_ADAPTER_FLAG_SOFTWARE"
+);
+
+typedef struct DxgiSelectCtx {
+    IDXGIFactory6     *factory;
+    HMONITOR           primary_mon;
+    IDXGIAdapter1     *adapters[UI_WIN_ADAPTER_MAX_SCAN];
+    DXGI_ADAPTER_DESC1 descs[UI_WIN_ADAPTER_MAX_SCAN];
+    bool               desc_ok[UI_WIN_ADAPTER_MAX_SCAN];
+    uint32_t           cached;
+    ID3D12Device      *device;
+    DXGI_ADAPTER_DESC1 chosen_desc;
+    bool               chosen_desc_ok;
+} DxgiSelectCtx;
+
+static bool dxgi_select_get_info(void *raw, uint32_t idx, UiAdapterInfo *out) {
+    DxgiSelectCtx *c = (DxgiSelectCtx *)raw;
+    if (idx >= UI_WIN_ADAPTER_MAX_SCAN) return false;
+    if (idx >= c->cached) {
+        if (idx != c->cached) return false;
+        IDXGIAdapter1 *adapter = NULL;
+        HRESULT hr = IDXGIFactory6_EnumAdapterByGpuPreference(
+            c->factory, (UINT)idx, DXGI_GPU_PREFERENCE_MINIMUM_POWER,
+            &IID_IDXGIAdapter1, (void **)&adapter
+        );
+        if (hr == DXGI_ERROR_NOT_FOUND || FAILED(hr) || !adapter) return false;
+        DXGI_ADAPTER_DESC1 desc;
+        memset(&desc, 0, sizeof(desc));
+        HRESULT hd = IDXGIAdapter1_GetDesc1(adapter, &desc);
+        c->adapters[idx] = adapter;
+        c->descs[idx] = desc;
+        c->desc_ok[idx] = SUCCEEDED(hd);
+        c->cached = idx + 1u;
+    }
+    out->vendor_id = c->descs[idx].VendorId;
+    out->device_id = c->descs[idx].DeviceId;
+    out->flags = c->descs[idx].Flags;
+    out->desc_ok = c->desc_ok[idx];
+    out->luid = (UiAdapterLuid){
+        .low = (uint32_t)c->descs[idx].AdapterLuid.LowPart,
+        .high = (int32_t)c->descs[idx].AdapterLuid.HighPart,
+    };
+    return true;
+}
+
+// Query the kernel adapter LUID(s) driving `primary_mon` via CCD (QueryDisplayConfig).
+// Unlike IDXGIAdapter1::EnumOutputs, CCD is not rewritten by driver application profiles
+// (such as NVIDIA's built-in game profile for switchblade.exe, which reports outputs on the
+// dGPU on hybrid laptops even when the displays are wired to the iGPU). Returns true when CCD
+// succeeded (including 0 matching paths, so callers fall back to MINIMUM_POWER rather than
+// spoofed DXGI outputs), and false when CCD itself could not be queried (e.g. RDP or non-WDDM).
+static bool query_primary_display_luids(
+    HMONITOR primary_mon,
+    UiAdapterLuid *out_luids,
+    uint32_t cap,
+    uint32_t *out_count
+) {
+    if (out_count) *out_count = 0u;
+    if (!primary_mon || !out_luids || !out_count || cap == 0u) return false;
+
+    MONITORINFOEXW mi;
+    memset(&mi, 0, sizeof(mi));
+    mi.cbSize = (DWORD)sizeof(mi);
+    if (!GetMonitorInfoW(primary_mon, (MONITORINFO *)&mi)) return false;
+    mi.szDevice[CCHDEVICENAME - 1] = L'\0';
+    if (mi.szDevice[0] == L'\0') return false;
+
+    DISPLAYCONFIG_PATH_INFO *paths = NULL;
+    DISPLAYCONFIG_MODE_INFO *modes = NULL;
+    UINT32 path_count = 0u;
+    UINT32 mode_count = 0u;
+    LONG rc = ERROR_INSUFFICIENT_BUFFER;
+    for (uint32_t attempt = 0u; attempt < 4u && rc == ERROR_INSUFFICIENT_BUFFER; attempt++) {
+        free(paths);
+        free(modes);
+        paths = NULL;
+        modes = NULL;
+        path_count = 0u;
+        mode_count = 0u;
+        rc = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_count, &mode_count);
+        if (rc != ERROR_SUCCESS) return false;
+        if (path_count == 0u) return true;
+        if (path_count > 4096u || mode_count > 8192u) return false;
+        paths = (DISPLAYCONFIG_PATH_INFO *)calloc((size_t)path_count, sizeof(*paths));
+        // QueryDisplayConfig requires a non-NULL modeInfoArray even when mode_count is 0.
+        size_t mode_alloc = mode_count > 0u ? (size_t)mode_count : 1u;
+        modes = (DISPLAYCONFIG_MODE_INFO *)calloc(mode_alloc, sizeof(*modes));
+        if (!paths || !modes) {
+            free(paths);
+            free(modes);
+            return false;
+        }
+        rc = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &path_count, paths, &mode_count, modes, NULL);
+    }
+    if (rc != ERROR_SUCCESS) {
+        free(paths);
+        free(modes);
+        return false;
+    }
+
+    bool any_info_failed = false;
+    for (UINT32 i = 0u; i < path_count; i++) {
+        if ((paths[i].flags & DISPLAYCONFIG_PATH_ACTIVE) == 0u) continue;
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME src;
+        memset(&src, 0, sizeof(src));
+        src.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        src.header.size = (UINT32)sizeof(src);
+        src.header.adapterId = paths[i].sourceInfo.adapterId;
+        src.header.id = paths[i].sourceInfo.id;
+        if (DisplayConfigGetDeviceInfo(&src.header) != ERROR_SUCCESS) {
+            any_info_failed = true;
+            continue;
+        }
+        src.viewGdiDeviceName[CCHDEVICENAME - 1] = L'\0';
+        if (CompareStringOrdinal(src.viewGdiDeviceName, -1, mi.szDevice, -1, TRUE) == CSTR_EQUAL) {
+            UiAdapterLuid luid = {
+                .low = (uint32_t)paths[i].sourceInfo.adapterId.LowPart,
+                .high = (int32_t)paths[i].sourceInfo.adapterId.HighPart,
+            };
+            (void)ui_win_luid_list_add(out_luids, out_count, cap, luid);
+        }
+    }
+
+    free(paths);
+    free(modes);
+    return (*out_count > 0u) || !any_info_failed;
+}
+
+static bool dxgi_select_drives_primary(void *raw, uint32_t idx) {
+    DxgiSelectCtx *c = (DxgiSelectCtx *)raw;
+    if (idx >= c->cached || !c->adapters[idx] || !c->primary_mon) return false;
+    for (UINT oi = 0u;; oi++) {
+        IDXGIOutput *out = NULL;
+        HRESULT hr = IDXGIAdapter1_EnumOutputs(c->adapters[idx], oi, &out);
+        if (hr == DXGI_ERROR_NOT_FOUND || FAILED(hr) || !out) break;
+        DXGI_OUTPUT_DESC od;
+        memset(&od, 0, sizeof(od));
+        bool hit = SUCCEEDED(IDXGIOutput_GetDesc(out, &od)) &&
+                   ui_win_output_matches_monitor(
+                       od.AttachedToDesktop != FALSE,
+                       (uintptr_t)od.Monitor,
+                       (uintptr_t)c->primary_mon
+                   );
+        COM_RELEASE(out);
+        if (hit) return true;
+    }
+    return false;
+}
+
+static bool dxgi_select_try_create(void *raw, uint32_t idx) {
+    DxgiSelectCtx *c = (DxgiSelectCtx *)raw;
+    if (idx >= c->cached || !c->adapters[idx]) return false;
+    ID3D12Device *dev = NULL;
+    HRESULT hr = D3D12CreateDevice(
+        (IUnknown *)c->adapters[idx], D3D_FEATURE_LEVEL_11_0,
+        &IID_ID3D12Device, (void **)&dev
+    );
+    if (SUCCEEDED(hr) && dev) {
+        c->device = dev;
+        c->chosen_desc = c->descs[idx];
+        c->chosen_desc_ok = c->desc_ok[idx];
+        return true;
+    }
+    COM_RELEASE(dev);
+    return false;
+}
+
+static bool dxgi_select_try_warp(void *raw) {
+    DxgiSelectCtx *c = (DxgiSelectCtx *)raw;
+    IDXGIAdapter1 *warp = NULL;
+    HRESULT hr = IDXGIFactory6_EnumWarpAdapter(c->factory, &IID_IDXGIAdapter1, (void **)&warp);
+    if (FAILED(hr) || !warp) return false;
+    DXGI_ADAPTER_DESC1 desc;
+    memset(&desc, 0, sizeof(desc));
+    bool ok_desc = SUCCEEDED(IDXGIAdapter1_GetDesc1(warp, &desc));
+    ID3D12Device *dev = NULL;
+    hr = D3D12CreateDevice((IUnknown *)warp, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device, (void **)&dev);
+    COM_RELEASE(warp);
+    if (SUCCEEDED(hr) && dev) {
+        c->device = dev;
+        c->chosen_desc = desc;
+        c->chosen_desc_ok = ok_desc;
+        return true;
+    }
+    COM_RELEASE(dev);
+    return false;
+}
+
+static void log_chosen_adapter(
+    const DXGI_ADAPTER_DESC1 *desc,
+    bool desc_ok,
+    UiAdapterPickReason reason,
+    UiPrimaryDisplaySource primary_src,
+    bool is_warp,
+    uint64_t generation
+) {
+    char name[256];
+    name[0] = '\0';
+    if (desc_ok && desc) {
+        int n = WideCharToMultiByte(CP_UTF8, 0u, desc->Description, -1, name, (int)sizeof(name), NULL, NULL);
+        if (n <= 0) name[0] = '\0';
+        for (size_t i = 0u; name[i] != '\0'; i++) {
+            unsigned char ch = (unsigned char)name[i];
+            if (ch < 0x20u || ch == '"') name[i] = ' ';
+        }
+    }
+    if (name[0] == '\0') snprintf(name, sizeof(name), "unknown");
+    unsigned vendor = (desc_ok && desc) ? (unsigned)desc->VendorId : 0u;
+    unsigned device = (desc_ok && desc) ? (unsigned)desc->DeviceId : 0u;
+    unsigned long luid_hi = (desc_ok && desc) ? (unsigned long)(uint32_t)desc->AdapterLuid.HighPart : 0ul;
+    unsigned long luid_lo = (desc_ok && desc) ? (unsigned long)desc->AdapterLuid.LowPart : 0ul;
+    int primary = (reason == UI_ADAPTER_PICK_PRIMARY_DISPLAY) ? 1 : 0;
+    char line[512];
+    snprintf(
+        line, sizeof(line),
+        "ui d3d12: adapter=\"%s\" vendor=0x%04x device=0x%04x luid=%08lx:%08lx "
+        "reason=%s primary=%d primary_src=%s warp=%d gen=%llu\n",
+        name, vendor, device, luid_hi, luid_lo,
+        ui_win_adapter_reason_name(reason), primary,
+        ui_win_primary_source_name(primary_src), is_warp ? 1 : 0,
+        (unsigned long long)generation
+    );
+    fputs(line, stderr);
+    fflush(stderr);
+    OutputDebugStringA(line);
+}
+
 static UiWinShared *shared_create_new(bool prefer_warp, uint64_t generation) {
     UiWinShared *s = calloc(1u, sizeof(UiWinShared));
     if (!s) return NULL;
@@ -606,51 +846,46 @@ static UiWinShared *shared_create_new(bool prefer_warp, uint64_t generation) {
         }
     }
 
-    s->is_warp = false;
-    if (!prefer_warp) {
-        // Select minimum-power adapter and inspect GetDesc1 BEFORE D3D12CreateDevice so Optimus
-        // dGPUs are never woken by enumeration or device creation.
-        for (UINT idx = 0u;; idx++) {
-            IDXGIAdapter1 *adapter = NULL;
-            hr = IDXGIFactory6_EnumAdapterByGpuPreference(
-                s->factory, idx, DXGI_GPU_PREFERENCE_MINIMUM_POWER,
-                &IID_IDXGIAdapter1, (void **)&adapter
-            );
-            if (hr == DXGI_ERROR_NOT_FOUND || FAILED(hr) || !adapter) break;
-            DXGI_ADAPTER_DESC1 desc;
-            memset(&desc, 0, sizeof(desc));
-            HRESULT hd = IDXGIAdapter1_GetDesc1(adapter, &desc);
-            // Skip Microsoft Basic Render Driver (0x1414:0x008c) even when Windows omits
-            // DXGI_ADAPTER_FLAG_SOFTWARE on a display-only primary proxy (whose ResizeBuffers
-            // leaks 6 Event handles per resize), falling through to EnumWarpAdapter.
-            bool is_basic_render = (desc.VendorId == 0x1414u && desc.DeviceId == 0x008cu);
-            bool skip = FAILED(hd) || ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0u) || is_basic_render;
-            if (!skip) {
-                hr = D3D12CreateDevice((IUnknown *)adapter, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device, (void **)&s->device);
-                if (SUCCEEDED(hr) && s->device) {
-                    COM_RELEASE(adapter);
-                    break;
-                }
-                COM_RELEASE(s->device);
-            }
-            COM_RELEASE(adapter);
-        }
+    // Prefer the hardware adapter driving the primary display so multi-GPU desktops with the
+    // monitor wired to the dGPU avoid cross-adapter copies; fall back to MINIMUM_POWER hardware
+    // (never waking an idle Optimus dGPU when the panel is on the iGPU), then WARP last.
+    POINT origin = { 0, 0 };
+    DxgiSelectCtx sel = {
+        .factory = s->factory,
+        .primary_mon = prefer_warp ? NULL : MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY),
+    };
+    UiAdapterLuid primary_luids[UI_WIN_PRIMARY_LUID_MAX];
+    memset(primary_luids, 0, sizeof(primary_luids));
+    uint32_t primary_luid_count = 0u;
+    bool primary_luids_valid = false;
+    UiPrimaryDisplaySource primary_src = UI_PRIMARY_SOURCE_NONE;
+    if (sel.primary_mon) {
+        primary_luids_valid = query_primary_display_luids(
+            sel.primary_mon, primary_luids, UI_WIN_PRIMARY_LUID_MAX, &primary_luid_count
+        );
+        primary_src = primary_luids_valid ? UI_PRIMARY_SOURCE_CCD : UI_PRIMARY_SOURCE_DXGI;
     }
-
-    if (!s->device) {
-        // Headless CI / software fallback: WARP adapter via IDXGIFactory4::EnumWarpAdapter.
-        IDXGIAdapter1 *warp = NULL;
-        hr = IDXGIFactory6_EnumWarpAdapter(s->factory, &IID_IDXGIAdapter1, (void **)&warp);
-        if (SUCCEEDED(hr) && warp) {
-            hr = D3D12CreateDevice((IUnknown *)warp, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device, (void **)&s->device);
-            COM_RELEASE(warp);
-        }
-        if (FAILED(hr) || !s->device) {
-            shared_destroy(s);
-            return NULL;
-        }
-        s->is_warp = true;
+    UiAdapterOps ops = {
+        .ctx = &sel,
+        .get_info = dxgi_select_get_info,
+        .drives_primary = dxgi_select_drives_primary,
+        .try_create = dxgi_select_try_create,
+        .try_create_warp = dxgi_select_try_warp,
+        .primary_luids = primary_luids,
+        .primary_luid_count = primary_luid_count,
+        .primary_luids_valid = primary_luids_valid,
+    };
+    UiAdapterPickReason reason = ui_win_select_adapter(&ops, prefer_warp, sel.primary_mon != NULL, NULL);
+    for (uint32_t i = 0u; i < sel.cached; i++) {
+        COM_RELEASE(sel.adapters[i]);
     }
+    s->device = sel.device;
+    if (reason == UI_ADAPTER_PICK_NONE || !s->device) {
+        shared_destroy(s);
+        return NULL;
+    }
+    s->is_warp = (reason == UI_ADAPTER_PICK_WARP || reason == UI_ADAPTER_PICK_WARP_FORCED);
+    log_chosen_adapter(&sel.chosen_desc, sel.chosen_desc_ok, reason, primary_src, s->is_warp, generation);
 
     D3D12_COMMAND_QUEUE_DESC qd = {
         .Type = D3D12_COMMAND_LIST_TYPE_DIRECT,
@@ -749,6 +984,7 @@ typedef struct TexSlot {
     size_t          shadow_bytes;
     uint32_t        w;
     uint32_t        h;
+    DXGI_FORMAT     fmt;
     uint32_t        srv_slot;
     uint64_t        upload_batch_id;
     uint64_t        upload_fence;
@@ -918,9 +1154,10 @@ struct UiGpu {
     ID3D12Resource             *readback_buf;
     uint64_t                    readback_cap;
     IDXGISwapChain3            *swapchain;
-    HANDLE                      frame_waitable;
+    UiFrameLatency              frame_latency;
     bool                        swapchain_waitable;
-    bool                        frame_latency_ready;
+    bool                        trace_present;
+    UiWinFrameStats             last_stats;
     ID3D12Resource             *sc_bufs[SWAPCHAIN_BUFFERS];
 
     // CPU staging buffers + DirectWrite text engine.
@@ -1448,12 +1685,8 @@ static void drop_targets(UiGpu *g) {
 
 static void release_swapchain(UiGpu *g) {
     if (!g) return;
-    if (g->frame_waitable) {
-        CloseHandle(g->frame_waitable);
-        g->frame_waitable = NULL;
-    }
+    ui_fl_close(&g->frame_latency);
     g->swapchain_waitable = false;
-    g->frame_latency_ready = false;
     COM_RELEASE(g->swapchain);
 }
 
@@ -1475,14 +1708,14 @@ static HRESULT create_swapchain_with_flags(
     return E_FAIL;
 }
 
-// Consumes one token from the DXGI frame-latency semaphore before starting an onscreen frame so
-// waiting for VSync sleeps in the kernel instead of spin-waiting inside IDXGISwapChain3::Present.
-// Bounded timeout ensures occluded, minimized, or unbound composition swapchains cannot hang.
-static void wait_frame_latency(UiGpu *g, DWORD timeout_ms) {
-    if (!g || !g->frame_waitable || g->frame_latency_ready) return;
-    if (WaitForSingleObject(g->frame_waitable, timeout_ms) == WAIT_OBJECT_0) {
-        g->frame_latency_ready = true;
-    }
+static void log_frame_latency_recovery(const UiGpu *g, uint32_t drained) {
+    fprintf(
+        stderr,
+        "ui d3d12: frame-latency wait recovered (drained=%u, total_drained=%llu, skipped=%llu)\n",
+        (unsigned int)drained,
+        (unsigned long long)g->frame_latency.surplus_drained,
+        (unsigned long long)g->frame_latency.stalled_skips
+    );
 }
 
 static bool configure_targets(UiGpu *g) {
@@ -1564,14 +1797,11 @@ static bool configure_targets(UiGpu *g) {
         // Record the creation flag even if querying the handle fails: DXGI requires ResizeBuffers
         // to pass the exact same DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT bit.
         g->swapchain_waitable = waitable;
-        g->frame_latency_ready = false;
+        ui_fl_close(&g->frame_latency);
         if (waitable) {
             HRESULT lhr = IDXGISwapChain3_SetMaximumFrameLatency(g->swapchain, SWAPCHAIN_MAX_LATENCY);
             if (SUCCEEDED(lhr)) {
-                HANDLE fh = IDXGISwapChain3_GetFrameLatencyWaitableObject(g->swapchain);
-                if (fh != NULL && fh != INVALID_HANDLE_VALUE) {
-                    g->frame_waitable = fh;
-                }
+                ui_fl_bind(&g->frame_latency, IDXGISwapChain3_GetFrameLatencyWaitableObject(g->swapchain));
             }
         }
         g->swapchain_gen++;
@@ -1973,7 +2203,7 @@ static bool upload_and_bind_slot(
     TexSlot old = *slot;
     *slot = (TexSlot){
         .tex = tex, .shadow = old.shadow, .shadow_bytes = old.shadow_bytes,
-        .w = w, .h = h, .srv_slot = new_srv,
+        .w = w, .h = h, .fmt = fmt, .srv_slot = new_srv,
         .upload_batch_id = batch_id, .upload_fence = upload_fence,
     };
     write_tex_srv(g->shared->device, tex, fmt, srv_cpu(g, new_srv));
@@ -1981,6 +2211,96 @@ static bool upload_and_bind_slot(
     if (old.tex)
         (void)retire_res(g, old.tex, old.upload_batch_id, old.upload_fence, old.draw_fence);
     if (!reuse_srv) retire_srv(g, old.srv_slot, old.draw_fence);
+    return true;
+}
+
+// Copies a sub-rectangle [rx, rx+rw) x [ry, ry+rh) from the full image buffer `pixels` into
+// `slot->tex` in place on g->upload_cmd. Both g->upload_cmd and frame draws submit to the single
+// g->shared->queue (and flush_uploads runs before each draw), so the PIXEL_SHADER_RESOURCE <->
+// COPY_DEST barriers serialize against prior and subsequent draws without reallocating slot->tex
+// or rewriting its SRV descriptor.
+static bool upload_rgba_rect_to_slot(
+    UiGpu *g, TexSlot *slot, const uint8_t *pixels, uint32_t src_row_bytes,
+    DXGI_FORMAT fmt, uint32_t rx, uint32_t ry, uint32_t rw, uint32_t rh
+) {
+    if (!g || g->device_lost || device_is_removed(g) || !g->shared->queue || !g->fence ||
+        !g->upload_cmd || !slot || !slot->tex || !pixels || rw == 0u || rh == 0u ||
+        rx >= slot->w || ry >= slot->h || rw > slot->w - rx || rh > slot->h - ry) {
+        return false;
+    }
+    reap_retired(g);
+
+    uint64_t pitch = align_up((uint64_t)rw * 4uLL, (uint64_t)D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+    uint32_t aligned_pitch = (uint32_t)pitch;
+    uint64_t stage_bytes = pitch * (uint64_t)rh;
+    uint64_t est_bytes = align_up_sat(stage_bytes, (uint64_t)D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT);
+
+    if (upload_batch_full(g, est_bytes) && !flush_uploads(g)) return false;
+
+    ID3D12Resource *stage = create_upload_res(g, 0u, 0u, DXGI_FORMAT_UNKNOWN, stage_bytes);
+    if (!stage) return false;
+
+    uint8_t *mapped = NULL;
+    D3D12_RANGE zero_r = { 0u, 0u };
+    if (FAILED(ID3D12Resource_Map(stage, 0u, &zero_r, (void **)&mapped)) || !mapped) {
+        COM_RELEASE(stage);
+        return false;
+    }
+    const uint8_t *src_base = pixels + (size_t)ry * src_row_bytes + (size_t)rx * 4u;
+    uint32_t tight = rw * 4u;
+    for (uint32_t y = 0u; y < rh; y++) {
+        memcpy(mapped + (size_t)y * aligned_pitch, src_base + (size_t)y * src_row_bytes, tight);
+    }
+    ID3D12Resource_Unmap(stage, 0u, NULL);
+
+    bool reserved = reserve_retired_res(g, 1u) ||
+        (drain_uploads_and_reap(g) && reserve_retired_res(g, 1u));
+    if (!reserved || !ensure_upload_cmd_open(g)) {
+        COM_RELEASE(stage);
+        return false;
+    }
+
+    D3D12_TEXTURE_COPY_LOCATION dst_loc = {
+        .pResource = slot->tex,
+        .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+        .SubresourceIndex = 0u,
+    };
+    D3D12_TEXTURE_COPY_LOCATION src_loc = {
+        .pResource = stage,
+        .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+        .PlacedFootprint = {
+            .Offset = 0uLL,
+            .Footprint = {
+                .Format = fmt,
+                .Width = rw,
+                .Height = rh,
+                .Depth = 1u,
+                .RowPitch = aligned_pitch,
+            },
+        },
+    };
+    barrier_transition(g->upload_cmd, slot->tex,
+                       D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                       D3D12_RESOURCE_STATE_COPY_DEST);
+    ID3D12GraphicsCommandList_CopyTextureRegion(
+        g->upload_cmd, &dst_loc, rx, ry, 0u, &src_loc, NULL);
+    barrier_transition(g->upload_cmd, slot->tex,
+                       D3D12_RESOURCE_STATE_COPY_DEST,
+                       D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+
+    g->retired_res[g->retired_res_len++] = (RetiredRes){ .res = stage, .fence = FENCE_PENDING };
+    g->upload_pending_bytes = (est_bytes > UINT64_MAX - g->upload_pending_bytes)
+        ? UINT64_MAX : (g->upload_pending_bytes + est_bytes);
+    g->upload_pending_ops++;
+    slot->upload_batch_id = g->upload_batch_id;
+
+    if (upload_batch_full(g, 0uLL)) {
+        if (!flush_uploads(g)) {
+            slot->upload_batch_id = 0uLL;
+            slot->upload_fence = FENCE_PENDING;
+            return false;
+        }
+    }
     return true;
 }
 
@@ -2373,6 +2693,7 @@ UiGpu *ui_gpu_create(const UiWinSurface *surf, uint32_t width_pt, uint32_t heigh
     InitializeConditionVariable(&g->shader_cv);
     if (surf) g->surf = *surf;
     if (env_is_one("BLOOD_UI_FORCE_WARP")) g->surf.prefer_warp = true;
+    g->trace_present = env_is_one("BLOOD_UI_TRACE_PRESENT");
     ui_gpu_refresh_cleartype();
     g->headless = (!surf || surf->kind == UI_WIN_SURFACE_HEADLESS);
     g->theme_light = g->surf.theme_light;
@@ -2435,7 +2756,7 @@ void ui_gpu_destroy(UiGpu *g) {
         for (uint32_t i = 0u; i < MAX_IMAGES; i++) free(g->images[i].shadow);
         shader_blobs_release(&g->override_blobs);
         free(g->retired_res);
-        if (g->frame_waitable) CloseHandle(g->frame_waitable);
+        ui_fl_close(&g->frame_latency);
     }
     if (g->fence_ev) {
         CloseHandle(g->fence_ev);
@@ -4048,12 +4369,12 @@ uint64_t ui_gpu_render(
     uint32_t ic_prefix = g->icon_run_prefix;
     g->icon_run_prefix = 0u;
     if (ic_prefix > run_count) ic_prefix = run_count;
-    if (!check_device_ok(g) || !configure_targets(g)) return 0uLL;
-    bool theme_light = g->theme_light;
+    uint64_t t_enter = now_us();
     bool use_offscreen = g->headless || ((flags & UI_PRESENT_OFFSCREEN) != 0u);
-    if (!use_offscreen) {
-        wait_frame_latency(g, FRAME_LATENCY_WAIT_MS);
-    }
+    if (!use_offscreen || g->headless) g->last_stats.valid = false;
+    if (!check_device_ok(g) || !configure_targets(g)) return 0uLL;
+    uint64_t t_shape0 = now_us();
+    bool theme_light = g->theme_light;
     UiLastFrame *lf = &g->last_frame;
     lf->valid = false;
     lf->theme_light = theme_light;
@@ -4255,14 +4576,38 @@ uint64_t ui_gpu_render(
     }
     g->prev_clip_count = cn;
 
-    // 7. Acquire ring slot (wait for GPU to finish with this slot's previous submission).
-    uint64_t t0 = now_us();
+    // 7. Acquire frame-latency token (after CPU partitioning/shaping so CPU work overlaps the
+    // in-flight VSync; input was already sampled before ui_gpu_render), then acquire ring slot.
+    uint64_t t_shape1 = now_us();
+    uint64_t shape_us = t_shape1 > t_shape0 ? (t_shape1 - t_shape0) : 0uLL;
+    UiFrameWaitResult wait_rc = UI_FRAME_WAIT_NONE;
+    uint64_t wait_us = 0uLL;
+    uint64_t t_fence0 = t_shape1;
+    if (!use_offscreen) {
+        bool was_stalled = g->frame_latency.stalled;
+        uint32_t drained_now = 0u;
+        wait_rc = ui_fl_acquire(&g->frame_latency, FRAME_LATENCY_WAIT_MS, &drained_now);
+        t_fence0 = now_us();
+        wait_us = t_fence0 > t_shape1 ? (t_fence0 - t_shape1) : 0uLL;
+        if (wait_rc == UI_FRAME_WAIT_TIMEOUT) {
+            fprintf(
+                stderr,
+                "ui d3d12: frame-latency wait timed out (%llu us, timeouts=%llu); probing non-blocking until signaled\n",
+                (unsigned long long)wait_us,
+                (unsigned long long)g->frame_latency.timeouts
+            );
+        } else if (was_stalled && !g->frame_latency.stalled) {
+            log_frame_latency_recovery(g, drained_now);
+        }
+    }
     uint32_t ri = g->ring_ix;
     if (!wait_fence_value(g, g->ring_fence[ri])) {
         g->device_lost = true;
         note_recover_failed(g);
         return 0uLL;
     }
+    uint64_t t_fence1 = now_us();
+    uint64_t fence_us = t_fence1 > t_fence0 ? (t_fence1 - t_fence0) : 0uLL;
     // Slot ri is now GPU-idle: retire any override PSO refs held by its previous submission.
     release_ring_psos(g, ri);
     reap_retired(g);
@@ -4609,17 +4954,20 @@ uint64_t ui_gpu_render(
         g->ring_psos[ri][i] = psos.owned[i] ? psos.pso[i] : NULL;
     }
 
+    uint64_t t_exec = now_us();
+    uint64_t record_us = t_exec > t_fence1 ? (t_exec - t_fence1) : 0uLL;
+    uint64_t present_us = 0uLL;
+    HRESULT phr = S_OK;
     if (!use_offscreen && g->swapchain) {
-        HRESULT phr = IDXGISwapChain3_Present(g->swapchain, 1u, 0u);
+        phr = IDXGISwapChain3_Present(g->swapchain, 1u, 0u);
+        uint64_t t_pres1 = now_us();
+        present_us = t_pres1 > t_exec ? (t_pres1 - t_exec) : 0uLL;
+        ui_fl_after_present(&g->frame_latency, phr);
         if (phr == DXGI_ERROR_DEVICE_REMOVED || phr == DXGI_ERROR_DEVICE_RESET) {
-            g->frame_latency_ready = false;
             g->device_lost = true;
             g->target_fresh = false;
             note_recover_failed(g);
             return 0uLL;
-        }
-        if (SUCCEEDED(phr)) {
-            g->frame_latency_ready = false;
         }
     }
 
@@ -4678,7 +5026,34 @@ uint64_t ui_gpu_render(
             g->healthy_presents = 0u;
         }
     }
-    return t1 > t0 ? (t1 - t0) : 1uLL;
+    uint64_t total_us = t1 > t_enter ? (t1 - t_enter) : 1uLL;
+    if (!use_offscreen || g->headless) {
+        g->last_stats = (UiWinFrameStats){
+            .valid = true,
+            .warp = g->shared && g->shared->is_warp,
+            .has_in_flight = false,
+            .wait_result = wait_rc,
+            .unwaited = g->frame_latency.unwaited,
+            .in_flight = 0u,
+            .present_hr = (uint32_t)phr,
+            .total_us = total_us,
+            .shape_us = shape_us,
+            .wait_us = wait_us,
+            .fence_us = fence_us,
+            .record_us = record_us,
+            .present_us = present_us,
+            .timeouts = g->frame_latency.timeouts,
+            .stalled_skips = g->frame_latency.stalled_skips,
+            .surplus_drained = g->frame_latency.surplus_drained,
+        };
+        if (g->trace_present && !use_offscreen) {
+            char line[256];
+            if (ui_gpu_format_present_diag(g, line, sizeof(line)) > 0uLL) {
+                fprintf(stderr, "ui d3d12: present %s\n", line);
+            }
+        }
+    }
+    return total_us;
 }
 
 // -----------------------------------------------------------------------------
@@ -4770,6 +5145,33 @@ bool ui_gpu_upload_external_pixels(
     DXGI_FORMAT fmt = (order == PixelOrder_Bgra8) ? DXGI_FORMAT_B8G8R8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
     if (!upload_and_bind_slot(g, &g->externals[slot - 1u], pixels, w, h, rb, fmt))
         return false;
+    invalidate_last_frame_for_image(g, UI_IMAGE_EXTERNAL | slot);
+    return true;
+}
+
+bool ui_gpu_upload_external_pixels_rect(
+    UiGpu *g, uint32_t slot,
+    const uint8_t *pixels, uint64_t pixels_len,
+    uint32_t w, uint32_t h, uint32_t row_bytes, uint32_t order,
+    uint32_t rx, uint32_t ry, uint32_t rw, uint32_t rh
+) {
+    if (!g || slot == 0u || slot > UI_MAX_EXTERNAL || !pixels ||
+        w == 0u || h == 0u || w > MAX_IMAGE_DIM || h > MAX_IMAGE_DIM ||
+        rw == 0u || rh == 0u || rx >= w || ry >= h || rw > w - rx || rh > h - ry) {
+        return false;
+    }
+    uint32_t rb = row_bytes >= w * 4u ? row_bytes : w * 4u;
+    uint64_t min_len = (uint64_t)(h - 1u) * (uint64_t)rb + (uint64_t)w * 4uLL;
+    if (min_len > pixels_len) return false;
+    if (!check_device_ok(g)) return false;
+    DXGI_FORMAT fmt = (order == PixelOrder_Bgra8) ? DXGI_FORMAT_B8G8R8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    TexSlot *ts = &g->externals[slot - 1u];
+    bool can_reuse = ts->tex != NULL && ts->srv_slot >= SRV_SLOT_TEX_POOL &&
+                     ts->w == w && ts->h == h && ts->fmt == fmt;
+    bool ok = can_reuse
+        ? upload_rgba_rect_to_slot(g, ts, pixels, rb, fmt, rx, ry, rw, rh)
+        : upload_and_bind_slot(g, ts, pixels, w, h, rb, fmt);
+    if (!ok) return false;
     invalidate_last_frame_for_image(g, UI_IMAGE_EXTERNAL | slot);
     return true;
 }
@@ -5239,15 +5641,43 @@ void   *ui_gpu_swapchain(UiGpu *g) { return g ? (void *)g->swapchain : NULL; }
 uint64_t ui_gpu_swapchain_gen(const UiGpu *g) { return g ? g->swapchain_gen : 0uLL; }
 
 void *ui_gpu_frame_latency_handle(const UiGpu *g) {
-    if (!g || g->device_lost || !g->swapchain_waitable || !g->frame_waitable || g->frame_latency_ready) {
+    if (!g || g->device_lost || !g->swapchain_waitable || !g->frame_latency.handle || g->frame_latency.ready) {
         return NULL;
     }
-    return (void *)g->frame_waitable;
+    return (void *)g->frame_latency.handle;
 }
 
 void ui_gpu_note_frame_latency_ready(UiGpu *g) {
-    if (!g || g->device_lost || !g->frame_waitable) return;
-    g->frame_latency_ready = true;
+    if (!g || g->device_lost || !g->frame_latency.handle) return;
+    bool was_stalled = g->frame_latency.stalled;
+    uint32_t drained = ui_fl_note_ready(&g->frame_latency);
+    if (was_stalled) log_frame_latency_recovery(g, drained);
+}
+
+bool ui_gpu_try_acquire_frame_latency(UiGpu *g) {
+    if (!g || g->device_lost || !g->swapchain_waitable) return false;
+    bool was_stalled = g->frame_latency.stalled;
+    uint32_t drained = 0u;
+    if (!ui_fl_try_acquire(&g->frame_latency, &drained)) return false;
+    if (was_stalled) log_frame_latency_recovery(g, drained);
+    return true;
+}
+
+uint64_t ui_gpu_format_present_diag(const UiGpu *g, char *buf, size_t cap) {
+    if (!g || !g->last_stats.valid || !buf || cap == 0u) return 0uLL;
+    UiWinFrameStats st = g->last_stats;
+    if (g->swapchain && !g->device_lost) {
+        UINT lpc = 0u;
+        DXGI_FRAME_STATISTICS fs;
+        memset(&fs, 0, sizeof(fs));
+        if (SUCCEEDED(IDXGISwapChain3_GetLastPresentCount(g->swapchain, &lpc)) &&
+            SUCCEEDED(IDXGISwapChain3_GetFrameStatistics(g->swapchain, &fs)) &&
+            lpc >= fs.PresentCount) {
+            st.has_in_flight = true;
+            st.in_flight = (uint32_t)(lpc - fs.PresentCount);
+        }
+    }
+    return ui_win_format_frame_stats(&st, buf, cap);
 }
 bool    ui_gpu_is_warp(const UiGpu *g) { return g && g->shared && g->shared->is_warp; }
 uint64_t ui_gpu_device_removed_count(const UiGpu *g) { return g ? g->device_removed_count : 0uLL; }

@@ -114,7 +114,10 @@ priv fn esp_parse_double_quoted(s: str, at: u64) -> Option<(str, u64)> {
             else if esc == '/' { out.push_byte('/'); i += 2 }
             else if esc == ' ' { out.push_byte(' '); i += 2 }
             else if esc == '_' { let _ = out.push_scalar(0x00a0); i += 2 }
-            else if esc == 'x' {
+            else if esc == '\n' {
+                i += 2
+                while i < s.len() && (s.byte(i) == ' ' || s.byte(i) == '\t') { i += 1 }
+            } else if esc == 'x' {
                 let cp = esp_parse_hex_scalar(s, i + 2, 2) ?? return .None
                 let _ = out.push_scalar(cp)
                 i += 4
@@ -129,6 +132,8 @@ priv fn esp_parse_double_quoted(s: str, at: u64) -> Option<(str, u64)> {
             } else {
                 return .None
             }
+        } else if b == ' ' || b == '\t' || b == '\n' {
+            i = esp_step_flow_ws(s, i, mut out)
         } else {
             out.push_byte(b)
             i += 1
@@ -150,6 +155,8 @@ priv fn esp_parse_single_quoted(s: str, at: u64) -> Option<(str, u64)> {
             } else {
                 return .Some((bytes_into_str(out), i + 1))
             }
+        } else if b == ' ' || b == '\t' || b == '\n' {
+            i = esp_step_flow_ws(s, i, mut out)
         } else {
             out.push_byte(b)
             i += 1
@@ -296,7 +303,7 @@ priv fn esp_parse_flow_list(raw: str) -> Option<Vec<str>> {
     let out: Vec<str> = []
     let i: u64 = 1
     while i < s.len() {
-        while i < s.len() && (s.byte(i) == ' ' || s.byte(i) == '\t') { i += 1 }
+        i = esp_skip_flow_ws(s, i)
         if i >= s.len() { return .None }
         if s.byte(i) == ']' {
             if !esp_trailing_ok(s, i + 1) { return .None }
@@ -316,8 +323,7 @@ priv fn esp_parse_flow_list(raw: str) -> Option<Vec<str>> {
             (tok, i)
         }
         out.push(item)
-        i = next_i
-        while i < s.len() && (s.byte(i) == ' ' || s.byte(i) == '\t') { i += 1 }
+        i = esp_skip_flow_ws(s, next_i)
         if i >= s.len() { return .None }
         if s.byte(i) == ',' {
             i += 1
@@ -404,11 +410,12 @@ priv fn esp_rewrite_replace(raw: str) -> Result<str, str> {
 
 priv fn esp_apply_field(mut m: EspansoMatch, key: str, val: str, key_indent: u64, lines: Vec<str>, next_i: u64, trailing_nl: bool) -> u64 {
     if key == "trigger" {
-        match esp_parse_scalar(val) {
+        let (parsed, after) = esp_read_flow_scalar(val, key_indent, lines, next_i)
+        match parsed {
             .Some(v) => m.triggers.push(v)
             .None => if m.invalid_reason.len() == 0 { m.invalid_reason = "Invalid trigger value" }
         }
-        return next_i
+        return after
     }
     if key == "triggers" {
         let stripped = esp_strip_inline_comment(val)
@@ -427,11 +434,12 @@ priv fn esp_apply_field(mut m: EspansoMatch, key: str, val: str, key_indent: u64
         return next_i
     }
     if key == "label" {
-        match esp_parse_scalar(val) {
+        let (parsed, after) = esp_read_flow_scalar(val, key_indent, lines, next_i)
+        match parsed {
             .Some(v) => m.label = v
             .None => if m.invalid_reason.len() == 0 { m.invalid_reason = "Invalid label value" }
         }
-        return next_i
+        return after
     }
     if key == "replace" {
         if esp_parse_block_header(val) is .Some(spec) {
@@ -440,11 +448,12 @@ priv fn esp_apply_field(mut m: EspansoMatch, key: str, val: str, key_indent: u64
             m.has_replace = true
             return after
         }
-        match esp_parse_scalar(val) {
+        let (parsed, after) = esp_read_flow_scalar(val, key_indent, lines, next_i)
+        match parsed {
             .Some(v) => { m.replace = v; m.has_replace = true }
             .None => if m.invalid_reason.len() == 0 { m.invalid_reason = "Invalid replace value" }
         }
-        return next_i
+        return after
     }
     if key == "vars" {
         let stripped = esp_strip_inline_comment(val)
@@ -637,10 +646,19 @@ priv fn import_espanso_decode(raw: str) -> MigrationBatch {
                     let after_dash = if rest_ml.len() > 2 { rest_ml[2..rest_ml.len()].clone() } else { "" }
                     let entry_indent = sp + 2 + esp_count_spaces(after_dash)
                     i += 1
+                    let is_flow = false
+                    let saw_field = false
                     if !esp_is_blank_or_comment(after_dash) {
-                        match esp_split_key_val(after_dash) {
-                            .Some((fk, fv)) => i = esp_apply_field(mut m, fk, fv, entry_indent, lines, i, trailing_nl)
-                            .None => m.invalid_reason = "Malformed match entry"
+                        saw_field = true
+                        let ta = std.text.trim(after_dash)
+                        if ta.byte(0) == '{' {
+                            is_flow = true
+                            i = esp_apply_flow_entry(mut m, ta, si, lines, i)
+                        } else {
+                            match esp_split_key_val(after_dash) {
+                                .Some((fk, fv)) => i = esp_apply_field(mut m, fk, fv, entry_indent, lines, i, trailing_nl)
+                                .None => m.invalid_reason = "Malformed match entry"
+                            }
                         }
                     }
                     while i < lines.len() {
@@ -649,7 +667,19 @@ priv fn import_espanso_decode(raw: str) -> MigrationBatch {
                         if fl == "---" || fl == "..." { break () }
                         let fsp = esp_count_spaces(fl)
                         if fsp <= si { break () }
+                        if is_flow {
+                            if m.invalid_reason.len() == 0 { m.invalid_reason = "Malformed match entry" }
+                            i += 1
+                            continue
+                        }
                         let ftext = fl[fsp..fl.len()]
+                        if !saw_field && ftext.byte(0) == '{' {
+                            saw_field = true
+                            is_flow = true
+                            i = esp_apply_flow_entry(mut m, std.text.trim(ftext), si, lines, i + 1)
+                            continue
+                        }
+                        saw_field = true
                         match esp_split_key_val(ftext) {
                             .Some((fk, fv)) => i = esp_apply_field(mut m, fk, fv, fsp, lines, i + 1, trailing_nl)
                             .None => {

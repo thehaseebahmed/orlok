@@ -10,6 +10,11 @@
 extern "C" {
 #endif
 
+// HostEvent.mods bit set on held-key auto-repeat (matches macOS and Windows).
+#ifndef UI_MOD_REPEAT
+#define UI_MOD_REPEAT 16u
+#endif
+
 #define GUI2_LINUX_GLYPH_ATLAS_DIM 2048u
 #define GUI2_LINUX_ICON_ATLAS_DIM  2048u
 #define GUI2_QUAD_FROST            16u
@@ -56,6 +61,7 @@ extern "C" {
 #define GUI2_MENU_SCHEDULE_READY     SWITCHBLADE_MENU_SCHEDULE_READY
 #define GUI2_MENU_CLIP_OCR_READY     SWITCHBLADE_MENU_CLIP_OCR_READY
 #define GUI2_MENU_SCREEN_OCR_READY   SWITCHBLADE_MENU_SCREEN_OCR_READY
+#define GUI2_MENU_SCREEN_CAPTURE_READY SWITCHBLADE_MENU_SCREEN_CAPTURE_READY
 #define GUI2_MENU_SCRIPT_DONE        SWITCHBLADE_MENU_SCRIPT_DONE
 #define GUI2_MENU_UPDATE_READY       SWITCHBLADE_MENU_UPDATE_READY
 #define GUI2_MENU_CONTROL_REQ        SWITCHBLADE_MENU_CONTROL_REQ
@@ -149,6 +155,8 @@ const uint8_t *gui2_linux_icon_atlas_pixels(const Gui2LinuxIcon *ic);
 // GPU (wgpu-native v29 Vulkan: 2-layer quads + icons + glyphs + 6-pass Gaussian QUAD_FROST blur!)
 Gui2LinuxGpu *gui2_linux_gpu_create(const Gui2LinuxSurfaceDesc *surf, uint32_t width_pt, uint32_t height_pt, float scale, bool light_bg);
 void          gui2_linux_gpu_resize(Gui2LinuxGpu *g, uint32_t width_pt, uint32_t height_pt, float scale);
+void          gui2_linux_gpu_set_light_bg(Gui2LinuxGpu *g, bool light_bg);
+void          gui2_linux_gpu_set_panel_backing(Gui2LinuxGpu *g, bool enabled);
 bool          gui2_linux_gpu_metrics(Gui2LinuxGpu *g, uint16_t size_milli, uint8_t face, float out[4]);
 uint64_t      gui2_linux_gpu_measure_milli(Gui2LinuxGpu *g, const uint8_t *utf8, uint32_t len, uint16_t size_milli, uint8_t weight);
 uint64_t      gui2_linux_gpu_field_offsets(Gui2LinuxGpu *g, const uint8_t *utf8, uint32_t len, uint16_t size_milli, uint8_t weight, const uint64_t *bytes, uint64_t count, float *out, uint64_t cap);
@@ -190,6 +198,23 @@ static inline int64_t gui2_parse_i64(const char *s, const char **end_out) {
     if (*s == '-') { neg = 1; s++; } else if (*s == '+') { s++; }
     int64_t v = (int64_t)gui2_parse_u64(s, end_out);
     return neg ? -v : v;
+}
+// Split a .desktop `Key = Value` line (trailing CR/LF already stripped) in place,
+// ignoring space/tab around '=' per Desktop Entry Spec 1.5 section 3.3.
+static inline bool gui2_linux_desktop_split_kv(char *line, const char **key_out, const char **val_out) {
+    if (!line || line[0] == '\0' || line[0] == '#' || line[0] == '[') return false;
+    char *eq = line;
+    while (*eq && *eq != '=') eq++;
+    if (*eq != '=') return false;
+    char *ke = eq;
+    while (ke > line && (ke[-1] == ' ' || ke[-1] == '\t')) ke--;
+    if (ke == line) return false;
+    *ke = '\0';
+    char *vs = eq + 1;
+    while (*vs == ' ' || *vs == '\t') vs++;
+    *key_out = line;
+    *val_out = vs;
+    return true;
 }
 bool gui2_linux_rasterize_svg_rgba(const char *path, uint32_t px_w, uint32_t px_h, uint8_t *out_rgba);
 void     gui2_linux_shell_post_menu(uint64_t host, int32_t a, int32_t b);
@@ -256,6 +281,10 @@ typedef struct {
     const char    *env_arg;
     const char    *env_sel;
     int            timeout_ms;
+    /// On timeout, send SIGTERM and wait up to this many ms before SIGKILL (0 = SIGKILL at once).
+    int            term_grace_ms;
+    /// Optional flag set true only when the child hit timeout_ms (not when it exited 124 itself).
+    bool          *out_timed_out;
     bool           merge_stderr;
     bool           drain_to_eof;
     /// Run the child with LC_ALL=C so tools that localize their output stay parseable.

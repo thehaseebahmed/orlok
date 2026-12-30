@@ -47,14 +47,12 @@ pub struct CliOptions {
     pub proof_cmd_held: bool = false
     /// `--accent copper`: draw with that accent preset (demo or headless proofs only).
     pub proof_accent: AccentPreset = AccentPreset.Sapphire
-    /// `--icon vamp|velvet`: App icon finish (demo or headless proofs only).
+    /// `--icon FINISH`: App icon finish (demo or headless proofs only).
     pub proof_icon: str = ""
     /// `--blood`: enable the Thread icon variant in demo/headless proofs.
     pub proof_blood: bool = false
     /// `--light` / `--dark`: hold that appearance, so either theme can be proofed (demo or headless only).
     pub proof_appearance: AppearanceMode = AppearanceMode.System
-    /// `--lab-gif`: turn on Settings › Labs › GIF Mode (demo or headless proofs only; `--mode gif` implies it).
-    pub proof_lab_gif: bool = false
     /// `--headless-timers empty|single`: override the demo timers fixture in headless proofs.
     pub proof_timers: str = ""
     pub proof_monitor: str = ""
@@ -92,7 +90,7 @@ pub const CLI_USAGE: str = "usage: switchblade [flag...] [switchblade://...]
 
   --show, --toggle             show or toggle the running panel, or start visible
   --hidden, --background       start hidden; the hotkey summons the panel
-  --hotkey CHORD               prefer this summon hotkey: opt+space, cmd+space, ctrl+space, or a chord (e.g. cmd+shift+space; Windows default alt+space)
+  --hotkey CHORD               prefer this summon hotkey: opt+space, cmd+space, ctrl+space, double-cmd/double-opt/double-ctrl/double-shift (macOS/Windows), or a chord (e.g. cmd+shift+space; Windows default alt+space)
   --root DIR                   index files under DIR (repeat for multiple folders)
   --glass PRESET               start on a glass preset, airiest to densest: mist, dusk, obsidian,
                                carbon, solid, or a saved custom1..custom6
@@ -169,7 +167,6 @@ proofs (synthetic data only):
   --icon FINISH                App icon: vamp, velvet
   --blood                      enable the Thread icon variant in demo/headless proofs
   --light, --dark              hold the Light or the Dark appearance (demo or headless only)
-  --lab-gif                    turn on the GIF Mode lab (implied by --mode gif)
   --headless-confetti MS       draw Confetti's Flood frozen MS milliseconds in
   --confetti-seed N            the Flood's random seed (default: the demo seed)
   --reduced-motion             proof with Reduce Motion on (Confetti's still drips)
@@ -181,7 +178,7 @@ diagnostics (print and exit):
                                pin_reorder, pin_drag, storage_scan
   --bench, --bench-summon      benchmarks
   --bench-json                 deterministic benchmark metrics as JSON
-  --bench-screens              per-screen interaction benchmark across all 29 views (--bench-screens-json)
+  --bench-screens              per-screen interaction benchmark across all 31 views (--bench-screens-json)
   --perf                       log frame timings
   -V, --version                print version and channel
   -h, --help                   this help
@@ -268,7 +265,6 @@ pub fn parse_cli(args: Vec<str>) -> CliOptions {
         else if a == "--headless-cmd-held" { opts.proof_cmd_held = true }
         else if a == "--light" { opts.proof_appearance = AppearanceMode.Light }
         else if a == "--dark" { opts.proof_appearance = AppearanceMode.Dark }
-        else if a == "--lab-gif" { opts.proof_lab_gif = true }
         else if a == "--blood" { opts.proof_blood = true }
         else if a == "--reduced-motion" { opts.proof_reduced_motion = true }
         else if a == "--headless-confetti" {
@@ -428,7 +424,7 @@ priv fn proof_settings_page(name: str) -> SettingsPage {
 priv fn startup_wants_cmd_space(cli_hotkey: SummonHotkey, pref: SummonHotkey, spotlight_active: bool) -> bool {
     match cli_hotkey {
         SummonHotkey.CmdSpace => true
-        SummonHotkey.OptSpace | SummonHotkey.CtrlSpace | SummonHotkey.Custom { .. } => false
+        SummonHotkey.OptSpace | SummonHotkey.CtrlSpace | SummonHotkey.Copilot | SummonHotkey.DoubleTap { .. } | SummonHotkey.Custom { .. } => false
         SummonHotkey.Auto => resolve_summon_hotkey(pref, spotlight_active)
     }
 }

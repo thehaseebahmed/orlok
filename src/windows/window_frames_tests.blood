@@ -213,7 +213,9 @@ test "Toggle Fullscreen reports the flipped target state and resets the cycle" {
 }
 
 test "Window Gaps presets step around and format" {
-    assert win_gaps_label(0) == "0 pt" && win_gaps_label(12) == "12 pt"
+    assert win_gaps_label(0, Platform.MacOS) == "0 pt" && win_gaps_label(12, Platform.MacOS) == "12 pt"
+    assert win_gaps_label(12, Platform.Linux) == "12 pt"
+    assert win_gaps_label(0, Platform.Windows) == "0 px" && win_gaps_label(12, Platform.Windows) == "12 px"
     assert win_gaps_step(0, true) == 4
     assert win_gaps_step(24, true) == 0
     assert win_gaps_step(0, false) == 24
@@ -284,14 +286,29 @@ test "Move nudges clamp flush at all four visible edges" {
     assert mr.x == 600.0 && mr.right() == 800.0
 }
 
-test "resize clamps at the visible max and the 25% floor" {
+test "resize clamps at the visible max and the 25% floor without inflating small windows" {
     let vis = ui.Rect.new(0.0, 0.0, 800.0, 600.0)
     let big_geom = single_display_geom(vis, vis, ui.Rect.new(0.0, 0.0, 780.0, 580.0), 1, 1)
     let big = plan_set_rect(mut WindowLayoutState {}, WinCommand.MakeLarger, big_geom, 0.0, 1)
     assert big.x == 0.0 && big.y == 0.0 && big.w == 800.0 && big.h == 600.0
-    let small_geom = single_display_geom(vis, vis, ui.Rect.new(0.0, 0.0, 100.0, 100.0), 1, 1)
-    let small = plan_set_rect(mut WindowLayoutState {}, WinCommand.MakeSmaller, small_geom, 0.0, 1)
-    assert small.w == 200.0 && small.h == 150.0
+    // A window above the 25% floor (200x150) still stops shrinking at the floor.
+    let near_geom = single_display_geom(vis, vis, ui.Rect.new(100.0, 100.0, 220.0, 170.0), 1, 1)
+    let near = plan_set_rect(mut WindowLayoutState {}, WinCommand.MakeSmaller, near_geom, 0.0, 1)
+    assert near == ui.Rect.new(110.0, 110.0, 200.0, 150.0)
+    // A window already below the 25% floor keeps its size on Make Smaller (no bogus Restore entry)
+    // and grows by a single 40 pt step on Make Larger.
+    let wide = ui.Rect.new(0.0, 0.0, 2560.0, 1440.0)
+    let tiny_frame = ui.Rect.new(1000.0, 500.0, 400.0, 300.0)
+    let tiny_geom = single_display_geom(wide, wide, tiny_frame, 7, 1)
+    let tiny_layout = WindowLayoutState {}
+    let smaller = plan_set_rect(mut tiny_layout, WinCommand.MakeSmaller, tiny_geom, 0.0, 1)
+    assert smaller == tiny_frame && tiny_layout.history.len() == 0
+    let larger = plan_set_rect(mut WindowLayoutState {}, WinCommand.MakeLarger, tiny_geom, 0.0, 1)
+    assert larger == ui.Rect.new(980.0, 480.0, 440.0, 340.0)
+    // Mixed axes: only the axis above the 25% floor shrinks.
+    let mixed_geom = single_display_geom(wide, wide, ui.Rect.new(1000.0, 200.0, 400.0, 800.0), 7, 1)
+    let mixed = plan_set_rect(mut WindowLayoutState {}, WinCommand.MakeSmaller, mixed_geom, 0.0, 1)
+    assert mixed == ui.Rect.new(1000.0, 220.0, 400.0, 760.0)
 }
 
 test "win_clamp_into keeps windows inside negative-origin display edges" {
@@ -497,4 +514,265 @@ test "Half-window cycling supports Displays (horizontal, vertical, gaps, min-wid
     let n1 = plan_opts_rect(mut ln, WinCommand.LeftHalf, WinGeometry.demo(), 100, none_opts)
     let n2 = plan_opts_rect(mut ln, WinCommand.LeftHalf, WinGeometry.demo(), 200, none_opts)
     assert n1.x == 0.0 && n1.w == 720.0 && n2 == n1
+}
+
+test "First and Last Three Fourths tile cleanly with gaps, odd widths, negative origins, and Restore" {
+    let geom = WinGeometry.demo() // display 1 visible: (0, 25, 1440, 805), target: (180, 110, 960, 640)
+    let f0 = plan_set_rect(mut WindowLayoutState {}, WinCommand.FirstThreeFourths, geom, 0.0, 1)
+    let l0 = plan_set_rect(mut WindowLayoutState {}, WinCommand.LastThreeFourths, geom, 0.0, 1)
+    assert f0 == ui.Rect.new(0.0, 25.0, 1080.0, 805.0)
+    assert l0 == ui.Rect.new(360.0, 25.0, 1080.0, 805.0)
+
+    // With 12 pt gaps, both share the 4-column grid with CenterHalf and support Restore.
+    let lay = WindowLayoutState {}
+    let f12 = plan_set_rect(mut lay, WinCommand.FirstThreeFourths, geom, 12.0, 100)
+    let l12 = plan_set_rect(mut WindowLayoutState {}, WinCommand.LastThreeFourths, geom, 12.0, 1)
+    let ch12 = plan_set_rect(mut WindowLayoutState {}, WinCommand.CenterHalf, geom, 12.0, 1)
+    assert f12 == ui.Rect.new(12.0, 37.0, 1059.0, 781.0)
+    assert l12 == ui.Rect.new(369.0, 37.0, 1059.0, 781.0)
+    assert f12.right() == ch12.right() && l12.x == ch12.x
+    let back = plan_set_rect(mut lay, WinCommand.Restore, geom, 12.0, 1_000_000_000)
+    assert back == ui.Rect.new(180.0, 110.0, 960.0, 640.0)
+
+    // Negative-origin secondary display (-1920, 25, 1920, 1055) with 12 pt gaps.
+    let neg = WinGeometry.demo()
+    neg.target = Option<WinTarget>.Some(WinTarget { pid: 2001, wid: 102, frame: ui.Rect.new(-1500.0, 100.0, 800.0, 600.0), app: "Terminal" })
+    let nf = plan_set_rect(mut WindowLayoutState {}, WinCommand.FirstThreeFourths, neg, 12.0, 1)
+    let nl = plan_set_rect(mut WindowLayoutState {}, WinCommand.LastThreeFourths, neg, 12.0, 1)
+    assert nf == ui.Rect.new(-1908.0, 37.0, 1419.0, 1031.0)
+    assert nl == ui.Rect.new(-1431.0, 37.0, 1419.0, 1031.0)
+
+    // Odd widths: 3/4 and complementary 1/4 share an exact gutter with no 1 pt seam or overlap.
+    for w in [1440.0f32, 1441.0, 1442.0, 1443.0] {
+        let vis = ui.Rect.new(0.0, 25.0, w, 805.0)
+        let g = single_display_geom(vis, vis, ui.Rect.new(100.0, 100.0, 600.0, 400.0), 9, 1)
+        for gap in [0.0f32, 12.0] {
+            let first = plan_set_rect(mut WindowLayoutState {}, WinCommand.FirstThreeFourths, g, gap, 1)
+            let last = plan_set_rect(mut WindowLayoutState {}, WinCommand.LastThreeFourths, g, gap, 1)
+            let (q1_x, q1_w) = win_grid_span(vis.x, vis.w, 4, 0, 1, gap)
+            let (q4_x, q4_w) = win_grid_span(vis.x, vis.w, 4, 3, 4, gap)
+            assert first.x == gap && first.right() + gap == q4_x && q4_x + q4_w == w - gap
+            assert q1_x == gap && q1_x + q1_w + gap == last.x && last.right() == w - gap
+        }
+    }
+}
+
+test "First and Last Three Fourths map, rank for three-quarters queries, and run in background" {
+    assert window_cmd_for_action(SystemAction.WindowFirstThreeFourths) is .Some(WinCommand.FirstThreeFourths)
+    assert window_cmd_for_action(SystemAction.WindowLastThreeFourths) is .Some(WinCommand.LastThreeFourths)
+    assert WinCommand.FirstThreeFourths.title() == "First Three Fourths"
+    assert WinCommand.LastThreeFourths.title() == "Last Three Fourths"
+    assert cmd_slug(SystemAction.WindowFirstThreeFourths) == "cmd:window_first_three_fourths"
+    assert cmd_slug(SystemAction.WindowLastThreeFourths) == "cmd:window_last_three_fourths"
+    assert deep_link_action_policy(SystemAction.WindowFirstThreeFourths) == DeepLinkPolicy.RunBackground
+    assert deep_link_action_policy(SystemAction.WindowLastThreeFourths) == DeepLinkPolicy.RunBackground
+
+    let cmds = builtin_commands()
+    let ctx = RootQueryContext { now_s: 1795608000, tz_offset_s: 0, limit: 12 }
+    for q in ["first three fourths", "left three quarters", "first three quarters", "left 75%", "left 3/4"] {
+        let rows = build_root_rows(CatalogIndex.new(), SearchIndex.from_entries([]), cmds, [], [], [], [], [], UsageStore.new(), OverrideStore.new(), q, SearchScope.Root, ctx)
+        assert rows.len() > 0 && rows[0].kind is DisplayRowKind.Command
+        assert cmd_at(cmds, rows[0].cmd_id).action is SystemAction.WindowFirstThreeFourths
+    }
+    for q in ["last three fourths", "right three quarters", "last three quarters", "right 75%", "right 3/4"] {
+        let rows = build_root_rows(CatalogIndex.new(), SearchIndex.from_entries([]), cmds, [], [], [], [], [], UsageStore.new(), OverrideStore.new(), q, SearchScope.Root, ctx)
+        assert rows.len() > 0 && rows[0].kind is DisplayRowKind.Command
+        assert cmd_at(cmds, rows[0].cmd_id).action is SystemAction.WindowLastThreeFourths
+    }
+}
+
+test "Center Half cycles 1/2 -> 2/3 -> 1/3 -> 1/2 centered with gaps, odd widths, and negative origins" {
+    let geom = WinGeometry.demo() // display 1 visible: (0, 25, 1440, 805)
+    let l0 = WindowLayoutState {}
+    let c0 = plan_set_rect(mut l0, WinCommand.CenterHalf, geom, 0.0, 100)
+    let c1 = plan_set_rect(mut l0, WinCommand.CenterHalf, geom, 0.0, 200)
+    let c2 = plan_set_rect(mut l0, WinCommand.CenterHalf, geom, 0.0, 300)
+    let c3 = plan_set_rect(mut l0, WinCommand.CenterHalf, geom, 0.0, 400)
+    assert c0 == ui.Rect.new(360.0, 25.0, 720.0, 805.0)
+    assert c1 == ui.Rect.new(240.0, 25.0, 960.0, 805.0)
+    assert c2 == ui.Rect.new(480.0, 25.0, 480.0, 805.0)
+    assert c3 == c0
+
+    // With 12 pt gaps, each stage matches LeftHalf's width, stays centered, and 1/3 equals CenterThird.
+    let lc = WindowLayoutState {}
+    let ll = WindowLayoutState {}
+    let g0 = plan_set_rect(mut lc, WinCommand.CenterHalf, geom, 12.0, 100)
+    let g1 = plan_set_rect(mut lc, WinCommand.CenterHalf, geom, 12.0, 200)
+    let g2 = plan_set_rect(mut lc, WinCommand.CenterHalf, geom, 12.0, 300)
+    let g3 = plan_set_rect(mut lc, WinCommand.CenterHalf, geom, 12.0, 400)
+    let lh0 = plan_set_rect(mut ll, WinCommand.LeftHalf, geom, 12.0, 100)
+    let lh1 = plan_set_rect(mut ll, WinCommand.LeftHalf, geom, 12.0, 200)
+    let lh2 = plan_set_rect(mut ll, WinCommand.LeftHalf, geom, 12.0, 300)
+    let ct12 = plan_set_rect(mut WindowLayoutState {}, WinCommand.CenterThird, geom, 12.0, 1)
+    assert g0 == ui.Rect.new(369.0, 37.0, 702.0, 781.0) && g0.w == lh0.w
+    assert g1 == ui.Rect.new(250.0, 37.0, 940.0, 781.0) && g1.w == lh1.w
+    assert g2 == ui.Rect.new(488.0, 37.0, 464.0, 781.0) && g2.w == lh2.w && g2 == ct12
+    assert g3 == g0
+
+    // Negative-origin secondary display (-1920, 25, 1920, 1055) with 12 pt gaps.
+    let neg = WinGeometry.demo()
+    neg.target = Option<WinTarget>.Some(WinTarget { pid: 2001, wid: 102, frame: ui.Rect.new(-1500.0, 100.0, 800.0, 600.0), app: "Terminal" })
+    let ln = WindowLayoutState {}
+    assert plan_set_rect(mut ln, WinCommand.CenterHalf, neg, 12.0, 100) == ui.Rect.new(-1431.0, 37.0, 942.0, 1031.0)
+    assert plan_set_rect(mut ln, WinCommand.CenterHalf, neg, 12.0, 200) == ui.Rect.new(-1590.0, 37.0, 1260.0, 1031.0)
+    assert plan_set_rect(mut ln, WinCommand.CenterHalf, neg, 12.0, 300) == ui.Rect.new(-1272.0, 37.0, 624.0, 1031.0)
+
+    // Odd and non-divisible widths stay centered within 1 pt and within 1 pt of LeftHalf's width.
+    for w in [1440.0f32, 1441.0, 1442.0, 1443.0, 1444.0, 1445.0] {
+        let vis = ui.Rect.new(0.0, 25.0, w, 805.0)
+        let g = single_display_geom(vis, vis, ui.Rect.new(100.0, 100.0, 600.0, 400.0), 9, 1)
+        for gap in [0.0f32, 12.0] {
+            let sc = WindowLayoutState {}
+            let sl = WindowLayoutState {}
+            for step: u64 in 0..3 {
+                let t = (step + 1) * 100
+                let cr = plan_set_rect(mut sc, WinCommand.CenterHalf, g, gap, t)
+                let lr = plan_set_rect(mut sl, WinCommand.LeftHalf, g, gap, t)
+                let left_m = cr.x - vis.x
+                let right_m = vis.right() - cr.right()
+                assert (left_m - right_m).abs() <= 1.0
+                assert (cr.w - lr.w).abs() <= 1.0
+                assert cr.y == vis.y + gap && cr.h == vis.h - 2.0 * gap
+                if step == 2 {
+                    let ct = plan_set_rect(mut WindowLayoutState {}, WinCommand.CenterThird, g, gap, 1)
+                    assert cr == ct
+                }
+            }
+        }
+    }
+}
+
+test "Center Half resets like other halves and stays fixed in None and Displays modes" {
+    let geom = WinGeometry.demo()
+    // Manual resize past the settle window resets back to 1/2, while a settled frame advances.
+    let lr = WindowLayoutState {}
+    let first = plan_set_rect(mut lr, WinCommand.CenterHalf, geom, 0.0, 100)
+    let settled = WinGeometry.demo()
+    settled.target = Option<WinTarget>.Some(WinTarget { pid: 2001, wid: 101, frame: first, app: "Terminal" })
+    let second = plan_set_rect(mut lr, WinCommand.CenterHalf, settled, 0.0, 1_000_000_000)
+    assert second == ui.Rect.new(240.0, 25.0, 960.0, 805.0)
+    let resized = WinGeometry.demo()
+    resized.target = Option<WinTarget>.Some(WinTarget { pid: 2001, wid: 101, frame: ui.Rect.new(240.0, 25.0, 800.0, 805.0), app: "Terminal" })
+    assert plan_set_rect(mut lr, WinCommand.CenterHalf, resized, 0.0, 2_000_000_000) == first
+
+    // Different command or different target window resets back to 1/2.
+    let ld = WindowLayoutState {}
+    let _ = plan_set_rect(mut ld, WinCommand.CenterHalf, geom, 0.0, 100)
+    let _ = plan_set_rect(mut ld, WinCommand.LeftHalf, geom, 0.0, 200)
+    assert plan_set_rect(mut ld, WinCommand.CenterHalf, geom, 0.0, 300) == first
+    let other = WinGeometry.demo()
+    other.target = Option<WinTarget>.Some(WinTarget { pid: 9999, wid: 202, frame: first, app: "Other" })
+    assert plan_set_rect(mut ld, WinCommand.CenterHalf, other, 0.0, 1_000_000_000) == first
+
+    // None and Displays modes keep Center Half fixed on the current display without extra history.
+    for mode in [WinHalfCycle.None, WinHalfCycle.Displays] {
+        let opts = WinPlanOptions { half_cycle: mode }
+        let lm = WindowLayoutState {}
+        let r1 = plan_opts_rect(mut lm, WinCommand.CenterHalf, geom, 100, opts)
+        let r2 = plan_opts_rect(mut lm, WinCommand.CenterHalf, geom, 200, opts)
+        let r3 = plan_opts_rect(mut lm, WinCommand.CenterHalf, settled, 1_000_000_000, opts)
+        assert r1 == first && r2 == first && r3 == first
+        assert lm.history.len() == 1 && lm.history[0].frames.len() == 1
+    }
+
+    // Physical-pixel (2x) scaling applies to both gap (24 px) and cycle tolerance (16 px).
+    let p_opts = WinPlanOptions { gap: 12.0, physical: true, half_cycle: WinHalfCycle.Sizes }
+    let lp = WindowLayoutState {}
+    let p0 = plan_opts_rect(mut lp, WinCommand.CenterHalf, geom, 100, p_opts)
+    assert p0 == ui.Rect.new(378.0, 49.0, 684.0, 757.0)
+    let drifted = WinGeometry.demo()
+    drifted.target = Option<WinTarget>.Some(WinTarget { pid: 2001, wid: 101, frame: ui.Rect.new(390.0, 49.0, 684.0, 757.0), app: "Terminal" })
+    let p1 = plan_opts_rect(mut lp, WinCommand.CenterHalf, drifted, 1_000_000_000, p_opts)
+    assert p1 == ui.Rect.new(260.0, 49.0, 920.0, 757.0)
+}
+
+priv fn dual_display_geom(a: ui.Rect, b: ui.Rect, tf: ui.Rect) -> WinGeometry {
+    WinGeometry {
+        primary_h: a.h,
+        displays: [
+            WinDisplay { index: 0, frame: a, visible: a, scale: 1.0 },
+            WinDisplay { index: 1, frame: b, visible: b, scale: 1.0 },
+        ],
+        target: Option<WinTarget>.Some(WinTarget { pid: 7, wid: 1, frame: tf, app: "Test" }),
+    }
+}
+
+test "nudging, resizing, and single-axis maximize keep windows spanning two monitors" {
+    let left = ui.Rect.new(0.0, 0.0, 1920.0, 1080.0)
+    let right = ui.Rect.new(1920.0, 0.0, 1920.0, 1080.0)
+    let g = dual_display_geom(left, right, ui.Rect.new(320.0, 100.0, 2400.0, 700.0))
+    assert plan_set_rect(mut WindowLayoutState {}, WinCommand.MoveUp, g, 0.0, 1) == ui.Rect.new(320.0, 60.0, 2400.0, 700.0)
+    assert plan_set_rect(mut WindowLayoutState {}, WinCommand.MoveDown, g, 0.0, 1) == ui.Rect.new(320.0, 140.0, 2400.0, 700.0)
+    assert plan_set_rect(mut WindowLayoutState {}, WinCommand.MoveLeft, g, 0.0, 1) == ui.Rect.new(280.0, 100.0, 2400.0, 700.0)
+    assert plan_set_rect(mut WindowLayoutState {}, WinCommand.MoveRight, g, 0.0, 1) == ui.Rect.new(360.0, 100.0, 2400.0, 700.0)
+    assert plan_set_rect(mut WindowLayoutState {}, WinCommand.MaximizeHeight, g, 0.0, 1) == ui.Rect.new(320.0, 0.0, 2400.0, 1080.0)
+    assert plan_set_rect(mut WindowLayoutState {}, WinCommand.MakeLarger, g, 0.0, 1) == ui.Rect.new(300.0, 80.0, 2440.0, 740.0)
+    assert plan_set_rect(mut WindowLayoutState {}, WinCommand.MakeSmaller, g, 0.0, 1) == ui.Rect.new(340.0, 120.0, 2360.0, 660.0)
+
+    // A window contained on one monitor still stops at that monitor's seam when nudged or grown.
+    let flush = dual_display_geom(left, right, ui.Rect.new(1720.0, 100.0, 200.0, 200.0))
+    assert plan_set_rect(mut WindowLayoutState {}, WinCommand.MoveRight, flush, 0.0, 1) == ui.Rect.new(1720.0, 100.0, 200.0, 200.0)
+    assert plan_set_rect(mut WindowLayoutState {}, WinCommand.MakeLarger, flush, 0.0, 1) == ui.Rect.new(1680.0, 80.0, 240.0, 240.0)
+
+    // Stacked monitors: Maximize Width keeps a vertically spanning window's y and height.
+    let stacked = dual_display_geom(left, ui.Rect.new(0.0, 1080.0, 1920.0, 1080.0), ui.Rect.new(100.0, 200.0, 800.0, 1400.0))
+    assert plan_set_rect(mut WindowLayoutState {}, WinCommand.MaximizeWidth, stacked, 0.0, 1) == ui.Rect.new(0.0, 200.0, 1920.0, 1400.0)
+}
+
+priv fn half_cycle_sizes(cmd: WinCommand, settle: fn(ui.Rect) -> ui.Rect) -> Vec<f32> {
+    let r = ui.Rect.new(0.0, 0.0, 1440.0, 900.0)
+    let layout = WindowLayoutState {}
+    let frame = ui.Rect.new(100.0, 100.0, 1000.0, 600.0)
+    let out: Vec<f32> = []
+    for i: u64 in 0..3 {
+        let g = single_display_geom(r, r, frame, 7, 1)
+        let asked = plan_set_rect(mut layout, cmd, g, 0.0, (i + 1) * 1_000_000_000)
+        frame = settle(asked)
+        let size = if cmd is WinCommand.TopHalf | WinCommand.BottomHalf { asked.h } else { asked.w }
+        out.push(size)
+    }
+    out
+}
+
+test "repeating half commands cycles sizes when the app clamps or rounds, and resets on manual edits" {
+    let exact = half_cycle_sizes(WinCommand.LeftHalf, |r: ui.Rect| -> ui.Rect { r })
+    assert exact[0] == 720.0 && exact[1] == 960.0 && exact[2] == 480.0
+    let min_w = half_cycle_sizes(WinCommand.LeftHalf, |r: ui.Rect| -> ui.Rect { r.with_w(std.num.max(r.w, 760.0)) })
+    assert min_w[0] == 720.0 && min_w[1] == 960.0 && min_w[2] == 480.0
+    let min_r = half_cycle_sizes(WinCommand.RightHalf, |r: ui.Rect| -> ui.Rect {
+        let w = std.num.max(r.w, 760.0)
+        ui.Rect.new(r.right() - w, r.y, w, r.h)
+    })
+    assert min_r[0] == 720.0 && min_r[1] == 960.0 && min_r[2] == 480.0
+    let min_c = half_cycle_sizes(WinCommand.CenterHalf, |r: ui.Rect| -> ui.Rect {
+        let w = std.num.max(r.w, 760.0)
+        ui.Rect.new(r.x + (r.w - w) * 0.5, r.y, w, r.h)
+    })
+    assert min_c[0] == 720.0 && min_c[1] == 960.0 && min_c[2] == 480.0
+    let rows = half_cycle_sizes(WinCommand.TopHalf, |r: ui.Rect| -> ui.Rect { r.with_h((r.h / 20.0).floor() * 20.0) })
+    assert rows[0] == 450.0 && rows[1] == 600.0 && rows[2] == 300.0
+    let bot_rows = half_cycle_sizes(WinCommand.BottomHalf, |r: ui.Rect| -> ui.Rect { r.with_h((r.h / 20.0).floor() * 20.0) })
+    assert bot_rows[0] == 450.0 && bot_rows[1] == 600.0 && bot_rows[2] == 300.0
+    // Terminal cell-grid rounding on both axes still advances Left Half.
+    let grid = half_cycle_sizes(WinCommand.LeftHalf, |r: ui.Rect| -> ui.Rect { ui.Rect.new(r.x, r.y, r.w - 12.0, r.h - 20.0) })
+    assert grid[0] == 720.0 && grid[1] == 960.0 && grid[2] == 480.0
+
+    // Moving, shrinking, or widening past the pre-command width resets back to 1/2.
+    let vis = ui.Rect.new(0.0, 0.0, 1440.0, 900.0)
+    for edited in [
+        ui.Rect.new(40.0, 0.0, 720.0, 900.0),
+        ui.Rect.new(0.0, 40.0, 720.0, 900.0),
+        ui.Rect.new(0.0, 0.0, 600.0, 900.0),
+        ui.Rect.new(0.0, 0.0, 720.0, 700.0),
+        ui.Rect.new(0.0, 0.0, 1100.0, 900.0),
+    ] {
+        let lay = WindowLayoutState {}
+        let _ = plan_set_rect(mut lay, WinCommand.LeftHalf, single_display_geom(vis, vis, ui.Rect.new(100.0, 100.0, 1000.0, 600.0), 7, 1), 0.0, 100)
+        let next = plan_set_rect(mut lay, WinCommand.LeftHalf, single_display_geom(vis, vis, edited, 7, 1), 0.0, 1_000_000_000)
+        assert next.w == 720.0
+    }
+    let narrow_lay = WindowLayoutState {}
+    let _ = plan_set_rect(mut narrow_lay, WinCommand.LeftHalf, single_display_geom(vis, vis, ui.Rect.new(100.0, 100.0, 500.0, 600.0), 7, 1), 0.0, 100)
+    let widened = plan_set_rect(mut narrow_lay, WinCommand.LeftHalf, single_display_geom(vis, vis, ui.Rect.new(0.0, 0.0, 900.0, 900.0), 7, 1), 0.0, 1_000_000_000)
+    assert widened.w == 720.0
 }

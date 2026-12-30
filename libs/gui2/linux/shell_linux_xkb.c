@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #include "shell_linux_internal.h"
 #include "shell_linux_hotkeys.h"
+#include <dlfcn.h>
 #include <linux/input-event-codes.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,8 +13,10 @@
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 #define SB_XKB_USE_EXTENSION      0u
-#define SB_XKB_SELECT_EVENTS      1u
-#define SB_XKB_USE_CORE_KBD       0x0100u
+#define SB_XKB_SELECT_EVENTS         1u
+#define SB_XKB_PER_CLIENT_FLAGS      21u
+#define SB_XKB_PCF_DETECTABLE_REPEAT (1u << 0)
+#define SB_XKB_USE_CORE_KBD          0x0100u
 #define SB_XKB_EV_NEW_KBD_NOTIFY  0u
 #define SB_XKB_EV_MAP_NOTIFY      1u
 #define SB_XKB_EV_STATE_NOTIFY    2u
@@ -229,24 +232,25 @@ static int32_t named_keysym_code(xkb_keysym_t sym) {
     if (sym == XKB_KEY_BackSpace) return 127;
     if (sym == XKB_KEY_Tab || sym == XKB_KEY_ISO_Left_Tab) return 9;
     if (sym == XKB_KEY_space) return 32;
-    if (sym == XKB_KEY_Up) return 0xF700;
-    if (sym == XKB_KEY_Down) return 0xF701;
-    if (sym == XKB_KEY_Left) return 0xF702;
-    if (sym == XKB_KEY_Right) return 0xF703;
-    if (sym == XKB_KEY_Delete) return 0xF728;
-    if (sym == XKB_KEY_Home) return 0xF729;
-    if (sym == XKB_KEY_End) return 0xF72B;
-    if (sym == XKB_KEY_Page_Up) return 0xF72C;
-    if (sym == XKB_KEY_Page_Down) return 0xF72D;
+    if (sym == XKB_KEY_Up || sym == XKB_KEY_KP_Up) return 0xF700;
+    if (sym == XKB_KEY_Down || sym == XKB_KEY_KP_Down) return 0xF701;
+    if (sym == XKB_KEY_Left || sym == XKB_KEY_KP_Left) return 0xF702;
+    if (sym == XKB_KEY_Right || sym == XKB_KEY_KP_Right) return 0xF703;
+    if (sym == XKB_KEY_Delete || sym == XKB_KEY_KP_Delete) return 0xF728;
+    if (sym == XKB_KEY_Home || sym == XKB_KEY_KP_Home) return 0xF729;
+    if (sym == XKB_KEY_End || sym == XKB_KEY_KP_End) return 0xF72B;
+    if (sym == XKB_KEY_Page_Up || sym == XKB_KEY_KP_Page_Up) return 0xF72C;
+    if (sym == XKB_KEY_Page_Down || sym == XKB_KEY_KP_Page_Down) return 0xF72D;
     if (sym >= XKB_KEY_F1 && sym <= XKB_KEY_F20) return (int32_t)(0xF704u + (uint32_t)(sym - XKB_KEY_F1));
     return 0;
 }
 
-void sb_sh_push_xkb_key(LinuxShell *s, uint32_t kc_xkb, uint32_t override_mods, bool use_override) {
+void sb_sh_push_xkb_key(LinuxShell *s, uint32_t kc_xkb, uint32_t override_mods, bool use_override, bool is_repeat) {
     if (!s->xkb_st) return;
     xkb_keysym_t sym = xkb_state_key_get_one_sym(s->xkb_st, kc_xkb);
     uint32_t raw_mods = use_override ? override_mods : sb_sh_xkb_mods(s->xkb_st);
     uint32_t mods = s->hk_recording ? sb_hk_recorder_mods(raw_mods) : sb_sh_normalize_mods(raw_mods);
+    uint32_t ev_mods = mods | (is_repeat ? UI_MOD_REPEAT : 0u);
     uint64_t ts = sb_sh_mono_ns();
 
     struct xkb_keymap *map = s->xkb_map ? s->xkb_map : xkb_state_get_keymap(s->xkb_st);
@@ -272,7 +276,7 @@ void sb_sh_push_xkb_key(LinuxShell *s, uint32_t kc_xkb, uint32_t override_mods, 
     if (named != 0) {
         sb_sh_xkb_compose_reset(s);
         uint32_t mac_kc = sb_hk_mac_keycode_for_sym(sym, 0u);
-        sb_sh_push_ev(s, (HostEvent){ .kind = GUI2_EV_KEY, .mods = mods, .a = named, .b = (int32_t)mac_kc, .t_ns = ts });
+        sb_sh_push_ev(s, (HostEvent){ .kind = GUI2_EV_KEY, .mods = ev_mods, .a = named, .b = (int32_t)mac_kc, .t_ns = ts });
         return;
     }
 
@@ -287,7 +291,7 @@ void sb_sh_push_xkb_key(LinuxShell *s, uint32_t kc_xkb, uint32_t override_mods, 
                     mac_kc = sb_hk_mac_keycode_for_sym(XKB_KEY_NoSymbol, keymap_level_ascii(map, kc_xkb, lay, 0));
                 }
             }
-            sb_sh_push_ev(s, (HostEvent){ .kind = GUI2_EV_KEY, .mods = mods, .a = (int32_t)cp, .b = (int32_t)mac_kc, .t_ns = ts });
+            sb_sh_push_ev(s, (HostEvent){ .kind = GUI2_EV_KEY, .mods = ev_mods, .a = (int32_t)cp, .b = (int32_t)mac_kc, .t_ns = ts });
         }
         return;
     }
@@ -298,6 +302,62 @@ void sb_sh_push_xkb_key(LinuxShell *s, uint32_t kc_xkb, uint32_t override_mods, 
     if (cp >= 32u && cp != 127u) {
         sb_sh_push_ev(s, (HostEvent){ .kind = GUI2_EV_TEXT, .mods = mods, .b = (int32_t)cp, .t_ns = ts });
     }
+}
+
+typedef struct {
+    bool tried;
+    int32_t (*get_core_kbd_id)(xcb_connection_t *conn);
+    struct xkb_keymap *(*keymap_new_from_device)(
+        struct xkb_context *ctx, xcb_connection_t *conn,
+        int32_t device_id, enum xkb_keymap_compile_flags flags);
+    struct xkb_state *(*state_new_from_device)(
+        struct xkb_keymap *keymap, xcb_connection_t *conn, int32_t device_id);
+} SbXkbX11Api;
+
+static SbXkbX11Api g_xkb_x11 = { 0 };
+
+#ifdef SB_XKB_TEST_HOOK
+typedef struct xkb_keymap *(*SbXkbTestDeviceFn)(struct xkb_context *ctx, xcb_connection_t *conn);
+SbXkbTestDeviceFn sb_sh_xkb_test_device_fn = NULL;
+bool sb_sh_xkb_test_device_override = false;
+#endif
+
+// Optionally load libxkbcommon-x11.so.0 via dlopen (zero new build-time or DT_NEEDED dependency)
+// so we read the X server's live keymap, including xmodmap and xkbcomp edits that leave
+// _XKB_RULES_NAMES unchanged.
+static struct xkb_keymap *xkb_x11_load_device_keymap(
+    struct xkb_context *ctx, xcb_connection_t *conn, struct xkb_state **out_state
+) {
+    if (out_state) *out_state = NULL;
+#ifdef SB_XKB_TEST_HOOK
+    if (sb_sh_xkb_test_device_override) {
+        return sb_sh_xkb_test_device_fn ? sb_sh_xkb_test_device_fn(ctx, conn) : NULL;
+    }
+#endif
+    if (!g_xkb_x11.tried) {
+        g_xkb_x11.tried = true;
+        void *dl = dlopen("libxkbcommon-x11.so.0", RTLD_LAZY | RTLD_LOCAL);
+        if (dl) {
+            void *f_id = dlsym(dl, "xkb_x11_get_core_keyboard_device_id");
+            void *f_km = dlsym(dl, "xkb_x11_keymap_new_from_device");
+            void *f_st = dlsym(dl, "xkb_x11_state_new_from_device");
+            if (f_id && f_km) {
+                memcpy(&g_xkb_x11.get_core_kbd_id, &f_id, sizeof(f_id));
+                memcpy(&g_xkb_x11.keymap_new_from_device, &f_km, sizeof(f_km));
+                memcpy(&g_xkb_x11.state_new_from_device, &f_st, sizeof(f_st));
+            } else {
+                dlclose(dl);
+            }
+        }
+    }
+    if (!g_xkb_x11.get_core_kbd_id || !g_xkb_x11.keymap_new_from_device) return NULL;
+    int32_t dev_id = g_xkb_x11.get_core_kbd_id(conn);
+    if (dev_id < 0) return NULL;
+    struct xkb_keymap *km = g_xkb_x11.keymap_new_from_device(ctx, conn, dev_id, XKB_KEYMAP_COMPILE_NO_FLAGS);
+    if (km && out_state && g_xkb_x11.state_new_from_device) {
+        *out_state = g_xkb_x11.state_new_from_device(km, conn, dev_id);
+    }
+    return km;
 }
 
 void sb_sh_xcb_xkb_reload(LinuxShell *s, bool force) {
@@ -324,7 +384,13 @@ void sb_sh_xcb_xkb_reload(LinuxShell *s, bool force) {
         return;
     }
 
-    if (val && val_len > 0) {
+    struct xkb_keymap *new_map = NULL;
+    struct xkb_state *dev_st = NULL;
+    if (s->xcb_xkb_event_base != 0u) {
+        new_map = xkb_x11_load_device_keymap(s->xkb_ctx, s->xcb_conn, &dev_st);
+    }
+
+    if (!new_map && val && val_len > 0) {
         const char *p = val;
         int rem = val_len;
         const char *fields[5] = { 0 };
@@ -343,8 +409,7 @@ void sb_sh_xcb_xkb_reload(LinuxShell *s, bool force) {
         rnames.options = fields[4];
     }
 
-    struct xkb_keymap *new_map = NULL;
-    if (rnames.layout) {
+    if (!new_map && rnames.layout) {
         new_map = xkb_keymap_new_from_names(s->xkb_ctx, &rnames, XKB_KEYMAP_COMPILE_NO_FLAGS);
     }
     if (!new_map && !s->xkb_map) {
@@ -352,7 +417,7 @@ void sb_sh_xcb_xkb_reload(LinuxShell *s, bool force) {
     }
 
     if (new_map) {
-        struct xkb_state *new_st = xkb_state_new(new_map);
+        struct xkb_state *new_st = dev_st ? dev_st : xkb_state_new(new_map);
         if (new_st) {
             if (s->xkb_st) xkb_state_unref(s->xkb_st);
             if (s->xkb_map) xkb_keymap_unref(s->xkb_map);
@@ -365,9 +430,14 @@ void sb_sh_xcb_xkb_reload(LinuxShell *s, bool force) {
                 s->xcb_xkb_rules_len = UINT16_MAX;
             }
             xkb_layout_index_t nl = xkb_keymap_num_layouts(new_map);
-            if (s->xcb_xkb_group >= nl) s->xcb_xkb_group = 0u;
-            if (s->xcb_xkb_group > 0u) {
-                xkb_state_update_mask(s->xkb_st, 0, 0, 0, 0, 0, s->xcb_xkb_group);
+            if (dev_st) {
+                uint8_t grp = (uint8_t)(xkb_state_serialize_layout(new_st, XKB_STATE_LAYOUT_EFFECTIVE) & 3u);
+                s->xcb_xkb_group = (grp < nl) ? grp : 0u;
+            } else {
+                if (s->xcb_xkb_group >= nl) s->xcb_xkb_group = 0u;
+                if (s->xcb_xkb_group > 0u) {
+                    xkb_state_update_mask(s->xkb_st, 0, 0, 0, 0, 0, s->xcb_xkb_group);
+                }
             }
             sb_sh_xkb_compose_reset(s);
             sb_hk_x11_regrab(s->hk, s->xcb_conn, s->xcb_root, s->xkb_map);
@@ -383,6 +453,10 @@ void sb_sh_xcb_xkb_init(LinuxShell *s) {
     s->xcb_xkb_group = 0u;
     s->xcb_xkb_rules_len = UINT16_MAX;
     s->xcb_xkb_rules_atom = XCB_ATOM_NONE;
+    s->xcb_rep.detectable = false;
+    sb_sh_xcb_repeat_reset(&s->xcb_rep);
+    s->xcb_hk_rep.detectable = false;
+    sb_sh_xcb_hk_reset(&s->xcb_hk_rep, &s->xcb_hk_grab_kc);
     if (!s->xcb_conn) return;
 
     const char *atom_name = "_XKB_RULES_NAMES";
@@ -457,6 +531,43 @@ void sb_sh_xcb_xkb_init(LinuxShell *s) {
                 .sequence = xcb_send_request(s->xcb_conn, XCB_REQUEST_CHECKED, parts + 2, &sel_pr)
             };
             free(xcb_request_check(s->xcb_conn, ck));
+
+            // Request detectable auto-repeat so held keys omit synthetic KeyRelease events.
+            struct {
+                uint8_t  major_opcode;
+                uint8_t  minor_opcode;
+                uint16_t length;
+                uint16_t device_spec;
+                uint16_t pad1;
+                uint32_t change;
+                uint32_t value;
+                uint32_t ctrls_to_change;
+                uint32_t auto_ctrls;
+                uint32_t auto_ctrl_values;
+            } pcf_req = {
+                0, 0, 0, SB_XKB_USE_CORE_KBD, 0u,
+                SB_XKB_PCF_DETECTABLE_REPEAT, SB_XKB_PCF_DETECTABLE_REPEAT, 0u, 0u, 0u,
+            };
+            parts[2].iov_base = &pcf_req;
+            parts[2].iov_len = sizeof(pcf_req);
+            parts[3].iov_base = NULL;
+            parts[3].iov_len = 0;
+            xcb_protocol_request_t pcf_pr = {
+                .count = 2, .ext = &g_xkb_ext, .opcode = SB_XKB_PER_CLIENT_FLAGS, .isvoid = 0
+            };
+            unsigned int pcf_seq = xcb_send_request(s->xcb_conn, XCB_REQUEST_CHECKED, parts + 2, &pcf_pr);
+            xcb_generic_error_t *pcf_err = NULL;
+            uint8_t *pcf_rep = (uint8_t *)xcb_wait_for_reply(s->xcb_conn, pcf_seq, &pcf_err);
+            if (pcf_rep && !pcf_err) {
+                uint32_t pcf_sup = 0u, pcf_val = 0u;
+                memcpy(&pcf_sup, pcf_rep + 8, sizeof(pcf_sup));
+                memcpy(&pcf_val, pcf_rep + 12, sizeof(pcf_val));
+                bool det = ((pcf_sup & pcf_val) & SB_XKB_PCF_DETECTABLE_REPEAT) != 0u;
+                s->xcb_rep.detectable = det;
+                s->xcb_hk_rep.detectable = det;
+            }
+            free(pcf_rep);
+            free(pcf_err);
         }
     }
 
@@ -467,7 +578,8 @@ void sb_sh_xcb_xkb_handle_event(LinuxShell *s, const xcb_generic_event_t *ev) {
     const uint8_t *raw = (const uint8_t *)ev;
     uint8_t xkb_type = raw[1];
     if (xkb_type == SB_XKB_EV_NEW_KBD_NOTIFY || xkb_type == SB_XKB_EV_MAP_NOTIFY) {
-        sb_sh_xcb_xkb_reload(s, false);
+        // Force reload: xmodmap and xkbcomp update the server keymap without changing _XKB_RULES_NAMES.
+        sb_sh_xcb_xkb_reload(s, true);
     } else if (xkb_type == SB_XKB_EV_STATE_NOTIFY) {
         // xcb_xkb_state_notify_event_t wire offsets: baseMods=10, latchedMods=11, lockedMods=12, group=13.
         uint8_t base_mods = raw[10];

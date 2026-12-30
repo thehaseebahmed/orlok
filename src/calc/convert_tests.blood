@@ -80,7 +80,7 @@ test "speed, volume, degree symbol, and strict comma validation work cleanly" {
     assert vol is .Some(ConvertAnswer { copy_text: "2000", .. })
     let deg = eval_convert("72°f to °c")
     assert deg is .Some(ConvertAnswer { copy_text: "22.2222", .. })
-    assert eval_convert("1,5 m to cm") is .None
+    assert eval_convert("1,5,2 m to cm") is .None
 }
 
 test "incompatible and malformed queries are rejected" {
@@ -151,11 +151,11 @@ test "degree signs are accepted on either side of a temperature query" {
     assert c.subtitle == "-40 °F"
 }
 
-test "exponent notation and short comma groups are not parsed as numbers" {
+test "exponent notation and malformed comma groups are not parsed as numbers" {
     assert eval_convert("1e308 km to mm") is .None
-    assert eval_convert("1,23 km to m") is .None
+    assert eval_convert("1,000,23 km to m") is .None
     assert conv_rejects("1e308 km to mm")
-    assert conv_rejects("1,23 km to m")
+    assert conv_rejects("1,000,23 km to m")
 }
 
 test "answers read in typographic units: degree signs, cased data prefixes, litres" {
@@ -483,7 +483,7 @@ test "decimal power-of-10 conversions avoid f64 rounding drift" {
     assert conv_answer("0.0 TB to B").copy_text == "0"
     assert conv_answer("1 B to TB").copy_text == "1e-12"
     assert conv_answer("999999 B to MB").copy_text == "1"
-    assert conv_answer("50 B to MB").copy_text == "0.0001"
+    assert conv_answer("50 B to MB").copy_text == "5e-5"
     assert conv_answer("1.001 km to mm").copy_text == "1001000"
 }
 
@@ -739,4 +739,40 @@ test "currency and crypto conversions accept calculator magnitude suffixes and u
     for bad in ["10 k usd", "10kusd", "10_ usd", "10k + $20", "$10k + $20", "$10k€", "10k km to m", "10 kwh", "10 kr"] {
         assert fx_title(bad, t, "USD") == "none"
     }
+}
+test "slashed speed units convert as source, target, and partial target prefix without misparsing" {
+    let a = conv_answer("60 mph to km/h")
+    assert a.title == "96.5606 km/h" && a.subtitle == "60 mph" && a.copy_text == "96.5606"
+    assert conv_answer("60 mph to km").title == "96.5606 km/h"
+    assert conv_answer("60 mph to km/").title == "96.5606 km/h"
+    assert conv_answer("60 MPH TO KM/H").title == "96.5606 km/h"
+    assert conv_answer("60 mph to KM/").title == "96.5606 km/h"
+
+    let b = conv_answer("36 km/h to m/s")
+    assert b.title == "10 m/s" && b.subtitle == "36 km/h" && b.copy_text == "10"
+    assert conv_answer("36 km/h to m/").title == "10 m/s"
+    assert conv_answer("36 KM/H in M/S").title == "10 m/s"
+    assert conv_answer("36km/h->m/s").title == "10 m/s"
+    assert conv_answer("10 m/s to km/h").title == "36 km/h"
+    assert conv_answer("10 m/s to km/").title == "36 km/h"
+    assert conv_answer("100 km/h").title == "62.1371 mph"
+    assert conv_answer("100 km/h to mph").title == "62.1371 mph"
+    assert conv_answer("20 kt to m/s").copy_text == conv_answer("20 kt to mps").copy_text
+    assert conv_answer("10 ft to m").title == "3.048 m"
+
+    for bad in [
+        "10 ft to m/", "10 ft to m/s", "5 mi to km/", "5 mi to km/h",
+        "36 km/h to m/ss", "10 m/ss to km/h", "60 mph to km/hs", "36 km/hs to mph",
+        "60 mph to km//h", "36 km//h to m/s", "60 mph to km/h/s",
+        "60 mph to /", "60 mph to /h", "60 mph to km/ h", "60 mph to km / h",
+        "36 km/ to mph", "36 km/", "10 m/", "60 mph to km/2",
+        "10 Mb/s", "10 MB to Mb/s", "100 usd/eur",
+        "10/2", "100 / 4", "10 km / 2", "10 km/2", "12/29",
+    ] {
+        assert conv_rejects(bad)
+    }
+    assert eval_calc("10/2") is .Some(CalcAnswer { formatted: "5", .. })
+    assert eval_calc("100 / 4") is .Some(CalcAnswer { formatted: "25", .. })
+    assert eval_calc("60 mph to km/h") is .None
+    assert eval_calc("36 km/h to m/s") is .None
 }

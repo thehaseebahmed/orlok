@@ -172,7 +172,7 @@ static bool switchblade_schedule_append_row(NSMutableString *out, size_t *out_by
     int cr, int cg, int cb_c, NSString *cal_hex,
     NSString *raw_cal_name, NSString *raw_title, NSString *raw_loc,
     NSString *raw_url, NSString *raw_notes,
-    long long s_tz, long long e_tz) {
+    long long s_tz, long long e_tz, bool is_birthday_cal) {
     NSString *title = g2_tsv_field_ns(raw_title ?: @"(Untitled)", 120);
     NSString *loc = g2_tsv_field_ns(raw_loc ?: @"", 160);
     NSString *rawUrlS = g2_tsv_field_ns(raw_url ?: @"", SB_SCHED_URL_MAX_BYTES);
@@ -191,9 +191,9 @@ static bool switchblade_schedule_append_row(NSMutableString *out, size_t *out_by
     if ([seen containsObject:dedupeKey]) return true;
     NSString *calName = g2_tsv_field_ns(raw_cal_name ?: @"Calendar", 48);
     NSString *row = [NSString stringWithFormat:
-        @"EV\t%lld\t%lld\t%d\t%d\t%d\t%d\t%@\t%@\t%@\t%@\t%@\t%@\t%lld\t%lld\n",
+        @"EV\t%lld\t%lld\t%d\t%d\t%d\t%d\t%@\t%@\t%@\t%@\t%@\t%@\t%lld\t%lld\t%d\n",
         s_ep, e_ep, all_day ? 1 : 0, cr, cg, cb_c, calName, title, loc, urlS, notes,
-        cal_hex ?: @"", s_tz, e_tz];
+        cal_hex ?: @"", s_tz, e_tz, is_birthday_cal ? 1 : 0];
     NSUInteger rowBytes = [row lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
     if (rowBytes == 0 || (size_t)rowBytes >= max_bytes || *out_bytes >= max_bytes - (size_t)rowBytes) {
         return false;
@@ -246,10 +246,12 @@ static void fetch_eventkit_events(EKEventStore *store, uint64_t days, uint64_t m
         long long e_tz = localtime_r(&e_time, &e_tm)
             ? (long long)e_tm.tm_gmtoff
             : (long long)[localTz secondsFromGMTForDate:(ev.endDate ?: ev.startDate)];
+        bool isBirthdayCal = (ev.calendar && ev.calendar.type == EKCalendarTypeBirthday)
+            || ev.birthdayContactIdentifier.length > 0;
         if (!switchblade_schedule_append_row(out, &outBytes, sizeof(g_sched_buf), seen, &count,
                 s_ep, e_ep, ev.isAllDay, cr, cg, cb_c, calHex,
                 ev.calendar.title, ev.title, ev.location,
-                ev.URL ? ev.URL.absoluteString : nil, ev.notes, s_tz, e_tz)) {
+                ev.URL ? ev.URL.absoluteString : nil, ev.notes, s_tz, e_tz, isBirthdayCal)) {
             break;
         }
     }

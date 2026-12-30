@@ -48,6 +48,7 @@ test "saving symlinked config files updates the target and keeps symlinks intact
             assert std.sys.Fs.lstat("$cfg/overrides.tsv")?.kind is std.sys.FileKind.Symlink
             assert std.sys.Fs.lstat("$tmp/ov-hop.tsv")?.kind is std.sys.FileKind.Symlink
             assert std.sys.Fs.read_text("$dots/overrides.tsv")? == ov_next
+            assert (std.sys.Fs.lstat("$dots/overrides.tsv")?.mode & 511u16) == 384u16
 
             // 4. app_save_bindings also preserves the overrides.tsv symlink and writes 0600.
             let st = test_launcher(ViewMode.Root, false)
@@ -67,6 +68,7 @@ test "saving symlinked config files updates the target and keeps symlinks intact
             assert host_write_config_text(dir_home, "weather.tsv", "city\tPortland\n")
             assert std.sys.Fs.lstat("$dir_store/config")?.kind is std.sys.FileKind.Symlink
             assert std.sys.Fs.read_text("$dots/weather.tsv")? == "city\tPortland\n"
+            assert (std.sys.Fs.lstat("$dots/weather.tsv")?.mode & 511u16) == 384u16
         }
     }
 }
@@ -106,12 +108,22 @@ test "config writes refuse dangling symlinks, symlink loops, directory targets, 
             assert !host_write_private_config(home, "overrides.tsv", "# x\n")
             assert std.sys.Fs.lstat("$cfg/overrides.tsv")?.kind is std.sys.FileKind.Symlink
 
-            // Symlinked opencode.password is never followed by config target resolution.
+            // Symlinked opencode.password and gif.tsv are never followed by config target resolution.
             let pw_target = "$tmp/pw.txt"
             std.sys.Fs.write(pw_target, std.bytes.of_str("keep"))?
             std.sys.Fs.symlink(pw_target, "$cfg/opencode.password")?
             assert host_resolve_config_target(home, "opencode.password") is .None
+            assert !host_write_config_text(home, "opencode.password", "nope")
             assert std.sys.Fs.read_text(pw_target)? == "keep"
+
+            let gif_target = "$tmp/gif-secret.tsv"
+            std.sys.Fs.write(gif_target, std.bytes.of_str("klipy_key\tkeep\n"))?
+            std.sys.Fs.symlink(gif_target, "$cfg/$GIF_CONFIG_FILE")?
+            assert host_resolve_config_target(home, GIF_CONFIG_FILE) is .None
+            assert !host_write_private_config(home, GIF_CONFIG_FILE, "klipy_key\tnope\n")
+            assert !host_write_config_text(home, GIF_CONFIG_FILE, "klipy_key\tnope\n")
+            assert std.sys.Fs.lstat("$cfg/$GIF_CONFIG_FILE")?.kind is std.sys.FileKind.Symlink
+            assert std.sys.Fs.read_text(gif_target)? == "klipy_key\tkeep\n"
         }
     }
 }

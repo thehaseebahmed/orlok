@@ -56,7 +56,13 @@ priv fn shell_open_app_url_ok(path: str) -> bool needs { switchblade_host.Deskto
 /// common terminals when `$TERMINAL` is unset or invalid, and exits 1 when none can be launched.
 priv fn linux_open_in_terminal_script() -> str {
     let d = "$"
-    "unset ARGV0 APPIMAGE APPDIR OWD; dir=\"${d}1\"; [ -d \"${d}dir\" ] || dir=\"${d}(dirname -- \"${d}dir\")\"; cd -- \"${d}dir\" || exit 1; is_exec() { case \"${d}1\" in */*) [ -f \"${d}1\" ] && [ -x \"${d}1\" ] ;; *) return 1 ;; esac; }; unset IFS; set -f; if [ -n \"${d}{TERMINAL:-}\" ]; then if bin=\"${d}(command -v -- \"${d}TERMINAL\" 2>/dev/null)\" && is_exec \"${d}bin\"; then nohup \"${d}bin\" >/dev/null 2>&1 </dev/null & exit 0; fi; set -- ${d}TERMINAL; if [ \"${d}#\" -gt 0 ] && bin=\"${d}(command -v -- \"${d}1\" 2>/dev/null)\" && is_exec \"${d}bin\"; then shift; nohup \"${d}bin\" \"${d}@\" >/dev/null 2>&1 </dev/null & exit 0; fi; fi; for t in xdg-terminal-exec ghostty kitty alacritty foot wezterm konsole gnome-terminal xterm; do if bin=\"${d}(command -v -- \"${d}t\" 2>/dev/null)\" && is_exec \"${d}bin\"; then nohup \"${d}bin\" >/dev/null 2>&1 </dev/null & exit 0; fi; done; exit 1"
+    "unset ARGV0 APPIMAGE APPDIR OWD; dir=\"${d}1\"; [ -d \"${d}dir\" ] || dir=\"${d}(dirname -- \"${d}dir\")\"; cd -- \"${d}dir\" || exit 1; is_exec() { case \"${d}1\" in */*) [ -f \"${d}1\" ] && [ -x \"${d}1\" ] ;; *) return 1 ;; esac; }; run_term() { tb=\"${d}1\"; shift; case \"${d}{tb##*/}:${d}#\" in ptyxis:0) nohup \"${d}tb\" --new-window --working-directory=\"${d}PWD\" >/dev/null 2>&1 </dev/null & ;; *) nohup \"${d}tb\" \"${d}@\" >/dev/null 2>&1 </dev/null & ;; esac; }; unset IFS; set -f; if [ -n \"${d}{TERMINAL:-}\" ]; then if bin=\"${d}(command -v -- \"${d}TERMINAL\" 2>/dev/null)\" && is_exec \"${d}bin\"; then run_term \"${d}bin\"; exit 0; fi; set -- ${d}TERMINAL; if [ \"${d}#\" -gt 0 ] && bin=\"${d}(command -v -- \"${d}1\" 2>/dev/null)\" && is_exec \"${d}bin\"; then shift; run_term \"${d}bin\" \"${d}@\"; exit 0; fi; fi; for t in xdg-terminal-exec ghostty kitty alacritty foot wezterm konsole gnome-terminal ptyxis xterm; do if bin=\"${d}(command -v -- \"${d}t\" 2>/dev/null)\" && is_exec \"${d}bin\"; then run_term \"${d}bin\"; exit 0; fi; done; exit 1"
+}
+
+/// POSIX `/bin/sh` body for Linux `open_in_editor`. Expects the target file in `$1`.
+priv fn linux_open_in_editor_script() -> str {
+    let d = "$"
+    "unset ARGV0 APPIMAGE APPDIR OWD; file=\"${d}1\"; unset IFS; set -f; is_exec() { case \"${d}1\" in */*) [ -f \"${d}1\" ] && [ -x \"${d}1\" ] ;; *) return 1 ;; esac; }; run_term() { tb=\"${d}1\"; shift; case \"${d}{tb##*/}\" in xdg-terminal-exec|foot) nohup \"${d}tb\" \"${d}@\" ${d}ed \"${d}file\" >/dev/null 2>&1 </dev/null & ;; wezterm) nohup \"${d}tb\" \"${d}@\" start -- ${d}ed \"${d}file\" >/dev/null 2>&1 </dev/null & ;; gnome-terminal|ptyxis) nohup \"${d}tb\" \"${d}@\" -- ${d}ed \"${d}file\" >/dev/null 2>&1 </dev/null & ;; xfce4-terminal|mate-terminal|terminator) nohup \"${d}tb\" \"${d}@\" -x ${d}ed \"${d}file\" >/dev/null 2>&1 </dev/null & ;; *) nohup \"${d}tb\" \"${d}@\" -e ${d}ed \"${d}file\" >/dev/null 2>&1 </dev/null & ;; esac; }; ed=\"${d}{VISUAL:-${d}EDITOR}\"; if [ -n \"${d}ed\" ]; then bin=\"${d}{ed%% *}\"; base=\"${d}{bin##*/}\"; case \"${d}base\" in nvim|vim|vi|hx|helix|nano|micro|kak|ne) if [ -n \"${d}{TERMINAL:-}\" ]; then if tb=\"${d}(command -v -- \"${d}TERMINAL\" 2>/dev/null)\" && is_exec \"${d}tb\"; then run_term \"${d}tb\"; exit 0; fi; set -- ${d}TERMINAL; if [ \"${d}#\" -gt 0 ] && tb=\"${d}(command -v -- \"${d}1\" 2>/dev/null)\" && is_exec \"${d}tb\"; then shift; run_term \"${d}tb\" \"${d}@\"; exit 0; fi; fi; for t in xdg-terminal-exec ghostty kitty alacritty foot wezterm konsole gnome-terminal ptyxis xterm; do if tb=\"${d}(command -v -- \"${d}t\" 2>/dev/null)\" && is_exec \"${d}tb\"; then run_term \"${d}tb\"; exit 0; fi; done ;; *) if command -v -- \"${d}bin\" >/dev/null 2>&1; then nohup ${d}ed \"${d}file\" >/dev/null 2>&1 </dev/null & exit 0; fi ;; esac; fi; nohup xdg-open \"${d}file\" >/dev/null 2>&1 </dev/null &"
 }
 
 /// POSIX `sh` check returning 0 iff `x-scheme-handler/opencode` has a registered default handler.
@@ -69,7 +75,7 @@ priv fn oc_linux_scheme_handler_script() -> str {
 /// exiting 0 only when both an executable `opencode` binary and a terminal emulator are found.
 priv fn oc_linux_term_launch_script() -> str {
     let d = "$"
-    "unset ARGV0 APPIMAGE APPDIR OWD; sid=\"${d}1\"; bin=\"${d}(command -v opencode 2>/dev/null || true)\"; if [ -z \"${d}bin\" ] || [ ! -x \"${d}bin\" ]; then bin=\"\"; if [ -n \"${d}HOME\" ]; then for c in \"${d}HOME/.opencode/bin/opencode\" \"${d}HOME/.local/bin/opencode\"; do if [ -x \"${d}c\" ]; then bin=\"${d}c\"; break; fi; done; fi; fi; if [ -z \"${d}bin\" ]; then for c in /usr/local/bin/opencode /usr/bin/opencode; do if [ -x \"${d}c\" ]; then bin=\"${d}c\"; break; fi; done; fi; [ -n \"${d}bin\" ] || exit 1; for t in \"${d}TERMINAL\" xdg-terminal-exec ghostty kitty alacritty foot wezterm konsole gnome-terminal x-terminal-emulator xterm; do [ -n \"${d}t\" ] && command -v \"${d}t\" >/dev/null 2>&1 || continue; case \"${d}{t##*/}\" in xdg-terminal-exec|foot) nohup \"${d}t\" \"${d}bin\" --session \"${d}sid\" </dev/null >/dev/null 2>&1 & ;; wezterm) nohup \"${d}t\" start -- \"${d}bin\" --session \"${d}sid\" </dev/null >/dev/null 2>&1 & ;; gnome-terminal) nohup \"${d}t\" -- \"${d}bin\" --session \"${d}sid\" </dev/null >/dev/null 2>&1 & ;; *) nohup \"${d}t\" -e \"${d}bin\" --session \"${d}sid\" </dev/null >/dev/null 2>&1 & ;; esac; exit 0; done; exit 1"
+    "unset ARGV0 APPIMAGE APPDIR OWD; sid=\"${d}1\"; bin=\"${d}(command -v opencode 2>/dev/null || true)\"; if [ -z \"${d}bin\" ] || [ ! -x \"${d}bin\" ]; then bin=\"\"; if [ -n \"${d}HOME\" ]; then for c in \"${d}HOME/.opencode/bin/opencode\" \"${d}HOME/.local/bin/opencode\"; do if [ -x \"${d}c\" ]; then bin=\"${d}c\"; break; fi; done; fi; fi; if [ -z \"${d}bin\" ]; then for c in /usr/local/bin/opencode /usr/bin/opencode; do if [ -x \"${d}c\" ]; then bin=\"${d}c\"; break; fi; done; fi; [ -n \"${d}bin\" ] || exit 1; for t in \"${d}TERMINAL\" xdg-terminal-exec ghostty kitty alacritty foot wezterm konsole gnome-terminal ptyxis x-terminal-emulator xterm; do [ -n \"${d}t\" ] && command -v \"${d}t\" >/dev/null 2>&1 || continue; case \"${d}{t##*/}\" in xdg-terminal-exec|foot) nohup \"${d}t\" \"${d}bin\" --session \"${d}sid\" </dev/null >/dev/null 2>&1 & ;; wezterm) nohup \"${d}t\" start -- \"${d}bin\" --session \"${d}sid\" </dev/null >/dev/null 2>&1 & ;; gnome-terminal|ptyxis) nohup \"${d}t\" -- \"${d}bin\" --session \"${d}sid\" </dev/null >/dev/null 2>&1 & ;; xfce4-terminal|mate-terminal|terminator) nohup \"${d}t\" -x \"${d}bin\" --session \"${d}sid\" </dev/null >/dev/null 2>&1 & ;; *) nohup \"${d}t\" -e \"${d}bin\" --session \"${d}sid\" </dev/null >/dev/null 2>&1 & ;; esac; exit 0; done; exit 1"
 }
 
 /// Open an OpenCode session on Linux: use `opencode://` only when a handler is registered, and
@@ -82,6 +88,53 @@ priv fn oc_open_session_linux(sid: str) -> bool needs { Shell } {
     }
     Shell.run_process("/bin/sh", ["-c", oc_linux_term_launch_script(), "_", sid.clone()])
 }
+
+/// POSIX `sh` launcher for macOS taking a validated `sid` as `$1`: resolves `opencode` using the
+/// same search order as `oc_detect_install`, writes a self-removing `0700` `.command` script in a
+/// private temp directory, and opens it with `open_bin` (default `.command` terminal, then
+/// Terminal.app) so no AppleScript Automation prompt is triggered.
+priv fn oc_macos_term_launch_script_with(open_bin: str, sys_dirs: str) -> str {
+    let d = "$"
+    "sid=\"${d}1\"; case \"${d}sid\" in \"\"|*[!A-Za-z0-9_-]*) exit 1 ;; esac; bin=\"${d}(command -v opencode 2>/dev/null || true)\"; if [ -z \"${d}bin\" ] || [ ! -f \"${d}bin\" ] || [ ! -x \"${d}bin\" ]; then bin=\"\"; if [ -n \"${d}{HOME:-}\" ]; then for c in \"${d}HOME/.opencode/bin/opencode\" \"${d}HOME/.local/bin/opencode\"; do if [ -f \"${d}c\" ] && [ -x \"${d}c\" ]; then bin=\"${d}c\"; break; fi; done; fi; fi; if [ -z \"${d}bin\" ]; then for sd in $sys_dirs \"\"; do [ -n \"${d}sd\" ] || continue; c=\"${d}sd/opencode\"; if [ -f \"${d}c\" ] && [ -x \"${d}c\" ]; then bin=\"${d}c\"; break; fi; done; fi; [ -n \"${d}bin\" ] || exit 1; sq() { q=\"'\"; s=\"${d}1\"; out=\"\"; while :; do case \"${d}s\" in *\"${d}q\"*) out=\"${d}out${d}{s%%${d}q*}${d}q\\\\${d}q${d}q\"; s=\"${d}{s#*${d}q}\";; *) printf '%s%s%s%s' \"${d}q\" \"${d}out\" \"${d}s\" \"${d}q\"; return ;; esac; done; }; umask 077; tmp=\"${d}{TMPDIR:-/tmp}\"; tmp=\"${d}{tmp%/}\"; dir=\"${d}(mktemp -d \"${d}tmp/sb-oc.XXXXXX\")\" || exit 1; dir=\"${d}(cd -- \"${d}dir\" && pwd -P)\" || exit 1; cmd=\"${d}dir/opencode.command\"; qdir=\"${d}(sq \"${d}dir\")\"; qcmd=\"${d}(sq \"${d}cmd\")\"; qbin=\"${d}(sq \"${d}bin\")\"; qsid=\"${d}(sq \"${d}sid\")\"; printf '#!/bin/sh\\ncd -- \"${d}{HOME:-/}\" 2>/dev/null || cd / || exit 1\\nrm -f -- %s\\nrmdir -- %s 2>/dev/null || true\\nexec %s --session %s\\n' \"${d}qcmd\" \"${d}qdir\" \"${d}qbin\" \"${d}qsid\" > \"${d}cmd\" && chmod 0700 \"${d}cmd\" || { rm -rf -- \"${d}dir\"; exit 1; }; ob=\"$open_bin\"; if \"${d}ob\" \"${d}cmd\" >/dev/null 2>&1 || \"${d}ob\" -a Terminal \"${d}cmd\" >/dev/null 2>&1; then exit 0; fi; rm -rf -- \"${d}dir\"; exit 1"
+}
+
+priv fn oc_macos_term_launch_script() -> str {
+    oc_macos_term_launch_script_with("/usr/bin/open", "/opt/homebrew/bin /usr/local/bin /usr/bin")
+}
+
+/// Open an OpenCode session on macOS: try `opencode://` first (the macOS host checks
+/// `URLForApplicationToOpenURL:` and returns false without prompting when no handler exists), and
+/// otherwise fall back to launching `opencode --session <sid>` in a terminal.
+priv fn oc_open_session_macos(sid: str) -> bool needs { Shell } {
+    if !oc_sid_is_valid(sid) { return false }
+    if open_url_opened("opencode://session/$sid") { return true }
+    Shell.run_process("/bin/sh", ["-c", oc_macos_term_launch_script(), "_", sid.clone()])
+}
+
+/// POSIX `sh` launcher taking a validated SSH host alias as `$1`: starts `ssh -- "$1"` detached
+/// in a terminal emulator, exiting 0 only when both `ssh` and a terminal emulator are found.
+priv fn ssh_linux_term_launch_script() -> str {
+    let d = "$"
+    "unset ARGV0 APPIMAGE APPDIR OWD; host=\"${d}1\"; bin=\"${d}(command -v ssh 2>/dev/null || true)\"; [ -n \"${d}bin\" ] && [ -x \"${d}bin\" ] || exit 1; for t in \"${d}TERMINAL\" xdg-terminal-exec ghostty kitty alacritty foot wezterm konsole gnome-terminal ptyxis x-terminal-emulator xterm; do [ -n \"${d}t\" ] && command -v \"${d}t\" >/dev/null 2>&1 || continue; case \"${d}{t##*/}\" in xdg-terminal-exec|foot) nohup \"${d}t\" \"${d}bin\" -- \"${d}host\" </dev/null >/dev/null 2>&1 & ;; wezterm) nohup \"${d}t\" start -- \"${d}bin\" -- \"${d}host\" </dev/null >/dev/null 2>&1 & ;; gnome-terminal|ptyxis) nohup \"${d}t\" -- \"${d}bin\" -- \"${d}host\" </dev/null >/dev/null 2>&1 & ;; xfce4-terminal|mate-terminal|terminator) nohup \"${d}t\" -x \"${d}bin\" -- \"${d}host\" </dev/null >/dev/null 2>&1 & ;; *) nohup \"${d}t\" -e \"${d}bin\" -- \"${d}host\" </dev/null >/dev/null 2>&1 & ;; esac; exit 0; done; exit 1"
+}
+
+/// Connect to a strictly validated SSH host alias in the user's terminal without interpolating
+/// `alias` into any shell command string.
+priv fn ssh_open_in_terminal(alias: str, platform: Platform) -> bool needs { Shell } {
+    if !ssh_alias_is_safe(alias) { return false }
+    match platform {
+        Platform.Linux => Shell.run_process("/bin/sh", ["-c", ssh_linux_term_launch_script(), "_", alias.clone()])
+        Platform.MacOS => Shell.run_process("/usr/bin/open", ["ssh://${alias}"])
+        Platform.Windows => {
+            if Shell.run_process("wt.exe", ["new-tab", "--", "ssh.exe", "--", alias.clone()]) {
+                true
+            } else {
+                Shell.run_process("cmd.exe", ["/c", "start", "", "ssh.exe", "--", alias.clone()])
+            }
+        }
+    }
+}
+
 /// `Shell` backed by `DesktopHost`, `std.sys.Fs`, and `std.sys.Process`.
 pub layer Shell.Live: Shell needs { switchblade_host.DesktopHost, std.sys.Fs, std.sys.Process } {
     fn open_url(url: str) -> bool {
@@ -117,9 +170,7 @@ pub layer Shell.Live: Shell needs { switchblade_host.DesktopHost, std.sys.Fs, st
             return ()
         }
         if host_is_linux() {
-            let d = "$"
-            let sh = "unset ARGV0 APPIMAGE APPDIR OWD; file=\"${d}1\"; unset IFS; set -f; is_exec() { case \"${d}1\" in */*) [ -f \"${d}1\" ] && [ -x \"${d}1\" ] ;; *) return 1 ;; esac; }; run_term() { tb=\"${d}1\"; shift; case \"${d}{tb##*/}\" in xdg-terminal-exec|foot) nohup \"${d}tb\" \"${d}@\" ${d}ed \"${d}file\" >/dev/null 2>&1 </dev/null & ;; wezterm) nohup \"${d}tb\" \"${d}@\" start -- ${d}ed \"${d}file\" >/dev/null 2>&1 </dev/null & ;; gnome-terminal) nohup \"${d}tb\" \"${d}@\" -- ${d}ed \"${d}file\" >/dev/null 2>&1 </dev/null & ;; *) nohup \"${d}tb\" \"${d}@\" -e ${d}ed \"${d}file\" >/dev/null 2>&1 </dev/null & ;; esac; }; ed=\"${d}{VISUAL:-${d}EDITOR}\"; if [ -n \"${d}ed\" ]; then bin=\"${d}{ed%% *}\"; base=\"${d}{bin##*/}\"; case \"${d}base\" in nvim|vim|vi|hx|helix|nano|micro|kak|ne) if [ -n \"${d}{TERMINAL:-}\" ]; then if tb=\"${d}(command -v -- \"${d}TERMINAL\" 2>/dev/null)\" && is_exec \"${d}tb\"; then run_term \"${d}tb\"; exit 0; fi; set -- ${d}TERMINAL; if [ \"${d}#\" -gt 0 ] && tb=\"${d}(command -v -- \"${d}1\" 2>/dev/null)\" && is_exec \"${d}tb\"; then shift; run_term \"${d}tb\" \"${d}@\"; exit 0; fi; fi; for t in xdg-terminal-exec ghostty kitty alacritty foot wezterm konsole gnome-terminal xterm; do if tb=\"${d}(command -v -- \"${d}t\" 2>/dev/null)\" && is_exec \"${d}tb\"; then run_term \"${d}tb\"; exit 0; fi; done ;; *) if command -v -- \"${d}bin\" >/dev/null 2>&1; then nohup ${d}ed \"${d}file\" >/dev/null 2>&1 </dev/null & exit 0; fi ;; esac; fi; nohup xdg-open \"${d}file\" >/dev/null 2>&1 </dev/null &"
-            let _ = shell_exec_ok("/bin/sh", ["-c", sh, "_", path.clone()])
+            let _ = shell_exec_ok("/bin/sh", ["-c", linux_open_in_editor_script(), "_", path.clone()])
         } else {
             let _ = shell_exec_ok("/usr/bin/open", ["-t", path.clone()])
         }
@@ -164,17 +215,53 @@ pub layer Shell.Live: Shell needs { switchblade_host.DesktopHost, std.sys.Fs, st
             switchblade_host.DesktopHost.pick_import(host.raw, mut dst)
         }
         if n == 0 {
-            ""
+            return ""
+        } else if n == LAUNCHER_IMPORT_ERR_RAYCONFIG_TOO_LARGE {
+            return "$LAUNCHER_IMPORT_ERR_TAG$RAYCONFIG_TOO_LARGE_ISSUE"
         } else if n < 0 {
-            "ERROR"
-        } else {
-            let len = n.to_u64()
-            if len > cap {
-                "ERROR"
-            } else {
-                launcher_import_decode_framed(buf.view_range(0, len))
+            return "ERROR"
+        }
+        let len = n.to_u64()
+        if len > cap { return "ERROR" }
+        let framed = buf.view_range(0, len)
+        let first = launcher_import_decode_framed(framed)
+        let need_pw = "$LAUNCHER_IMPORT_ERR_TAG$RAYCONFIG_PASSWORD_REQUIRED_ISSUE"
+        if first != need_pw || len <= LAUNCHER_IMPORT_PREFIX_BYTES || framed[0] != 'R' {
+            return first
+        }
+        let payload = framed[LAUNCHER_IMPORT_PREFIX_BYTES..len]
+        let pw_cap: u64 = 1024
+        let pw_buf = std.bytes.Bytes.zeroed(pw_cap)
+        defer rc_wipe_bytes(mut pw_buf)
+        let retry: u64 = 0
+        for _attempt: u64 in 0..5 {
+            rc_wipe_bytes(mut pw_buf)
+            let pn = {
+                let dst: [u8] = pw_buf.slice_mut(0, pw_cap)
+                switchblade_host.DesktopHost.import_password(host.raw, retry, mut dst)
+            }
+            if pn == 0 { return "" }
+            if pn == -2 {
+                retry = 1
+                continue
+            }
+            if pn < 0 || pn.to_u64() > pw_cap {
+                return "${LAUNCHER_IMPORT_ERR_TAG}Couldn't read passphrase."
+            }
+            let res = import_rayconfig_unwrap_with_password(payload, .Some(pw_buf.view_range(0, pn.to_u64())))
+            rc_wipe_bytes(mut pw_buf)
+            match res {
+                .Ok(text) => return "$LAUNCHER_IMPORT_RAY_TAG$text"
+                .Err(issue) => {
+                    if issue == RAYCONFIG_WRONG_PASSWORD_ISSUE {
+                        retry = 1
+                    } else {
+                        return "$LAUNCHER_IMPORT_ERR_TAG$issue"
+                    }
+                }
             }
         }
+        "$LAUNCHER_IMPORT_ERR_TAG$RAYCONFIG_WRONG_PASSWORD_ISSUE"
     }
 
     fn review_import(host: HostHandle, plan: ImportPlan, expanding: bool) -> bool {

@@ -685,6 +685,30 @@ test "tool summary collapses calls into counted human labels in first-seen order
     assert ChatState.tool_summary(ChatState.demo()) == "1 Execute, 2 Web Search"
 }
 
+test "approved shell commands are counted once each in the status line (#995)" {
+    let st = ChatState.new(3)
+    let _ = ChatState.begin_turn(mut st, "Run the tests", 1_000)
+    let sid = ChatState.session_id(st)
+    let dec = OcSseDecoder {}
+    oc_sse_begin_turn(mut dec, sid, false)
+    for (ev, extra, want) in [
+        ("session.tool.input.started", "\"id\":\"c1\",\"name\":\"bash\"", "1 Execute"),
+        ("session.tool.called", "\"id\":\"c1\",\"name\":\"bash\"", "1 Execute"),
+        ("permission.asked", "\"id\":\"per_9\",\"action\":\"bash\"", "1 Execute"),
+        ("permission.replied", "\"reply\":\"once\"", "1 Execute"),
+        ("session.tool.success", "\"id\":\"c1\"", "1 Execute"),
+        ("session.tool.input.started", "\"id\":\"c2\",\"name\":\"bash\"", "2 Execute"),
+        ("session.tool.called", "\"id\":\"c2\",\"name\":\"bash\"", "2 Execute"),
+        ("permission.asked", "\"id\":\"per_10\",\"action\":\"bash\"", "2 Execute"),
+        ("permission.replied", "\"reply\":\"once\"", "2 Execute"),
+        ("session.tool.success", "\"id\":\"c2\"", "2 Execute"),
+    ] {
+        let evs = oc_decode_sse_json(mut dec, "{\"type\":\"$ev\",\"data\":{\"sessionID\":\"$sid\",$extra}}")
+        let _ = ChatState.apply_batch(mut st, evs, 2_000)
+        assert ChatState.tool_summary(st) == want
+    }
+}
+
 test "the chat view shows one calm status line and keeps every glyph on the spine" {
     let st = ChatState.demo()
     let _s: str = ChatState.begin_turn(mut st, "And under ARC?", 5_000_000_000)

@@ -7,11 +7,12 @@ priv fn app_link_preview_cache_dir(home: str) -> str {
 
 priv fn app_unlink_evicted_clip_files(mut st: LauncherState) needs { Store } {
     let evicted = ClipboardHistory.drain_evicted_images(mut st.clipboard)
-    if !st.is_live() { return () }
+    if !st.is_live() || evicted.len() == 0 { return () }
+    let live = clip_referenced_paths(st.clipboard.items)
     let img_dir = host_data_path(st.home, "clip-images")
     let lp_dir = app_link_preview_cache_dir(st.home)
     for p in evicted {
-        if preview_unlink_ok(p, lp_dir) || preview_unlink_ok(p, img_dir) {
+        if !live.contains_str(p) && (preview_unlink_ok(p, lp_dir) || preview_unlink_ok(p, img_dir)) {
             host_unlink_file(p)
         }
     }
@@ -57,9 +58,10 @@ priv fn app_maybe_fetch_selected_link(mut st: LauncherState, host: HostHandle, n
         LinkPreviewStatus.Ready => fetched_s > 0 && now_s > fetched_s + LINK_TTL_S,
         LinkPreviewStatus.Failed => fetched_s > 0 && now_s > fetched_s + LINK_NEG_TTL_S,
     }
-    if !need || st.live.link_in_flight_url == st.clipboard.items[idx].text { return () }
+    if !need { return () }
     if !(preview_policy(st.clipboard.items[idx].text) is PreviewPolicy.Fetchable) { return () }
-    let url = st.clipboard.items[idx].text.clone()
+    let url = lp_normalize_fetch_url(st.clipboard.items[idx].text)
+    if st.live.link_in_flight_url == url { return () }
     if st.live.link_budget_window_ns == 0 || now_ns >= st.live.link_budget_window_ns + 60_000_000_000 {
         st.live.link_budget_window_ns = now_ns
         st.live.link_budget_used = 0

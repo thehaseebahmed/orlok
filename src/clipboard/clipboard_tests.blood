@@ -254,6 +254,26 @@ test "relative time and meta label format seconds, minutes, hours, days, and lin
     assert h.items[0].line_count == 3
 }
 
+test "poll decode accepts exact CLIP_MAX_BYTES and rejects oversized reads before UTF-8 tail trim" {
+    assert CLIP_POLL_CAP == CLIP_MAX_BYTES + 5
+    let raw = std.bytes.Bytes.with_capacity(CLIP_POLL_CAP)
+    for _: u64 in 0..CLIP_MAX_BYTES { raw.push_byte('a') }
+    let exact = clip_decode_poll_text(raw.view_of(), CLIP_MAX_BYTES)
+    assert (exact ?? "").len() == CLIP_MAX_BYTES
+    // Trailing invalid byte must not be trimmed back down to CLIP_MAX_BYTES by host_bytes_to_str.
+    raw.push_byte(0xff)
+    assert clip_decode_poll_text(raw.view_of(), CLIP_MAX_BYTES + 1) is .None
+    // Multi-byte UTF-8 scalars past CLIP_MAX_BYTES are also rejected without storing a prefix.
+    let h = clip_test_history()
+    let base = clip_test_repeat_ascii(CLIP_MAX_BYTES)
+    assert !ClipboardHistory.record(mut h, "${base}Z", 10)
+    assert !ClipboardHistory.record(mut h, "${base}é", 20)
+    assert !ClipboardHistory.record(mut h, "${base}😀", 30)
+    assert h.items.len() == 0
+    assert ClipboardHistory.record(mut h, base, 40)
+    assert h.items.len() == 1 && h.items[0].text.len() == CLIP_MAX_BYTES
+}
+
 test "poll cap exceeds record cap and promote + clip_row_for_id preserve identity" {
     assert CLIP_POLL_CAP > CLIP_MAX_BYTES
     let h = ClipboardHistory.demo(1000)
@@ -430,7 +450,8 @@ test "filter_by restricts each tab, applies the query and floats pinned first" {
     assert ClipboardHistory.filter_by(h, "MAIN run", ClipFilter.Code).len() == 1
     assert ClipboardHistory.filter_by(h, "main", ClipFilter.Links).len() == 0
     assert ClipboardHistory.filter_by(h, "1920x1080", ClipFilter.Images).len() == 1
-    assert ClipboardHistory.filter_by(h, "shot.png", ClipFilter.All).len() == 1
+    assert ClipboardHistory.filter_by(h, "image", ClipFilter.All).len() == 1
+    assert ClipboardHistory.filter_by(h, "shot.png", ClipFilter.All).len() == 0
     assert ClipboardHistory.filter_by(h, "missing", ClipFilter.Images).len() == 0
     assert ClipboardHistory.filter_by(h, "docs", ClipFilter.Pinned).len() == 1
     assert ClipboardHistory.filter_by(h, "note", ClipFilter.Pinned).len() == 0
@@ -456,7 +477,7 @@ test "record_image stores an image clip and rejects empty paths, zero sizes and 
     assert e.text == "/tmp/switchblade-demo/Shot.png"
     assert e.image_path == "/tmp/switchblade-demo/Shot.png"
     assert e.preview == "Image (1920×1080)"
-    assert e.lower == "image 1920x1080 /tmp/switchblade-demo/shot.png"
+    assert e.lower == "image 1920x1080"
     assert e.img_w == 1920
     assert e.img_h == 1080
     assert e.char_count == 0

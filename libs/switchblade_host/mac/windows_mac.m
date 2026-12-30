@@ -23,6 +23,8 @@
 #include <unistd.h>
 
 #include "desktop_internal.h"
+#define SB_WIN_ACTIONS_MAC_IMPL
+#include "window_actions.h"
 
 // Private AppKit/HIToolbox symbol available on macOS 10.10–26 that maps an AXUIElementRef window
 // back to its CGWindowID so on-screen z-order and AX titles match 1:1. Weak-imported so we fall
@@ -406,14 +408,19 @@ static AXUIElementRef wins_find_ax_window_mode(pid_t pid, uint32_t wid, bool exa
 static AXUIElementRef wins_find_ax_window(pid_t pid, uint32_t wid) { return wins_find_ax_window_mode(pid, wid, false); }
 static AXUIElementRef wins_find_ax_window_exact(pid_t pid, uint32_t wid32) { return wins_find_ax_window_mode(pid, wid32, true); }
 
-uint64_t switchblade_mac_windows_request(uint64_t host) {
-    wins_ensure_init();
-    uint64_t target = switchblade_desktop_live_host(host);
-    if (!target) return 0uLL;
+static void wins_publish_snapshot(uint64_t target) {
+    if (!target) return;
     dispatch_async(g_wins_enum_q, ^{
         wins_enumerate_into_slot();
         switchblade_desktop_notify_host(target, SWITCHBLADE_MENU_WINDOWS_READY);
     });
+}
+
+uint64_t switchblade_mac_windows_request(uint64_t host) {
+    wins_ensure_init();
+    uint64_t target = switchblade_desktop_live_host(host);
+    if (!target) return 0uLL;
+    wins_publish_snapshot(target);
     return 1uLL;
 }
 
@@ -423,25 +430,22 @@ uint64_t switchblade_mac_windows_read(uint64_t host, uint8_t *buf, uint64_t cap)
 }
 
 uint64_t switchblade_mac_windows_action(uint64_t host, uint64_t wid, uint64_t pid_u, uint64_t op) {
-    (void)host;
     wins_ensure_init();
     if (pid_u == 0uLL || pid_u > 0x7FFFFFFFuLL) return 0uLL;
-    if (op < SWITCHBLADE_WIN_OP_FOCUS || op > SWITCHBLADE_WIN_OP_QUIT) return 0uLL;
     pid_t pid = (pid_t)pid_u;
     if (pid == getpid()) return 0uLL;
+    uint64_t target = switchblade_desktop_live_host(host);
+    if (!sb_win_action_can_dispatch(op, wid, AXIsProcessTrusted(), _AXUIElementGetWindow != NULL, target != 0uLL)) {
+        return 0uLL;
+    }
     uint32_t wid32 = (uint32_t)wid;
+    if (sb_win_action_requires_exact(op) && !sb_win_cg_window_alive(pid, wid32)) return 0uLL;
 
     dispatch_async(g_wins_action_q, ^{
         @autoreleasepool {
             NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-            if (!app || app.terminated) return;
-
-            if (op == SWITCHBLADE_WIN_OP_QUIT) {
-                (void)[app terminate];
-                return;
-            }
-
             if (op == SWITCHBLADE_WIN_OP_FOCUS) {
+                if (!app || app.terminated) return;
                 AXUIElementRef win = wins_find_ax_window(pid, wid32);
                 if (win) {
                     AXUIElementSetMessagingTimeout(win, 0.15f);
@@ -476,29 +480,8 @@ uint64_t switchblade_mac_windows_action(uint64_t host, uint64_t wid, uint64_t pi
                 return;
             }
 
-            if (op == SWITCHBLADE_WIN_OP_CLOSE) {
-                AXUIElementRef win = wins_find_ax_window(pid, wid32);
-                if (win) {
-                    AXUIElementSetMessagingTimeout(win, 0.15f);
-                    CFTypeRef btn = NULL;
-                    if (AXUIElementCopyAttributeValue(win, kAXCloseButtonAttribute, &btn) == kAXErrorSuccess && btn) {
-                        (void)AXUIElementPerformAction((AXUIElementRef)btn, kAXPressAction);
-                        CFRelease(btn);
-                    }
-                    CFRelease(win);
-                }
-                return;
-            }
-
-            if (op == SWITCHBLADE_WIN_OP_MINIMIZE) {
-                AXUIElementRef win = wins_find_ax_window(pid, wid32);
-                if (win) {
-                    AXUIElementSetMessagingTimeout(win, 0.15f);
-                    bool cur = wins_ax_is_bool_true(win, kAXMinimizedAttribute);
-                    (void)AXUIElementSetAttributeValue(win, kAXMinimizedAttribute, cur ? kCFBooleanFalse : kCFBooleanTrue);
-                    CFRelease(win);
-                }
-            }
+            sb_win_mac_run_mutation(op, app, pid, wid32, target, wins_find_ax_window_exact,
+                                    wins_ax_is_bool_true, wins_publish_snapshot);
         }
     });
     return 1uLL;

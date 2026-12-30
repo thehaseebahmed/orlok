@@ -45,6 +45,14 @@ priv fn translate_net_spec(text: str, src: str, dst: str) -> Option<HttpSpec> {
         })
 }
 
+/// True when `text` is valid for Google Translate except its percent-encoded URL exceeds `HTTP_MAX_URL_LEN`.
+priv fn translate_net_url_too_long(text: str, src: str, dst: str) -> bool {
+    match translate_net_spec(text, src, dst) {
+        .Some(spec) => spec.url.len() > HTTP_MAX_URL_LEN
+        .None => false
+    }
+}
+
 /// Cancel any in-flight Google Translate request and clear its active slot on `HttpRouter`.
 priv fn translate_net_cancel(mut http: HttpRouter, host: HostHandle) needs { Http } {
     if http.tr.req_id != 0 {

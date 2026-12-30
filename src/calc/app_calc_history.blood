@@ -7,7 +7,7 @@ priv fn app_record_calc_history_row(mut st: LauncherState, row: DisplayRow, now_
     if !row_is_calc_history_candidate(row) { return () }
     let category: str = if row.kind is DisplayRowKind.Calc { "Calculator" } else { row.kind_label.clone() }
     CalcHistory.record(mut st.calc_history, now_s, CalcHistoryEntry { category: category.clone(), expr: row.answer_from.clone(), title: row.title.clone(), copy_text: row.copy_text.clone() })
-    save_calc_history_tsv(st.home, CalcHistory.encode_tsv(st.calc_history))
+    let _ = save_calc_history(st.home, st.calc_history)
 }
 
 /// The ⌘K action list for a selected history entry: copy, paste, copy expression & answer, then a
@@ -56,14 +56,14 @@ priv fn app_exec_calc_history_action(mut st: LauncherState, host: HostHandle, ac
         RowActionKind.CalcHistoryDelete => if has_sel {
             let _ = (try st.calc_history.items.remove(st.calc_history.filtered[idx])).ok()
             app_calc_history_refilter(mut st)
-            save_calc_history_tsv(st.home, CalcHistory.encode_tsv(st.calc_history))
+            let _ = save_calc_history(st.home, st.calc_history)
         }
         RowActionKind.CalcHistoryClear => {
             st.calc_history.items.clear()
             st.calc_history.filtered = []
             st.selected = 0
             st.dirty = true
-            save_calc_history_tsv(st.home, CalcHistory.encode_tsv(st.calc_history))
+            let _ = save_calc_history(st.home, st.calc_history)
         }
         _ => ()
     }

@@ -1,0 +1,94 @@
+/// Timer duration and label parsing: trailing punctuation after units and compound separators.
+namespace switchblade
+
+test "timers: punctuation after space-separated and attached units separates the label" {
+    let cases: Vec<(str, i64, str)> = [
+        ("timer 45 seconds, tea", 45, "tea"),
+        ("timer 2 hours: laundry", 7200, "laundry"),
+        ("timer 10 min; stretch", 600, "stretch"),
+        ("timer 10 min - stretch", 600, "stretch"),
+        ("timer 45 seconds,tea", 45, "tea"),
+        ("timer 2 hours:laundry", 7200, "laundry"),
+        ("timer 45 seconds,", 45, ""),
+        ("timer 2 hours:", 7200, ""),
+        ("timer 45s, tea", 45, "tea"),
+        ("timer 2h: laundry", 7200, "laundry"),
+        ("timer 1.5 hours, roast", 5400, "roast"),
+        ("timer 45 seconds, tea, please", 45, "tea, please"),
+        ("timer 2 hours: 30 pushups", 7200, "30 pushups"),
+        ("timer 1 hour, 30 minutes tea", 5400, "tea"),
+        ("timer 1 hour, 30 minutes, tea", 5400, "tea"),
+        ("timer 1 hour, 30 minutes: tea", 5400, "tea"),
+        ("timer 1h, 30m laundry", 5400, "laundry"),
+        ("timer 5, tea", 300, "tea"),
+        ("timer 1:30 tea", 90, "tea"),
+        ("timer 1:30, tea", 90, "tea"),
+        ("timer 45 seconds tea", 45, "tea"),
+        ("timer 10 min", 600, ""),
+        ("timer 5 meetings, sync", 300, "meetings, sync"),
+        ("timer 5 meetings: sync", 300, "meetings: sync"),
+        ("timer 5 second-half", 300, "second-half"),
+        ("timer 5 s-tier", 300, "s-tier"),
+        ("timer 5m -flag", 300, "-flag"),
+        ("timer 5m :)", 300, ":)"),
+        ("timer 45 seconds, 3pm", 45, "3pm"),
+        ("pomodoro 25 minutes, deep work", 1500, "deep work"),
+        ("pomodoro 25 minutes,", 1500, "Pomodoro"),
+    ]
+    for (query, want_secs, want_label) in cases {
+        let got = timer_parse_query(query)
+        assert timers_test_secs(got) == want_secs && timers_test_label(got) == want_label
+    }
+    let bare_s = timer_parse_bare_spec("45 seconds, tea")
+    assert timers_test_secs(bare_s) == 45 && timers_test_label(bare_s) == "tea"
+    let bare_h = timer_parse_bare_spec("2 hours: laundry")
+    assert timers_test_secs(bare_h) == 7200 && timers_test_label(bare_h) == "laundry"
+    let bare_hm = timer_parse_bare_spec("1 hour, 30 minutes tea")
+    assert timers_test_secs(bare_hm) == 5400 && timers_test_label(bare_hm) == "tea"
+    // Comma without whitespace does not merge digits into a compound duration.
+    let comma_num = timer_parse_query("timer 1,5")
+    assert timers_test_secs(comma_num) == 60
+    // Incomplete or invalid clocks still fail instead of reading as bare minutes.
+    assert timer_parse_query("timer 5:") is .None
+    assert timer_parse_query("timer 1:99") is .None
+}
+
+test "timers: labels starting with a number stay in the label and round-trip through copy_text" {
+    let cases: Vec<(str, i64, str)> = [
+        ("timer 10m 2 eggs", 600, "2 eggs"),
+        ("timer 10m, 2 eggs", 600, "2 eggs"),
+        ("timer 25m 5 whys", 1500, "5 whys"),
+        ("timer 5m 100 pushups", 300, "100 pushups"),
+        ("timer 5m - 2 eggs", 300, "2 eggs"),
+        ("timer 5m 2 eggs", 300, "2 eggs"),
+        ("timer 30m 2nd wash", 1800, "2nd wash"),
+        ("timer 30s 2 eggs", 30, "2 eggs"),
+        ("timer 1:30 2 eggs", 90, "2 eggs"),
+        ("timer 10 2 eggs", 600, "2 eggs"),
+        ("timer 1h 30m 2 eggs", 5400, "2 eggs"),
+        ("timer 1h, 2 eggs", 3600, "2 eggs"),
+        ("timer 1h 100 pushups", 3600, "100 pushups"),
+        ("timer 2 hours: 30 pushups", 7200, "30 pushups"),
+        ("timer 5m - 2m sprint", 300, "2m sprint"),
+        ("timer 1h 30", 5400, ""),
+        ("timer 1h30", 5400, ""),
+        ("timer 1h 30 pasta", 5400, "pasta"),
+    ]
+    for (query, want_secs, want_label) in cases {
+        let got = timer_parse_query(query)
+        assert timers_test_secs(got) == want_secs && timers_test_label(got) == want_label
+        if got is .Some(spec) {
+            let row = timer_build_root_row(spec)
+            let again = timer_parse_query(row.copy_text)
+            assert timers_test_secs(again) == want_secs && timers_test_label(again) == want_label
+        } else {
+            assert false
+        }
+    }
+    let row_eggs = timer_build_root_row(TimerSpec { secs: 300, label: "2 eggs" })
+    assert row_eggs.copy_text == "timer 5m 2 eggs"
+    let row_hr = timer_build_root_row(TimerSpec { secs: 7200, label: "30 pushups" })
+    assert row_hr.copy_text == "timer 2h - 30 pushups"
+    let bare = timer_parse_bare_spec("10m 2 eggs")
+    assert timers_test_secs(bare) == 600 && timers_test_label(bare) == "2 eggs"
+}

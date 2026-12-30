@@ -273,11 +273,15 @@ priv fn lp_enter_og_fallback(mut job: LpJob, now_ns: u64) -> LpAction {
     LpAction.Send { spec: lp_spec_with_budget(job.url, LP_MAX_HTML_BYTES, true, "", rem) }
 }
 
+priv fn lp_job_page_host(job: LpJob) -> str {
+    lp_url_extract_host(job.current_url) ?? job.dom.clone()
+}
+
 priv fn lp_parse_primary(job: LpJob, ev: HttpEvent, ct_lower: str) -> Option<LpMeta> {
     if job.provider is LpProvider.GenericOg {
         if !lp_html_ct_ok(ct_lower) { return .None }
         let html = host_bytes_to_str(ev.body.view_of(), ev.body.len(), false)
-        return lp_parse_og_html(html, job.dom)
+        return lp_parse_og_html(html, lp_job_page_host(job))
     }
     if (ev.rflags & HTTP_RFLAG_TRUNCATED) != 0 { return .None }
     let raw = (try std.bytes.to_str(ev.body.view_of())).ok() ?? return .None
@@ -369,7 +373,7 @@ priv fn lp_net_decide(mut job: LpJob, mut lp: LinkPreviewNetState, ev: HttpEvent
                 if lp_try_redirect(mut job, lp, ev, now_ns) is .Some(act) { return act }
                 if ev.status == 200 && lp_html_ct_ok(ct_lower) {
                     let html = host_bytes_to_str(ev.body.view_of(), ev.body.len(), false)
-                    if lp_parse_og_html(html, job.dom) is .Some(meta) {
+                    if lp_parse_og_html(html, lp_job_page_host(job)) is .Some(meta) {
                         job.meta = meta
                         return LpAction.StartMedia
                     }

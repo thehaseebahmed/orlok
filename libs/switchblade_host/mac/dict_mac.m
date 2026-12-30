@@ -318,10 +318,13 @@ static DCSRecordRef dict_pick_best_record(CFArrayRef recs, NSString *query) {
     NSMutableString *buf = self.bufStack.lastObject;
     NSString *txt = dict_clean_tsv(buf);
 
-    // Bubble accumulated text up to parent element (so <span class="df"> gets text across inner spans & <d:def/>!)
+    // Bubble accumulated text up to parent element (so <span class="df"> gets text across inner spans & <d:def/>!).
+    // Drop separator punctuation spans inside pronunciations (e.g. ", ") and leading ":" labels inside examples.
     [self.clsStack removeLastObject];
     [self.bufStack removeLastObject];
-    if (self.bufStack.count > 0 && buf.length > 0) {
+    BOOL skipBubble = (dict_cls_has(cls, @"tg_ph") && !dict_stack_has(self.clsStack, @"infg"))
+        || (dict_cls_has(cls, @"lbl") && dict_stack_has(self.clsStack, @"ex") && [txt isEqualToString:@":"]);
+    if (self.bufStack.count > 0 && buf.length > 0 && !skipBubble) {
         [self.bufStack.lastObject appendString:buf];
     }
 
@@ -330,8 +333,17 @@ static DCSRecordRef dict_pick_best_record(CFArrayRef recs, NSString *query) {
     } else if (dict_cls_has(cls, @"hw") && !self.headword && txt.length > 0) {
         self.headword = txt;
     } else if (dict_cls_has(cls, @"ph") && txt.length > 0) {
-        if (self.inSubEntry) { if (!self.curSubPh) self.curSubPh = txt; }
-        else if (!self.pronunciation && dict_stack_has(self.clsStack, @"hg")) { self.pronunciation = txt; }
+        if (self.inSubEntry) {
+            if (!self.curSubPh) self.curSubPh = txt;
+        } else if (!self.pronunciation && !self.inPhrases && !self.inDerivs && !self.inEtym
+                   && (dict_stack_has(self.clsStack, @"hg") || dict_stack_has(self.clsStack, @"se1"))
+                   && !dict_stack_has(self.clsStack, @"infg")
+                   && !dict_stack_has(self.clsStack, @"vg")
+                   && !dict_stack_has(self.clsStack, @"note")
+                   && !dict_stack_has(self.clsStack, @"df")
+                   && !dict_stack_has(self.clsStack, @"eg")) {
+            self.pronunciation = txt;
+        }
     } else if (dict_cls_has(cls, @"pos") && txt.length > 0) {
         if (self.inSubEntry) self.curSubPos = txt;
         else if (!self.inPhrases && !self.inDerivs) self.curPos = txt;
@@ -371,7 +383,7 @@ static DCSRecordRef dict_pick_best_record(CFArrayRef recs, NSString *query) {
     } else if (dict_cls_has(cls, @"subEntry")) {
         NSString *lem = dict_clean_tsv(self.curSubL ?: @"");
         if (self.inPhrases && lem.length > 0 && self.curSubDf.length > 0) {
-            if ([lem.lowercaseString containsString:self.queryLower] && !self.matchedPhraseDef) {
+            if ([lem.lowercaseString isEqualToString:self.queryLower] && !self.matchedPhraseDef) {
                 self.matchedPhraseDef = dict_clean_tsv(self.curSubDf);
                 self.matchedPhraseEx = dict_clean_tsv(self.curSubEx ?: @"");
             }

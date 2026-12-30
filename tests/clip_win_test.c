@@ -42,6 +42,7 @@ static DWORD g_fake_seq_bump_on_get = 0u;
 static int g_fake_open_fail_remaining = 0;
 static int g_fake_open_calls = 0;
 static HWND g_fake_last_open_owner = NULL;
+static HWND g_fake_clip_owner = NULL;
 static HWND g_fake_panel_hwnd = (HWND)(uintptr_t)0x12340u;
 static DWORD g_fake_slept_ms = 0u;
 static int g_fake_sleep_calls = 0;
@@ -84,6 +85,7 @@ static BOOL fake_CloseClipboard(void) { return TRUE; }
 
 static BOOL fake_EmptyClipboard(void) {
     fake_clear_slots();
+    g_fake_clip_owner = g_fake_last_open_owner;
     g_fake_seq++;
     return TRUE;
 }
@@ -122,7 +124,7 @@ static HANDLE fake_SetClipboardData(UINT fmt, HANDLE h) {
 }
 
 static DWORD fake_GetClipboardSequenceNumber(void) { return g_fake_seq; }
-static HWND fake_GetClipboardOwner(void) { return NULL; }
+static HWND fake_GetClipboardOwner(void) { return g_fake_clip_owner; }
 static HWND fake_GetForegroundWindow(void) { return NULL; }
 static BOOL fake_IsWindow(HWND w) { return w == g_fake_panel_hwnd; }
 
@@ -294,6 +296,7 @@ static void reset_all(void) {
     g_fake_open_fail_remaining = 0;
     g_fake_open_calls = 0;
     g_fake_last_open_owner = NULL;
+    g_fake_clip_owner = NULL;
     g_fake_slept_ms = 0u;
     g_fake_sleep_calls = 0;
     g_fake_send_input_calls = 0;
@@ -477,14 +480,15 @@ static void test_secret_markers_and_owner_hwnd(void) {
     CHECK(n == 10u && strcmp((const char *)buf, "local-only") == 0);
 }
 
+// Minimal 1x1 PNG header (signature + IHDR) matching clip_png_dims.
+static const uint8_t kTinyPng[33] = {
+    0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A,
+    0x00, 0x00, 0x00, 0x0D, 'I', 'H', 'D', 'R',
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89,
+};
+
 static void test_image_poll_busy_toctou_and_private_write(void) {
-    // Minimal 1x1 PNG header (signature + IHDR) matching clip_png_dims.
-    static const uint8_t kTinyPng[33] = {
-        0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A,
-        0x00, 0x00, 0x00, 0x0D, 'I', 'H', 'D', 'R',
-        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
-        0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89,
-    };
     reset_all();
     UINT png_fmt = fake_RegisterClipboardFormatW(L"PNG");
     fake_put_bytes(png_fmt, kTinyPng, sizeof(kTinyPng));
@@ -635,6 +639,367 @@ static void test_busy_text_not_swallowed_by_image_poll(void) {
     CHECK(clip_seen_seq() == 11u);
 }
 
+static bool fake_text_equals(const wchar_t *expected) {
+    HANDLE h = fake_GetClipboardData(CF_UNICODETEXT);
+    if (!h) return false;
+    size_t want_bytes = (wcslen(expected) + 1u) * sizeof(wchar_t);
+    if ((size_t)GlobalSize(h) < want_bytes) return false;
+    const wchar_t *w = (const wchar_t *)GlobalLock(h);
+    if (!w) return false;
+    bool eq = memcmp(w, expected, want_bytes) == 0;
+    GlobalUnlock(h);
+    return eq;
+}
+
+static void test_write_normalizes_lf_to_crlf(void) {
+    static const struct {
+        const char *in;
+        const wchar_t *want;
+    } kCases[] = {
+        { "one\ntwo", L"one\r\ntwo" },
+        { "- one\n- two", L"- one\r\n- two" },
+        { "one\r\ntwo", L"one\r\ntwo" },
+        { "\na\r\nb\n\nc\r\nd\n", L"\r\na\r\nb\r\n\r\nc\r\nd\r\n" },
+        { "plain", L"plain" },
+        { "a\rb", L"a\rb" },
+        { "caf\xC3\xA9\n\xE2\x9C\x93", L"caf\u00E9\r\n\u2713" },
+    };
+    for (size_t i = 0u; i < sizeof(kCases) / sizeof(kCases[0]); i++) {
+        reset_all();
+        const uint8_t *in = (const uint8_t *)kCases[i].in;
+        CHECK(switchblade_mac_write_clipboard(42u, in, (uint64_t)strlen(kCases[i].in)) == 1u);
+        CHECK(fake_text_equals(kCases[i].want));
+    }
+
+    // Stored hash matches the normalized UTF-8 read back from CF_UNICODETEXT, so a
+    // self-owned sequence bump with identical content is not re-captured as fresh,
+    // while another app copying the same text is recorded.
+    reset_all();
+    CHECK(switchblade_mac_write_clipboard(42u, (const uint8_t *)"one\ntwo", 7u) == 1u);
+    CHECK(g_last_text_hash == clip_fnv1a_bytes((const uint8_t *)"one\r\ntwo", 8u));
+    g_fake_seq++;
+    uint8_t buf[64] = { 0 };
+    CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 0u);
+    g_fake_clip_owner = (HWND)(uintptr_t)0x99990u;
+    g_fake_seq++;
+    CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 8u);
+
+    // Secret writes also emit CRLF, and invalid UTF-8 with a bare LF fails cleanly.
+    reset_all();
+    CHECK(switchblade_mac_clipboard_set_secret((const uint8_t *)"s1\ns2", 5u) == 1u);
+    CHECK(fake_text_equals(L"s1\r\ns2"));
+    CHECK(switchblade_mac_write_clipboard(42u, (const uint8_t *)"\xFF\n", 2u) == 0u);
+}
+
+static void test_recopy_after_delete_and_other_kind(void) {
+    const char *dir = "C:/tmp/clip-images";
+    const HWND other_app = (HWND)(uintptr_t)0x99990u;
+    const HWND second_app = (HWND)(uintptr_t)0x999A0u;
+    uint8_t buf[64] = { 0 };
+    uint8_t out[256] = { 0 };
+    UINT png_fmt = fake_RegisterClipboardFormatW(L"PNG");
+
+    // Same text twice (e.g. deleted in between or from a second app); untouched seq stays ignored.
+    reset_all();
+    g_fake_clip_owner = other_app;
+    fake_put_text(L"hello");
+    CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 5u);
+    CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 0u);
+    g_fake_seq++;
+    CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 5u);
+    g_fake_clip_owner = second_app;
+    g_fake_seq++;
+    CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 5u);
+
+    // Text -> image -> same text -> same image (and untouched image seq stays ignored).
+    fake_clear_slots();
+    fake_put_bytes(png_fmt, kTinyPng, sizeof(kTinyPng));
+    g_fake_seq++;
+    CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 0u);
+    CHECK(switchblade_mac_clipboard_poll_image(42u, (const uint8_t *)dir, strlen(dir), out, sizeof(out)) > 0u);
+    CHECK(switchblade_mac_clipboard_poll_image(42u, (const uint8_t *)dir, strlen(dir), out, sizeof(out)) == 0u);
+    g_fake_seq++;
+    CHECK(switchblade_mac_clipboard_poll_image(42u, (const uint8_t *)dir, strlen(dir), out, sizeof(out)) > 0u);
+
+    fake_clear_slots();
+    fake_put_text(L"hello");
+    g_fake_seq++;
+    CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 5u);
+
+    fake_clear_slots();
+    fake_put_bytes(png_fmt, kTinyPng, sizeof(kTinyPng));
+    g_fake_seq++;
+    CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 0u);
+    CHECK(switchblade_mac_clipboard_poll_image(42u, (const uint8_t *)dir, strlen(dir), out, sizeof(out)) > 0u);
+
+    // Self-owned image sequence bump with identical PNG is ignored; another app's copy is recorded.
+    g_owner_hwnd = g_fake_panel_hwnd;
+    g_fake_clip_owner = g_fake_panel_hwnd;
+    g_fake_seq++;
+    CHECK(switchblade_mac_clipboard_poll_image(42u, (const uint8_t *)dir, strlen(dir), out, sizeof(out)) == 0u);
+    g_fake_clip_owner = other_app;
+    g_fake_seq++;
+    CHECK(switchblade_mac_clipboard_poll_image(42u, (const uint8_t *)dir, strlen(dir), out, sizeof(out)) > 0u);
+
+    // Initial sync skips existing text, but a fresh copy of the same text is recorded.
+    reset_all();
+    g_fake_clip_owner = other_app;
+    fake_put_text(L"boot");
+    CHECK(switchblade_mac_clipboard_sync(42u) == 1u);
+    CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 0u);
+    g_fake_seq++;
+    CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 4u);
+
+    // seq == 0 fallback still deduplicates consecutive identical polls, but resets across kinds/empty.
+    reset_all();
+    g_fake_seq = 0u;
+    fake_put_text(L"no-seq");
+    CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 6u);
+    CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 0u);
+    fake_clear_slots();
+    CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 0u);
+    fake_put_text(L"no-seq");
+    CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 6u);
+    fake_clear_slots();
+    fake_put_bytes(png_fmt, kTinyPng, sizeof(kTinyPng));
+    CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 0u);
+    CHECK(switchblade_mac_clipboard_poll_image(42u, (const uint8_t *)dir, strlen(dir), out, sizeof(out)) > 0u);
+    fake_clear_slots();
+    fake_put_text(L"no-seq");
+    CHECK(switchblade_mac_clipboard_poll(42u, buf, sizeof(buf)) == 6u);
+}
+
+static uint8_t *make_rgb32_dib(uint32_t w, uint32_t h, bool noisy, size_t *out_len) {
+    size_t hdr = sizeof(BITMAPINFOHEADER);
+    size_t px = (size_t)w * (size_t)h * 4u;
+    uint8_t *dib = (uint8_t *)calloc(1u, hdr + px);
+    if (!dib) return NULL;
+    BITMAPINFOHEADER bih = { 0 };
+    bih.biSize = (DWORD)hdr;
+    bih.biWidth = (LONG)w;
+    bih.biHeight = (LONG)h;
+    bih.biPlanes = 1u;
+    bih.biBitCount = 32u;
+    bih.biCompression = BI_RGB;
+    memcpy(dib, &bih, hdr);
+    if (noisy) {
+        uint32_t r = 0x12345678u;
+        uint8_t *p = dib + hdr;
+        for (size_t i = 0u; i < px; i++) {
+            r ^= r << 13; r ^= r >> 17; r ^= r << 5;
+            p[i] = (i & 3u) == 3u ? 0xFFu : (uint8_t)(r >> 24);
+        }
+    }
+    *out_len = hdr + px;
+    return dib;
+}
+
+static void test_image_size_cap_matches_write_limit(void) {
+    const char *dir = "C:/tmp/clip-images";
+    const size_t cap = (size_t)CLIP_IMAGE_CAP;
+    const size_t hdr = sizeof(BITMAPINFOHEADER);
+    uint8_t out[256] = { 0 };
+    UINT png_fmt = fake_RegisterClipboardFormatW(L"PNG");
+
+    // BI_PNG CF_DIB boundary: exact CLIP_IMAGE_CAP succeeds; CLIP_IMAGE_CAP + 1 is rejected.
+    uint8_t *bi_png = (uint8_t *)calloc(1u, hdr + cap + 1u);
+    CHECK(bi_png != NULL);
+    if (bi_png) {
+        BITMAPINFOHEADER bih = { 0 };
+        bih.biSize = (DWORD)hdr;
+        bih.biWidth = 1;
+        bih.biHeight = 1;
+        bih.biPlanes = 1u;
+        bih.biCompression = BI_PNG;
+        memcpy(bi_png, &bih, hdr);
+        memcpy(bi_png + hdr, kTinyPng, sizeof(kTinyPng));
+        size_t png_len = 0u;
+        uint8_t *exact = clip_png_from_dib_bytes(bi_png, hdr + cap, &png_len, NULL);
+        CHECK(exact != NULL && png_len == cap);
+        free(exact);
+        bool too_large = false;
+        CHECK(clip_png_from_dib_bytes(bi_png, hdr + cap + 1u, &png_len, &too_large) == NULL && too_large);
+
+        reset_all();
+        fake_put_bytes(png_fmt, bi_png + hdr, cap + 1u);
+        fake_put_bytes(CF_DIB, bi_png, hdr + cap + 1u);
+        CHECK(switchblade_mac_clipboard_poll_image(42u, (const uint8_t *)dir, strlen(dir), out, sizeof(out)) == 0u);
+        CHECK(g_fake_private_writes == 0 && clip_seen_seq() == 10u);
+        CHECK(switchblade_mac_read_clipboard_image(42u, (const uint8_t *)dir, strlen(dir), out, sizeof(out)) == 10u);
+        CHECK(memcmp(out, "!too_large", 10u) == 0);
+        CHECK(switchblade_mac_read_clipboard_image(42u, (const uint8_t *)dir, strlen(dir), out, 10u) == 0u);
+        reset_all();
+        fake_put_bytes(CF_DIB, bi_png, hdr + cap + 1u);
+        CHECK(switchblade_mac_read_clipboard_image(42u, (const uint8_t *)dir, strlen(dir), out, sizeof(out)) == 10u);
+        CHECK(memcmp(out, "!too_large", 10u) == 0);
+        free(bi_png);
+    }
+
+    // WIC-encoded CF_DIB: small bitmap succeeds; 2560x2560 noisy RGB (>16 MiB PNG) is skipped.
+    size_t small_len = 0u, png_len = 0u;
+    uint8_t *small_dib = make_rgb32_dib(16u, 16u, false, &small_len);
+    CHECK(small_dib != NULL);
+    if (small_dib) {
+        uint8_t *png = clip_png_from_dib_bytes(small_dib, small_len, &png_len, NULL);
+        CHECK(png != NULL && png_len > 0u && png_len <= cap);
+        free(png);
+        free(small_dib);
+    }
+    size_t big_len = 0u;
+    uint8_t *big_dib = make_rgb32_dib(2560u, 2560u, true, &big_len);
+    CHECK(big_dib != NULL);
+    if (big_dib) {
+        reset_all();
+        fake_put_bytes(CF_DIB, big_dib, big_len);
+        CHECK(switchblade_mac_clipboard_poll_image(42u, (const uint8_t *)dir, strlen(dir), out, sizeof(out)) == 0u);
+        CHECK(g_fake_private_writes == 0 && clip_seen_seq() == 10u);
+        CHECK(switchblade_mac_read_clipboard_image(42u, (const uint8_t *)dir, strlen(dir), out, sizeof(out)) == 10u);
+        CHECK(memcmp(out, "!too_large", 10u) == 0);
+        free(big_dib);
+    }
+
+    // Invalid or oversized CF_DIB dimensions are rejected before WIC (including LONG_MIN height).
+    const LONG bad_dims[][2] = {
+        { 0, 16 }, { -1, 16 }, { 16385, 16 },
+        { 16, 0 }, { 16, 16385 }, { 16, -16385 },
+        { 16, (LONG)(-2147483647 - 1) }, { 8192, 8192 },
+    };
+    for (size_t i = 0u; i < sizeof(bad_dims) / sizeof(bad_dims[0]); i++) {
+        uint8_t raw[128] = { 0 };
+        BITMAPINFOHEADER bih = { 0 };
+        bih.biSize = (DWORD)hdr;
+        bih.biWidth = bad_dims[i][0];
+        bih.biHeight = bad_dims[i][1];
+        bih.biPlanes = 1u;
+        bih.biBitCount = 32u;
+        bih.biCompression = BI_RGB;
+        memcpy(raw, &bih, hdr);
+        size_t bmp_len = 0u;
+        CHECK(clip_bmp_from_dib(raw, sizeof(raw), &bmp_len) == NULL);
+        CHECK(clip_png_from_dib_bytes(raw, sizeof(raw), &png_len, NULL) == NULL);
+    }
+}
+
+static uint8_t *make_solid_png(UINT w, UINT h, size_t *out_len) {
+    *out_len = 0u;
+    ClipWic wic;
+    if (!clip_wic_open(&wic)) return NULL;
+    IStream *mem = NULL;
+    IWICBitmapEncoder *enc = NULL;
+    IWICBitmapFrameEncode *fr = NULL;
+    uint8_t *out = NULL;
+    bool ok = SUCCEEDED(CreateStreamOnHGlobal(NULL, TRUE, &mem)) && mem &&
+              SUCCEEDED(wic.factory->lpVtbl->CreateEncoder(wic.factory, &GUID_ContainerFormatPng, NULL, &enc)) && enc &&
+              SUCCEEDED(enc->lpVtbl->Initialize(enc, mem, WICBitmapEncoderNoCache)) &&
+              SUCCEEDED(enc->lpVtbl->CreateNewFrame(enc, &fr, NULL)) && fr &&
+              SUCCEEDED(fr->lpVtbl->Initialize(fr, NULL)) &&
+              SUCCEEDED(fr->lpVtbl->SetSize(fr, w, h));
+    WICPixelFormatGUID fmt = GUID_WICPixelFormat24bppBGR;
+    if (ok) ok = SUCCEEDED(fr->lpVtbl->SetPixelFormat(fr, &fmt));
+    if (ok) {
+        UINT stride = w * 3u;
+        BYTE *row = (BYTE *)calloc(1u, stride);
+        if (!row) {
+            ok = false;
+        } else {
+            for (UINT y = 0u; y < h && ok; y++) {
+                ok = SUCCEEDED(fr->lpVtbl->WritePixels(fr, 1u, stride, stride, row));
+            }
+            free(row);
+        }
+    }
+    if (ok) ok = SUCCEEDED(fr->lpVtbl->Commit(fr)) && SUCCEEDED(enc->lpVtbl->Commit(enc));
+    if (fr) fr->lpVtbl->Release(fr);
+    if (enc) enc->lpVtbl->Release(enc);
+    if (ok) {
+        STATSTG st;
+        memset(&st, 0, sizeof(st));
+        HGLOBAL hg = NULL;
+        if (SUCCEEDED(mem->lpVtbl->Stat(mem, &st, STATFLAG_NONAME)) &&
+            st.cbSize.QuadPart > 0 && st.cbSize.QuadPart <= (ULONGLONG)CLIP_IMAGE_CAP &&
+            SUCCEEDED(GetHGlobalFromStream(mem, &hg)) && hg) {
+            void *d = GlobalLock(hg);
+            if (d) {
+                size_t n = (size_t)st.cbSize.QuadPart;
+                out = (uint8_t *)malloc(n);
+                if (out) {
+                    memcpy(out, d, n);
+                    *out_len = n;
+                }
+                GlobalUnlock(hg);
+            }
+        }
+    }
+    if (mem) mem->lpVtbl->Release(mem);
+    clip_wic_close(&wic);
+    return out;
+}
+
+static bool write_temp_bytes(const wchar_t *path, const uint8_t *data, size_t len) {
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD wrote = 0u;
+    BOOL ok = WriteFile(h, data, (DWORD)len, &wrote, NULL);
+    CloseHandle(h);
+    return ok && (size_t)wrote == len;
+}
+
+static void test_tall_png_copies_back_without_oversized_dib(void) {
+    wchar_t base[MAX_PATH] = { 0 };
+    DWORD bn = GetTempPathW(MAX_PATH, base);
+    CHECK(bn > 0u && bn < MAX_PATH);
+    if (bn == 0u || bn >= MAX_PATH) return;
+
+    UINT png_fmt = fake_RegisterClipboardFormatW(L"PNG");
+    const char *dir = "C:/tmp/clip-images";
+    uint8_t out[256] = { 0 };
+
+    // 1920x14000 exceeds CLIP_DIB_CAP (96 MiB) when unpacked to 32bpp BGRA, yet is a tiny PNG:
+    // it must record and copy back as PNG without allocating an oversized CF_DIB.
+    size_t tall_len = 0u;
+    uint8_t *tall = make_solid_png(1920u, 14000u, &tall_len);
+    CHECK(tall != NULL && tall_len > 0u && tall_len < CLIP_IMAGE_CAP);
+    if (tall) {
+        reset_all();
+        fake_put_bytes(png_fmt, tall, tall_len);
+        CHECK(switchblade_mac_clipboard_poll_image(42u, (const uint8_t *)dir, strlen(dir), out, sizeof(out)) > 0u);
+        CHECK(g_fake_private_writes == 1);
+
+        wchar_t wpath[MAX_PATH] = { 0 };
+        swprintf(wpath, MAX_PATH, L"%lssb-clip-tall-%lu.png", base, (unsigned long)GetCurrentProcessId());
+        CHECK(write_temp_bytes(wpath, tall, tall_len));
+        char upath[MAX_PATH * 3] = { 0 };
+        int un = WideCharToMultiByte(CP_UTF8, 0, wpath, -1, upath, (int)sizeof(upath), NULL, NULL);
+        CHECK(un > 1);
+
+        reset_all();
+        CHECK(switchblade_mac_write_clipboard_image(42u, (const uint8_t *)upath, (uint64_t)(un - 1)) == 1u);
+        CHECK(fake_IsClipboardFormatAvailable(png_fmt) == TRUE);
+        CHECK(fake_IsClipboardFormatAvailable(CF_DIB) == FALSE);
+        DeleteFileW(wpath);
+        free(tall);
+    }
+
+    // Small PNG still publishes both CF_DIB and PNG.
+    size_t small_len = 0u;
+    uint8_t *small_png = make_solid_png(16u, 16u, &small_len);
+    CHECK(small_png != NULL && small_len > 0u);
+    if (small_png) {
+        wchar_t spath[MAX_PATH] = { 0 };
+        swprintf(spath, MAX_PATH, L"%lssb-clip-small-%lu.png", base, (unsigned long)GetCurrentProcessId());
+        CHECK(write_temp_bytes(spath, small_png, small_len));
+        char supath[MAX_PATH * 3] = { 0 };
+        int sn = WideCharToMultiByte(CP_UTF8, 0, spath, -1, supath, (int)sizeof(supath), NULL, NULL);
+        CHECK(sn > 1);
+        reset_all();
+        CHECK(switchblade_mac_write_clipboard_image(42u, (const uint8_t *)supath, (uint64_t)(sn - 1)) == 1u);
+        CHECK(fake_IsClipboardFormatAvailable(png_fmt) == TRUE);
+        CHECK(fake_IsClipboardFormatAvailable(CF_DIB) == TRUE);
+        DeleteFileW(spath);
+        free(small_png);
+    }
+}
+
 static void test_paste_back_skips_closed_recorded_target(void) {
     reset_all();
     g_fake_has_prev_window = 1;
@@ -647,7 +1012,11 @@ int main(void) {
     test_password_managers_and_shell_classes();
     test_open_backoff_busy_and_toctou();
     test_secret_markers_and_owner_hwnd();
+    test_write_normalizes_lf_to_crlf();
     test_image_poll_busy_toctou_and_private_write();
+    test_recopy_after_delete_and_other_kind();
+    test_image_size_cap_matches_write_limit();
+    test_tall_png_copies_back_without_oversized_dib();
     test_listener_wake_retry_and_teardown();
     test_busy_text_not_swallowed_by_image_poll();
     test_integrity_helper();

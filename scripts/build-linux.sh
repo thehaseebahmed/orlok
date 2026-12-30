@@ -28,6 +28,12 @@ if [ ! -x "$BLOOD" ]; then
 fi
 ensure_std_store || { echo "build-linux.sh: stdlib setup failed." >&2; exit 1; }
 
+# Blood defaults to x86-64-v3 (AVX2/BMI) on x86_64; target x86-64-v2 so older
+# CPUs (such as Ivy Bridge) do not SIGILL, while keeping BLOOD_CPU overridable.
+if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ]; then
+  export BLOOD_CPU="${BLOOD_CPU:-x86-64-v2}"
+fi
+
 "$ROOT/scripts/style-lint.sh"
 
 DEFAULT_VER="0.1.0"
@@ -54,7 +60,7 @@ if [ ! -f "$WGPU_PREFIX/lib/libwgpu_native.a" ]; then
 fi
 ln -sfn "$(realpath "$WGPU_PREFIX/lib/libwgpu_native.a")" "$host_libs/libwgpu_native.a"
 
-DB="$ROOT/.blood/store"
+DB="${BLOOD_DB:-$ROOT/.blood/store}"
 
 # GitHub Actions exports CI=true; gate CI packages on the full suite after libgui2linux.a is built.
 RUN_TESTS="${ORLOK_RUN_TESTS:-${SWITCHBLADE_RUN_TESTS:-}}"
@@ -83,8 +89,9 @@ if [ "$RUN_TESTS" = "1" ]; then
   while IFS= read -r f; do
     TESTS+=("$f")
   done < <(find src -name '*_tests.blood' -type f | sort)
-  TESTS+=(libs/ui{,_*}/*_tests.blood)
+  TESTS+=(libs/ui{,_*}/*_tests.blood libs/plugin{,-*}/*_tests.blood)
   "$BLOOD" --db "$DB" test "${TESTS[@]}"
+  "$ROOT/scripts/test-linux-host.sh"
 fi
 
 mkdir -p "$(dirname "$OUT")"

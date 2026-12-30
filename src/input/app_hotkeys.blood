@@ -13,6 +13,7 @@ priv fn app_suspend_custom_hotkeys(host: HostHandle) needs { Input } {
 
 priv fn app_hotkey_missing(st: LauncherState, key: str) -> bool {
     if key.starts_with("ext:") { return st.catalog.exts.find_id(key) is .None }
+    if key.starts_with("ql:") { return quicklink_find_idx(st.catalog.quicklinks, key[3..key.len()]) is .None }
     for k in st.catalog.missing_hotkey_apps { if k == key { return true } }
     false
 }
@@ -64,7 +65,7 @@ priv fn app_sync_custom_hotkeys(st: LauncherState, host: HostHandle) -> Vec<str>
     for i: u64 in 0..st.overrides.hotkeys.len() {
         let hk = st.overrides.hotkeys[i]
         if !app_hotkey_enabled(st, hk.key) { continue }
-        if i >= HOTKEY_CUSTOM_MAX || !host_register_hotkey(host, hk.mac_keycode.to_u64(), hk.mods, HOTKEY_CUSTOM_BASE + i) {
+        if i >= HOTKEY_CUSTOM_MAX || hotkey_os_reserved(st.platform, hk.mac_keycode, hk.mods) || !host_register_hotkey(host, hk.mac_keycode.to_u64(), hk.mods, HOTKEY_CUSTOM_BASE + i) {
             failed.push(hk.key.clone())
         }
     }
@@ -90,6 +91,7 @@ priv fn system_action_view(act: SystemAction) -> Option<ViewMode> {
         SystemAction.OpenContacts => Option<ViewMode>.Some(ViewMode.Contacts)
         SystemAction.OpenSystemMonitor => Option<ViewMode>.Some(ViewMode.SystemMonitor)
         SystemAction.OpenTranslator => Option<ViewMode>.Some(ViewMode.Translate)
+        SystemAction.OpenScratchpad => Option<ViewMode>.Some(ViewMode.Scratchpad)
         SystemAction.OpenGif => Option<ViewMode>.Some(ViewMode.Gif)
         SystemAction.OpenWidgets => Option<ViewMode>.Some(ViewMode.Widgets)
         SystemAction.OpenChat | SystemAction.OpenChatHistory => Option<ViewMode>.Some(ViewMode.Chat)
@@ -97,12 +99,12 @@ priv fn system_action_view(act: SystemAction) -> Option<ViewMode> {
         SystemAction.OpenBluetooth => Option<ViewMode>.Some(ViewMode.Bluetooth)
         SystemAction.OpenSnippets | SystemAction.CreateSnippet => Option<ViewMode>.Some(ViewMode.Snippets)
         SystemAction.EditQuicklinks | SystemAction.SaveCurrentPage => Option<ViewMode>.Some(ViewMode.Quicklinks)
-        SystemAction.ImportLauncher | SystemAction.CreateEvent => Option<ViewMode>.Some(ViewMode.Root)
+        SystemAction.ImportLauncher | SystemAction.CreateEvent | SystemAction.OpenWhatsNew => Option<ViewMode>.Some(ViewMode.Root)
         SystemAction.OpenSettings | SystemAction.EditAiModel => Option<ViewMode>.Some(ViewMode.Settings)
         SystemAction.OpenAppIconStudio => Option<ViewMode>.Some(ViewMode.AppIcon)
         SystemAction.OpenOnboarding => Option<ViewMode>.Some(ViewMode.Onboarding)
         SystemAction.EmptyTrash | SystemAction.SearchFiles | SystemAction.SearchScreenshots | SystemAction.OpenGlassSettings | SystemAction.ReindexFiles | SystemAction.ReloadApps | SystemAction.ResetAllRanking | SystemAction.UnhideItems | SystemAction.ReloadScripts | SystemAction.Restart | SystemAction.ShutDown | SystemAction.LogOut => Option<ViewMode>.Some(ViewMode.Root)
-        SystemAction.PickColor | SystemAction.SleepDisplays | SystemAction.LockScreen | SystemAction.StartScreenSaver | SystemAction.ToggleDarkMode | SystemAction.AudioToggleMute | SystemAction.AudioVolumeUp | SystemAction.AudioVolumeDown | SystemAction.AudioNextOutput | SystemAction.AudioNextInput | SystemAction.ScreenOcr | SystemAction.OpenScriptsFolder | SystemAction.ToggleSummonHotkey | SystemAction.RestoreSpotlightHotkey | SystemAction.ToggleDockIcon | SystemAction.ToggleTiling | SystemAction.EditTilingRules | SystemAction.ToggleMenuBarIcon | SystemAction.ResetWindowPosition | SystemAction.JoinNextMeeting | SystemAction.MediaPlayPause | SystemAction.MediaNext | SystemAction.MediaPrev | SystemAction.MediaCopyTrack | SystemAction.CopyLatestDownload | SystemAction.OpenLatestDownload | SystemAction.CheckUpdates | SystemAction.InstallUpdate | SystemAction.Confetti | SystemAction.SendFeedback | SystemAction.QuitSwitchblade | SystemAction.Sleep | SystemAction.EjectAllDisks | SystemAction.ToggleMicMute | SystemAction.KeepAwake | SystemAction.ToggleHiddenFiles | SystemAction.ShowDesktop | SystemAction.HideOtherApps | SystemAction.UnhideAllApps | SystemAction.RestartFrontmostApp | SystemAction.DismissNotifications | SystemAction.OpenTrash | SystemAction.WindowLeftHalf | SystemAction.WindowRightHalf | SystemAction.WindowTopHalf | SystemAction.WindowBottomHalf | SystemAction.WindowFirstThird | SystemAction.WindowCenterThird | SystemAction.WindowLastThird | SystemAction.WindowFirstTwoThirds | SystemAction.WindowLastTwoThirds | SystemAction.WindowTopLeftQuarter | SystemAction.WindowTopRightQuarter | SystemAction.WindowBottomLeftQuarter | SystemAction.WindowBottomRightQuarter | SystemAction.WindowMaximize | SystemAction.WindowAlmostMaximize | SystemAction.WindowMaximizeWidth | SystemAction.WindowMaximizeHeight | SystemAction.WindowCenter | SystemAction.WindowReasonableSize | SystemAction.WindowRestore | SystemAction.WindowNextDisplay | SystemAction.WindowPreviousDisplay | SystemAction.WindowMakeLarger | SystemAction.WindowMakeSmaller | SystemAction.WindowMoveUp | SystemAction.WindowMoveDown | SystemAction.WindowMoveLeft | SystemAction.WindowMoveRight | SystemAction.WindowCenterHalf | SystemAction.WindowCenterThreeFourths | SystemAction.WindowTopCenterSixth | SystemAction.WindowMoveToLeftEdge | SystemAction.WindowMoveToRightEdge | SystemAction.WindowMoveToTopEdge | SystemAction.WindowMoveToBottomEdge | SystemAction.WindowToggleFullscreen => Option<ViewMode>.None
+        SystemAction.PickColor | SystemAction.SleepDisplays | SystemAction.LockScreen | SystemAction.StartScreenSaver | SystemAction.ToggleDarkMode | SystemAction.AudioToggleMute | SystemAction.AudioVolumeUp | SystemAction.AudioVolumeDown | SystemAction.AudioNextOutput | SystemAction.AudioNextInput | SystemAction.ScreenOcr | SystemAction.OpenScriptsFolder | SystemAction.ToggleSummonHotkey | SystemAction.RestoreSpotlightHotkey | SystemAction.ToggleDockIcon | SystemAction.ToggleTiling | SystemAction.EditTilingRules | SystemAction.ToggleMenuBarIcon | SystemAction.ResetWindowPosition | SystemAction.JoinNextMeeting | SystemAction.MediaPlayPause | SystemAction.MediaNext | SystemAction.MediaPrev | SystemAction.MediaCopyTrack | SystemAction.CopyLatestDownload | SystemAction.OpenLatestDownload | SystemAction.CheckUpdates | SystemAction.InstallUpdate | SystemAction.Confetti | SystemAction.SendFeedback | SystemAction.QuitSwitchblade | SystemAction.Sleep | SystemAction.EjectAllDisks | SystemAction.ToggleMicMute | SystemAction.KeepAwake | SystemAction.ToggleHiddenFiles | SystemAction.ShowDesktop | SystemAction.HideOtherApps | SystemAction.UnhideAllApps | SystemAction.RestartFrontmostApp | SystemAction.DismissNotifications | SystemAction.OpenTrash | SystemAction.WindowLeftHalf | SystemAction.WindowRightHalf | SystemAction.WindowTopHalf | SystemAction.WindowBottomHalf | SystemAction.WindowFirstThird | SystemAction.WindowCenterThird | SystemAction.WindowLastThird | SystemAction.WindowFirstTwoThirds | SystemAction.WindowLastTwoThirds | SystemAction.WindowTopLeftQuarter | SystemAction.WindowTopRightQuarter | SystemAction.WindowBottomLeftQuarter | SystemAction.WindowBottomRightQuarter | SystemAction.WindowMaximize | SystemAction.WindowAlmostMaximize | SystemAction.WindowMaximizeWidth | SystemAction.WindowMaximizeHeight | SystemAction.WindowCenter | SystemAction.WindowReasonableSize | SystemAction.WindowRestore | SystemAction.WindowNextDisplay | SystemAction.WindowPreviousDisplay | SystemAction.WindowMakeLarger | SystemAction.WindowMakeSmaller | SystemAction.WindowMoveUp | SystemAction.WindowMoveDown | SystemAction.WindowMoveLeft | SystemAction.WindowMoveRight | SystemAction.WindowCenterHalf | SystemAction.WindowFirstThreeFourths | SystemAction.WindowCenterThreeFourths | SystemAction.WindowLastThreeFourths | SystemAction.WindowTopCenterSixth | SystemAction.WindowMoveToLeftEdge | SystemAction.WindowMoveToRightEdge | SystemAction.WindowMoveToTopEdge | SystemAction.WindowMoveToBottomEdge | SystemAction.WindowToggleFullscreen => Option<ViewMode>.None
     }
 }
 
@@ -138,6 +140,8 @@ priv fn app_run_custom_hotkey(mut st: LauncherState, mut vs: LauncherViewState, 
             host_open_app_url(path)
         } else if key.starts_with("snip:") || key.starts_with("script:") {
             app_run_item_hotkey(mut st, mut vs, host, key, now_ns)
+        } else if key.starts_with("ql:") {
+            app_run_quicklink_hotkey(mut st, mut vs, host, key, now_ns)
         } else if key.starts_with("ext:") {
             let was_standalone = !st.visible || st.panel.opened_via_hotkey
             app_run_ext_hotkey(mut st, mut vs, host, key, now_ns)
@@ -199,7 +203,7 @@ priv fn hotkey_item_title(cmds: Vec<SystemCmd>, key: str) -> str {
 /// The footer icon for item `key`: the selected Root row's own icon when it is that item, an app's
 /// bundle, or a command's symbol; `keyboard` otherwise.
 priv fn hotkey_item_icon(st: LauncherState, key: str) -> (str, str) {
-    if key.starts_with("ext:") || audio_is_cmd_slug(key) {
+    if key.starts_with("ext:") || key.starts_with("ql:") || audio_is_cmd_slug(key) {
         let (_, path, symbol) = hotkey_row_label(st, key)
         return (path, symbol)
     }
@@ -288,7 +292,7 @@ priv fn app_recorder_close(mut st: LauncherState, host: HostHandle) needs { Inpu
 /// Save shortcut and alias changes with the private atomic writer so even
 /// a failed write leaves the restart state intact.
 priv fn app_save_bindings(st: LauncherState) -> bool needs { Store, std.sys.Fs } {
-    !st.is_live() || (st.home.len() > 0 && !(host_read_config(st.home, "overrides.tsv") is ConfigRead.Failed) &&
+    !st.is_live() || (!st.overrides.read_failed && st.home.len() > 0 && !(host_read_config(st.home, "overrides.tsv") is ConfigRead.Failed) &&
         host_write_private_config(st.home, "overrides.tsv", OverrideStore.encode_tsv(st.overrides)))
 }
 
@@ -368,7 +372,7 @@ priv fn app_recorder_mods(mut st: LauncherState, mods: u32) {
 priv fn app_recorder_offer(mut st: LauncherState, owner: UserHotkey) {
     let (title, _, _) = hotkey_row_label(st, owner.key)
     let group = if hotkey_kind_label(st.catalog.exts, owner.key) == AI_COMMANDS_TITLE { " · $AI_COMMANDS_TITLE" } else { "" }
-    let suffix = if app_hotkey_missing(st, owner.key) { " · Not installed" } else if !app_hotkey_enabled(st, owner.key) { " · Off" } else { "" }
+    let suffix = if app_hotkey_missing(st, owner.key) { " · ${hotkey_missing_label(owner.key)}" } else if !app_hotkey_enabled(st, owner.key) { " · Off" } else { "" }
     let canon = normalize_hotkey_label(owner.label)
     let shown = app_hotkey_label(st, canon)
     app_set_recorder_note(mut st, "Used by $title$group$suffix")
@@ -389,9 +393,9 @@ priv fn app_recorder_warn(mut st: LauncherState, kc: u32, mods: u32, label: str)
 }
 
 priv fn app_recorder_reserved(st: LauncherState, kc: u32, mods: u32) -> bool {
-    if st.platform.is_linux() || !st.panel.active_hotkey_registered { return false }
+    if !st.panel.active_hotkey_registered { return false }
     let summon = summon_user_hotkey(st.panel.active_summon_hotkey)
-    kc == summon.mac_keycode && mods == summon.mods
+    hotkey_chords_match(st.platform, kc, mods, summon.mac_keycode, summon.mods)
 }
 
 /// Commit or restore the entire vector, including its registration slot order.
@@ -428,7 +432,7 @@ priv fn app_recorder_bind_summon(mut st: LauncherState, host: HostHandle, kc: u3
     }
     let owners: Vec<str> = []
     for h in st.overrides.hotkeys {
-        if h.mac_keycode == kc && h.mods == mods { owners.push(h.key.clone()) }
+        if hotkey_chords_match(st.platform, h.mac_keycode, h.mods, kc, mods) { owners.push(h.key.clone()) }
     }
     if owners.len() > 1 {
         app_set_recorder_note(mut st, "Multiple owners. Remove duplicates in Hotkeys.")
@@ -478,7 +482,7 @@ priv fn app_recorder_reset_summon(mut st: LauncherState, host: HostHandle, now_n
     let sp = if st.platform.is_macos() && st.is_live() { host_spotlight_cmd_space_active() } else { st.panel.spotlight_owns_cmd_space }
     let target = summon_resolve_target(st.platform, SummonHotkey.Auto, sp)
     let (kc, mods) = summon_hotkey_chord(target)
-    if OverrideStore.find_hotkey_key(st.overrides, kc, mods) is .Some(key) {
+    if OverrideStore.find_hotkey_key(st.overrides, st.platform, kc, mods) is .Some(key) {
         let (title, _, _) = hotkey_row_label(st, key)
         app_set_recorder_note(mut st, "Default is used by $title")
         return ()
@@ -512,7 +516,7 @@ priv fn app_recorder_bind(mut st: LauncherState, mut vs: LauncherViewState, host
     }
     let owners: Vec<str> = []
     for h in st.overrides.hotkeys {
-        if h.key != key && h.mac_keycode == kc && h.mods == mods { owners.push(h.key.clone()) }
+        if h.key != key && hotkey_chords_match(st.platform, h.mac_keycode, h.mods, kc, mods) { owners.push(h.key.clone()) }
     }
     if owners.len() > 1 {
         app_set_recorder_note(mut st, "Multiple owners. Remove duplicates in Hotkeys.")
@@ -538,6 +542,7 @@ priv fn app_recorder_bind(mut st: LauncherState, mut vs: LauncherViewState, host
         }
     }
     let original = st.overrides.hotkeys.clone()
+    if owners.len() == 1 { let _ = OverrideStore.clear_hotkey(mut st.overrides, owners[0]) }
     OverrideStore.set_hotkey(mut st.overrides, key, kc, mods, label)
     app_probe_hotkey_apps(mut st)
     if confirm && !app_hotkey_enabled(st, key) {
@@ -551,7 +556,8 @@ priv fn app_recorder_bind(mut st: LauncherState, mut vs: LauncherViewState, host
 }
 
 priv fn app_recorder_key(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, key: u32, mac_keycode: u32, mods: u32, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
-    if !st.overlay.actions.recording() { return () }
+    // Ignore held-key auto-repeats so holding a chord or Return cannot confirm a warning or conflict.
+    if !st.overlay.actions.recording() || (mods & MOD_REPEAT) != 0 { return () }
     let bare = (mods & (MOD_HYPER | MOD_SHIFT)) == 0
     if st.platform.is_macos() && st.overrides.hyperkey.enabled && (key == KEY_F18 || mac_keycode == 79) { return () }
     if key == KEY_ESCAPE && bare {
@@ -570,11 +576,14 @@ priv fn app_recorder_key(mut st: LauncherState, mut vs: LauncherViewState, host:
             app_clear_hotkey(mut st, mut vs, host, st.overlay.actions.rec.key.clone(), st.overlay.actions.rec.title.clone(), now_ns)
         } else { app_set_recorder_note(mut st, "No shortcut to remove") }
     } else {
-        match hotkey_chord(mods, key, mac_keycode) {
+        match hotkey_chord_for(st.platform, mods, key, mac_keycode) {
             HotkeyChord.NeedsModifier => app_set_recorder_note(mut st, if st.platform.is_windows() { "Add Ctrl, Alt, or Win" } else if st.platform.is_linux() { "Add Ctrl, Alt, or Super (F-keys work bare)" } else { "Add ⌘, ⌥, or ⌃ (F-keys work bare)" })
             HotkeyChord.Unsupported => app_set_recorder_note(mut st, "Unsupported key for a shortcut")
             HotkeyChord.Reserved { label } => {
-                let note = if st.platform.is_windows() { "${shortcut_text(st.platform, label)} is reserved — try adding Shift or Alt" } else { "$label is reserved — try adding ⇧ or ⌥" }
+                let note = if st.platform.is_windows() {
+                    if label == "F12" { "F12 is reserved by Windows — try adding Ctrl or Alt" }
+                    else { "${shortcut_text(st.platform, label)} is reserved — try adding Shift or Alt" }
+                } else { "$label is reserved — try adding ⇧ or ⌥" }
                 app_set_recorder_note(mut st, note)
             }
             HotkeyChord.Warn { mac_keycode: kc, mods: m, label } => {

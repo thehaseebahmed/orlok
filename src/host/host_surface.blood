@@ -62,6 +62,8 @@ pub enum HostReadOp {
     AppIconPath
     ListProcesses
     ClipboardPollImage
+    ReadClipboardImage
+    DropRead
     ReadClipboard
     ReadClipboardForPaste
     ClipboardSource
@@ -78,6 +80,7 @@ pub enum HostReadOp {
     ScanScripts
     ScriptRead
     ScreenOcrRead
+    ScreenCaptureRead
     AudioRead
     CameraDevices
     CameraSnap
@@ -91,6 +94,7 @@ pub enum HostReadOp {
     MenuItemsRequest { reuse: u64, prefetch: bool }
     MenuItemsRead
     HyperkeyMapping
+    SummonHotkeyTrigger
     StorageRead
     UpdateEnv
     CtlTake
@@ -100,12 +104,12 @@ pub enum HostReadOp {
 @budget(max_heap_allocs: 0)
 pub fn HostReadOp.default_cap(op: HostReadOp) -> u64 {
     match op {
-        HostReadOp.ClipboardSource | HostReadOp.EmojiSemanticQuery | HostReadOp.WeatherLocale => 260
-        HostReadOp.AppIconPath | HostReadOp.ClipboardPollImage | HostReadOp.CameraSnap => 1024
+        HostReadOp.ClipboardSource | HostReadOp.EmojiSemanticQuery | HostReadOp.WeatherLocale | HostReadOp.SummonHotkeyTrigger => 260
+        HostReadOp.AppIconPath | HostReadOp.ClipboardPollImage | HostReadOp.ReadClipboardImage | HostReadOp.CameraSnap => 1024
         HostReadOp.CameraDevices => 2048
-        HostReadOp.CameraScanRead | HostReadOp.MediaRead | HostReadOp.UpdateEnv => 4096
+        HostReadOp.CameraScanRead | HostReadOp.MediaRead | HostReadOp.UpdateEnv | HostReadOp.ScreenCaptureRead => 4096
         HostReadOp.ReadActiveBrowserTab | HostReadOp.WindowMetricsRead { .. } => WINDOW_METRICS_BUF_CAP
-        HostReadOp.AppsForFile | HostReadOp.AudioRead => 16384
+        HostReadOp.AppsForFile | HostReadOp.AudioRead | HostReadOp.DropRead => 16384
         HostReadOp.AxReadContext => 20480
         HostReadOp.RunningApps => 32768
         HostReadOp.DictLookup | HostReadOp.DictRead | HostReadOp.ScanScripts | HostReadOp.ScreenOcrRead | HostReadOp.CtlTake => 65536
@@ -118,9 +122,9 @@ pub fn HostReadOp.default_cap(op: HostReadOp) -> u64 {
         HostReadOp.MenuItemsRequest { .. } => 2048
         HostReadOp.MenuItemsRead => MENU_ITEMS_READ_BUF_CAP
         HostReadOp.HyperkeyMapping => HYPERKEY_READ_BUF_CAP
-        HostReadOp.ListProcesses | HostReadOp.ReadClipboard | HostReadOp.ReadClipboardForPaste => 262144
+        HostReadOp.ReadClipboard | HostReadOp.ReadClipboardForPaste => 262144
         HostReadOp.ScanApps | HostReadOp.WatchDrainApps => 1_048_576
-        HostReadOp.StorageRead | HostReadOp.ScheduleRead | HostReadOp.CtlCall => 524288
+        HostReadOp.ListProcesses | HostReadOp.StorageRead | HostReadOp.ScheduleRead | HostReadOp.CtlCall => 524288
         HostReadOp.ContactsRead => CONTACTS_READ_BUF_CAP
         HostReadOp.SysmonRead => SYSMON_READ_CAP
     }
@@ -129,13 +133,13 @@ pub fn HostReadOp.default_cap(op: HostReadOp) -> u64 {
 @budget(max_heap_allocs: 0)
 priv fn HostReadOp.is_single_line(op: HostReadOp) -> bool {
     match op {
-        HostReadOp.AppIconPath | HostReadOp.ClipboardPollImage | HostReadOp.ClipboardSource
+        HostReadOp.AppIconPath | HostReadOp.ClipboardPollImage | HostReadOp.ReadClipboardImage | HostReadOp.ClipboardSource
         | HostReadOp.ReadActiveBrowserTab | HostReadOp.CameraScanRead | HostReadOp.EmojiSemanticQuery | HostReadOp.CameraSnap
-        | HostReadOp.WeatherLocale | HostReadOp.MenuItemsRequest { .. } => true
+        | HostReadOp.WeatherLocale | HostReadOp.SummonHotkeyTrigger | HostReadOp.MenuItemsRequest { .. } => true
         HostReadOp.ScanApps | HostReadOp.WatchDrainApps | HostReadOp.WatchDrainFiles | HostReadOp.RunningApps | HostReadOp.AppsForFile
-        | HostReadOp.ListProcesses | HostReadOp.ReadClipboard | HostReadOp.ReadClipboardForPaste | HostReadOp.AxReadContext
+        | HostReadOp.ListProcesses | HostReadOp.ReadClipboard | HostReadOp.ReadClipboardForPaste | HostReadOp.DropRead | HostReadOp.AxReadContext
         | HostReadOp.DictLookup | HostReadOp.DictRead
-        | HostReadOp.ScheduleRead | HostReadOp.ScanScripts | HostReadOp.ScriptRead | HostReadOp.ScreenOcrRead
+        | HostReadOp.ScheduleRead | HostReadOp.ScanScripts | HostReadOp.ScriptRead | HostReadOp.ScreenOcrRead | HostReadOp.ScreenCaptureRead
         | HostReadOp.StorageRead | HostReadOp.AudioRead | HostReadOp.CameraDevices | HostReadOp.MediaRead | HostReadOp.TabsRead | HostReadOp.WindowsRead | HostReadOp.TilingRead | HostReadOp.UninstallRead | HostReadOp.BluetoothRead
         | HostReadOp.MenuItemsRead | HostReadOp.HyperkeyMapping
         | HostReadOp.UpdateEnv | HostReadOp.CtlTake | HostReadOp.CtlCall | HostReadOp.WindowMetricsRead { .. } | HostReadOp.ContactsRead | HostReadOp.SysmonRead => false
@@ -175,6 +179,8 @@ priv fn host_fill_read_op(op: HostReadOp, host: u64, a: str, b: str, mut buf: [u
         HostReadOp.AppIconPath => { let ab = std.bytes.of_str(a); switchblade_host.DesktopHost.app_icon_path(ab.view_of(), mut buf) }
         HostReadOp.ListProcesses => switchblade_host.DesktopHost.list_processes(host, mut buf)
         HostReadOp.ClipboardPollImage => { let ab = std.bytes.of_str(a); switchblade_host.DesktopHost.clipboard_poll_image(host, ab.view_of(), mut buf) }
+        HostReadOp.ReadClipboardImage => { let ab = std.bytes.of_str(a); switchblade_host.DesktopHost.read_clipboard_image(host, ab.view_of(), mut buf) }
+        HostReadOp.DropRead => switchblade_host.DesktopHost.drop_read(host, mut buf)
         HostReadOp.ReadClipboard => switchblade_host.DesktopHost.read_clipboard(host, mut buf)
         HostReadOp.ReadClipboardForPaste => switchblade_host.DesktopHost.read_clipboard_for_paste(host, mut buf)
         HostReadOp.ClipboardSource => switchblade_host.DesktopHost.clipboard_source(host, mut buf)
@@ -194,6 +200,7 @@ priv fn host_fill_read_op(op: HostReadOp, host: u64, a: str, b: str, mut buf: [u
         HostReadOp.ScanScripts => { let ab = std.bytes.of_str(a); switchblade_host.DesktopHost.scan_scripts(ab.view_of(), mut buf) }
         HostReadOp.ScriptRead => switchblade_host.DesktopHost.script_read(host, mut buf)
         HostReadOp.ScreenOcrRead => switchblade_host.DesktopHost.screen_ocr_read(host, mut buf)
+        HostReadOp.ScreenCaptureRead => switchblade_host.DesktopHost.screen_capture_read(host, mut buf)
         HostReadOp.AudioRead => switchblade_host.DesktopHost.audio_read(mut buf)
         HostReadOp.CameraDevices => switchblade_host.DesktopHost.camera_devices(host, mut buf)
         HostReadOp.CameraSnap => { let ab = std.bytes.of_str(a); switchblade_host.DesktopHost.camera_snap(host, ab.view_of(), mut buf) }
@@ -208,6 +215,7 @@ priv fn host_fill_read_op(op: HostReadOp, host: u64, a: str, b: str, mut buf: [u
         HostReadOp.MenuItemsRequest { reuse, prefetch } => switchblade_host.DesktopHost.menu_items_request(host, reuse, if prefetch { 1 } else { 0 }, mut buf)
         HostReadOp.MenuItemsRead => switchblade_host.DesktopHost.menu_items_read(host, mut buf)
         HostReadOp.HyperkeyMapping => switchblade_host.DesktopHost.hyperkey_read_mapping(host, mut buf)
+        HostReadOp.SummonHotkeyTrigger => switchblade_host.DesktopHost.read_summon_hotkey(host, mut buf)
         HostReadOp.UpdateEnv => {
             let n = switchblade_host.DesktopHost.update_env(mut buf)
             if n >= buf.len() { 0 } else { n }
@@ -353,6 +361,12 @@ priv fn host_unregister_hotkey(host: HostHandle, hotkey_id: u64) needs { Input }
 
 /// Keycode that disarms summon key capture (`DesktopHost.set_summon_keys`).
 priv const SUMMON_KEYS_OFF: u64 = 0xFFFF
+/// Sentinel keycode for the Windows Copilot key (`Win+Shift+F23`), routed through
+/// `DesktopHost.set_summon_keys` because Windows reserves it from `RegisterHotKey` (error 1409).
+priv const SUMMON_KEY_COPILOT: u64 = 0xFFFE
+/// Sentinel keycode for double-tap modifier summon (`mods` holds one portable modifier bit),
+/// routed through `DesktopHost.set_summon_keys` on macOS and Windows (#765).
+priv const SUMMON_KEY_DOUBLE_TAP: u64 = 0xFFFD
 
 /// Registers the summon hotkey and arms summon key capture on the same chord, so keys typed before
 /// the panel takes focus reach it instead of the app the user came from.
@@ -362,6 +376,10 @@ priv fn host_register_summon_hotkey(host: HostHandle, keycode: u64, mods: u32) -
 
 priv fn host_unregister_summon_hotkey(host: HostHandle) needs { Input } {
     Input.unregister_summon_hotkey(host)
+}
+
+priv fn host_read_summon_hotkey(host: HostHandle) -> str needs { Input } {
+    Input.read_summon_hotkey(host)
 }
 
 /// Fill `ev_buf` from its start with queued host events, waiting up to `wait_ms`; returns how many it wrote.
@@ -408,6 +426,11 @@ priv fn host_present_icons(
     host: HostHandle, mut fb: ui.FrameBuffers, mut icons: Vec<ui.IconRun>, mut text: std.bytes.Bytes, flags: u64,
 ) needs { Panel } {
     Panel.present_icons(host, mut fb, mut icons, mut text, flags)
+}
+
+/// Optional host-side stage timing summary for the most recent presented frame.
+priv fn host_present_diag(host: HostHandle) -> str needs { Panel } {
+    Panel.present_diag(host)
 }
 
 /// Render an encoded frame directly into `offscreen_tex` (`ui.PRESENT_OFFSCREEN`) without touching
