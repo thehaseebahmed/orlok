@@ -296,7 +296,7 @@ static int check_socket_bind_and_liveness(const char *self_exe) {
     //    and both the pre-main constructor and sb_sh_claim_daemon_socket decline to start a duplicate.
     {
         char path[128];
-        snprintf(path, sizeof(path), "%s/switchblade.sock", dir);
+        snprintf(path, sizeof(path), "%s/" BRAND_CLI ".sock", dir);
         int live_fd = bind_unix_listener(path);
         struct stat before;
         if (lstat(path, &before) != 0) {

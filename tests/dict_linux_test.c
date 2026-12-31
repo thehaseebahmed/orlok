@@ -356,7 +356,7 @@ static void test_dictionary(void) {
     CHECK(strstr(out, "For example.") != NULL);
     CHECK(switchblade_mac_dict_lookup((const uint8_t *)"e.g.", 4, (uint8_t *)cached, sizeof(cached)) > 0);
     char eg_cache[768];
-    snprintf(eg_cache, sizeof(eg_cache), "%s/.cache/switchblade/dict/e%%2eg%%2e.tsv", home);
+    snprintf(eg_cache, sizeof(eg_cache), "%s/.cache/" BRAND_DIR "/dict/e%%2eg%%2e.tsv", home);
     struct stat eg_st;
     CHECK(stat(eg_cache, &eg_st) == 0);
     dict_req_and_read("i.e.", out, sizeof(out));
