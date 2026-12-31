@@ -224,3 +224,19 @@ test "commands and ai-model help name Pi or AI, not OpenCode" {
     }
     assert !ai_model_cli_help().contains("OpenCode")
 }
+
+test "the default model is called Pi's, not a server's" {
+    let named = OcServerStatus { default_model: "acme/alpha-1", default_model_name: "Alpha" }
+    assert ai_model_display_label_for("", named) == "Pi default · Alpha"
+    assert ai_model_display_label_for("", OcServerStatus {}) == "Pi default"
+    assert oc_build_model_choices(named, "")[0].title == "Pi default"
+    provide { std.sys.Host, AppTest } {
+        let st = test_launcher(ViewMode.Settings, true)
+        st.panel.settings.tab = SettingsSection.OpenCode
+        st.panel.settings.page = SettingsPage.None
+        let vs = LauncherViewState.new()
+        provide { TextMeasure.Fixed } { render_launcher(mut vs, st, FrameOptions { mode: st.mode, headless: true }, 1_764_590_400, 1_000_000_000) }
+        let drawn = bytes_into_str(vs.text)
+        assert drawn.contains("Pi default") && !drawn.contains("Server default")
+    }
+}

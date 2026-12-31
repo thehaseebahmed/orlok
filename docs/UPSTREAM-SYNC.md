@@ -37,7 +37,7 @@ The Updates workflow tries a real update on each system whenever these files cha
 
 ## OpenCode is switched off
 
-Orlok runs AI on [Pi](PI.md) only. Upstream changes its OpenCode client often, so its files (`src/chat/opencode_*.blood`) and tests stay in the tree. They differ from upstream only in brand names and two labels: `kind_label` in `opencode_sessions.blood` and the default model's subtitle in `opencode_models.blood`.
+Orlok runs AI on [Pi](PI.md) only. Upstream changes its OpenCode client often, so its files (`src/chat/opencode_*.blood`) and tests stay in the tree. They differ from upstream only in brand names and three labels: `kind_label` in `opencode_sessions.blood` and the default model's title and subtitle in `opencode_models.blood`.
 
 - `AiEngine.from_slug` in `src/chat/pi_config.blood` doesn't know `opencode`, so the app never sets `AiEngine.OpenCode`. Only tests do.
 - The `app_oc_*` functions in `src/host/host_http.blood` and `host_ai_engine.blood` return early, or call Pi, while the engine is Pi.

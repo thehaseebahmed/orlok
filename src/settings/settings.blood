@@ -379,7 +379,7 @@ pub struct SettingsSnapshot {
     pub pi_oauth_label: str = "None"
     pub pi_local_label: str = "Off"
     pub pi_mcp_label: str = "None"
-    pub ai_model_label: str = "Server default"
+    pub ai_model_label: str = "Pi default"
     pub screen_share_private: bool
     pub auto_updates: bool = true
     pub update_pill: str = ""

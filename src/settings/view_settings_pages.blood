@@ -241,8 +241,8 @@ priv fn render_settings_ai_model_page(mut vs: LauncherViewState, ed: AiModelEdit
     let title = SettingRow.AiCommandsModel.title()
     let configured = ed.saved.len() > 0
     let hdr_status = if configured { "Custom default" }
-        else if ed.default_label.len() > 0 { "Server default · ${ed.default_label}" }
-        else { "Server default" }
+        else if ed.default_label.len() > 0 { "Pi default · ${ed.default_label}" }
+        else { "Pi default" }
     view_emit_settings_page_header(mut vs, title, hdr_status, clip)
     let ph = if ed.has_catalog { "Filter models or type provider/model#variant" } else { "provider/model#variant" }
     view_emit_settings_edit(mut vs, settings_page_input_rect(), ed.draft, ph, ed.cursor, ed.anchor, clip)

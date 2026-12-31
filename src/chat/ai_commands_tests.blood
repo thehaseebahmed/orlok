@@ -125,7 +125,7 @@ test "AI command model falls back from the command to the setting to OpenCode's 
     assert ai_resolve_model("", "") == ""
     assert ai_model_valid("acme/alpha-1#high") && ai_model_valid("a/b")
     assert !ai_model_valid("beta-2") && !ai_model_valid("/model") && !ai_model_valid("provider/") && !ai_model_valid("a/b#") && !ai_model_valid("a b/c")
-    assert ai_model_display_label_for("", OcServerStatus {}) == "Server default"
+    assert ai_model_display_label_for("", OcServerStatus {}) == "Pi default"
     assert ai_model_display_label_for("example/beta-2", OcServerStatus {}) == "example/beta-2"
     let ov = OverrideStore.new()
     ov.ai_model = "example/beta-2"
@@ -640,7 +640,7 @@ test "ai-model CLI validates before dispatch and keeps legacy AM and unrelated s
                 .Err => ""
             }
             let cleared = ctl_dispatch_offline(home, reset)
-            assert cleared.contains("\"builtin_model\":\"server default\"") && cleared.contains("\"file_pack_model\":\"server default\"")
+            assert cleared.contains("\"builtin_model\":\"Pi default\"") && cleared.contains("\"file_pack_model\":\"Pi default\"")
             assert load_override_store(home).ai_model == "" && load_override_store(home).ui_scale == "large"
             assert !host_read_config_text(home, "overrides.tsv").contains("AM\t")
             std.sys.Fs.remove_tree(tmp)?

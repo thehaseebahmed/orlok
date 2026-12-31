@@ -269,7 +269,7 @@ priv fn ocm_choice_matches(c: OcModelChoice, q_low: str) -> bool {
     true
 }
 
-/// Build filtered, selectable model + variant rows for the picker (`Server default` leads when matched).
+/// Build filtered, selectable model + variant rows for the picker (`Pi default` leads when matched).
 priv fn oc_build_model_choices(status: OcServerStatus, query: str) -> Vec<OcModelChoice> {
     let q_low = std.text.ascii_lower_str(std.text.trim(query))
     let out: Vec<OcModelChoice> = []
@@ -283,7 +283,7 @@ priv fn oc_build_model_choices(status: OcServerStatus, query: str) -> Vec<OcMode
     }
     let def_row = OcModelChoice {
         ref_str: "",
-        title: "Server default",
+        title: "Pi default",
         subtitle: def_sub,
         free: status.default_model_free,
         is_default: true,
