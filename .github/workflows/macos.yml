@@ -3,18 +3,15 @@ name: macOS
 # Secret-free macOS arm64 host test, security harness, and unsigned build gate.
 # No environment, no secrets, no id-token; does not touch .github/release/.
 on:
-  pull_request:
-    branches: [dev]
-    types: [opened, synchronize, reopened, closed]
-    paths-ignore: ["docs/**", "**/*.md", "website/**", ".github/workflows/website.yml"]
+  # ci.yml calls this for pull requests.
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# By number, because a merged pull request's ref is dev: merging has to cancel its run.
 concurrency:
-  group: macos-${{ github.event.pull_request.number || github.ref }}
+  group: macos-${{ github.ref }}
   cancel-in-progress: true
 
 defaults:
@@ -24,7 +21,6 @@ defaults:
 jobs:
   build-macos:
     name: macOS arm64 (host tests, security tests, unsigned build)
-    if: github.event.action != 'closed'
     runs-on: namespace-profile-orlok
     timeout-minutes: 30
     steps:

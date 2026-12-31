@@ -23,6 +23,8 @@ To keep `git merge` conflicts minimal and preserve ABI/data compatibility, these
 
 Upstream's website deploy is deleted, because it can only publish to Anomaly's addresses: `.github/workflows/deploy.yml`, `site-deploy/` and everything in `.github/release/` except `lib.sh`, `push-aur.sh` and `push-homebrew.sh`. When a merge brings any of it back, delete it again.
 
+Pull requests run `linux.yml`, `macos.yml` and `windows.yml` through `.github/workflows/ci.yml`, which is Orlok's own. When a merge gives one of them back its `pull_request` trigger, remove it: the checks would run twice.
+
 ## Updates
 
 Orlok updates from its own GitHub releases and trusts only its own key ([UPDATES.md](UPDATES.md)). The protocol and the state machine are upstream's. Orlok's rules are in `src/updater/orlok_updates.blood`, with tests beside it. When a merge conflicts in one of these, keep Orlok's side:

@@ -6,19 +6,16 @@ on:
   # Runs on dev too, to check each merge and to save the compiled tests that pull requests reuse.
   push:
     branches: [dev]
-    paths-ignore: ["docs/**", "**/*.md", "website/**", ".github/workflows/website.yml"]
-  pull_request:
-    branches: [dev]
-    types: [opened, synchronize, reopened, closed]
-    paths-ignore: ["docs/**", "**/*.md", "website/**", ".github/workflows/website.yml"]
+    paths-ignore: ["docs/**", "AGENTS.md", "README.md", "website/**", ".github/workflows/website.yml"]
+  # ci.yml calls this for pull requests.
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# By number, because a merged pull request's ref is dev: merging has to cancel its run.
 concurrency:
-  group: windows-${{ github.event.pull_request.number || github.ref }}
+  group: windows-${{ github.ref }}
   cancel-in-progress: true
 
 defaults:
@@ -28,7 +25,6 @@ defaults:
 jobs:
   build-windows:
     name: Windows x64 (${{ matrix.part }})
-    if: github.event.action != 'closed'
     runs-on: ${{ github.repository == 'anomalyco/switchblade' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'blacksmith-8vcpu-windows-2025' || 'windows-2025' }}
     # The Blood suite compiles the app about 50 times, an hour in one job, so four jobs share it.
     strategy:

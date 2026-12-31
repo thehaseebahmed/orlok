@@ -3,18 +3,15 @@ name: Linux
 # Secret-free Linux x86_64 check, native host test, and Blood test gate.
 # No environment, no secrets, no id-token; does not touch .github/release/.
 on:
-  pull_request:
-    branches: [dev]
-    types: [opened, synchronize, reopened, closed]
-    paths-ignore: ["docs/**", "**/*.md", "website/**", ".github/workflows/website.yml"]
+  # ci.yml calls this for pull requests.
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# By number, because a merged pull request's ref is dev: merging has to cancel its run.
 concurrency:
-  group: linux-${{ github.event.pull_request.number || github.ref }}
+  group: linux-${{ github.ref }}
   cancel-in-progress: true
 
 defaults:
@@ -24,7 +21,6 @@ defaults:
 jobs:
   check-linux:
     name: Linux x64 (lint, check, C11 host tests, Blood tests)
-    if: github.event.action != 'closed'
     runs-on: ${{ github.repository == 'anomalyco/switchblade' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
