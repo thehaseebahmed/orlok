@@ -33,7 +33,7 @@ export const today: { feature: string; on: readonly [State, State, State, State]
 export const next: { feature: string; limit?: string }[] = [
   {
     feature: "Hyprland-style automatic tiling",
-    limit: "dynamic tiling tree, workspaces, scratchpad, glides, focus border and crash-safe restore",
+    limit: "it runs on macOS; scratchpad, glides, Windows, and native Hyprland and Sway are still to come",
   },
   {
     feature: "GNOME and KDE Wayland desktop bridge",

@@ -24,7 +24,7 @@ A small, sharp keyboard launcher for macOS, Linux and Windows, written in [Blood
 
 | Priority | Feature | Summary | Status |
 | --- | --- | --- | --- |
-| 1 | **Hyprland-style automatic tiling** | Dynamic tiling tree, workspaces, app rules, sticky windows and crash-safe restore ([macOS](docs/TILING.md)); scratchpad, smooth glides, focus border, Windows, and native Hyprland/Sway delegation to follow | macOS first |
+| 1 | **Hyprland-style automatic tiling** | Dynamic tiling tree, workspaces, app rules, sticky windows, focus border and crash-safe restore ([macOS](docs/TILING.md)); scratchpad, smooth glides, Windows, and native Hyprland/Sway delegation to follow | macOS first |
 | 2 | **GNOME and KDE Wayland desktop bridge** | GNOME Shell extension and KWin script for window management, automatic tiling, clipboard paste-back, and automatic row shortcuts on Wayland | Planned |
 | 3 | **P2P clipboard and notification sync** | Serverless Tailscale sync (6-digit HMAC-SHA256 pairing, HLC ordering) for live clipboard sync, Android-to-desktop notification mirroring, and the Blood Android arm64 companion app | Planned |
 | 4 | **Local Markdown notes** | `Search Notes` and `Create Note` over a plain local Markdown folder | Planned |

@@ -55,6 +55,24 @@ colour = true
     assert problems[0].starts_with("line 1:") && problems[3].contains("@nobody") && problems[6].starts_with("line 8:")
 }
 
+test "the rules set the border width, and 0 turns it off" {
+    let d = dk_new()
+    dk_open(mut d, 1)
+    let m = dk_start(mut d)
+    assert (tile_border(m) ?? TileBorder {}).width == TILE_BORDER_DEFAULT
+    tile_set_rules(mut m, tile_rules_parse("border = 6\n").0)
+    assert tile_border(m) == .Some(TileBorder { wid: 1, rect: dk_frame(d, 1).inset(-6.0), width: 6.0 })
+    tile_set_rules(mut m, tile_rules_parse("border = 0\n").0)
+    assert tile_border(m) is .None
+    // Without the line, or with one that isn't possible, it is as usual.
+    for text in ["", "border = 17\n", "border = \"thick\"\n"] {
+        let (rules, problems) = tile_rules_parse(text)
+        tile_set_rules(mut m, rules)
+        assert (tile_border(m) ?? TileBorder {}).width == TILE_BORDER_DEFAULT
+        assert problems.len() == (if text == "" { 0 } else { 1 })
+    }
+}
+
 test "a window with a rule opens on its workspace, and new rules move the windows that are open" {
     let d = dk_new()
     dk_open(mut d, 1)

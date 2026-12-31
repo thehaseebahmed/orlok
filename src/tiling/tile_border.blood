@@ -14,12 +14,13 @@ pub struct TileBorder {
 
 /// The border as it should be now, or none when no window that the user can see has the focus.
 pub fn tile_border(m: TileModel) -> Option<TileBorder> {
-    if !m.on || m.focus_elsewhere { return .None }
+    let width = m.rules.border
+    if !m.on || m.focus_elsewhere || width == 0.0 { return .None }
     let w = m.wins[tile_find(m, m.focus) ?? return .None]
     if w.out { return .None }
     let d = tile_display_of(m, w.space) ?? return .None
     let at = if w.moving { w.asked } else { w.frame }
-    .Some(TileBorder { wid: w.wid, rect: tile_border_rect(at, m.displays[d].visible, TILE_BORDER_DEFAULT), width: TILE_BORDER_DEFAULT })
+    .Some(TileBorder { wid: w.wid, rect: tile_border_rect(at, m.displays[d].visible, width), width })
 }
 
 /// Around the window, in the gap beside it. Where the window reaches the edge of the display there is
