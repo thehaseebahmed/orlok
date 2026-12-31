@@ -137,6 +137,7 @@ priv fn ctl_config_apply_live_effect(mut st: LauncherState, host: HostHandle, id
             if st.panel.settings.page is SettingsPage.Hyperkey { sel, .. } { app_hyperkey_page_show(mut st, sel) }
         }
         ConfigKey.SnippetsAutoExpand => app_sync_snippet_expander(st, host)
+        ConfigKey.ScriptsScanPath => app_apply_scripts_scan_path(mut st, host)
         ConfigKey.ClipEnabled => app_set_clip_recording(mut st, host, st.overrides.clip_enabled)
         ConfigKey.ClipLinkPreviews => if !st.overrides.link_previews { app_cancel_link_previews(mut st, host) }
         ConfigKey.ClipRetention | ConfigKey.ClipMaxItems | ConfigKey.ClipMaxBytes | ConfigKey.ClipEnterAction => {
@@ -287,7 +288,7 @@ priv fn ctl_config_mutate_one_live(mut st: LauncherState, host: HostHandle, idx:
             let prev_tsv = OverrideStore.encode_tsv(st.overrides)
             let next_ov = st.overrides.clone()
             match val {
-                .Some(v) => if config_set_on_overrides(mut next_ov, idx, v, st.platform) is .Err(e) {
+                .Some(v) => if config_set_on_overrides_with_sys(mut next_ov, idx, v, st.platform, if st.platform.is_windows() { win_system_drive_letter(st.rt.win_env) } else { 0 }) is .Err(e) {
                     return ctl_err_json(e)
                 }
                 .None => {

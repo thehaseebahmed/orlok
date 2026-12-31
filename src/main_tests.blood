@@ -302,7 +302,7 @@ test "--hotkey parses cmd+space and opt+space and overrides startup_wants_cmd_sp
 
 test "a blank Settings query lists the active tab and a filter lists every match from any tab" {
     let all = settings_visible_rows_for("", Platform.MacOS)
-    assert all.len() == SETTING_ROW_COUNT && settings_visible_rows_for("   ", Platform.MacOS).len() == SETTING_ROW_COUNT
+    assert all.len() == SETTING_ROW_COUNT - 1 && settings_visible_rows_for("   ", Platform.MacOS).len() == SETTING_ROW_COUNT - 1
     assert settings_query_is_blank("") && settings_query_is_blank("   ") && !settings_query_is_blank(" glass ")
     let oc = settings_active_rows(SettingsSection.OpenCode, "   ", Platform.MacOS)
     assert oc.len() == 9 && oc[0] == SettingRow.AiEngine && oc[1] == SettingRow.AiCommandsModel && oc[2] == SettingRow.PiSetup && oc[3] == SettingRow.PiApiKeys && oc[4] == SettingRow.PiOAuth && oc[5] == SettingRow.PiLocalModels && oc[6] == SettingRow.PiMcpConsent && oc[7] == SettingRow.OpenCodeUrl && oc[8] == SettingRow.OpenCodePassword

@@ -224,6 +224,7 @@ priv fn app_settings_activate(mut st: LauncherState, mut vs: LauncherViewState, 
         SettingRow.FilesInSearch => app_toggle_files_in_search(mut st, host, now_ns)
         SettingRow.FileIncludeFolders => app_open_file_include_folders_page(mut st)
         SettingRow.FileIgnorePatterns => app_open_file_ignore_patterns_page(mut st)
+        SettingRow.ScriptsScanPath => app_toggle_scripts_scan_path(mut st, host, now_ns)
         SettingRow.DefaultCurrency => app_open_currency_page(mut st)
         SettingRow.ExtensionsFolder => app_open_extensions_folder(mut st, host, now_ns)
         SettingRow.PiSetup => app_open_pi_setup_page(mut st)

@@ -123,6 +123,30 @@ priv fn act_preview_item() -> RowAction {
     act_make_kw(RowActionKind.QuickLook, ActionSpec { title, symbol: "eye", shortcut: "⌘Y", keywords: "preview quick look" })
 }
 
+/// Apply platform-specific titles to reveal and preview actions for an explicit `platform`,
+/// so simulated `Platform` values are never overridden by the host OS.
+priv fn act_apply_platform_labels(mut out: Vec<RowAction>, platform: Platform) {
+    let (reveal, reveal_low) = match platform {
+        Platform.Windows => ("Show in File Explorer", "show in file explorer")
+        Platform.Linux => ("Show in Folder", "show in folder")
+        Platform.MacOS => ("Reveal in Finder", "reveal in finder")
+    }
+    let (preview, preview_low) = if platform.is_windows() {
+        ("Preview", "preview")
+    } else {
+        ("Quick Look", "quick look")
+    }
+    for i: u64 in 0..out.len() {
+        if out[i].kind is RowActionKind.RevealInFinder {
+            out[i].title = reveal.clone()
+            out[i].title_lower = reveal_low.clone()
+        } else if out[i].kind is RowActionKind.QuickLook {
+            out[i].title = preview.clone()
+            out[i].title_lower = preview_low.clone()
+        }
+    }
+}
+
 /// A Root script row's own actions: Run (or Enter Argument), stdin transforms, editor, Finder and path.
 priv fn build_script_row_actions(spec: ScriptRowSpec) -> Vec<RowAction> {
     let primary = if spec.takes_arg {

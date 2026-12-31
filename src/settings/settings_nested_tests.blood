@@ -13,7 +13,7 @@ test "nested Settings keeps 7 tabs, every tab at or below the 9-row fold, and ev
     let cases: Vec<(Platform, Vec<u64>, u64, u64, u64, u64)> = [
         (Platform.MacOS, [9, 6, 8, 4, 7, 1, 9], 44, 25, 62, 69),
         (Platform.Windows, [9, 6, 8, 3, 7, 1, 9], 43, 21, 57, 64),
-        (Platform.Linux, [3, 6, 6, 1, 7, 1, 9], 33, 18, 45, 51),
+        (Platform.Linux, [3, 6, 6, 1, 7, 1, 9], 33, 19, 46, 52),
     ]
     for (p, want_counts, want_top, want_nested, want_leaf, want_total) in cases {
         let tabs = settings_sections_for(p)
@@ -64,6 +64,13 @@ test "nested Settings keeps 7 tabs, every tab at or below the 9-row fold, and ev
     assert settings_group_rows(SettingsGroup.More, Platform.Linux).len() == 2
     assert settings_group_rows(SettingsGroup.GlassMotion, Platform.MacOS) == [SettingRow.GlassKnobs, SettingRow.LabsExpandMotion]
     assert settings_group_rows(SettingsGroup.GlassMotion, Platform.Linux) == [SettingRow.LabsExpandMotion]
+    assert settings_group_rows(SettingsGroup.Indexing, Platform.MacOS) == [SettingRow.FileIncludeFolders, SettingRow.FileIgnorePatterns, SettingRow.LabsHideRowTypes, SettingRow.LabsInlineGhost]
+    assert settings_group_rows(SettingsGroup.Indexing, Platform.Windows) == [SettingRow.FileIncludeFolders, SettingRow.FileIgnorePatterns, SettingRow.LabsHideRowTypes, SettingRow.LabsInlineGhost]
+    assert settings_group_rows(SettingsGroup.Indexing, Platform.Linux) == [SettingRow.FileIncludeFolders, SettingRow.FileIgnorePatterns, SettingRow.ScriptsScanPath, SettingRow.LabsHideRowTypes, SettingRow.LabsInlineGhost]
+    assert settings_visible_rows_for("usr bin", Platform.Linux) == [SettingRow.ScriptsScanPath]
+    assert settings_visible_rows_for("usr bin", Platform.MacOS).len() == 0
+    assert settings_visible_rows_for("usr bin", Platform.Windows).len() == 0
+    assert settings_enter_label(SettingRow.ScriptsScanPath) == "Toggle"
 }
 
 test "every nested group sub-page opens on Return or click, audits clean, steps with paging keys, and restores parent selection" {

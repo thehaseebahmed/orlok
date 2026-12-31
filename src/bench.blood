@@ -76,7 +76,7 @@ priv fn run_explain(home: str, custom_roots: Vec<str>, query: str) -> u8 needs {
     let platform = Platform.detect()
     let cat = host_scan_apps_catalog(home)
     let win_env = if platform.is_windows() { WinEnv.from_env() } else { WinEnv {} }
-    let idx = index_files_soa_live(home, custom_roots, INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES, win_env, FileIgnoreFilter {}, [], XdgDirsEnv {})
+    let idx = index_files_soa_live(home, custom_roots, INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES, win_env, FileIgnoreFilter { platform }, [], XdgDirsEnv {})
     let cmds = builtin_commands_for(platform)
     let emojis = builtin_emojis()
     let qls = merge_quicklinks_tsv(load_quicklinks_tsv_raw(home))
@@ -251,7 +251,7 @@ priv fn run_benchmarks(home: str, custom_roots: Vec<str>) -> u8 needs { AppServi
     let cat_us = (std.perf.now_ns() - tc0) / 1000
     let t0 = std.perf.now_ns()
     let win_env = if std.os.windows() { WinEnv.from_home(home) } else { WinEnv {} }
-    let idx = index_files_soa_live(home, custom_roots, INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES, win_env, FileIgnoreFilter {}, [], XdgDirsEnv {})
+    let idx = index_files_soa_live(home, custom_roots, INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES, win_env, FileIgnoreFilter { platform: Platform.detect() }, [], XdgDirsEnv {})
     let idx_ms = (std.perf.now_ns() - t0) / 1_000_000
     let cnt = format_u64_commas(idx.entries.len())
     bench_print("  catalog scan    : ${cat.apps.len()} apps in ${cat_us} us")

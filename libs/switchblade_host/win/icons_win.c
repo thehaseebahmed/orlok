@@ -337,25 +337,25 @@ done:
 static void sbw_unpremultiply(uint8_t *px, size_t n);
 
 static uint16_t sbw_read_orientation(IWICBitmapFrameDecode *frame) {
+    static const wchar_t *const queries[] = {
+        L"/app1/ifd/{ushort=274}",
+        L"/ifd/{ushort=274}",
+        L"System.Photo.Orientation",
+    };
     IWICMetadataQueryReader *reader = NULL;
     uint16_t orient = 1u;
     if (SUCCEEDED(IWICBitmapFrameDecode_GetMetadataQueryReader(frame, &reader)) && reader) {
-        PROPVARIANT var;
-        PropVariantInit(&var);
-        if (SUCCEEDED(IWICMetadataQueryReader_GetMetadataByName(reader, L"/app1/ifd/{ushort=274}", &var)) && var.vt == VT_UI2) {
-            orient = var.uiVal;
-        }
-        PropVariantClear(&var);
-        if (orient == 1u) {
+        for (size_t i = 0u; i < sizeof(queries) / sizeof(queries[0]); i++) {
+            PROPVARIANT var;
             PropVariantInit(&var);
-            if (SUCCEEDED(IWICMetadataQueryReader_GetMetadataByName(reader, L"/ifd/{ushort=274}", &var)) && var.vt == VT_UI2) {
-                orient = var.uiVal;
-            }
+            bool found = SUCCEEDED(IWICMetadataQueryReader_GetMetadataByName(reader, queries[i], &var)) &&
+                         var.vt == VT_UI2 && var.uiVal >= 1u && var.uiVal <= 8u;
+            if (found) orient = var.uiVal;
             PropVariantClear(&var);
+            if (found) break;
         }
         IWICMetadataQueryReader_Release(reader);
     }
-    if (orient < 1u || orient > 8u) orient = 1u;
     return orient;
 }
 
@@ -589,73 +589,42 @@ static void sbw_normalize_hbitmap_alpha(uint8_t *px, size_t n) {
 }
 
 static bool sbw_hbitmap_to_rgba(HBITMAP hbm, uint8_t **out, uint32_t *ow, uint32_t *oh) {
-    if (!hbm) return false;
+    if (!hbm || !out || !ow || !oh) return false;
     GdiFlush();
-    uint8_t *px = NULL;
-    uint32_t w = 0, h = 0, stride = 0;
-    bool topdown = false;
-    const uint8_t *bits = NULL;
-    DIBSECTION ds;
-    memset(&ds, 0, sizeof(ds));
-    if (GetObjectW(hbm, (int)sizeof(ds), &ds) > 0 && ds.dsBmih.biBitCount == 32 &&
-        ds.dsBm.bmWidth > 0 && ds.dsBm.bmHeight > 0 && ds.dsBm.bmBits != NULL) {
-        w = (uint32_t)ds.dsBm.bmWidth;
-        int32_t bh = ds.dsBmih.biHeight;
-        h = (uint32_t)(bh < 0 ? -bh : bh);
-        stride = (uint32_t)(ds.dsBm.bmWidthBytes > 0 ? ds.dsBm.bmWidthBytes : (LONG)(w * 4u));
-        bits = (const uint8_t *)ds.dsBm.bmBits;
-        topdown = bh < 0;
-    } else {
-        BITMAP bm;
-        memset(&bm, 0, sizeof(bm));
-        if (GetObjectW(hbm, (int)sizeof(bm), &bm) == 0 || bm.bmWidth <= 0 || bm.bmHeight <= 0) return false;
-        w = (uint32_t)bm.bmWidth;
-        h = (uint32_t)bm.bmHeight;
-        HDC dc = CreateCompatibleDC(NULL);
-        if (!dc) return false;
-        BITMAPINFO bmi;
-        memset(&bmi, 0, sizeof(bmi));
-        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bmi.bmiHeader.biWidth = (LONG)w;
-        bmi.bmiHeader.biHeight = -(LONG)h;
-        bmi.bmiHeader.biPlanes = 1;
-        bmi.bmiHeader.biBitCount = 32;
-        bmi.bmiHeader.biCompression = BI_RGB;
-        px = (uint8_t *)calloc((size_t)w * (size_t)h, 4u);
-        if (!px) { DeleteDC(dc); return false; }
-        if (GetDIBits(dc, hbm, 0u, h, px, &bmi, DIB_RGB_COLORS) == 0) {
-            DeleteDC(dc);
-            free(px);
-            return false;
-        }
+    BITMAP bm;
+    memset(&bm, 0, sizeof(bm));
+    if (GetObjectW(hbm, (int)sizeof(bm), &bm) == 0 || bm.bmWidth <= 0 || bm.bmHeight <= 0) return false;
+    uint32_t w = (uint32_t)bm.bmWidth;
+    uint32_t h = (uint32_t)bm.bmHeight;
+    if (w > 16384u || h > 16384u || (uint64_t)w * (uint64_t)h > SBW_MAX_IMAGE_PIXELS) return false;
+    HDC dc = CreateCompatibleDC(NULL);
+    if (!dc) return false;
+    // Always copy via GetDIBits with a negative biHeight (top-down). GetObjectW on a DIBSECTION
+    // always reports a positive dsBmih.biHeight even for top-down DIBs (KB186586), so reading
+    // bmBits directly and flipping when biHeight > 0 turns top-down shell thumbnails upside down.
+    BITMAPINFO bmi;
+    memset(&bmi, 0, sizeof(bmi));
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = (LONG)w;
+    bmi.bmiHeader.biHeight = -(LONG)h;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    size_t npix = (size_t)w * (size_t)h;
+    uint8_t *px = (uint8_t *)calloc(npix, 4u);
+    if (!px) { DeleteDC(dc); return false; }
+    if (GetDIBits(dc, hbm, 0u, h, px, &bmi, DIB_RGB_COLORS) == 0) {
         DeleteDC(dc);
-        stride = w * 4u;
-        bits = px;
-        topdown = true;
-    }
-    if (stride < w * 4u || !bits) {
         free(px);
         return false;
     }
-    if (px == NULL) {
-        px = (uint8_t *)malloc((size_t)w * (size_t)h * 4u);
-        if (!px) return false;
+    DeleteDC(dc);
+    for (size_t i = 0u; i < npix; i++) {
+        uint8_t b = px[i * 4u + 0u];
+        px[i * 4u + 0u] = px[i * 4u + 2u];
+        px[i * 4u + 2u] = b;
     }
-    for (uint32_t y = 0; y < h; y++) {
-        const uint8_t *srow = bits + (size_t)(topdown ? y : (h - 1u - y)) * stride;
-        uint8_t *drow = px + (size_t)y * w * 4u;
-        for (uint32_t x = 0; x < w; x++) {
-            uint8_t b0 = srow[x * 4u + 0u];
-            uint8_t b1 = srow[x * 4u + 1u];
-            uint8_t b2 = srow[x * 4u + 2u];
-            uint8_t ba = srow[x * 4u + 3u];
-            drow[x * 4u + 0u] = b2;
-            drow[x * 4u + 1u] = b1;
-            drow[x * 4u + 2u] = b0;
-            drow[x * 4u + 3u] = ba;
-        }
-    }
-    sbw_normalize_hbitmap_alpha(px, (size_t)w * (size_t)h);
+    sbw_normalize_hbitmap_alpha(px, npix);
     *out = px;
     *ow = w;
     *oh = h;

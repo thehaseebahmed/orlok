@@ -216,25 +216,28 @@ test "localized Linux XDG personal folders survive the file entry cap" {
         }
 
         // Custom XDG_CONFIG_HOME, XDG_*_DIR env override, nested dir, and disabled $HOME/ entry.
-        let home = idxt_fixture_root("xdg_prio_env")
-        provide { std.os.Libc } { idxt_reset(home) }
-        defer { let _ = std.sys.Fs.remove_tree(home) ?? () }
-        let files: Vec<str> = [
-            "$home/Personal/Dokumente/tax.pdf",
-            "$home/Pult/todo.txt",
-            "$home/custom-cfg/user-dirs.dirs",
-        ]
-        for i in 0..60 { files.push("$home/Archive/file$i.txt") }
-        idxt_write_files(files)
-        let cfg = "XDG_DESKTOP_DIR=\"\u{24}HOME/\"\nXDG_DOCUMENTS_DIR=\"\u{24}HOME/Personal/Dokumente\"\n"
-        std.sys.Fs.write("$home/custom-cfg/user-dirs.dirs", std.bytes.of_str(cfg))?
-        let env = XdgDirsEnv {
-            config_home: "$home/custom-cfg",
-            desktop_dir: "$home/Pult",
+        // Linux XDG env overrides require POSIX `/`-rooted paths, so skip on Windows temp dirs.
+        if !std.os.windows() {
+            let home = idxt_fixture_root("xdg_prio_env")
+            provide { std.os.Libc } { idxt_reset(home) }
+            defer { let _ = std.sys.Fs.remove_tree(home) ?? () }
+            let files: Vec<str> = [
+                "$home/Personal/Dokumente/tax.pdf",
+                "$home/Pult/todo.txt",
+                "$home/custom-cfg/user-dirs.dirs",
+            ]
+            for i in 0..60 { files.push("$home/Archive/file$i.txt") }
+            idxt_write_files(files)
+            let cfg = "XDG_DESKTOP_DIR=\"\u{24}HOME/\"\nXDG_DOCUMENTS_DIR=\"\u{24}HOME/Personal/Dokumente\"\n"
+            std.sys.Fs.write("$home/custom-cfg/user-dirs.dirs", std.bytes.of_str(cfg))?
+            let env = XdgDirsEnv {
+                config_home: "$home/custom-cfg",
+                desktop_dir: "$home/Pult",
+            }
+            let idx = index_files_soa_with_xdg(home, [], 7, 40, WinEnv {}, FileIgnoreFilter { platform: Platform.Linux }, [], env)
+            assert idx.paths.contains("$home/Pult/todo.txt")
+            assert idx.paths.contains("$home/Personal/Dokumente/tax.pdf")
         }
-        let idx = index_files_soa_with_xdg(home, [], 7, 40, WinEnv {}, FileIgnoreFilter { platform: Platform.Linux }, [], env)
-        assert idx.paths.contains("$home/Pult/todo.txt")
-        assert idx.paths.contains("$home/Personal/Dokumente/tax.pdf")
 
         // On Linux, the plain index_files_soa entry point also honors ~/.config/user-dirs.dirs.
         if std.os.linux() {

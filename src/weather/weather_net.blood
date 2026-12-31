@@ -208,7 +208,7 @@ priv fn wx_iana_offset_at(tz_name: str, now_s: i64) -> Option<i64> {
         "america/indiana/indianapolis" | "america/kentucky/louisville" => "eastern"
         "america/boise" => "mountain"
         "america/edmonton" => "calgary"
-        "america/winnipeg" => "central"
+        "america/winnipeg" => "winnipeg"
         "etc/utc" | "etc/gmt" | "etc/gmt+0" | "etc/gmt-0" | "etc/gmt0" => "utc"
         _ => ""
     }

@@ -38,7 +38,7 @@ priv fn st_snapshot(query: str, accent: AccentPreset, ax: bool) -> SettingsSnaps
 
 test "settings list seven nested tabs at rest and search every tab while a query filters them" {
     let rows = st_rows("")
-    assert rows.len() == SETTING_ROW_COUNT && SETTING_ROW_COUNT == 69
+    assert rows.len() == 69 && SETTING_ROW_COUNT == 70
     assert SettingRow.ClipRetention.title() == "Retention"
     let secs = settings_sections_for(Platform.MacOS)
     assert secs.len() == 7
@@ -507,7 +507,7 @@ test "Linux Settings keyboard navigation and clicks stay within the active tab's
             st.platform = Platform.Linux
             st.catalog.cmds = builtin_commands_for(Platform.Linux)
             let rows = settings_visible_rows_for("", Platform.Linux)
-            assert rows.len() == 51 && settings_state_rows(st).len() == 3
+            assert rows.len() == 52 && settings_state_rows(st).len() == 3
             assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.GroupWindowManagement)
 
             for _: u64 in 0..rows.len() {

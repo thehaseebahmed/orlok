@@ -83,7 +83,7 @@ pub fn SettingRow.parent_group(r: SettingRow) -> Option<SettingsGroup> {
         .Accessibility | .Camera | .Calendar | .Contacts => .Some(.Permissions)
         .AutoUpdates | .CheckUpdates | .SendFeedback => .Some(.Updates)
         .DockIcon | .DefaultCurrency | .EmojiSkinTone | .ImportLauncher => .Some(.More)
-        .FileIncludeFolders | .FileIgnorePatterns | .LabsHideRowTypes | .LabsInlineGhost => .Some(.Indexing)
+        .FileIncludeFolders | .FileIgnorePatterns | .ScriptsScanPath | .LabsHideRowTypes | .LabsInlineGhost => .Some(.Indexing)
         .ClipMaxItems | .ClipMaxBytes | .ClipIgnoredPatterns | .ClipEncrypt => .Some(.Limits)
         .GlassKnobs | .LabsExpandMotion => .Some(.GlassMotion)
         _ => .None
@@ -103,7 +103,7 @@ priv fn settings_group_rows(group: SettingsGroup, platform: Platform) -> Vec<Set
         .Permissions => [SettingRow.Accessibility, SettingRow.Camera, SettingRow.Calendar, SettingRow.Contacts]
         .Updates => [SettingRow.AutoUpdates, SettingRow.CheckUpdates, SettingRow.SendFeedback]
         .More => [SettingRow.DockIcon, SettingRow.DefaultCurrency, SettingRow.EmojiSkinTone, SettingRow.ImportLauncher]
-        .Indexing => [SettingRow.FileIncludeFolders, SettingRow.FileIgnorePatterns, SettingRow.LabsHideRowTypes, SettingRow.LabsInlineGhost]
+        .Indexing => [SettingRow.FileIncludeFolders, SettingRow.FileIgnorePatterns, SettingRow.ScriptsScanPath, SettingRow.LabsHideRowTypes, SettingRow.LabsInlineGhost]
         .Limits => [SettingRow.ClipMaxItems, SettingRow.ClipMaxBytes, SettingRow.ClipIgnoredPatterns, SettingRow.ClipEncrypt]
         .GlassMotion => [SettingRow.GlassKnobs, SettingRow.LabsExpandMotion]
     }

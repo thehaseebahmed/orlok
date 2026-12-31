@@ -459,6 +459,7 @@ priv fn run_mac_in(work: str) needs { std.sys.Env, std.sys.Process, std.sys.Stdi
     let cc = Compiler { tag: MAC_TAG.clone(), prog, prefix, cflags: c23, work: work.clone() }
     let counts = Counts { passed: 0, skipped: 0 }
 
+    run_mac_suite(cc, mut counts, "ae_perm_mac_test", cc.cflags, ["Cocoa", "ApplicationServices", "CoreServices"], ["tests/ae_perm_mac_test.m"])?
     run_mac_suite(cc, mut counts, "audio_mac_test", cc.cflags, ["Foundation", "CoreAudio", "AudioToolbox"], ["tests/audio_mac_test.m"])?
     run_mac_suite(cc, mut counts, "ax_selection_mac", objc, ["Foundation", "ApplicationServices"], ["tests/ax_selection_mac.m"])?
 
@@ -619,6 +620,9 @@ priv fn run_win_in(cc_prog: str, work: str) needs { std.sys.Process, std.sys.Std
     run_win_core(cc, mut counts, "scripts_win_core_test")?
     run_win_core(cc, mut counts, "text_bidi_win_core_test")?
     run_win_core(cc, mut counts, "text_atlas_win_core_test")?
+    run_win_suite(cc, mut counts, "text_win_test (DirectWrite, headless)", "text_win_test",
+        ["-Ilibs/ui/win", "-Ilibs/ui/mac", "-DCOBJMACROS", "tests/text_win_test.c", "libs/ui/win/text_win.c"],
+        ["-ldwrite", "-lole32", "-luuid", "-luser32", "-lgdi32"])?
     run_win_suite(cc, mut counts, "apps_win_test (apps_win + watch_win, headless)", "apps_win_test", [
         "-DAPPS_WIN_TEST_HOOKS", "-DWATCH_WIN_TEST_HOOKS", "-DSB_APPS_OWNS_LAUNCHERS",
         "tests/apps_win_test.c", "libs/switchblade_host/win/apps_win.c", "libs/switchblade_host/win/watch_win.c",

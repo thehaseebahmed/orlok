@@ -206,24 +206,26 @@ test "local image file path clips resolve safely and render a preview while keep
     assert clip_local_image_candidate("~/shot.png", Platform.MacOS, "") is .None
 
     provide { std.sys.Host, std.os.Libc, AppTest } {
+        let plat = Platform.detect()
         let tmp = "${std.sys.temp_dir()}/sb-clip-imgpath-${std.sys.Process.pid()}"
         defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }
         std.sys.Fs.make_dir_all(tmp)?
         let img = "$tmp/shot.png"
+        let want_img = if plat.is_windows() { win_normalize_copy_path(img) } else { img.clone() }
         let empty = "$tmp/empty.png"
         let dir_img = "$tmp/folder.png"
         std.sys.Fs.write(img, std.bytes.of_str("png-bytes"))?
         std.sys.Fs.write(empty, std.bytes.of_str(""))?
         std.sys.Fs.make_dir_all(dir_img)?
 
-        assert clip_resolve_local_image_path(" \"$img\" ", Platform.Linux, tmp) == img
-        assert clip_resolve_local_image_path("~/shot.png", Platform.Linux, tmp) == img
-        assert clip_resolve_local_image_path(empty, Platform.Linux, tmp) == ""
-        assert clip_resolve_local_image_path(dir_img, Platform.Linux, tmp) == ""
-        assert clip_resolve_local_image_path("$tmp/missing.png", Platform.Linux, tmp) == ""
+        assert clip_resolve_local_image_path(" \"$img\" ", plat, tmp) == want_img
+        assert clip_resolve_local_image_path("~/shot.png", plat, tmp) == want_img
+        assert clip_resolve_local_image_path(empty, plat, tmp) == ""
+        assert clip_resolve_local_image_path(dir_img, plat, tmp) == ""
+        assert clip_resolve_local_image_path("$tmp/missing.png", plat, tmp) == ""
 
         let st = test_launcher(ViewMode.Clipboard, false)
-        st.platform = Platform.Linux
+        st.platform = plat
         st.visible = true
         st.home = tmp.clone()
         st.clipboard = ClipboardHistory.new()
@@ -243,7 +245,7 @@ test "local image file path clips resolve safely and render a preview while keep
         app_sync_selected_clip_image_path(mut st)
         assert st.clipboard.items[0].kind is ClipKind.Text
         assert st.clipboard.items[0].text == quoted
-        assert st.clipboard.items[0].preview_image_path == img
+        assert st.clipboard.items[0].preview_image_path == want_img
         assert st.clipboard.items[0].image_path == ""
 
         // Rendering emits ICON_IMAGE_FILE for both the row thumbnail and the split-pane preview card.

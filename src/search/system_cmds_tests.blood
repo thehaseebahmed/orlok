@@ -65,11 +65,12 @@ test "system commands register hotkey-bindable slugs, titles, symbols and confir
         (SystemAction.ShowDesktop, "cmd:show_desktop", "Show Desktop"),
         (SystemAction.HideOtherApps, "cmd:hide_other_apps", "Hide All Apps Except Frontmost"),
         (SystemAction.UnhideAllApps, "cmd:unhide_apps", "Unhide All Apps"),
+        (SystemAction.QuitFrontmostApp, "cmd:quit_frontmost_app", "Quit Frontmost App"),
         (SystemAction.RestartFrontmostApp, "cmd:restart_frontmost_app", "Restart Frontmost App"),
         (SystemAction.DismissNotifications, "cmd:dismiss_notifications", "Dismiss Notifications"),
         (SystemAction.OpenTrash, "cmd:open_trash", "Open Trash"),
     ]
-    assert rows.len() == 15
+    assert rows.len() == 16
     let confirm_count: u64 = 0
     for c in cmds { if c.confirm { confirm_count = confirm_count + 1 } }
     assert confirm_count == 4
@@ -136,6 +137,8 @@ test "system commands route title and keyword queries without shadowing existing
     assert sys_test_top_action(cmds, "hide all apps") is .Some(SystemAction.HideOtherApps)
     assert sys_test_top_action(cmds, "hide all other") is .Some(SystemAction.HideOtherApps)
     assert sys_test_top_action(cmds, "unhide all apps") is .Some(SystemAction.UnhideAllApps)
+    assert sys_test_top_action(cmds, "quit frontmost") is .Some(SystemAction.QuitFrontmostApp)
+    assert sys_test_top_action(cmds, "quit active app") is .Some(SystemAction.QuitFrontmostApp)
     assert sys_test_top_action(cmds, "restart frontmost") is .Some(SystemAction.RestartFrontmostApp)
     assert sys_test_top_action(cmds, "relaunch active app") is .Some(SystemAction.RestartFrontmostApp)
     assert sys_test_top_action(cmds, "dismiss notifications") is .Some(SystemAction.DismissNotifications)
@@ -164,7 +167,7 @@ test "system commands map to macOS shell actions and Linux systemctl, loginctl a
     for act in [
         SystemAction.EjectAllDisks, SystemAction.ToggleMicMute, SystemAction.KeepAwake,
         SystemAction.ToggleHiddenFiles, SystemAction.HideOtherApps, SystemAction.UnhideAllApps,
-        SystemAction.RestartFrontmostApp, SystemAction.DismissNotifications,
+        SystemAction.QuitFrontmostApp, SystemAction.RestartFrontmostApp, SystemAction.DismissNotifications,
     ] {
         let (p, a) = cmd_program_for(act, Platform.MacOS)
         assert p == "" && a.len() == 0
@@ -186,7 +189,7 @@ test "system commands map to macOS shell actions and Linux systemctl, loginctl a
     for act in [
         SystemAction.EjectAllDisks, SystemAction.KeepAwake, SystemAction.ToggleHiddenFiles,
         SystemAction.ShowDesktop, SystemAction.HideOtherApps, SystemAction.UnhideAllApps,
-        SystemAction.RestartFrontmostApp, SystemAction.DismissNotifications, SystemAction.ToggleMicMute,
+        SystemAction.QuitFrontmostApp, SystemAction.RestartFrontmostApp, SystemAction.DismissNotifications, SystemAction.ToggleMicMute,
     ] {
         let (p, a) = cmd_program_for(act, Platform.Linux)
         assert p == "" && a.len() == 0
@@ -600,6 +603,12 @@ test "hide, unhide and restart frontmost apps guard the frontmost app and report
             app_run_system_action(mut st, mut vs, host, SystemAction.RestartFrontmostApp, 5000)
             assert st.overlay.toast == "Restarting Safari…"
             assert st.panel.reset_to_root_on_show && !st.visible
+
+            st.visible = true
+            st.panel.reset_to_root_on_show = false
+            app_run_system_action(mut st, mut vs, host, SystemAction.QuitFrontmostApp, 6000)
+            assert st.overlay.toast == "Safari quit" && !st.catalog.cat.apps[0].is_running
+            assert st.panel.reset_to_root_on_show && !st.visible
         }
     }
 }
@@ -656,7 +665,7 @@ test "Windows exposes the native system commands and omits unsupported Notificat
         SystemAction.SleepDisplays, SystemAction.StartScreenSaver,
         SystemAction.ToggleDarkMode, SystemAction.ShowDesktop,
         SystemAction.HideOtherApps, SystemAction.UnhideAllApps,
-        SystemAction.RestartFrontmostApp, SystemAction.EjectAllDisks,
+        SystemAction.QuitFrontmostApp, SystemAction.RestartFrontmostApp, SystemAction.EjectAllDisks,
     ] {
         assert sys_test_has_cmd(cmds, act)
         assert cmd_support(act).supports(Platform.Windows)
@@ -757,7 +766,7 @@ test "macOS-only system commands refuse politely on Linux while mic mute still w
             for act in [
                 SystemAction.EjectAllDisks, SystemAction.KeepAwake, SystemAction.ToggleHiddenFiles,
                 SystemAction.ShowDesktop, SystemAction.HideOtherApps, SystemAction.UnhideAllApps,
-                SystemAction.RestartFrontmostApp, SystemAction.DismissNotifications,
+                SystemAction.QuitFrontmostApp, SystemAction.RestartFrontmostApp, SystemAction.DismissNotifications,
             ] {
                 app_run_system_action(mut st, mut vs, host, act, 1000)
                 assert st.overlay.toast == "Unavailable on Linux"

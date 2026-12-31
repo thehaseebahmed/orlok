@@ -242,7 +242,7 @@ test "datetime, schedule, and calendar draft formatting follow date order and 12
 }
 
 test "demo and default RootQueryContext stay deterministic en_US and SETTING_ROW_COUNT is unchanged" {
-    assert SETTING_ROW_COUNT == 69
+    assert SETTING_ROW_COUNT == 70
     let ctx = RootQueryContext { now_s: days_from_civil(2026, 11, 25) * DT_DAY_S + 12 * 3600, tz_offset_s: 0, limit: 8 }
     assert ctx.locale == LocaleFormat {}
     let rows = build_root_rows_borrowed(

@@ -202,7 +202,7 @@ test "every setting row sits under exactly one tab or sub-page on each platform 
                 assert homes == 0
             }
         }
-        assert reachable == (if p.is_linux() { 51 } else { 69 })
+        assert reachable == (if p.is_linux() { 52 } else { 69 })
         assert reachable == settings_visible_rows_for("", p).len()
     }
 }

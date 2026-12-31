@@ -1443,6 +1443,23 @@ static uint32_t pick_shape_chunk_len(const WCHAR *wstr, uint32_t start, uint32_t
     return clen;
 }
 
+static bool analyze_bidi_u16(
+    UiText *t, const WCHAR *wstr, uint32_t wlen,
+    DWRITE_READING_DIRECTION dir, uint8_t *out_levels
+) {
+    if (!t || !t->analyzer || !wstr || wlen == 0u || !out_levels) return false;
+    memset(out_levels, 0, (size_t)wlen);
+    CTextSource src = {
+        .iface = { &g_src_vtbl }, .text = wstr, .len = wlen, .locale = t->locale, .dir = dir,
+    };
+    CTextSink bsink;
+    memset(&bsink, 0, sizeof(bsink));
+    bsink.iface.lpVtbl = &g_sink_vtbl;
+    bsink.bidi_levels = out_levels;
+    bsink.bidi_len = wlen;
+    return SUCCEEDED(t->analyzer->lpVtbl->AnalyzeBidi(t->analyzer, &src.iface, 0u, wlen, &bsink.iface));
+}
+
 static uint32_t shape_utf16(
     UiText *t, const FaceSlot *slot, IDWriteFontFace *primary_face,
     const WCHAR *wstr, uint32_t wlen, float base_em_px, bool intern_faces,
@@ -1479,12 +1496,7 @@ static uint32_t shape_utf16(
             bidi_levels = bidi_heap;
         }
         if (bidi_levels) {
-            CTextSink bsink;
-            memset(&bsink, 0, sizeof(bsink));
-            bsink.iface.lpVtbl = &g_sink_vtbl;
-            bsink.bidi_levels = bidi_levels;
-            bsink.bidi_len = wlen;
-            if (FAILED(t->analyzer->lpVtbl->AnalyzeBidi(t->analyzer, &src.iface, 0u, wlen, &bsink.iface))) {
+            if (!analyze_bidi_u16(t, wstr, wlen, para_dir, bidi_levels)) {
                 bidi_levels = NULL;
             } else {
                 g_levels = g_lvl_stack;
@@ -2408,17 +2420,13 @@ float ui_text_measure(
     return width_px / sc;
 }
 
-// ui_text_field_offsets below assumes monotonic LTR cluster indices, so lines
-// containing any bidi scalar return 0 to defer to libs/ui/field_offsets.blood's
-// UAX #9 layout (matching shape_utf16's visual reordering).
-static bool cp_needs_bidi_fallback(uint32_t cp) {
-    return ui_win_cp_needs_bidi(cp);
-}
-
-// Strictly validates UTF-8, rejects RTL/bidi scalars, and counts UTF-16 code units.
-static bool utf8_scan_ltr_u16_len(const uint8_t *s, uint64_t len, uint32_t *out_u16_len) {
+// Strictly validates UTF-8, counts UTF-16 code units, and flags RTL/bidi scalars.
+static bool utf8_scan_u16_len(
+    const uint8_t *s, uint64_t len, uint32_t *out_u16_len, bool *out_has_bidi
+) {
     uint64_t i = 0u;
     uint32_t units = 0u;
+    bool has_bidi = false;
     while (i < len) {
         uint8_t b0 = s[i];
         if (b0 < 0x80u) {
@@ -2451,11 +2459,65 @@ static bool utf8_scan_ltr_u16_len(const uint8_t *s, uint64_t len, uint32_t *out_
         } else {
             return false;
         }
-        if (cp_needs_bidi_fallback(cp)) return false;
+        if (ui_win_cp_needs_bidi(cp)) has_bidi = true;
         units += add;
     }
     *out_u16_len = units;
+    *out_has_bidi = has_bidi;
     return true;
+}
+
+// Compute caret offsets for RTL and mixed-bidi lines from the single whole-line
+// DirectWrite shaping result so contextual Arabic joining (e.g. final beh vs
+// medial beh + final alef) cannot invert or collapse interior caret stops.
+// Returns 0 on failure so the caller can defer to libs/ui/field_offsets.blood.
+static uint64_t ui_text_field_offsets_bidi(
+    UiText *t, const uint8_t *text, uint64_t text_len, uint32_t u16_len,
+    const ShapedGlyph *glyphs, uint32_t glyph_count, float width_px, float sc,
+    const uint64_t *bytes, uint64_t count, float *out
+) {
+    // Re-decode UTF-16 because shape_cached_opsz leaves t->u16_buf untouched on a cache hit.
+    if (!ensure_u16_scratch(t, (uint32_t)text_len + 1u)) return 0uLL;
+    uint32_t wlen = 0u;
+    if (!utf8_to_utf16_buf(text, text_len, t->u16_buf, t->u16_cap, &wlen) || wlen != u16_len) {
+        return 0uLL;
+    }
+    uint8_t lvl_stack[256];
+    float x0_stack[256];
+    float x1_stack[256];
+    uint8_t *levels = lvl_stack;
+    float *cl_x0 = x0_stack;
+    float *cl_x1 = x1_stack;
+    uint8_t *lvl_heap = NULL;
+    float *span_heap = NULL;
+    if (wlen > 256u) {
+        lvl_heap = (uint8_t *)malloc((size_t)wlen);
+        span_heap = (float *)malloc((size_t)wlen * 2u * sizeof(float));
+        if (!lvl_heap || !span_heap) {
+            free(lvl_heap);
+            free(span_heap);
+            return 0uLL;
+        }
+        levels = lvl_heap;
+        cl_x0 = span_heap;
+        cl_x1 = span_heap + wlen;
+    }
+    bool base_rtl = ui_win_u16_base_is_rtl((const uint16_t *)t->u16_buf, wlen);
+    DWRITE_READING_DIRECTION dir = base_rtl
+        ? DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
+        : DWRITE_READING_DIRECTION_LEFT_TO_RIGHT;
+    bool ok = analyze_bidi_u16(t, t->u16_buf, wlen, dir, levels)
+        && ui_win_bidi_cluster_spans(
+            glyphs, sizeof(ShapedGlyph),
+            offsetof(ShapedGlyph, u16_cluster), ~UI_CLUSTER_FLAGS,
+            offsetof(ShapedGlyph, adv),
+            glyph_count, wlen, width_px, cl_x0, cl_x1)
+        && ui_win_bidi_caret_offsets(
+            text, text_len, wlen, levels, base_rtl,
+            cl_x0, cl_x1, width_px, sc, bytes, count, out);
+    free(lvl_heap);
+    free(span_heap);
+    return ok ? count : 0uLL;
 }
 
 uint64_t ui_text_field_offsets(
@@ -2472,11 +2534,15 @@ uint64_t ui_text_field_offsets(
     }
     uint64_t prev_b = 0u;
     for (uint64_t i = 0u; i < count; i++) {
-        if (bytes[i] < prev_b || bytes[i] > text_len) return 0uLL;
+        if (bytes[i] > text_len || (i > 0u && bytes[i] <= prev_b)
+            || (bytes[i] < text_len && (text[bytes[i]] & 0xC0u) == 0x80u)) {
+            return 0uLL;
+        }
         prev_b = bytes[i];
     }
     uint32_t u16_len = 0u;
-    if (!utf8_scan_ltr_u16_len(text, text_len, &u16_len) || u16_len == 0u || u16_len > SHAPE_MAX) {
+    bool has_bidi = false;
+    if (!utf8_scan_u16_len(text, text_len, &u16_len, &has_bidi) || u16_len == 0u || u16_len > SHAPE_MAX) {
         return 0uLL;
     }
 
@@ -2493,6 +2559,10 @@ uint64_t ui_text_field_offsets(
     uint32_t n = shape_cached_opsz(t, fslot, text, (uint32_t)text_len, em_px, bucket, &glyphs, &width_px);
     if (n == 0u || !glyphs || !t->last_shape_complete || !isfinite(width_px) || width_px < 0.0f) {
         return 0uLL;
+    }
+    if (has_bidi) {
+        return ui_text_field_offsets_bidi(
+            t, text, text_len, u16_len, glyphs, n, width_px, sc, bytes, count, out);
     }
 
     float total_pt = width_px / sc;

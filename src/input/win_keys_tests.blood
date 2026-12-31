@@ -510,7 +510,7 @@ test "Windows detects and replaces conflicts between main Enter and keypad Enter
 test "Windows Copilot key summon hotkey preset, parsing, persistence, and registration (#905)" {
     assert SUMMON_KEY_COPILOT == 0xFFFE && SUMMON_KEY_COPILOT != SUMMON_KEYS_OFF && SUMMON_KEY_COPILOT >= 128
     assert summon_hotkey_chord(SummonHotkey.Copilot) == (SUMMON_KEY_COPILOT.to_u32(), MOD_CTRL | MOD_SHIFT)
-    assert SETTING_ROW_COUNT == 69
+    assert SETTING_ROW_COUNT == 70
     let win_kws = SettingRow.SummonHotkey.meta().keywords_on(Platform.Windows)
     assert win_kws.contains("copilot") && win_kws.contains("f23")
 

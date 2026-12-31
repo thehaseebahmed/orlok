@@ -167,6 +167,9 @@ priv fn app_rebuild_rows(mut st: LauncherState, host: HostHandle) needs { AppSer
     app_sync_query_metrics(mut st, host)
     let now_s = now_epoch_s()
     let now_ns = std.sys.Clock.now()
+    if st.mode is ViewMode.Root || st.mode is ViewMode.Clipboard || st.mode is ViewMode.Widgets {
+        let _ = app_clip_prune_expired(mut st, now_s)
+    }
     match st.mode {
         ViewMode.Root => {
             if st.input.active_arg is .Some(StagedRootArg.Quicklink { ql }) {
@@ -253,8 +256,10 @@ priv fn app_rebuild_rows(mut st: LauncherState, host: HostHandle) needs { AppSer
     if st.query.len() > 0 || !(st.mode is ViewMode.Root) || !(st.scope is SearchScope.Root) || (st.input.active_arg is .Some) {
         st.live.strip_sel = Option<u64>.None
     }
-    let cnt = if app_mode_list_info(st) is .Some(info) { info.count } else { 0 }
-    if cnt == 0 { st.selected = 0; st.scroll_y = 0.0 } else if st.selected >= cnt { st.selected = cnt - 1 }
+    if app_mode_list_info(st) is .Some(info) && info.count > 0 {
+        if st.selected >= info.count { st.selected = info.count - 1 }
+        if st.mode is ViewMode.Root { st.scroll_y = info.viewport.clamp(st.scroll_y) }
+    } else { st.selected = 0; st.scroll_y = 0.0 }
     if st.mode is ViewMode.Tabs { st.live.tabs.selected = st.selected }
     else if st.mode is ViewMode.Windows { st.live.windows.selected = st.selected }
     app_dev_inspect_sync(mut st, now_s)
@@ -504,27 +509,13 @@ priv fn app_open_actions(mut st: LauncherState, host: HostHandle) needs { AppSer
                         else if a.kind is RowActionKind.RevealInFinder { !is_packaged }
                         else { true }
                     })
-                    for i: u64 in 0..out.len() {
-                        if out[i].kind is RowActionKind.RevealInFinder {
-                            out[i].title = "Show in File Explorer"
-                            out[i].title_lower = "show in file explorer"
-                        } else if out[i].kind is RowActionKind.QuickLook {
-                            out[i].title = "Preview"
-                            out[i].title_lower = "preview"
-                        }
-                    }
                 }
                 if st.platform.is_linux() {
                     out.retain(|a: RowAction| -> bool {
                         !(a.kind is RowActionKind.OpenWith | RowActionKind.QuickLook | RowActionKind.UninstallApp)
                     })
-                    for i: u64 in 0..out.len() {
-                        if out[i].kind is RowActionKind.RevealInFinder {
-                            out[i].title = "Show in Folder"
-                            out[i].title_lower = "show in folder"
-                        }
-                    }
                 }
+                act_apply_platform_labels(mut out, st.platform)
                 if row.kind is DisplayRowKind.Command && audio_is_cmd_slug(row.uri_key) {
                     if audio_parse_cmd_slug(row.uri_key) is .Some(target) {
                         if audio_target_resolve(st.live.audio.devices, target) is .Some(idx) {
@@ -790,7 +781,7 @@ priv fn app_run_system_action(mut st: LauncherState, mut vs: LauncherViewState, 
             else if cnt > 1 { app_save_overrides_toast(mut st, "Restored $cnt hidden items", now_ns) }
             else { app_set_toast(mut st, "No hidden items", now_ns) }
         }
-        SystemAction.EjectAllDisks | SystemAction.ToggleMicMute | SystemAction.KeepAwake | SystemAction.ToggleHiddenFiles | SystemAction.HideOtherApps | SystemAction.UnhideAllApps | SystemAction.RestartFrontmostApp | SystemAction.DismissNotifications => app_run_desktop_system_cmd(mut st, mut vs, host, act, now_ns)
+        SystemAction.EjectAllDisks | SystemAction.ToggleMicMute | SystemAction.KeepAwake | SystemAction.ToggleHiddenFiles | SystemAction.HideOtherApps | SystemAction.UnhideAllApps | SystemAction.QuitFrontmostApp | SystemAction.RestartFrontmostApp | SystemAction.DismissNotifications => app_run_desktop_system_cmd(mut st, mut vs, host, act, now_ns)
         SystemAction.WindowLeftHalf | SystemAction.WindowRightHalf | SystemAction.WindowTopHalf | SystemAction.WindowBottomHalf | SystemAction.WindowFirstThird | SystemAction.WindowCenterThird | SystemAction.WindowLastThird | SystemAction.WindowFirstTwoThirds | SystemAction.WindowLastTwoThirds | SystemAction.WindowTopLeftQuarter | SystemAction.WindowTopRightQuarter | SystemAction.WindowBottomLeftQuarter | SystemAction.WindowBottomRightQuarter | SystemAction.WindowMaximize | SystemAction.WindowAlmostMaximize | SystemAction.WindowMaximizeWidth | SystemAction.WindowMaximizeHeight | SystemAction.WindowCenter | SystemAction.WindowReasonableSize | SystemAction.WindowRestore | SystemAction.WindowNextDisplay | SystemAction.WindowPreviousDisplay | SystemAction.WindowDisplayBelow | SystemAction.WindowMakeLarger | SystemAction.WindowMakeSmaller | SystemAction.WindowMoveUp | SystemAction.WindowMoveDown | SystemAction.WindowMoveLeft | SystemAction.WindowMoveRight | SystemAction.WindowCenterHalf | SystemAction.WindowFirstThreeFourths | SystemAction.WindowCenterThreeFourths | SystemAction.WindowLastThreeFourths | SystemAction.WindowTopCenterSixth | SystemAction.WindowMoveToLeftEdge | SystemAction.WindowMoveToRightEdge | SystemAction.WindowMoveToTopEdge | SystemAction.WindowMoveToBottomEdge | SystemAction.WindowToggleFullscreen => app_run_window_system_action(mut st, mut vs, host, act, now_ns)
         SystemAction.Restart | SystemAction.ShutDown | SystemAction.LogOut | SystemAction.Sleep | SystemAction.ShowDesktop | SystemAction.OpenTrash | SystemAction.SleepDisplays | SystemAction.LockScreen | SystemAction.StartScreenSaver | SystemAction.ToggleDarkMode | SystemAction.EmptyTrash => app_run_session_action(mut st, host, act, now_ns)
     }

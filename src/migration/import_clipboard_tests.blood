@@ -38,7 +38,24 @@ test "rc_normalize_image_path accepts safe absolute paths and file URLs only" {
     assert rc_normalize_image_path("file:///tmp/bad%00.png") is .None
     assert rc_normalize_image_path("file:///tmp/bad%ZZ.png") is .None
     assert rc_normalize_image_path("/tmp/bad\nname.png") is .None
+    assert rc_normalize_image_path("//server/share/map.png") is .None
     assert rc_normalize_image_path("") is .None
+
+    // Windows drive-absolute paths and file:// URLs are accepted only on Windows, with UNC,
+    // drive-relative, ADS, and backslash/slash traversal rejected.
+    assert rc_normalize_image_path_on("C:\\Users\\demo\\shot.png", true) == Option<str>.Some("C:\\Users\\demo\\shot.png")
+    assert rc_normalize_image_path_on("C:\\Users\\demo/sub/shot.png", true) == Option<str>.Some("C:\\Users\\demo/sub/shot.png")
+    assert rc_normalize_image_path_on("file:///C:/Users/demo/my%20map.png", true) == Option<str>.Some("C:/Users/demo/my map.png")
+    assert rc_normalize_image_path_on("file:///C%3A/Users/demo/map.png", true) == Option<str>.Some("C:/Users/demo/map.png")
+    assert rc_normalize_image_path_on("file://localhost/D:/map.png", true) == Option<str>.Some("D:/map.png")
+    assert rc_normalize_image_path_on("C:relative.png", true) is .None
+    assert rc_normalize_image_path_on("\\\\server\\share\\map.png", true) is .None
+    assert rc_normalize_image_path_on("//server/share/map.png", true) is .None
+    assert rc_normalize_image_path_on("/\\server\\share\\map.png", true) is .None
+    assert rc_normalize_image_path_on("C:\\Users\\demo\\..\\secret.png", true) is .None
+    assert rc_normalize_image_path_on("file:///C:/Users/%2e%2e/secret.png", true) is .None
+    assert rc_normalize_image_path_on("C:\\Users\\demo\\shot.png:stream", true) is .None
+    assert rc_normalize_image_path_on("C:\\Users\\demo\\shot.png", false) is .None
 }
 
 test "import_clipboard_plan merges pinned text, PNG image, and newer link idempotently" {
@@ -90,7 +107,7 @@ test "import_clipboard_plan merges pinned text, PNG image, and newer link idempo
         assert ClipboardHistory.filter_by(p2.after, "", ClipFilter.Pinned).len() == 1
 
         // Missing image file: "2 ready, 1 image unavailable", path never imported as text.
-        let missing_raw = std.text.replace(raw, map_png, "$tmp/missing.png")
+        let missing_raw = std.text.replace(raw, jstr(map_png), jstr("$tmp/missing.png"))
         let mb = import_rayconfig_decode_json(missing_raw)
         let pm = import_clipboard_plan(mb.clips, ClipboardHistory.new(), now_s)
         assert pm.ready == 2 && pm.unavailable_images == 1 && pm.after.items.len() == 2

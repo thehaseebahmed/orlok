@@ -72,6 +72,10 @@ priv fn OverrideStore.decode_flag(mut o: OverrideStore, tag: str, raw: str) -> b
             o.files_in_search = v
             true
         }
+        "SP" => {
+            o.scripts_scan_path = v
+            true
+        }
         "IS" => {
             o.ignore_secrets = v
             true
@@ -200,6 +204,7 @@ pub fn OverrideStore.encode_tsv(o: OverrideStore) -> str {
     ov_put_flag(mut buf, "V", o.clip_enabled, o.clip_enabled_set, true)
     ov_put_flag(mut buf, "CS", o.clip_in_search, o.clip_in_search_set, true)
     ov_put_flag(mut buf, "FS", o.files_in_search, false, true)
+    ov_put_flag(mut buf, "SP", o.scripts_scan_path, false, false)
     ov_put_flag(mut buf, "IS", o.ignore_secrets, false, true)
     ov_put_flag(mut buf, "CE", o.clip_encrypt, false, false)
     if o.default_currency_set { buf.push_str("DC\t${o.default_currency}\n") }
@@ -248,6 +253,12 @@ pub fn OverrideStore.encode_tsv(o: OverrideStore) -> str {
 }
 
 pub fn OverrideStore.decode_tsv(raw: str) -> OverrideStore {
+    OverrideStore.decode_tsv_on(raw, Platform.detect(), 0)
+}
+
+/// Decode `overrides.tsv` using explicit `platform` rules and optional Windows `sys_drive` letter
+/// (such as `'e'` when `SystemDrive=E:`) for validating `FI` included-folder rows.
+pub fn OverrideStore.decode_tsv_on(raw: str, platform: Platform, sys_drive: u8) -> OverrideStore {
     let o = OverrideStore.new_unseeded()
     let escaped = true
     let has_edition = false
@@ -326,7 +337,7 @@ pub fn OverrideStore.decode_tsv(raw: str) -> OverrideStore {
                 if val.len() > 0 { let _ = OverrideStore.ignore_clip_source(mut o, val) }
             }
             "J" => { let _ = OverrideStore.ignore_clip_pattern(mut o, ov_field(c1, escaped)) }
-            "FI" => { let _ = OverrideStore.add_include_folder(mut o, ov_field(c1, escaped)) }
+            "FI" => { let _ = OverrideStore.add_include_folder_with_sys(mut o, ov_field(c1, escaped), platform, sys_drive) }
             "FG" => { let _ = OverrideStore.ignore_file_pattern(mut o, ov_field(c1, escaped)) }
             "XE" => { let _ = OverrideStore.set_ext_on(mut o, ov_field(c1, escaped), false) }
             "FB" => OverrideStore.add_fallback_row(mut o, ov_field(c1, escaped))

@@ -284,7 +284,8 @@ priv fn app_ignored_page_commit(mut st: LauncherState, host: HostHandle) needs {
     let added = if apps {
         OverrideStore.ignore_clip_source(mut st.overrides, d)
     } else if includes {
-        OverrideStore.add_include_folder_on(mut st.overrides, d, st.platform)
+        let sys_drive = if st.platform.is_windows() { win_system_drive_letter(st.rt.win_env) } else { 0 }
+        OverrideStore.add_include_folder_with_sys(mut st.overrides, d, st.platform, sys_drive)
     } else if files {
         OverrideStore.ignore_file_pattern(mut st.overrides, d)
     } else {
@@ -300,7 +301,8 @@ priv fn app_ignored_page_commit(mut st: LauncherState, host: HostHandle) needs {
         let msg = if apps {
             "Already ignored, or not a valid ID"
         } else if includes {
-            include_folder_refusal_note(st.overrides, d, st.platform)
+            let sys_drive = if st.platform.is_windows() { win_system_drive_letter(st.rt.win_env) } else { 0 }
+            include_folder_refusal_note_with_sys(st.overrides, d, st.platform, sys_drive)
         } else {
             "Already ignored, or empty pattern"
         }
@@ -365,7 +367,8 @@ priv fn app_ignored_page_undo(mut st: LauncherState, host: HostHandle, now_ns: u
         let added = if apps {
             OverrideStore.ignore_clip_source(mut st.overrides, entry)
         } else if includes {
-            OverrideStore.add_include_folder_on(mut st.overrides, entry, st.platform)
+            let sys_drive = if st.platform.is_windows() { win_system_drive_letter(st.rt.win_env) } else { 0 }
+            OverrideStore.add_include_folder_with_sys(mut st.overrides, entry, st.platform, sys_drive)
         } else if files {
             OverrideStore.ignore_file_pattern(mut st.overrides, entry)
         } else {
