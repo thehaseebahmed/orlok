@@ -202,7 +202,7 @@ test "every setting row sits under exactly one tab or sub-page on each platform 
                 assert homes == 0
             }
         }
-        assert reachable == (if p.is_linux() { 52 } else { 69 })
+        assert reachable == (if p.is_linux() { 51 } else { 68 })
         assert reachable == settings_visible_rows_for("", p).len()
     }
 }
@@ -387,13 +387,13 @@ test "Ignored Apps, Ignored Patterns and Server Password open as full-panel sub-
 
             st.overrides.ai_engine = AiEngine.OpenCode
             app_settings_set_tab(mut st, mut vs, host, SettingsSection.OpenCode)
-            st.selected = 3
+            st.selected = 2
             app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 300)
             assert st.panel.settings.page is SettingsPage.OpenCodePassword { has_existing: false, .. } && st.overlay.card is PanelCard.None
             let pw_snap = tabs_snapshot(mut vs, st)
             assert pw_snap.audit_warnings.len() == 0 && tabs_has_ref(pw_snap, "settings:password:input") && !tabs_has_ref(pw_snap, "settings:password:clear")
             assert app_handle_footer_hint_click(mut st, mut vs, host, "Cancel", 310)
-            assert st.panel.settings.page is SettingsPage.None && st.panel.settings.tab == SettingsSection.OpenCode && st.selected == 3
+            assert st.panel.settings.page is SettingsPage.None && st.panel.settings.tab == SettingsSection.OpenCode && st.selected == 2
 
             app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 320)
             app_handle_key(mut st, mut vs, host, ',', MOD_CMD, 330)

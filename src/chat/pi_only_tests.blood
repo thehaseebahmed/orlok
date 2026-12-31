@@ -64,3 +64,62 @@ test "Interrupt Session stops Pi and never calls OpenCode" {
         assert st.overlay.toast == "Interrupted session"
     } }
 }
+
+test "ctl refuses the OpenCode engine and changes nothing" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, false)
+        let set_opencode = "{\"op\":\"ai-engine\",\"action\":\"set\",\"engine\":\"opencode\"}"
+        assert !ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, set_opencode, 100))
+        assert st.overrides.ai_engine == AiEngine.Pi && st.chat.engine == AiEngine.Pi
+        assert !ctl_response_is_ok(ctl_dispatch_offline("", set_opencode))
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"ai-engine\",\"action\":\"set\",\"engine\":\"pi\"}", 100))
+    }
+    for name in ["opencode", "OpenCode", "oc"] {
+        assert AiEngine.from_slug(name) is .None
+        assert ctl_parse_pi_cli(1, [name.clone()]) is .Err && ctl_parse_pi_cli(1, ["set", name.clone()]) is .Err
+    }
+}
+
+test "a profile saved with OpenCode opens on Pi and keeps its server URL" {
+    let ov = OverrideStore.decode_tsv("AE\topencode\nO\thttps://remote.example.com:4096\n")
+    assert ov.ai_engine == AiEngine.Pi && ov.opencode_url == "https://remote.example.com:4096"
+    let saved = OverrideStore.encode_tsv(ov)
+    assert !saved.contains("AE\t") && saved.contains("O\thttps://remote.example.com:4096\n")
+}
+
+test "no Settings row chooses an engine or sets up OpenCode" {
+    let st = test_launcher(ViewMode.Settings, true)
+    for query in ["", "opencode", "engine", "server url", "server password"] {
+        st.query = query.clone()
+        for tab in [SettingsSection.OpenCode, SettingsSection.General] {
+            st.panel.settings.tab = tab
+            for r in settings_state_rows(st) {
+                assert r.slug() != "ai_engine" && !(r.engine() is .Some(AiEngine.OpenCode))
+            }
+        }
+    }
+}
+
+test "a chat session offers no way to open OpenCode" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        for status in [OcStatus.Idle, OcStatus.Busy, OcStatus.Permission] {
+            assert !oc_session_row_actions(status).any(|a: RowAction| -> bool { a.kind == RowActionKind.OcOpenInOpenCode })
+        }
+        let st = oct_launcher()
+        app_set_query_plain(mut st, "oc")
+        app_rebuild_rows(mut st, host)
+        assert primary_action_for_row(st.rows[0], true) == RowActionKind.OcQuickSteer
+        app_handle_key(mut st, mut vs, host, 'j', MOD_CMD, 100)
+        assert st.visible && st.mode is ViewMode.Root && st.overlay.toast == ""
+
+        let chat = test_launcher(ViewMode.Chat, true)
+        chat.visible = true
+        chat.chat = ChatState.demo()
+        app_handle_key(mut chat, mut vs, host, 'j', MOD_CMD, 100)
+        assert chat.visible && chat.mode is ViewMode.Chat && chat.chat.turns.len() > 0 && chat.overlay.toast == ""
+    }
+}

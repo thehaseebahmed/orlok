@@ -24,7 +24,7 @@ priv fn primary_action_for_row(row: DisplayRow, cmd_mod: bool) -> RowActionKind 
         } else {
             if cmd_mod { RowActionKind.PasteClip } else { RowActionKind.CopyResult }
         }
-        DisplayRowKind.OpenCodeSession => if cmd_mod { RowActionKind.OcOpenInOpenCode } else { RowActionKind.OcQuickSteer }
+        DisplayRowKind.OpenCodeSession => RowActionKind.OcQuickSteer
         DisplayRowKind.CalendarCreate => RowActionKind.Open
     }
 }

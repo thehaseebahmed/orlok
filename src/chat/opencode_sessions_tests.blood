@@ -192,15 +192,15 @@ test "Quick-Steer adoption, row actions, keyboard chords, and layout snapshots p
             assert st.rows[0].kind is DisplayRowKind.OpenCodeSession
 
             assert primary_action_for_row(st.rows[0], false) == RowActionKind.OcQuickSteer
-            assert primary_action_for_row(st.rows[0], true) == RowActionKind.OcOpenInOpenCode
+            assert primary_action_for_row(st.rows[0], true) == RowActionKind.OcQuickSteer
             assert primary_action_for_row(st.rows[2], false) == RowActionKind.OcQuickSteer
             assert app_copy_shortcut_action(st, false) == Option<RowActionKind>.Some(RowActionKind.OcCopySessionId)
 
             let acts_busy = oc_session_row_actions(OcStatus.Busy)
-            assert acts_busy.len() == 4
-            assert acts_busy[2].kind == RowActionKind.OcInterruptSession
+            assert acts_busy.len() == 3
+            assert acts_busy[1].kind == RowActionKind.OcInterruptSession
             let acts_idle = oc_session_row_actions(OcStatus.Idle)
-            assert acts_idle.len() == 3
+            assert acts_idle.len() == 2
 
             LauncherViewState.settle_motion(mut vs)
             provide { TextMeasure.Proportional } {
@@ -356,7 +356,7 @@ test "permission requestID validation, wire capture, and Cmd+K Approve / Deny ac
     assert oc_sessions_perm_id_for(sessions, "ses_a") == ""
 
     let acts_perm = oc_session_row_actions(OcStatus.Permission)
-    assert acts_perm.len() == 6
+    assert acts_perm.len() == 5
     assert acts_perm[0].kind == RowActionKind.OcApprovePermission
     assert acts_perm[1].kind == RowActionKind.OcDenyPermission
     assert !action_is_destructive(RowActionKind.OcApprovePermission)
@@ -371,7 +371,7 @@ test "permission requestID validation, wire capture, and Cmd+K Approve / Deny ac
             app_rebuild_rows(mut st, host)
             assert st.rows[0].copy_text == "ses_demo_shader_pass"
             assert st.rows[0].oc_status == OcStatus.Permission.code()
-            assert build_oc_session_row_actions(st.rows[0].oc_status).len() == 6
+            assert build_oc_session_row_actions(st.rows[0].oc_status).len() == 5
             assert oc_sessions_perm_id_for(st.live.oc_sessions, "ses_demo_shader_pass") == "per_demo_shader_pass"
 
             app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.OcApprovePermission, 1_000_000_000)

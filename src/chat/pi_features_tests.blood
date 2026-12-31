@@ -2,27 +2,21 @@
 /// loopback local-model discovery, JSONL session history, MCP consent, and `ctl pi-*` CLI dispatch.
 namespace switchblade
 
-test "AiEngine and OverrideStore TSV round-trip engine choice and MCP consent policies" {
-    assert AiEngine.Pi.slug() == "pi" && AiEngine.OpenCode.slug() == "opencode"
+test "OverrideStore TSV round-trips MCP consent policies" {
     assert AiEngine.from_slug("pi") is .Some(AiEngine.Pi)
-    assert AiEngine.from_slug("OpenCode") is .Some(AiEngine.OpenCode)
     assert AiEngine.from_slug("bogus") is .None
-    assert AiEngine.Pi.toggle() == AiEngine.OpenCode && AiEngine.OpenCode.toggle() == AiEngine.Pi
 
     let ov = OverrideStore.new()
     assert ov.ai_engine == AiEngine.Pi
-    ov.ai_engine = AiEngine.OpenCode
     assert pi_mcp_set_policy(mut ov.mcp_consent, "github", McpConsentPolicy.Allow)
     assert pi_mcp_set_policy(mut ov.mcp_consent, "filesystem", McpConsentPolicy.Deny)
     assert !pi_mcp_set_policy(mut ov.mcp_consent, "bad server!", McpConsentPolicy.Allow)
 
     let encoded = OverrideStore.encode_tsv(ov)
-    assert encoded.contains("AE\topencode")
     assert encoded.contains("MC\tgithub\tallow")
     assert encoded.contains("MC\tfilesystem\tdeny")
 
     let decoded = OverrideStore.decode_tsv(encoded)
-    assert decoded.ai_engine == AiEngine.OpenCode
     assert pi_mcp_policy_for(decoded.mcp_consent, "github") == McpConsentPolicy.Allow
     assert pi_mcp_policy_for(decoded.mcp_consent, "FILESYSTEM") == McpConsentPolicy.Deny
     assert pi_mcp_policy_for(decoded.mcp_consent, "unknown") == McpConsentPolicy.Ask
@@ -170,7 +164,7 @@ test "Pi MCP parser, tool matcher, consent JSON, and generated extension JS fail
 test "ctl pi-* CLI parsing and offline dispatch round-trip in isolated ORLOK_HOME" {
     assert control_parse_op("ai-engine") == ControlOp.AiEngine
     assert control_parse_op("pi-mcp") == ControlOp.PiMcp
-    assert ctl_parse_pi_cli(1, ["opencode"]) is .Ok
+    assert ctl_parse_pi_cli(1, ["pi"]) is .Ok
     assert ctl_parse_pi_cli(1, ["invalid"]) is .Err
     assert ctl_parse_pi_cli(8, ["set", "github", "allow"]) is .Ok
     assert ctl_parse_pi_cli(8, ["set", "github", "maybe"]) is .Err
@@ -181,8 +175,6 @@ test "ctl pi-* CLI parsing and offline dispatch round-trip in isolated ORLOK_HOM
         let _ = (try std.sys.Fs.make_dir_all(iso)).ok()
         let eng0 = ctl_dispatch_offline(iso_home, "{\"op\":\"ai-engine\"}")
         assert ctl_response_is_ok(eng0) && eng0.contains("\"pi\"")
-        let eng1 = ctl_dispatch_offline(iso_home, "{\"op\":\"ai-engine\",\"action\":\"set\",\"engine\":\"opencode\"}")
-        assert ctl_response_is_ok(eng1) && eng1.contains("\"opencode\"")
         let st_r = ctl_dispatch_offline(iso_home, "{\"op\":\"pi-status\"}")
         assert ctl_response_is_ok(st_r)
         let mcp_set = ctl_dispatch_offline(iso_home, "{\"op\":\"pi-mcp\",\"action\":\"set\",\"server\":\"demo\",\"policy\":\"allow\"}")

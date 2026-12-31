@@ -176,7 +176,6 @@ pub fn OverrideStore.encode_tsv(o: OverrideStore) -> str {
             buf.push_byte('\n')
         }
     }
-    if o.ai_engine is AiEngine.OpenCode { buf.push_str("AE\topencode\n") }
     for mc in o.mcp_consent {
         if !(mc.policy is McpConsentPolicy.Ask) && pi_mcp_server_valid(mc.server) {
             buf.push_str("MC\t")
@@ -311,7 +310,6 @@ pub fn OverrideStore.decode_tsv_on(raw: str, platform: Platform, sys_drive: u8) 
                 o.opencode_url = if u == OPENCODE_DEFAULT_URL { "" } else { u }
             }
             "WG" => o.window_gaps_pt = std.num.min(std.num.parse_u64(c1) ?? 0, WIN_GAP_MAX_PT)
-            "AE" => if AiEngine.from_slug(ov_field(c1, escaped)) is .Some(eng) { o.ai_engine = eng }
             "MC" => if cols.len() >= 3 {
                 if McpConsentPolicy.from_slug(ov_field(cols[2], escaped)) is .Some(pol) {
                     let _ = pi_mcp_set_policy(mut o.mcp_consent, ov_field(c1, escaped), pol)

@@ -157,9 +157,7 @@ priv fn app_send_feedback(mut st: LauncherState, host: HostHandle, now_ns: u64) 
 /// Step the selected row's value: accent, UI scale, default panel, glass preset, clip policy, or expand motion.
 priv fn app_settings_step(mut st: LauncherState, host: HostHandle, forward: bool, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
     let row = settings_selected_row(st) ?? return ()
-    if row == SettingRow.AiEngine {
-        app_step_ai_engine(mut st, host, now_ns)
-    } else if row == SettingRow.Appearance {
+    if row == SettingRow.Appearance {
         app_settings_step_appearance(mut st, host, forward, now_ns)
     } else if row == SettingRow.Accent {
         app_settings_set_accent(mut st, host, accent_step(st.overrides.accent, forward), now_ns)
@@ -196,7 +194,7 @@ priv fn app_settings_activate(mut st: LauncherState, mut vs: LauncherViewState, 
         return ()
     }
     match row {
-        SettingRow.AiEngine | SettingRow.Appearance | SettingRow.Accent | SettingRow.UiScale | SettingRow.LabsFocusedSearch | SettingRow.Glass | SettingRow.LabsExpandMotion | SettingRow.EmojiSkinTone | SettingRow.WindowGaps | SettingRow.AlmostMaximizeSize | SettingRow.WindowCycling => app_settings_step(mut st, host, true, now_ns)
+        SettingRow.Appearance | SettingRow.Accent | SettingRow.UiScale | SettingRow.LabsFocusedSearch | SettingRow.Glass | SettingRow.LabsExpandMotion | SettingRow.EmojiSkinTone | SettingRow.WindowGaps | SettingRow.AlmostMaximizeSize | SettingRow.WindowCycling => app_settings_step(mut st, host, true, now_ns)
         SettingRow.AppIcon => app_enter_mode_from_settings(mut st, mut vs, host, ViewMode.AppIcon, SettingRow.AppIcon)
         SettingRow.Widgets => app_enter_mode_from_settings(mut st, mut vs, host, ViewMode.Widgets, SettingRow.Widgets)
         SettingRow.GlassKnobs => if st.platform.is_windows() { app_settings_step_backdrop(mut st, host, true, now_ns) } else { st.panel.knobs_open = host_toggle_knobs(host, 2); st.dirty = true }

@@ -7,7 +7,8 @@ priv const PI_NPM_PACKAGE: str = "@earendil-works/pi-coding-agent"
 priv const PI_INSTALL_SCRIPT_URL: str = "https://pi.dev/install.sh"
 
 /// Active AI backend driving Ask AI, AI commands, and Translator.
-/// `Pi` is the default; `OpenCode` remains selectable for upstream-sync compatibility.
+/// Orlok runs on `Pi` only. Nothing in the app selects `OpenCode`: it stays so that upstream's OpenCode client
+/// and its tests merge unchanged.
 @derive(Eq, Copy)
 pub enum AiEngine {
     Pi,
@@ -30,19 +31,11 @@ pub fn AiEngine.label(e: AiEngine) -> str {
     }
 }
 
+/// The engine a user can select by name. OpenCode isn't one, so a saved or typed `opencode` finds nothing.
 pub fn AiEngine.from_slug(raw: str) -> Option<AiEngine> {
     match std.text.lower(std.text.trim(raw)) {
         "pi" => .Some(AiEngine.Pi)
-        "opencode" | "oc" => .Some(AiEngine.OpenCode)
         _ => .None
-    }
-}
-
-@budget(max_heap_allocs: 0)
-pub fn AiEngine.toggle(e: AiEngine) -> AiEngine {
-    match e {
-        AiEngine.Pi => AiEngine.OpenCode
-        AiEngine.OpenCode => AiEngine.Pi
     }
 }
 

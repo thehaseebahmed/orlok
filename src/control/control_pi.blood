@@ -27,7 +27,7 @@ priv fn ctl_parse_pi_cli(kind: u8, tail: Vec<str>) -> Result<str, str> {
             } else if tail.len() == 2 && tail[0] == "set" && (AiEngine.from_slug(tail[1]) is .Some(e)) {
                 .Ok("{\"op\":\"ai_engine\",\"action\":\"set\",\"engine\":${jstr(e.slug())}}")
             } else {
-                .Err("usage: $BRAND_CLI ctl ai-engine [get | pi | opencode]")
+                .Err("usage: $BRAND_CLI ctl ai-engine [get | pi]")
             }
         }
         2 => if tail.len() == 0 { .Ok("{\"op\":\"pi_status\"}") } else { .Err("usage: $BRAND_CLI ctl pi-status") },
@@ -168,20 +168,14 @@ priv fn ctl_pi_local_json(ollama: Vec<PiLocalModel>, lmstudio: Vec<PiLocalModel>
     bytes_into_str(buf)
 }
 
-priv fn ctl_apply_ai_engine(mut ov: OverrideStore, req: std.json.Value, home: str) -> (bool, bool, str) needs { Store } {
+/// Pi is the only engine, so `get` and `set pi` both answer with it and nothing needs saving.
+priv fn ctl_ai_engine_reply(req: std.json.Value) -> str {
     let act = std.text.lower(json_trimmed(req, "action"))
-    if act == "get" || act.len() == 0 {
-        return (true, false, ctl_ok_json("{\"engine\":${jstr(ov.ai_engine.slug())},\"label\":${jstr(ov.ai_engine.label())}}"))
+    if act == "set" && (AiEngine.from_slug(json_trimmed(req, "engine")) is .None) {
+        return ctl_err_json("invalid engine (expected pi)")
     }
-    if act == "set" {
-        let eng = AiEngine.from_slug(json_trimmed(req, "engine")) ?? return (false, false, ctl_err_json("invalid engine (expected pi or opencode)"))
-        ov.ai_engine = eng
-        if !host_write_config_text(home, "overrides.tsv", OverrideStore.encode_tsv(ov)) {
-            return (false, false, ctl_err_json("failed to persist overrides"))
-        }
-        return (true, true, ctl_ok_json("{\"engine\":${jstr(ov.ai_engine.slug())},\"label\":${jstr(ov.ai_engine.label())}}"))
-    }
-    (false, false, ctl_err_json("unknown ai-engine action: $act"))
+    if act.len() > 0 && act != "get" && act != "set" { return ctl_err_json("unknown ai-engine action: $act") }
+    ctl_ok_json("{\"engine\":${jstr(AiEngine.Pi.slug())},\"label\":${jstr(AiEngine.Pi.label())}}")
 }
 
 priv fn ctl_dispatch_pi_offline(home: str, op: ControlOp, req: std.json.Value) -> str needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Env } {
@@ -190,10 +184,7 @@ priv fn ctl_dispatch_pi_offline(home: str, op: ControlOp, req: std.json.Value) -
     let paths = pi_resolve_paths(env)
     let plat = Platform.detect()
     match op {
-        ControlOp.AiEngine => {
-            let (_, _, rep) = ctl_apply_ai_engine(mut ov, req, home)
-            rep
-        }
+        ControlOp.AiEngine => ctl_ai_engine_reply(req)
         ControlOp.PiStatus => {
             let inst = pi_detect_install(env, paths)
             let (method, _, _) = pi_plan_install(env, paths)
@@ -316,18 +307,7 @@ priv fn ctl_dispatch_pi_offline(home: str, op: ControlOp, req: std.json.Value) -
 
 priv fn ctl_dispatch_pi_live(mut st: LauncherState, host: HostHandle, op: ControlOp, req: std.json.Value, now_ns: u64) -> str needs { AppServices, std.sys.Fs, std.sys.Clock } {
     match op {
-        ControlOp.AiEngine => {
-            let (ok, mutated, rep) = ctl_apply_ai_engine(mut st.overrides, req, st.home)
-            if ok && mutated {
-                st.chat.engine = st.overrides.ai_engine
-                if st.overrides.ai_engine is AiEngine.Pi {
-                    st.live.http.pi.inited = false
-                    app_pi_init_cached(mut st, host)
-                }
-                st.dirty = true
-            }
-            rep
-        }
+        ControlOp.AiEngine => ctl_ai_engine_reply(req)
         ControlOp.PiStatus => {
             let p = st.live.http.pi
             ctl_ok_json("{\"engine\":${jstr(st.overrides.ai_engine.slug())},\"installed\":${jbool(p.install.is_installed())},\"kind\":${jstr(p.install.label())},\"path\":${jstr(p.install.path())},\"rpc_running\":${jbool(p.rpc_running)},\"models\":${p.status.models.len()},\"sessions\":${p.sessions.len()}}")
