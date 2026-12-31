@@ -4,6 +4,7 @@
 
 static NSPanel *g_border;
 static uint32_t g_border_wid; // the window it is around, 0 while it is hidden
+static bool g_border_held;
 
 // macOS doesn't say how round another app's window is. These are its standard windows.
 static CGFloat border_window_radius(void) {
@@ -42,9 +43,15 @@ void switchblade_tiling_border_raise(void) {
     if (g_border_wid) [g_border orderWindow:NSWindowAbove relativeTo:(NSInteger)g_border_wid];
 }
 
+void switchblade_tiling_border_hold(bool dragging) {
+    if (dragging && !g_border_held) switchblade_tiling_border_hide();
+    g_border_held = dragging;
+}
+
 uint64_t switchblade_mac_tiling_border(uint64_t host, const uint8_t *bytes, uint64_t len) {
     SwitchbladeDesktop *d = desktop_for(host);
     if (!d || d->headless) return 0uLL;
+    if (g_border_held) return 1uLL;
     @autoreleasepool {
         NSArray<NSString *> *f = [g2_ns_from_utf8(bytes, len) componentsSeparatedByString:@"\t"];
         if (f.count != 7) {

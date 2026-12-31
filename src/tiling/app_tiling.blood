@@ -228,6 +228,8 @@ priv fn app_toggle_tiling(mut st: LauncherState, host: HostHandle, now_ns: u64) 
 priv fn app_tiling_on_report(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Tiling, Input, Notify, Store, std.sys.Fs } {
     if !st.live.tiling.starting && !st.live.tiling.model.on { return () }
     let rep = tiling_parse(Tiling.read(host)) ?? return ()
+    // The Mac host takes the border away when a drag begins.
+    if rep.dropped != 0 { st.live.tiling.border = "" }
     let count = st.live.tiling.model.count
     let new_rules = false
     if st.live.tiling.starting {

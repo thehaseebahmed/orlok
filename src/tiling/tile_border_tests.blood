@@ -124,3 +124,24 @@ test "no border while something that isn't tiled has the focus" {
         assert tb_wid(m) == 1
     }
 }
+
+test "a window that is dropped where it was gets its border back" {
+    provide { AppTest } {
+        let host = HostHandle { raw: 0 }
+        let st = test_launcher(ViewMode.Root, false)
+        st.live.tiling = TilingState { starting: true, owner: 1 }
+        provide { Tiling.Stub(TK_REPORT) } {
+            provide { std.sys.Host } { app_tiling_on_report(mut st, host, 0) }
+            app_tiling_draw_border(mut st, host)
+        }
+        let drawn = st.live.tiling.border
+        assert drawn.starts_with("12\t")
+        provide { Tiling.Stub(std.text.replace(TK_REPORT, "TILING_V1\t0\t0\t0\t", "TILING_V1\t9\t0\t12\t")) } {
+            provide { std.sys.Host } { app_tiling_on_report(mut st, host, 1_000_000_000) }
+            // The Mac host took it away when the drag began, so the same border has to go out again.
+            assert st.live.tiling.border == ""
+            app_tiling_draw_border(mut st, host)
+            assert st.live.tiling.border.starts_with("12\t")
+        }
+    }
+}

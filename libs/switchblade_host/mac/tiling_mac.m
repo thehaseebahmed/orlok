@@ -390,6 +390,7 @@ static void tile_wait_for_mouse_up(void) {
         if (g_dragged) {
             g_dropped = g_dragged;
             g_dragged = 0;
+            switchblade_tiling_border_hold(false);
             tile_touch(g_apps[@(g_dragged_pid)]);
         }
         g_last = nil;
@@ -412,6 +413,7 @@ static void tile_ax_changed(AXObserverRef obs, AXUIElementRef el, CFStringRef wh
     if (moved && (tile_mouse_down() || tile_just_dragged())) {
         // The user drags: say nothing until the button is up, then report where the window ended.
         if (!g_dragged) g_dragged = tile_wid((__bridge id)el);
+        switchblade_tiling_border_hold(g_dragged != 0);
         g_dragged_pid = a->pid;
         tile_wait_for_mouse_up();
         return;
@@ -770,6 +772,7 @@ uint64_t switchblade_mac_tiling_stop(uint64_t host, uint64_t wait_ms) {
     g_tokens = nil;
     g_life++;
     g_apps = nil;
+    switchblade_tiling_border_hold(false);
     switchblade_tiling_border_hide();
     long late = dispatch_group_wait(g_writes, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait_ms * NSEC_PER_MSEC)));
     return late == 0 && atomic_load(&g_late) == 0 ? 1uLL : 0uLL;

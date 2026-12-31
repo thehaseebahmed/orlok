@@ -354,7 +354,7 @@ test "of the windows that are closed for good, only the last ones are kept" {
 }
 
 /// Reports the same Mac each time it is asked.
-priv layer Tiling.Stub(report: str): Tiling {
+pub layer Tiling.Stub(report: str): Tiling {
     fn start(host: HostHandle, ledger: str) -> u64 { let _ = host; let _ = ledger; 1 }
     fn read(host: HostHandle) -> str { let _ = host; report.clone() }
     fn apply(host: HostHandle, moves: str) -> bool { let _ = host; let _ = moves; true }
