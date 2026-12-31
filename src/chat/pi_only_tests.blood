@@ -1,0 +1,242 @@
+/// Tests that Pi is Orlok's only AI engine: OpenCode does no work, and nothing selects or opens it.
+/// Upstream's own tests still drive its OpenCode client by setting `ai_engine` directly.
+namespace switchblade
+
+priv const PI_ONLY_NOW_NS: u64 = 10_000_000_000
+priv const PI_ONLY_MINUTE_NS: u64 = 60_000_000_000
+
+/// A live launcher in a fresh home, as `app_boot` leaves it before `app_oc_init`.
+priv fn pi_only_launcher(mode: ViewMode) -> LauncherState {
+    let st = test_launcher(mode, false)
+    st.home = "ORLOK_HOME=/tmp/orlok-pi-only-none"
+    st.visible = true
+    st
+}
+
+/// Fail every request sent so far, and any request a failure leads to, as when no server runs.
+priv fn pi_only_refuse_all(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle) needs { AppServices, HttpSimControl, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let done: u64 = 0
+    for _ in 0..8 {
+        let reqs = HttpSimControl.requests()
+        for i: u64 in done..reqs.len() { HttpSimControl.push_event(sim_http_err(reqs[i].req_id, "refused"), false) }
+        done = reqs.len()
+        app_http_on_ready(mut st, mut vs, host, PI_ONLY_NOW_NS)
+    }
+}
+
+test "starting with Pi never contacts OpenCode and lets the app sleep" {
+    provide { std.sys.Host, std.os.Libc, HttpSimStore, AppTest } { provide { Http.Sim, Clipboard.None, Windows.None, Apps.None } {
+        let host = HostHandle { raw: 1 }
+        let vs = LauncherViewState.new()
+        let st = pi_only_launcher(ViewMode.Root)
+        st.overrides.opencode_url = "https://remote.example.com:4096"
+        st.overrides.ai_model = "example/fast-model"
+        app_oc_init(mut st, host)
+        assert st.chat.engine == AiEngine.Pi && st.chat.configured_model == "example/fast-model"
+        let sent = HttpSimControl.requests().len()
+        pi_only_refuse_all(mut st, mut vs, host)
+        assert app_oc_next_wait_ms(st.live.http, PI_ONLY_NOW_NS + PI_ONLY_MINUTE_NS) == OC_NO_WAIT_MS
+        assert sent == 0 && !st.live.http.oc.auth.loaded
+    } }
+}
+
+test "saving an OpenCode URL or password under Pi starts no OpenCode work" {
+    provide { std.sys.Host, HttpSimStore, AppTest } { provide { Http.Sim } {
+        let host = HostHandle { raw: 1 }
+        let st = pi_only_launcher(ViewMode.Settings)
+        assert app_oc_set_url(mut st, host, "https://remote.example.com:4096", PI_ONLY_NOW_NS)
+        assert app_oc_next_wait_ms(st.live.http, PI_ONLY_NOW_NS) == OC_NO_WAIT_MS
+        app_oc_on_password_changed(mut st, host, PI_ONLY_NOW_NS)
+        assert app_oc_next_wait_ms(st.live.http, PI_ONLY_NOW_NS) == OC_NO_WAIT_MS
+        assert HttpSimControl.requests().len() == 0
+    } }
+}
+
+test "Interrupt Session stops Pi and never calls OpenCode" {
+    provide { std.sys.Host, HttpSimStore, AppTest } { provide { Http.Sim } {
+        let host = HostHandle { raw: 1 }
+        let st = pi_only_launcher(ViewMode.Chat)
+        st.live.http.pi = flow_net()
+        st.live.http.pi.rpc_running = true
+        app_interrupt_oc_session(mut st, host, ChatState.session_id(st.chat), "session", PI_ONLY_NOW_NS)
+        assert HttpSimControl.requests().len() == 0
+        assert flow_sent(mut st.live.http.pi).any(|l: str| -> bool { l.contains("abort") })
+        assert st.overlay.toast == "Interrupted session"
+    } }
+}
+
+test "opening Chat on Pi leaves no OpenCode probe pending" {
+    provide { std.sys.Host, std.os.Libc, HttpSimStore, AppTest } { provide { Http.Sim, Clipboard.None, Windows.None, Apps.None } {
+        let host = HostHandle { raw: 1 }
+        let vs = LauncherViewState.new()
+        let st = pi_only_launcher(ViewMode.Root)
+        app_enter_mode(mut st, mut vs, host, ViewMode.Chat)
+        app_oc_tick(mut st, host, PI_ONLY_NOW_NS)
+        assert !st.live.http.oc_pending_probe
+    } }
+}
+
+test "interrupting another session on Pi leaves the current answer running" {
+    provide { std.sys.Host, HttpSimStore, AppTest } { provide { Http.Sim } {
+        let host = HostHandle { raw: 1 }
+        let st = pi_only_launcher(ViewMode.Chat)
+        st.live.http.pi = flow_net()
+        st.live.http.pi.rpc_running = true
+        st.live.oc_sessions = [OpenCodeSession { id: "ses_other", title: "Other", status: OcStatus.Busy }]
+        app_interrupt_oc_session(mut st, host, "ses_other", "Other", PI_ONLY_NOW_NS)
+        assert flow_sent(mut st.live.http.pi).len() == 0
+        assert oc_sessions_status_for(st.live.oc_sessions, "ses_other") == Option<OcStatus>.Some(OcStatus.Idle)
+    } }
+}
+
+test "config reports a stored OpenCode password while the app runs on Pi" {
+    provide { std.sys.Host, std.os.Libc, AppLive } {
+        let dir = "/tmp/orlok-pi-only-pw-${std.sys.Clock.now()}"
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        let _ = (try std.sys.Fs.make_dir_all(dir)).ok()
+        let st = pi_only_launcher(ViewMode.Root)
+        st.home = "ORLOK_HOME=$dir"
+        assert app_oc_set_password_for(st.home, "demo-secret")
+        assert ctl_config_live_snapshot(st).oc_password_set
+    }
+}
+
+test "ctl refuses the OpenCode engine and changes nothing" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, false)
+        let set_opencode = "{\"op\":\"ai-engine\",\"action\":\"set\",\"engine\":\"opencode\"}"
+        assert !ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, set_opencode, 100))
+        assert st.overrides.ai_engine == AiEngine.Pi && st.chat.engine == AiEngine.Pi
+        assert !ctl_response_is_ok(ctl_dispatch_offline("", set_opencode))
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"ai-engine\",\"action\":\"set\",\"engine\":\"pi\"}", 100))
+    }
+    for name in ["opencode", "OpenCode", "oc"] {
+        assert AiEngine.from_slug(name) is .None
+        assert ctl_parse_pi_cli(1, [name.clone()]) is .Err && ctl_parse_pi_cli(1, ["set", name.clone()]) is .Err
+    }
+}
+
+test "a profile saved with OpenCode opens on Pi and keeps its server URL" {
+    let ov = OverrideStore.decode_tsv("AE\topencode\nO\thttps://remote.example.com:4096\n")
+    assert ov.ai_engine == AiEngine.Pi && ov.opencode_url == "https://remote.example.com:4096"
+    let saved = OverrideStore.encode_tsv(ov)
+    assert !saved.contains("AE\t") && saved.contains("O\thttps://remote.example.com:4096\n")
+}
+
+test "no Settings row chooses an engine or sets up OpenCode" {
+    let st = test_launcher(ViewMode.Settings, true)
+    for query in ["", "opencode", "engine", "server url", "server password"] {
+        st.query = query.clone()
+        for tab in [SettingsSection.OpenCode, SettingsSection.General] {
+            st.panel.settings.tab = tab
+            for r in settings_state_rows(st) {
+                assert r.slug() != "ai_engine" && !(r.engine() is .Some(AiEngine.OpenCode))
+            }
+        }
+    }
+}
+
+test "a chat session offers no way to open OpenCode" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        for status in [OcStatus.Idle, OcStatus.Busy, OcStatus.Permission] {
+            assert !oc_session_row_actions(status).any(|a: RowAction| -> bool { a.kind == RowActionKind.OcOpenInOpenCode })
+        }
+        let st = oct_launcher()
+        app_set_query_plain(mut st, "oc")
+        app_rebuild_rows(mut st, host)
+        assert primary_action_for_row(st.rows[0], true) == RowActionKind.OcQuickSteer
+        app_handle_key(mut st, mut vs, host, 'j', MOD_CMD, 100)
+        assert st.visible && st.mode is ViewMode.Root && st.overlay.toast == ""
+
+        let chat = test_launcher(ViewMode.Chat, true)
+        chat.visible = true
+        chat.chat = ChatState.demo()
+        app_handle_key(mut chat, mut vs, host, 'j', MOD_CMD, 100)
+        assert chat.visible && chat.mode is ViewMode.Chat && chat.chat.turns.len() > 0 && chat.overlay.toast == ""
+    }
+}
+
+/// Fail when the text drawn for `st` names OpenCode.
+priv fn pi_only_check_drawn(st: LauncherState) needs { std.sys.Host, AppServices } {
+    let vs = LauncherViewState.new()
+    provide { TextMeasure.Fixed } {
+        render_launcher(mut vs, st, FrameOptions { mode: st.mode, headless: true }, 1_764_590_400, 1_000_000_000)
+    }
+    let drawn = bytes_into_str(vs.text)
+    assert drawn.len() > 0
+    assert !drawn.contains("OpenCode")
+}
+
+test "Root and Chat name Pi or AI, not OpenCode" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = oct_launcher()
+        st.query = "nonexistentxyz"
+        pi_only_check_drawn(st)
+        st.rows = fallback_rows(builtin_quicklinks(), builtin_commands(), ["cmd:chat"], st.query)
+        assert st.rows.len() > 0
+        pi_only_check_drawn(st)
+        app_set_query_plain(mut st, "session")
+        app_rebuild_rows(mut st, host)
+        assert st.rows[0].kind is DisplayRowKind.OpenCodeSession
+        pi_only_check_drawn(st)
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 100)
+        assert st.mode is ViewMode.Chat && ChatState.is_adopted(st.chat)
+        pi_only_check_drawn(st)
+    }
+}
+
+test "Translate names Pi, not OpenCode" {
+    provide { std.sys.Host, AppTest } {
+        let st = test_launcher(ViewMode.Translate, true)
+        for only in [false, true] {
+            st.live.translator.opencode_only = only
+            for status in [TrStatus.Idle, TrStatus.Ready] {
+                st.live.translator.status = status
+                pi_only_check_drawn(st)
+            }
+        }
+    }
+}
+
+test "the widget and Settings pages name Pi or AI, not OpenCode" {
+    provide { std.sys.Host, AppTest } {
+        pi_only_check_drawn(test_launcher(ViewMode.Widgets, true))
+        let st = test_launcher(ViewMode.Settings, true)
+        st.panel.settings.page = proof_settings_page("ai-model")
+        pi_only_check_drawn(st)
+        st.panel.settings.page = SettingsPage.Fallbacks { items: fallback_items(builtin_quicklinks(), ["cmd:chat"]), sel: 0, scroll: 0.0 }
+        pi_only_check_drawn(st)
+    }
+    let cards = build_active_root_widgets(LiveWidgetsState { widgets_cfg: WidgetConfig.from_slug_list("opencode") }, WeatherState.new(), ClipboardHistory.new(), ChatState.new(1), CatalogIndex.new(), OverrideStore.new(), 1_800_000_000, 0)
+    assert cards.len() == 1
+    assert !cards[0].badge.contains("OpenCode") && !widget_strip_primary_label(cards[0]).contains("OpenCode")
+}
+
+test "commands and ai-model help name Pi or AI, not OpenCode" {
+    for cmd in builtin_commands() {
+        assert !cmd.title.contains("OpenCode") && !cmd.subtitle.contains("OpenCode")
+    }
+    assert !ai_model_cli_help().contains("OpenCode")
+}
+
+test "the default model is called Pi's, not a server's" {
+    let named = OcServerStatus { default_model: "acme/alpha-1", default_model_name: "Alpha" }
+    assert ai_model_display_label_for("", named) == "Pi default · Alpha"
+    assert ai_model_display_label_for("", OcServerStatus {}) == "Pi default"
+    assert oc_build_model_choices(named, "")[0].title == "Pi default"
+    provide { std.sys.Host, AppTest } {
+        let st = test_launcher(ViewMode.Settings, true)
+        st.panel.settings.tab = SettingsSection.OpenCode
+        st.panel.settings.page = SettingsPage.None
+        let vs = LauncherViewState.new()
+        provide { TextMeasure.Fixed } { render_launcher(mut vs, st, FrameOptions { mode: st.mode, headless: true }, 1_764_590_400, 1_000_000_000) }
+        let drawn = bytes_into_str(vs.text)
+        assert drawn.contains("Pi default") && !drawn.contains("Server default")
+    }
+}

@@ -10,7 +10,7 @@ A small, sharp keyboard launcher for macOS, Linux and Windows, written in [Blood
 - **Windows:** snap windows into place and switch between them.
 - **Storage and Uninstall** (macOS): see what fills your disk, and remove apps with the files they leave behind.
 - **Everyday tools:** emoji, snippets, Quicklinks, translation, weather and timers.
-- **AI (Pi):** built-in [Pi](https://pi.dev/) chat with self-managed setup, OS keychain/keyring API keys, OAuth plan sign-in, loopback Ollama/LM Studio discovery, persistent chat history (`⌘H`), and per-server MCP tool consent. OpenCode remains selectable under Settings › AI.
+- **AI (Pi):** built-in [Pi](https://pi.dev/) chat with self-managed setup, OS keychain/keyring API keys, OAuth plan sign-in, loopback Ollama/LM Studio discovery, persistent chat history (`⌘H`), and per-server MCP tool consent.
 - **Extensions:** add commands with a text file, or write sandboxed WebAssembly plugins in Blood.
 - **Command line:** script the launcher with `orlok ctl`, or connect an agent with `orlok mcp`.
 

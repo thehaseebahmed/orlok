@@ -275,7 +275,6 @@ priv fn view_emit_settings_row(mut vs: LauncherViewState, s: SettingsSnapshot, r
         SettingRow.DefaultCurrency => view_emit_settings_drill(mut vs, cy, s.default_currency, is_sel, clip)
         SettingRow.EmojiSkinTone => view_emit_skin_tone_value(mut vs, cy, s.emoji_skin_tone, is_sel, clip)
         SettingRow.ExtensionsFolder => view_emit_settings_drill(mut vs, cy, view_fit_text(extensions_folder_label(s.platform), 320.0, TYPE_LABEL, 0), is_sel, clip)
-        SettingRow.AiEngine => view_emit_settings_value(mut vs, cy, s.ai_engine.label(), is_sel, clip)
         SettingRow.PiSetup => {
             let pill = if s.pi_installed { "Ready" } else { "Setup" }
             let pw = header_pill_lead_w(pill)
@@ -332,7 +331,7 @@ priv fn view_emit_settings_row(mut vs: LauncherViewState, s: SettingsSnapshot, r
 @budget(max_heap_allocs: 0)
 priv fn settings_enter_label(row: SettingRow) -> str {
     match row {
-        SettingRow.AiEngine | SettingRow.Appearance | SettingRow.Accent | SettingRow.UiScale | SettingRow.LabsFocusedSearch | SettingRow.Glass | SettingRow.ClipRetention | SettingRow.ClipMaxItems | SettingRow.ClipMaxBytes | SettingRow.ClipEnterAction | SettingRow.LabsExpandMotion | SettingRow.EmojiSkinTone | SettingRow.WindowGaps | SettingRow.AlmostMaximizeSize | SettingRow.WindowCycling => "Next"
+        SettingRow.Appearance | SettingRow.Accent | SettingRow.UiScale | SettingRow.LabsFocusedSearch | SettingRow.Glass | SettingRow.ClipRetention | SettingRow.ClipMaxItems | SettingRow.ClipMaxBytes | SettingRow.ClipEnterAction | SettingRow.LabsExpandMotion | SettingRow.EmojiSkinTone | SettingRow.WindowGaps | SettingRow.AlmostMaximizeSize | SettingRow.WindowCycling => "Next"
         SettingRow.ClipIgnoredApps | SettingRow.ClipIgnoredPatterns | SettingRow.FileIncludeFolders | SettingRow.FileIgnorePatterns => "Edit"
         SettingRow.PiApiKeys | SettingRow.PiMcpConsent | SettingRow.OpenCodeUrl | SettingRow.AiCommandsModel => "Edit"
         SettingRow.OpenCodePassword | SettingRow.Hyperkey | SettingRow.Applications | SettingRow.Aliases | SettingRow.FallbackCommands => "Edit"

@@ -480,7 +480,7 @@ priv fn app_oc_sync_password(mut st: LauncherState) needs { std.sys.Fs } {
 
 /// Reload cached OpenCode credentials and reconnect SSE after a password-file write or clear.
 priv fn app_oc_on_password_changed(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Http, std.sys.Fs } {
-    if host.raw == 0 { return () }
+    if host.raw == 0 || st.overrides.ai_engine is AiEngine.Pi { return () }
     let env = app_oc_env_for(st)
     let effs = oc_net_on_password_changed(mut st.live.http.oc, env, now_ns)
     let _ = app_oc_run_effects(mut st.live.http, host, move effs)
@@ -496,6 +496,7 @@ priv fn app_oc_set_password(mut st: LauncherState, host: HostHandle, pw: str, no
 
 /// Apply a custom OpenCode base URL (empty resets to env/default) and reconnect if it changed.
 priv fn app_oc_set_url(mut st: LauncherState, host: HostHandle, url: str, now_ns: u64) -> bool needs { Http, std.sys.Fs } {
+    if st.overrides.ai_engine is AiEngine.Pi { return true }
     st.live.http.oc_synced_url = url.clone()
     let env = app_oc_env_for(st)
     let (ok, effs) = oc_net_set_url(mut st.live.http.oc, std.text.trim(url), env, now_ns)
@@ -509,6 +510,10 @@ priv fn app_oc_set_url(mut st: LauncherState, host: HostHandle, url: str, now_ns
 priv fn app_oc_init(mut st: LauncherState, host: HostHandle) needs { Http, std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let gh_env = brand_env("GITHUB_TOKEN")
     st.live.http.gh_token_disabled = gh_env == "0"
+    if st.overrides.ai_engine is AiEngine.Pi {
+        app_pi_seed_chat(mut st)
+        return ()
+    }
     let env = oc_read_env()
     if env.switchblade_home.len() == 0 && env.home.len() == 0 {
         let (sb_home, user_home) = oc_split_store_home(st.home)

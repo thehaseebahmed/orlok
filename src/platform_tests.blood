@@ -208,12 +208,12 @@ test "Linux builtin commands, programs, and fallback toasts have zero macOS leak
 
 test "Linux Settings rows, sections, snapshot labels, and rendered text runs have zero macOS leaks" {
     let rows = settings_visible_rows_for("", Platform.Linux)
-    assert rows.len() == 52
+    assert rows.len() == 51
     for kept in [
         SettingRow.WindowGaps, SettingRow.AlmostMaximizeSize, SettingRow.WindowCycling, SettingRow.Accent, SettingRow.UiScale, SettingRow.LabsFocusedSearch, SettingRow.Widgets, SettingRow.Applications, SettingRow.Aliases, SettingRow.FallbackCommands,
         SettingRow.ClipboardHistory, SettingRow.ClipRetention,
         SettingRow.ClipMaxItems, SettingRow.ClipMaxBytes, SettingRow.ClipEnterAction, SettingRow.ClipIgnoredApps, SettingRow.ClipIgnoredPatterns, SettingRow.ClipIgnoreSecrets, SettingRow.ClipEncrypt, SettingRow.LinkPreviews, SettingRow.ClipInSearch,
-        SettingRow.ExtensionsFolder, SettingRow.AiEngine, SettingRow.PiSetup, SettingRow.PiApiKeys, SettingRow.PiOAuth, SettingRow.PiLocalModels, SettingRow.PiMcpConsent,
+        SettingRow.ExtensionsFolder, SettingRow.PiSetup, SettingRow.PiApiKeys, SettingRow.PiOAuth, SettingRow.PiLocalModels, SettingRow.PiMcpConsent,
         SettingRow.OpenCodeUrl, SettingRow.OpenCodePassword, SettingRow.OpenCodeCliHint, SettingRow.AiCommandsModel,
         SettingRow.AutoUpdates, SettingRow.CheckUpdates, SettingRow.SendFeedback,
         SettingRow.LabsExpandMotion, SettingRow.LabsHideRowTypes, SettingRow.LabsInlineGhost,
@@ -278,11 +278,11 @@ test "Linux Settings rows, sections, snapshot labels, and rendered text runs hav
             vs.icons.clear()
             vs.text.clear()
         }
-        assert tab_rows == 31
+        assert tab_rows == 30
         st.overrides.ai_engine = AiEngine.OpenCode
         st.panel.settings.tab = SettingsSection.OpenCode
         let opencode_snap = settings_snapshot(st)
-        assert opencode_snap.rows.len() == 4
+        assert opencode_snap.rows.len() == 3
         render_settings_view(mut vs, opencode_snap, "", 0.0, FrameOptions { mode: ViewMode.Settings }, 0, 0.0, GlassConfig {}, "", full)
         render_settings_page_view(mut vs, proof_settings_page("ignored-apps"), "", full, GlassConfig {})
         render_settings_page_view(mut vs, SettingsPage.Aliases { items: [AliasListItem { alias: "gt", key: "app:/opt/ghostty", title: "Ghostty", symbol: "terminal" }], sel: 0, scroll: 0.0 }, "", full, GlassConfig {})
@@ -444,7 +444,7 @@ test "macOS command and settings catalogs preserve every macOS feature unchanged
     let (mac_lock_prog, _) = cmd_program_for(SystemAction.LockScreen, Platform.MacOS)
     assert mac_lock_prog == "/usr/bin/osascript"
     let mac_rows = settings_visible_rows_for("", Platform.MacOS)
-    assert mac_rows.len() == 69 && !has_setting_row(mac_rows, SettingRow.ScriptsScanPath)
+    assert mac_rows.len() == 68 && !has_setting_row(mac_rows, SettingRow.ScriptsScanPath)
     assert settings_sections_for(Platform.MacOS).len() == 7
 }
 

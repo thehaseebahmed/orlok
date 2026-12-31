@@ -303,11 +303,8 @@ priv fn app_try_cmd_chord(mut st: LauncherState, mut vs: LauncherViewState, host
         if m.shift { app_dev_inspect_copy_all(mut st, host, now_ns) } else { app_dev_inspect_copy_field(mut st, host, now_ns) }
     } else if key == 'c' && app_copy_shortcut_action(st, m.shift) is .Some(copy_act) {
         app_dispatch_picked_action(mut st, mut vs, host, copy_act, 0, now_ns)
-    } else if !m.shift && key == 'j' && st.mode is ViewMode.Chat {
+    } else if !m.shift && key == 'j' && st.mode is ViewMode.Chat && !(st.chat.engine is AiEngine.Pi) {
         app_chat_graduate(mut st, host)
-    } else if !m.shift && key == 'j' && root_selected_kind(st) is .Some(DisplayRowKind.OpenCodeSession) {
-        let row_i = st.selected
-        app_exec_root_action(mut st, mut vs, host, row_i, RowActionKind.OcOpenInOpenCode, now_ns)
     } else if m.shift && (key == KEY_UP || key == KEY_DOWN) && root_pin_selected(st) {
         app_step_pin(mut st, mut vs, host, st.selected, key == KEY_UP, now_ns)
     } else if m.only_cmd() && key == 'm' && st.mode is ViewMode.Chat && st.chat.result_title.len() == 0 {

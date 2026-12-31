@@ -125,7 +125,7 @@ test "AI command model falls back from the command to the setting to OpenCode's 
     assert ai_resolve_model("", "") == ""
     assert ai_model_valid("acme/alpha-1#high") && ai_model_valid("a/b")
     assert !ai_model_valid("beta-2") && !ai_model_valid("/model") && !ai_model_valid("provider/") && !ai_model_valid("a/b#") && !ai_model_valid("a b/c")
-    assert ai_model_display_label_for("", OcServerStatus {}) == "Server default"
+    assert ai_model_display_label_for("", OcServerStatus {}) == "Pi default"
     assert ai_model_display_label_for("example/beta-2", OcServerStatus {}) == "example/beta-2"
     let ov = OverrideStore.new()
     ov.ai_model = "example/beta-2"
@@ -617,7 +617,7 @@ test "ai-model CLI validates before dispatch and keeps legacy AM and unrelated s
     for bad in ["", "/model", "a/b c", "a/b#", "a/b#x#y", "a/#variant", "https://example.org", "a//b", "a/b\nx"] {
         assert ctl_parse_ai_model_cli(["ai-model", "set", bad.clone()]) is .Err
     }
-    assert ai_model_cli_help().contains("server default") && CTL_USAGE.contains("ai-model") && CLI_USAGE.contains("ai-model")
+    assert ai_model_cli_help().contains("Pi's default") && CTL_USAGE.contains("ai-model") && CLI_USAGE.contains("ai-model")
     provide { std.sys.Host, std.os.Libc, AppTest } {
         provide { switchblade_host.DesktopHost, Store.Live } {
             let tmp = std.os.temp_dir("/tmp", "sb_ai_model_ctl")?
@@ -640,7 +640,7 @@ test "ai-model CLI validates before dispatch and keeps legacy AM and unrelated s
                 .Err => ""
             }
             let cleared = ctl_dispatch_offline(home, reset)
-            assert cleared.contains("\"builtin_model\":\"server default\"") && cleared.contains("\"file_pack_model\":\"server default\"")
+            assert cleared.contains("\"builtin_model\":\"Pi default\"") && cleared.contains("\"file_pack_model\":\"Pi default\"")
             assert load_override_store(home).ai_model == "" && load_override_store(home).ui_scale == "large"
             assert !host_read_config_text(home, "overrides.tsv").contains("AM\t")
             std.sys.Fs.remove_tree(tmp)?

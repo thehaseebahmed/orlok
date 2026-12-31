@@ -174,9 +174,9 @@ priv fn render_translator_view(
     }
     tr_emit_caption(mut vs, false, tr_source_caption(tr, query), full_clip)
     let provider = if (ready || tr.status == TrStatus.Translating) && tr.engine is TrEngine.Google { "Google Translate" }
-        else if tr.opencode_only { "OpenCode only" }
-        else if ready { "OpenCode" }
-        else { "OpenCode · Google Translate fallback" }
+        else if tr.opencode_only { "Pi only" }
+        else if ready { "Pi" }
+        else { "Pi · Google Translate fallback" }
     tr_emit_caption(mut vs, true, if ready { "${tr.right.counts} · $provider" } else { provider }, full_clip)
     view_emit_footer(mut vs, FooterLeft { symbol: "character.bubble", label: "Translate" }, toast, tr_footer_hints(tr, query), full_clip)
 }

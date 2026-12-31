@@ -359,7 +359,7 @@ pub fn ChatState.adopt(mut st: ChatState, sid: str, title: str, dir_name: str) {
         gen: st.gen,
         session_created: true,
         adopted_sid: sid.clone(),
-        adopted_title: if title.len() > 0 { title.clone() } else { "OpenCode Session" },
+        adopted_title: if title.len() > 0 { title.clone() } else { "Chat Session" },
         adopted_dir: dir_name.clone(),
         ctx: ContextAttachment.empty(),
         last_activity_ns: st.last_activity_ns,

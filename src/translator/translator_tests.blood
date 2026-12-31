@@ -621,7 +621,7 @@ test "live Translate entry stages selected text without auto-sending and lets th
             assert st.query == "Draft sample text" && st.live.translator.awaiting_submit
             assert st.live.translator.status == TrStatus.Idle && st.live.translator.engine == TrEngine.None
             assert st.live.translator.seq == 0 && st.live.translator.due_ns == 0 && !st.live.translator.ai_live
-            assert st.overlay.toast == "Press Return to translate · ⌘K for OpenCode only"
+            assert st.overlay.toast == "Press Return to translate · ⌘K for Pi only"
             assert tr_footer_hints(st.live.translator, st.query)[0].label == "Translate"
             let acts = build_translator_actions(st.live.translator, st.query)
             assert acts[0].kind == RowActionKind.TranslateRun && acts[acts.len() - 1].kind == RowActionKind.TranslateToggleFallback
@@ -637,18 +637,18 @@ test "live Translate entry stages selected text without auto-sending and lets th
 
             app_exec_translator_action(mut st, host, RowActionKind.TranslateToggleFallback, 0, 4000)
             assert st.live.translator.opencode_only && st.live.translator.seq == 0 && st.live.translator.status == TrStatus.Idle
-            assert st.overlay.toast == "OpenCode only"
+            assert st.overlay.toast == "Pi only"
             assert std.sys.Fs.read_text(host_data_path(home, "translator.tsv"))? == "v1\tfr\ten\topencode-only\n"
 
             st.live.translator.status = TrStatus.Failed
             st.live.translator.error = "stale error"
             app_tr_on_enter(mut st, host, 5000)
             assert st.live.translator.status == TrStatus.Idle && st.live.translator.error == "" && st.live.translator.seq == 0
-            assert st.overlay.toast == "Press Return to translate · OpenCode only"
+            assert st.overlay.toast == "Press Return to translate · Pi only"
 
             st.live.translator.prefs_unreadable = true
             app_tr_on_enter(mut st, host, 6000)
-            assert st.overlay.toast == "Translate prefs unreadable · OpenCode only"
+            assert st.overlay.toast == "Translate prefs unreadable · Pi only"
 
             st.live.translator.prefs_unreadable = false
             st.live.translator.status = TrStatus.Ready
@@ -674,7 +674,7 @@ test "staged Translate clears on submit or edit and reports clear OpenCode-only 
         st.live.translator.source = "Hello"
         st.live.translator.awaiting_submit = true
         st.live.translator.due_ns = 100
-        app_set_toast(mut st, "Press Return to translate · ⌘K for OpenCode only", 10)
+        app_set_toast(mut st, "Press Return to translate · ⌘K for Pi only", 10)
         app_tr_tick(mut st, host, 200)
         assert st.live.translator.seq == 0 && st.live.translator.awaiting_submit
 

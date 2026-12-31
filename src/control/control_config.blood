@@ -152,7 +152,7 @@ priv const CONFIG_SPECS: [ConfigSpec; 53] = [
     ConfigSpec { id: ConfigKey.ExtensionsDisabled, key: "extensions.disabled", kind: ConfigType.List, store: ConfigStoreKind.Overrides, platform: "", desc: "Disabled extension pack or command keys (ext:<slug> or ext:<slug>/<name>)." },
 
     ConfigSpec { id: ConfigKey.OpenCodeUrl, key: "opencode.url", kind: ConfigType.String, store: ConfigStoreKind.Overrides, platform: "", desc: "Custom OpenCode server URL (empty uses auto-discovery)." },
-    ConfigSpec { id: ConfigKey.OpenCodeAiModel, key: "opencode.ai_model", kind: ConfigType.String, store: ConfigStoreKind.Overrides, platform: "", desc: "Default AI command model as provider/model[#variant] (empty uses server default)." },
+    ConfigSpec { id: ConfigKey.OpenCodeAiModel, key: "opencode.ai_model", kind: ConfigType.String, store: ConfigStoreKind.Overrides, platform: "", desc: "Default AI command model as provider/model[#variant] (empty uses Pi's default)." },
     ConfigSpec { id: ConfigKey.OpenCodePasswordSet, key: "opencode.password_set", kind: ConfigType.Bool, store: ConfigStoreKind.ReadOnly, platform: "", desc: "Whether an OpenCode server password is stored (read-only; never exposes the secret)." },
 
     ConfigSpec { id: ConfigKey.GifProvider, key: "gif.provider", kind: ConfigType.Enum, store: ConfigStoreKind.Gif, platform: "", desc: "Online GIF search provider (off, klipy, or giphy; stored in 0600 gif.tsv)." },

@@ -36,7 +36,7 @@ pub struct WidgetConfig {
 }
 
 /// Leading label on every OpenCode card, so the strip never shows a bare "4 working" status.
-priv const OC_WIDGET_BADGE: str = "OpenCode"
+priv const OC_WIDGET_BADGE: str = "Pi"
 
 /// The Root strip shows at most three cards, the widest layout `root_widget_card_rect` divides for.
 priv const WIDGET_STRIP_MAX: u64 = 3
@@ -99,7 +99,7 @@ priv fn widget_kind_title(k: WidgetKind) -> str {
         WidgetKind.Schedule => "Next Meeting",
         WidgetKind.Weather => "Live Weather",
         WidgetKind.Clipboard => "Latest Clip",
-        WidgetKind.OpenCode => "Ask OpenCode",
+        WidgetKind.OpenCode => "Ask AI",
         WidgetKind.Timer => "Live Timer",
         WidgetKind.NowPlaying => "Now Playing",
         WidgetKind.Price => "Price",
@@ -112,7 +112,7 @@ priv fn widget_kind_desc(k: WidgetKind) -> str {
         WidgetKind.Schedule => "Your next event in the coming 30 minutes, with Join",
         WidgetKind.Weather => "Open Weather to set a location · Updates every 15 minutes on Root",
         WidgetKind.Clipboard => "The last thing you copied",
-        WidgetKind.OpenCode => "Your latest OpenCode chat",
+        WidgetKind.OpenCode => "Your latest AI chat",
         WidgetKind.Timer => "Active countdown with one-click Pause",
         WidgetKind.NowPlaying => "Current track with Play / Pause",
         WidgetKind.Price => "Type a stock or crypto symbol above to change it",
@@ -551,7 +551,7 @@ priv fn widget_strip_primary_label(aw: ActiveWidget) -> str {
             WidgetKind.Schedule => "Open Schedule",
             WidgetKind.Weather => "Open Weather",
             WidgetKind.Clipboard => "Open Clipboard",
-            WidgetKind.OpenCode => "Open OpenCode",
+            WidgetKind.OpenCode => "Open Chat",
             WidgetKind.Timer => "Open Timers",
             WidgetKind.NowPlaying => "Play / Pause",
             WidgetKind.Price => "View Quote",

@@ -1,6 +1,6 @@
 # Pi AI engine
 
-Orlok uses [Pi](https://pi.dev/) as its default AI engine over Pi's `--mode rpc` strict-LF JSONL protocol. OpenCode remains available as an alternative backend under **Settings › AI › AI Engine**.
+Orlok uses [Pi](https://pi.dev/) as its only AI engine over Pi's `--mode rpc` strict-LF JSONL protocol.
 
 ## Self-managed setup
 
@@ -57,25 +57,22 @@ Open **Settings › AI › MCP Tool Consent** (or run `orlok ctl pi-mcp ...`). O
 
 During a live prompt, you can also pick **Always Allow `<server>`** or **Always Deny `<server>`** from Chat actions.
 
-## Switching to OpenCode
+## OpenCode
 
-Toggle **Settings › AI › AI Engine** between `Pi` and `OpenCode`, or run:
+Switchblade, which Orlok is built from, runs AI on OpenCode. Orlok doesn't: nothing selects it, starts it or connects to it. `orlok ctl ai-engine opencode` returns an error, and a profile saved with OpenCode opens on Pi.
 
-```sh
-orlok ctl ai-engine opencode
-orlok ctl ai-engine pi
-```
+- `orlok ctl opencode-url` and `opencode-password` still save a value, but nothing in Orlok uses it.
+- Pi can still use an **OpenCode Zen** API key. That is a model provider, not the OpenCode engine.
+- Guides shared with Switchblade, such as [EXTENSIONS.md](EXTENSIONS.md), say OpenCode where Orlok uses Pi.
 
-**Settings › AI** and search show only the selected engine's settings. The other engine's saved values are kept, and its `orlok ctl` commands still work.
-
-The `--settings-tab` flag accepts `ai`, `pi`, and `opencode`.
+[UPSTREAM-SYNC.md](UPSTREAM-SYNC.md#opencode-is-switched-off) explains how its code stays switched off.
 
 ## CLI reference
 
 All commands work both against a running daemon (`--socket <path>`) and offline against config files (respecting `ORLOK_HOME`):
 
 ```sh
-orlok ctl ai-engine [pi|opencode]
+orlok ctl ai-engine [pi]
 orlok ctl pi-status
 orlok ctl pi-setup [status|install]
 orlok ctl pi-key list

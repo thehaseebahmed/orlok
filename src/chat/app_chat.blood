@@ -580,10 +580,13 @@ priv fn app_finish_oc_interrupt(mut st: LauncherState, sid: str, label: str, now
     st.dirty = true
 }
 
-/// Interrupt an OpenCode session on explicit user action, waiting for the server in live runs.
+/// Interrupt a session on explicit user action. OpenCode's server confirms it in live runs. Pi runs only the
+/// current chat, so any other session is just marked idle.
 priv fn app_interrupt_oc_session(mut st: LauncherState, host: HostHandle, sid: str, label: str, now_ns: u64) needs { Http } {
     if sid.len() == 0 { return () }
-    if !st.is_live() {
+    let on_pi = st.overrides.ai_engine is AiEngine.Pi
+    if on_pi && ChatState.session_id(st.chat) == sid { app_oc_interrupt(mut st, host, sid) }
+    if on_pi || !st.is_live() {
         app_finish_oc_interrupt(mut st, sid, label, now_ns)
         return ()
     }

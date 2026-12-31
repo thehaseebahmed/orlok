@@ -631,18 +631,7 @@ priv fn ctl_dispatch_live(
             }
             reply
         }
-        ControlOp.AiEngine => {
-            let before = settings_state_rows(st)
-            let (_, mutated, reply) = ctl_apply_ai_engine(mut st.overrides, req, st.home)
-            if mutated {
-                st.chat.engine = st.overrides.ai_engine
-                app_settings_reselect(mut st, before)
-                if st.mode is ViewMode.Root { app_refresh_results(mut st, mut vs, host) }
-                st.dirty = true
-            }
-            reply
-        }
-        ControlOp.PiStatus | ControlOp.PiSetup | ControlOp.PiKey | ControlOp.PiOAuth | ControlOp.PiLocal | ControlOp.PiHistory | ControlOp.PiMcp => {
+        ControlOp.AiEngine | ControlOp.PiStatus | ControlOp.PiSetup | ControlOp.PiKey | ControlOp.PiOAuth | ControlOp.PiLocal | ControlOp.PiHistory | ControlOp.PiMcp => {
             ctl_dispatch_pi_live(mut st, host, parsed_op, req, now_ns)
         }
         ControlOp.Unknown => ctl_err_json("unknown op: $op_str"),

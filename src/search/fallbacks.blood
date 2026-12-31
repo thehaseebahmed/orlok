@@ -146,7 +146,7 @@ priv fn fallback_item_for(links: Vec<Quicklink>, key: str, on: bool) -> Option<F
         return .Some(FallbackItem { key: key.clone(), title: FALLBACK_DEFINE_TITLE, detail: "Dictionary", symbol: FALLBACK_DEFINE_SYMBOL, on })
     }
     if key == fallback_ask_ai_key() {
-        return .Some(FallbackItem { key: key.clone(), title: FALLBACK_ASK_AI_TITLE, detail: "OpenCode", symbol: FALLBACK_ASK_AI_SYMBOL, on })
+        return .Some(FallbackItem { key: key.clone(), title: FALLBACK_ASK_AI_TITLE, detail: "Pi", symbol: FALLBACK_ASK_AI_SYMBOL, on })
     }
     for l in links {
         if quicklink_key(l) == key {
@@ -268,7 +268,7 @@ priv fn fallback_ask_ai_row(cmds: Vec<SystemCmd>, q: str) -> Option<DisplayRow> 
     let i = fallback_find_cmd(cmds, fallback_ask_ai_key()) ?? return .None
     let rc = RankReceipt { rank_key: pack_rank_key(1, 10000, 10000, 0, 0), stratum: 1 }
     let row = row_from_cmd_rc(cmds, CmdId { raw: i.to_u32() }, false, rc)
-    .Some(DisplayRow { title: "Ask AI \"$q\"", subtitle: "OpenCode", kind_label: FALLBACK_ASK_AI_TITLE, copy_text: q.clone(), uri_key: "", ask_prompt: q.clone(), ..row })
+    .Some(DisplayRow { title: "Ask AI \"$q\"", subtitle: "Pi", kind_label: FALLBACK_ASK_AI_TITLE, copy_text: q.clone(), uri_key: "", ask_prompt: q.clone(), ..row })
 }
 
 /// Root's fallback rows for `query` in the chosen order: Search Files opens with it, Define looks up

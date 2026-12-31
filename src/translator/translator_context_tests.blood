@@ -29,7 +29,7 @@ test "Translate opened by custom hotkey stages async ContextReady selection over
         assert st.query == "Bonjour le monde" && st.live.translator.source == "Bonjour le monde"
         assert !st.live.translator.awaiting_context && st.live.translator.awaiting_submit
         assert st.live.translator.status == TrStatus.Idle && st.live.translator.seq == 0 && st.live.translator.due_ns == 0
-        assert st.overlay.toast == "Press Return to translate · ⌘K for OpenCode only"
+        assert st.overlay.toast == "Press Return to translate · ⌘K for Pi only"
         app_apply_context_ready(mut st, mut vs, host, tr_ctx_wire(2, "Later text"), 250)
         assert st.query == "Bonjour le monde"
 

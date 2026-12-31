@@ -38,12 +38,12 @@ priv fn st_snapshot(query: str, accent: AccentPreset, ax: bool) -> SettingsSnaps
 
 test "settings list seven nested tabs at rest and search every tab while a query filters them" {
     let rows = st_rows("")
-    assert rows.len() == 69 && SETTING_ROW_COUNT == 70
+    assert rows.len() == 68 && SETTING_ROW_COUNT == 69
     assert SettingRow.ClipRetention.title() == "Retention"
     let secs = settings_sections_for(Platform.MacOS)
     assert secs.len() == 7
     let want_titles: Vec<str> = ["General", "Search", "Appearance", "Hotkeys", "Clipboard", "Extensions", "AI"]
-    let want_counts: Vec<u64> = [9, 6, 8, 4, 7, 1, 9]
+    let want_counts: Vec<u64> = [9, 6, 8, 4, 7, 1, 8]
     let top_total: u64 = 0
     for si: u64 in 0..secs.len() {
         let tab_rows = settings_active_rows(secs[si], "", Platform.MacOS)
@@ -51,7 +51,7 @@ test "settings list seven nested tabs at rest and search every tab while a query
         assert tab_rows[0].section() == secs[si]
         top_total = top_total + tab_rows.len()
     }
-    assert top_total == 44
+    assert top_total == 43
     let privacy = st_rows("privacy")
     assert privacy.len() == 6 && privacy[0] == SettingRow.ScreenShare && privacy[3] == SettingRow.Calendar && privacy[4] == SettingRow.Contacts && privacy[5] == SettingRow.ClipEncrypt
     let privacy_from_oc = settings_active_rows(SettingsSection.OpenCode, "privacy", Platform.MacOS)
@@ -507,7 +507,7 @@ test "Linux Settings keyboard navigation and clicks stay within the active tab's
             st.platform = Platform.Linux
             st.catalog.cmds = builtin_commands_for(Platform.Linux)
             let rows = settings_visible_rows_for("", Platform.Linux)
-            assert rows.len() == 52 && settings_state_rows(st).len() == 3
+            assert rows.len() == 51 && settings_state_rows(st).len() == 3
             assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.GroupWindowManagement)
 
             for _: u64 in 0..rows.len() {

@@ -20,7 +20,7 @@ priv const AI_BUNDLED_TOML: str = """
 schema = 1
 slug = "ai"
 title = "AI Commands"
-subtitle = "Rewrite or explain selected text with OpenCode"
+subtitle = "Rewrite or explain selected text with AI"
 icon = "text.cursor"
 tint = "purple"
 

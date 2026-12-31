@@ -8,9 +8,9 @@ priv const AI_MODEL_USAGE: str = "usage: switchblade [ctl] ai-model [get | set p
 priv fn ai_model_cli_help() -> str {
     "$AI_MODEL_USAGE
 
-Inspect, set or reset the default AI command model in Settings > OpenCode.
+Inspect, set or reset the default AI command model in Settings > AI.
 A command's own model wins. Without one, Switchblade uses the configured default.
-After reset, built-in and file-backed AI commands use the OpenCode server default.
+After reset, built-in and file-backed AI commands use Pi's default.
 
   switchblade ai-model get
   switchblade ai-model set 'provider/model#variant'

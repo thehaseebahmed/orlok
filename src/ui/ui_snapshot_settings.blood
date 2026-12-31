@@ -49,7 +49,6 @@ priv fn ui_setting_row_state(snap: SettingsSnapshot, row: SettingRow) -> (UiRole
         SettingRow.DefaultCurrency => (UiRole.Row, snap.default_currency.clone(), Option<bool>.None),
         SettingRow.EmojiSkinTone => (UiRole.Row, snap.emoji_skin_tone.label(), Option<bool>.None),
         SettingRow.ExtensionsFolder => (UiRole.Row, EXTENSIONS_FOLDER_LABEL, Option<bool>.None),
-        SettingRow.AiEngine => (UiRole.Row, snap.ai_engine.label(), Option<bool>.None),
         SettingRow.PiSetup => (UiRole.Row, snap.pi_setup_label.clone(), Option<bool>.None),
         SettingRow.PiApiKeys => (UiRole.Row, snap.pi_keys_label.clone(), Option<bool>.None),
         SettingRow.PiOAuth => (UiRole.Row, snap.pi_oauth_label.clone(), Option<bool>.None),

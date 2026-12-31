@@ -11,9 +11,9 @@ priv fn sn_has(rows: Vec<SettingRow>, want: SettingRow) -> bool {
 
 test "nested Settings keeps 7 tabs, every tab at or below the 9-row fold, and every leaf row reachable" {
     let cases: Vec<(Platform, Vec<u64>, u64, u64, u64, u64)> = [
-        (Platform.MacOS, [9, 6, 8, 4, 7, 1, 9], 44, 25, 62, 69),
-        (Platform.Windows, [9, 6, 8, 3, 7, 1, 9], 43, 21, 57, 64),
-        (Platform.Linux, [3, 6, 6, 1, 7, 1, 9], 33, 19, 46, 52),
+        (Platform.MacOS, [9, 6, 8, 4, 7, 1, 8], 43, 25, 61, 68),
+        (Platform.Windows, [9, 6, 8, 3, 7, 1, 8], 42, 21, 56, 63),
+        (Platform.Linux, [3, 6, 6, 1, 7, 1, 8], 32, 19, 45, 51),
     ]
     for (p, want_counts, want_top, want_nested, want_leaf, want_total) in cases {
         let tabs = settings_sections_for(p)
@@ -221,7 +221,7 @@ test "Server URL hosts clickable Configure via CLI and legacy settings deep link
 
         st.overrides.ai_engine = AiEngine.OpenCode
         app_return_to_settings(mut st, mut vs, host, SettingRow.OpenCodeCliHint)
-        assert st.panel.settings.tab == SettingsSection.OpenCode && st.selected == 2
+        assert st.panel.settings.tab == SettingsSection.OpenCode && st.selected == 1
         assert st.panel.settings.page is SettingsPage.OpenCodeUrl { .. }
         let snap = tabs_snapshot(mut vs, st)
         assert snap.audit_warnings.len() == 0 && tabs_has_ref(snap, "setting:opencode_cli")

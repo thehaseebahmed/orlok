@@ -305,13 +305,13 @@ test "a blank Settings query lists the active tab and a filter lists every match
     assert all.len() == SETTING_ROW_COUNT - 1 && settings_visible_rows_for("   ", Platform.MacOS).len() == SETTING_ROW_COUNT - 1
     assert settings_query_is_blank("") && settings_query_is_blank("   ") && !settings_query_is_blank(" glass ")
     let oc = settings_active_rows(SettingsSection.OpenCode, "   ", Platform.MacOS)
-    assert oc.len() == 9 && oc[0] == SettingRow.AiEngine && oc[1] == SettingRow.AiCommandsModel && oc[2] == SettingRow.PiSetup && oc[3] == SettingRow.PiApiKeys && oc[4] == SettingRow.PiOAuth && oc[5] == SettingRow.PiLocalModels && oc[6] == SettingRow.PiMcpConsent && oc[7] == SettingRow.OpenCodeUrl && oc[8] == SettingRow.OpenCodePassword
+    assert oc.len() == 8 && oc[0] == SettingRow.AiCommandsModel && oc[1] == SettingRow.PiSetup && oc[2] == SettingRow.PiApiKeys && oc[3] == SettingRow.PiOAuth && oc[4] == SettingRow.PiLocalModels && oc[5] == SettingRow.PiMcpConsent && oc[6] == SettingRow.OpenCodeUrl && oc[7] == SettingRow.OpenCodePassword
     let filt = settings_visible_rows_for("glass", Platform.MacOS)
     let from_oc = settings_active_rows(SettingsSection.OpenCode, "glass", Platform.MacOS)
     assert filt.len() == 3 && from_oc.len() == filt.len() && from_oc[0] == SettingRow.Glass && from_oc[1] == SettingRow.GlassKnobs && from_oc[2] == SettingRow.GroupGlassMotion
     let st = test_launcher(ViewMode.Settings, true)
     st.panel.settings.tab = SettingsSection.OpenCode
-    assert settings_state_viewport(st).count == 7 && settings_state_viewport(st).sections.len() == 0
+    assert settings_state_viewport(st).count == 6 && settings_state_viewport(st).sections.len() == 0
     st.query = "glass"
     assert settings_state_viewport(st).count == 3
 }

@@ -66,23 +66,6 @@ priv fn pi_page_row_rect(vi: u64, top_y: f32) -> ui.Rect {
     ui.Rect { x: SETTINGS_PAGE_X, y: top_y + vi.to_f32() * PI_PAGE_ROW_PITCH, w: SETTINGS_PAGE_W, h: PI_PAGE_ROW_H }
 }
 
-priv fn app_step_ai_engine(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
-    let before = settings_state_rows(st)
-    let next = st.overrides.ai_engine.toggle()
-    st.overrides.ai_engine = next
-    st.chat.engine = next
-    app_settings_reselect(mut st, before)
-    let _ = save_override_store(st.home, st.overrides)
-    if next is AiEngine.Pi {
-        st.live.http.pi.inited = false
-        app_pi_init_cached(mut st, host)
-    } else if st.is_live() {
-        app_oc_probe(mut st, host, now_ns, true)
-    }
-    app_set_toast(mut st, "AI Engine · ${next.label()}", now_ns)
-    st.dirty = true
-}
-
 priv fn app_open_pi_setup_page(mut st: LauncherState) needs { std.sys.Fs, std.sys.Clock } {
     st.panel.settings.page = SettingsPage.PiSetup { editor: PiSetupEditor {} }
     app_pi_refresh_config(mut st)

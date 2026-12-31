@@ -1,4 +1,4 @@
-/// Which Settings rows belong to the selected AI engine, and keeping the selection when it changes.
+/// Which Settings rows belong to the selected AI engine.
 /// Split from `settings.blood`, which upstream keeps near the 800-line limit.
 namespace switchblade
 
@@ -15,25 +15,6 @@ pub fn SettingRow.engine(r: SettingRow) -> Option<AiEngine> {
 /// Whether the row applies while `selected` is the AI engine.
 @budget(max_heap_allocs: 0)
 pub fn SettingRow.applies_to(r: SettingRow, selected: AiEngine) -> bool { (r.engine() ?? selected) == selected }
-
-/// After the setting rows change from `before`, keep the same row selected and in view, or select the
-/// first row when it's gone. Extension and hotkey rows sit below the setting rows, so they shift with them.
-priv fn app_settings_reselect(mut st: LauncherState, before: Vec<SettingRow>) {
-    if !(st.mode is ViewMode.Settings) { return () }
-    let rows = settings_state_rows(st)
-    let lv = settings_state_viewport(st)
-    let next: u64 = 0
-    if st.selected >= before.len() {
-        next = rows.len() + (st.selected - before.len())
-    } else {
-        for i: u64 in 0..rows.len() {
-            if rows[i] == before[st.selected] { next = i }
-        }
-    }
-    st.selected = if next < lv.count { next } else { 0 }
-    st.scroll_y = lv.reveal(st.scroll_y, st.selected)
-    st.dirty = true
-}
 
 priv fn app_activate_opencode_cli_hint(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Clipboard } {
     let url = opencode_effective_url(st.overrides.opencode_url)

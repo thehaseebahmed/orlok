@@ -196,7 +196,7 @@ priv fn app_ai_model_save_choice(mut st: LauncherState, ref_str: str, now_ns: u6
     if note.len() == 0 {
         st.chat.configured_model = st.overrides.ai_model.clone()
         app_close_settings_page(mut st)
-        app_set_toast(mut st, if reset { "AI command model reset to server default" } else { "Default AI command model saved" }, now_ns)
+        app_set_toast(mut st, if reset { "AI command model reset to Pi default" } else { "Default AI command model saved" }, now_ns)
     }
     note
 }

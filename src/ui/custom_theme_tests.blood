@@ -57,7 +57,7 @@ test "empty CustomTheme keeps every Palette role, GlassConfig, and selection pil
             }
         }
     }
-    assert SETTING_ROW_COUNT == 70
+    assert SETTING_ROW_COUNT == 69
 }
 
 test "parse_theme_toml parses full palette, #RRGGBB and #RRGGBBAA, sections, and comments" {

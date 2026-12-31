@@ -89,7 +89,7 @@ priv fn ai_prompt_input(template: str, explicit: Option<ScriptInput>) -> ScriptI
     }
 }
 
-priv const AI_SERVER_DEFAULT_LABEL: str = "server default"
+priv const AI_SERVER_DEFAULT_LABEL: str = "Pi default"
 priv const AI_MODEL_MAX: u64 = 200
 
 /// `provider/model` with an optional `#variant`: non-empty parts and no spaces or control bytes.
@@ -132,11 +132,11 @@ priv fn ai_model_display_label_for(model: str, status: OcServerStatus) -> str {
     if ai_model_valid(model) {
         std.text.trim(model)
     } else if status.default_model_name.len() > 0 {
-        "Server default · ${status.default_model_name}"
+        "Pi default · ${status.default_model_name}"
     } else if status.default_model.len() > 0 {
-        "Server default · ${status.default_model}"
+        "Pi default · ${status.default_model}"
     } else {
-        "Server default"
+        "Pi default"
     }
 }
 

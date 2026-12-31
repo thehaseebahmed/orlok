@@ -298,7 +298,7 @@ priv fn app_ai_apply_wire(mut st: LauncherState, host: HostHandle, evs: Vec<OcEv
         let txt = ai_clean_answer(ChatState.last_assistant_text(st.live.ai.paste_chat))
         if txt.len() == 0 {
             app_ai_end_paste(mut st, host)
-            app_ai_notify(mut st, host, "No answer from OpenCode", AI_TOAST_ERR_MS, now_ns)
+            app_ai_notify(mut st, host, "No answer from Pi", AI_TOAST_ERR_MS, now_ns)
         } else {
             let pasted = host_ai_paste_back(host, txt)
             app_ai_end_paste(mut st, host)

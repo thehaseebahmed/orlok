@@ -21,7 +21,7 @@ priv fn cr_has_clip_row(rows: Vec<DisplayRow>, needle: str) -> bool {
 }
 
 test "clipboard.retention config spec exposes 1h and 1d before 7d and keeps 3m default (#1527)" {
-    assert SETTING_ROW_COUNT == 70
+    assert SETTING_ROW_COUNT == 69
     assert CONFIG_SPEC_COUNT == 53
     assert config_allowed(ConfigKey.ClipRetention, Platform.MacOS) == ["1h", "1d", "7d", "30d", "3m", "1y", "forever"]
     assert cfg_retention_slug(ClipRetention.Hour) == "1h"

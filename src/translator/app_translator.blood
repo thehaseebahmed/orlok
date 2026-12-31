@@ -122,9 +122,9 @@ priv fn app_tr_stage_source(mut st: LauncherState, host: HostHandle, src: str, n
     }
     st.live.translator.awaiting_submit = text.len() > 0 && !same_ready
     if st.live.translator.prefs_unreadable && st.live.translator.opencode_only {
-        app_set_toast(mut st, "Translate prefs unreadable · OpenCode only", now_ns)
+        app_set_toast(mut st, "Translate prefs unreadable · Pi only", now_ns)
     } else if st.live.translator.awaiting_submit {
-        let msg = if st.live.translator.opencode_only { "Press Return to translate · OpenCode only" } else { "Press Return to translate · ${st.platform.mod_symbol()}K for OpenCode only" }
+        let msg = if st.live.translator.opencode_only { "Press Return to translate · Pi only" } else { "Press Return to translate · ${st.platform.mod_symbol()}K for Pi only" }
         app_set_toast(mut st, msg, now_ns)
     } else {
         app_clear_toast(mut st)
@@ -303,9 +303,9 @@ priv fn app_tr_google(mut st: LauncherState, host: HostHandle, now_ns: u64) need
     if st.live.translator.opencode_only {
         st.live.translator.status = TrStatus.Failed
         st.live.translator.error = if st.live.translator.prefs_unreadable {
-            "OpenCode couldn’t translate this. Translate prefs are unreadable, so Google Translate fallback is off. Press Return to retry."
+            "Pi couldn’t translate this. Translate prefs are unreadable, so Google Translate fallback is off. Press Return to retry."
         } else {
-            "OpenCode couldn’t translate this. Press Return to retry, or press ${st.platform.mod_symbol()}K to allow Google Translate fallback."
+            "Pi couldn’t translate this. Press Return to retry, or press ${st.platform.mod_symbol()}K to allow Google Translate fallback."
         }
         st.dirty = true
         return ()
@@ -327,16 +327,16 @@ priv fn app_tr_google(mut st: LauncherState, host: HostHandle, now_ns: u64) need
         st.live.translator.status = TrStatus.Translating
     } else {
         st.live.translator.status = TrStatus.Failed
-        let too_long_msg = "OpenCode isn't reachable, and this text is too long for Google Translate fallback. Shorten it and try again."
+        let too_long_msg = "Pi isn't reachable, and this text is too long for Google Translate fallback. Shorten it and try again."
         let too_long = translate_net_url_too_long(req.text, src_code, dst_code)
         if !st.live.translator.automatic && st.is_live() {
             let page = tr_google_url(req.src, req.dst, req.text)
             st.live.translator.error = if open_url_opened(page) {
-                "OpenCode isn't reachable, so Google Translate opened in the browser"
+                "Pi isn't reachable, so Google Translate opened in the browser"
             } else if too_long || page.len() >= OPEN_URL_MAX_BYTES {
                 too_long_msg
             } else {
-                "OpenCode isn't reachable, and Google Translate couldn't open in the browser."
+                "Pi isn't reachable, and Google Translate couldn't open in the browser."
             }
         } else {
             st.live.translator.error = if too_long { too_long_msg } else { "Translation unavailable. Press Return to retry." }
@@ -517,8 +517,8 @@ priv fn build_translator_actions(tr: TranslatorState, query: str) -> Vec<RowActi
     out.push(act_make(RowActionKind.TranslateSwap, "Swap Languages", "arrow.left.arrow.right", "⌘S"))
     out.push(act_make(RowActionKind.TranslatePickTarget, "Change Target Language", "globe", "⌘L"))
     out.push(act_make(RowActionKind.TranslatePickSource, "Change Source Language", "globe", "⌘⇧L"))
-    let fallback = if tr.opencode_only { "Allow Google Translate Fallback" } else { "Use OpenCode Only" }
-    out.push(RowAction { keywords: "privacy provider google opencode fallback", ..act_make(RowActionKind.TranslateToggleFallback, fallback, "checkmark.shield", "") })
+    let fallback = if tr.opencode_only { "Allow Google Translate Fallback" } else { "Use Pi Only" }
+    out.push(RowAction { keywords: "privacy provider google pi fallback", ..act_make(RowActionKind.TranslateToggleFallback, fallback, "checkmark.shield", "") })
     out
 }
 
@@ -543,7 +543,7 @@ priv fn app_exec_translator_action(mut st: LauncherState, host: HostHandle, act:
             if !app_tr_save_prefs(st) {
                 app_set_toast(mut st, "Couldn’t save · Applies until you quit", now_ns)
             } else {
-                app_set_toast(mut st, if st.live.translator.opencode_only { "OpenCode only" } else { "Google Translate fallback enabled" }, now_ns)
+                app_set_toast(mut st, if st.live.translator.opencode_only { "Pi only" } else { "Google Translate fallback enabled" }, now_ns)
             }
             st.dirty = true
         }
@@ -653,6 +653,6 @@ priv fn app_tr_proof(mut st: LauncherState, mut vs: LauncherViewState, host: Hos
         st.live.translator.status = TrStatus.Failed
         st.live.translator.engine = TrEngine.Google
         st.live.translator.result = ""
-        st.live.translator.error = "OpenCode isn't reachable, so Google Translate opened in the browser"
+        st.live.translator.error = "Pi isn't reachable, so Google Translate opened in the browser"
     }
 }

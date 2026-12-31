@@ -126,7 +126,7 @@ test "oc_build_model_choices leads with server default, flattens variants and fi
     }
     let all = oc_build_model_choices(status, "")
     assert all.len() == 5
-    assert all[0].title == "Server default" && all[0].ref_str == "" && all[0].is_default && all[0].free
+    assert all[0].title == "Pi default" && all[0].ref_str == "" && all[0].is_default && all[0].free
     assert all[0].subtitle == "Alpha One"
     assert all[1].ref_str == "acme/alpha-1" && all[1].title == "Alpha One" && all[1].is_default && all[1].free
     assert all[2].ref_str == "acme/alpha-1#high" && all[2].title == "Alpha One · high" && all[2].variant == "high" && !all[2].is_default
@@ -141,7 +141,7 @@ test "oc_build_model_choices leads with server default, flattens variants and fi
     assert by_provider.len() == 4
     let free_only = oc_build_model_choices(status, "free")
     assert free_only.len() == 4
-    let server_only = oc_build_model_choices(status, " server default ")
+    let server_only = oc_build_model_choices(status, " pi default ")
     assert server_only.len() == 1 && server_only[0].ref_str == ""
     assert oc_build_model_choices(OcServerStatus {}, "").len() == 0
 
@@ -699,9 +699,9 @@ test "choosing Server default in Chat model picker overrides the saved model for
         let (lbl0, _) = oc_model_badge(st.chat.server, ChatState.active_model(st.chat))
         assert lbl0 == "Fast"
 
-        // Pick "Server default" (ref_str == ""): overrides the saved model and omits it on create.
+        // Pick "Pi default" (ref_str == ""): overrides the saved model and omits it on create.
         app_chat_picker_open(mut st)
-        assert st.chat.picker.items[0].title == "Server default" && st.chat.picker.items[0].ref_str == ""
+        assert st.chat.picker.items[0].title == "Pi default" && st.chat.picker.items[0].ref_str == ""
         let def_choice = st.chat.picker.items[0].clone()
         app_chat_picker_apply(mut st, host, def_choice, 1_000)
         assert st.chat.model is .Some(m) && m == ""
@@ -709,7 +709,7 @@ test "choosing Server default in Chat model picker overrides the saved model for
         let (lbl1, _) = oc_model_badge(st.chat.server, ChatState.active_model(st.chat))
         assert lbl1 == "Slow"
 
-        // Reopening the picker highlights the "Server default" row.
+        // Reopening the picker highlights the "Pi default" row.
         app_chat_picker_open(mut st)
         assert st.chat.picker.sel == 0
 

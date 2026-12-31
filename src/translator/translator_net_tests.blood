@@ -565,7 +565,7 @@ test "Google fallback reports overlong non-Latin text and failed browser opens h
         ok_st.live.translator.pending = TrRequest { text: "Hello", src: TR_LANG_DETECT, dst: 2 }
         app_tr_google(mut ok_st, host, 0)
         assert ok_st.live.translator.status == TrStatus.Failed
-        assert ok_st.live.translator.error == "OpenCode isn't reachable, so Google Translate opened in the browser"
+        assert ok_st.live.translator.error == "Pi isn't reachable, so Google Translate opened in the browser"
 
         let long_en = std.text.repeat("Hello, big world. ", 261)
         assert tr_google_url(TR_LANG_DETECT, 2, long_en).len() >= OPEN_URL_MAX_BYTES
@@ -583,7 +583,7 @@ test "Google fallback reports overlong non-Latin text and failed browser opens h
             fail_st.live.translator.pending = TrRequest { text: "Hello", src: TR_LANG_DETECT, dst: 2 }
             app_tr_google(mut fail_st, host, 0)
             assert fail_st.live.translator.status == TrStatus.Failed
-            assert fail_st.live.translator.error == "OpenCode isn't reachable, and Google Translate couldn't open in the browser."
+            assert fail_st.live.translator.error == "Pi isn't reachable, and Google Translate couldn't open in the browser."
             assert !fail_st.live.translator.error.contains("opened in the browser")
         }
     }
@@ -621,7 +621,7 @@ test "Google fallback reports HTTP 429 honestly, cools down automatic retries, a
         HttpSimControl.push_event(sim_http_resp(reqs[0].req_id, 429, "automated queries", 0), false)
         app_http_on_ready(mut st, mut vs, host, t_429)
         assert st.live.translator.status == TrStatus.Failed
-        assert st.live.translator.error == "Google Translate rate-limited this request. Press ⌘K for Open in Browser, or use OpenCode."
+        assert st.live.translator.error == "Google Translate rate-limited this request. Press ⌘K for Open in Browser, or use Pi."
         assert st.live.translator.due_ns == 0
         assert st.live.translator.google_cooldown_until_ns == t_429 + TR_GOOGLE_COOLDOWN_NS
 
@@ -634,7 +634,7 @@ test "Google fallback reports HTTP 429 honestly, cools down automatic retries, a
         app_tr_google(mut st, host, t_429 + TR_GOOGLE_COOLDOWN_NS - 1)
         assert HttpSimControl.requests().len() == 1
         assert st.live.translator.status == TrStatus.Failed
-        assert st.live.translator.error == "Google Translate rate-limited this request. Press ⌘K for Open in Browser, or use OpenCode."
+        assert st.live.translator.error == "Google Translate rate-limited this request. Press ⌘K for Open in Browser, or use Pi."
 
         // Failed Google runs expose Open in Browser (⌘O) unless OpenCode-only is enabled.
         let acts = build_translator_actions(st.live.translator, st.query)
@@ -667,7 +667,7 @@ test "Google fallback reports HTTP 429 honestly, cools down automatic retries, a
         assert HttpSimControl.requests().len() == 2
         HttpSimControl.push_event(sim_http_resp(HttpSimControl.requests()[1].req_id, 429, "", 0), false)
         app_http_on_ready(mut st, mut vs, host, t_after + 10)
-        assert st.live.translator.error == "Google Translate rate-limited this request. Press Ctrl+K for Open in Browser, or use OpenCode."
+        assert st.live.translator.error == "Google Translate rate-limited this request. Press Ctrl+K for Open in Browser, or use Pi."
 
         // An explicit retry is still allowed during cooldown, and a 200 clears the cooldown.
         st.live.translator.seq = 4
