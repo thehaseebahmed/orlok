@@ -470,7 +470,7 @@ priv fn app_oc_set_password_for(home: str, pw: str) -> bool needs { Store, std.s
 
 /// Refresh `st.panel.oc_password_set` from disk and mark dirty when it changed.
 priv fn app_oc_sync_password(mut st: LauncherState) needs { std.sys.Fs } {
-    let has_pw = st.is_live() && !(st.overrides.ai_engine is AiEngine.Pi) && app_oc_has_password_for(st.home)
+    let has_pw = st.is_live() && app_oc_has_password_for(st.home)
     st.live.http.oc_pw_cached = has_pw
     if st.panel.oc_password_set != has_pw {
         st.panel.oc_password_set = has_pw

@@ -58,11 +58,47 @@ test "Interrupt Session stops Pi and never calls OpenCode" {
         let st = pi_only_launcher(ViewMode.Chat)
         st.live.http.pi = flow_net()
         st.live.http.pi.rpc_running = true
-        app_interrupt_oc_session(mut st, host, "ses_pi_1", "session", PI_ONLY_NOW_NS)
+        app_interrupt_oc_session(mut st, host, ChatState.session_id(st.chat), "session", PI_ONLY_NOW_NS)
         assert HttpSimControl.requests().len() == 0
         assert flow_sent(mut st.live.http.pi).any(|l: str| -> bool { l.contains("abort") })
         assert st.overlay.toast == "Interrupted session"
     } }
+}
+
+test "opening Chat on Pi leaves no OpenCode probe pending" {
+    provide { std.sys.Host, std.os.Libc, HttpSimStore, AppTest } { provide { Http.Sim, Clipboard.None, Windows.None, Apps.None } {
+        let host = HostHandle { raw: 1 }
+        let vs = LauncherViewState.new()
+        let st = pi_only_launcher(ViewMode.Root)
+        app_enter_mode(mut st, mut vs, host, ViewMode.Chat)
+        app_oc_tick(mut st, host, PI_ONLY_NOW_NS)
+        assert !st.live.http.oc_pending_probe
+    } }
+}
+
+test "interrupting another session on Pi leaves the current answer running" {
+    provide { std.sys.Host, HttpSimStore, AppTest } { provide { Http.Sim } {
+        let host = HostHandle { raw: 1 }
+        let st = pi_only_launcher(ViewMode.Chat)
+        st.live.http.pi = flow_net()
+        st.live.http.pi.rpc_running = true
+        st.live.oc_sessions = [OpenCodeSession { id: "ses_other", title: "Other", status: OcStatus.Busy }]
+        app_interrupt_oc_session(mut st, host, "ses_other", "Other", PI_ONLY_NOW_NS)
+        assert flow_sent(mut st.live.http.pi).len() == 0
+        assert oc_sessions_status_for(st.live.oc_sessions, "ses_other") == Option<OcStatus>.Some(OcStatus.Idle)
+    } }
+}
+
+test "config reports a stored OpenCode password while the app runs on Pi" {
+    provide { std.sys.Host, std.os.Libc, AppLive } {
+        let dir = "/tmp/orlok-pi-only-pw-${std.sys.Clock.now()}"
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        let _ = (try std.sys.Fs.make_dir_all(dir)).ok()
+        let st = pi_only_launcher(ViewMode.Root)
+        st.home = "ORLOK_HOME=$dir"
+        assert app_oc_set_password_for(st.home, "demo-secret")
+        assert ctl_config_live_snapshot(st).oc_password_set
+    }
 }
 
 test "ctl refuses the OpenCode engine and changes nothing" {

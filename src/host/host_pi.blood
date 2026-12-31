@@ -281,6 +281,11 @@ priv fn app_pi_tick(mut st: LauncherState, host: HostHandle, now_ns: u64) needs 
         let mcp_raw = std.sys.Fs.read_text(st.live.http.pi.paths.mcp_json) ?? ""
         st.live.http.pi.mcp_servers = pi_parse_mcp_json(mcp_raw, st.overrides.mcp_consent)
     }
+    if st.live.http.oc_pending_probe {
+        // Chat asks for a fresh model list when it opens. A pending request keeps the app awake.
+        st.live.http.oc_pending_probe = false
+        app_oc_probe(mut st, host, now_ns, true)
+    }
     app_pi_watch_files(mut st, now_ns)
     app_pi_restart_if_stale(mut st, host)
     app_pi_flush(mut st, host, now_ns)

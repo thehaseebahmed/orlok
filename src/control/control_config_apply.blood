@@ -52,7 +52,7 @@ priv fn ctl_config_live_snapshot(st: LauncherState) -> ConfigSnapshot needs { st
         glass: st.panel.glass,
         platform: st.platform,
         login_item: st.panel.login_item_enabled,
-        oc_password_set: st.panel.oc_password_set,
+        oc_password_set: if st.is_live() { app_oc_has_password_for(st.home) } else { st.panel.oc_password_set },
         gif_provider: gcfg.provider,
         gif_klipy_key_set: gcfg.klipy_key.len() > 0,
         gif_giphy_key_set: gcfg.giphy_key.len() > 0,
