@@ -95,6 +95,11 @@ uint64_t switchblade_mac_tiling_bar(uint64_t host, const uint8_t *states, uint64
     return 0u;
 }
 
+uint64_t switchblade_mac_tiling_border(uint64_t host, const uint8_t *border, uint64_t len) {
+    (void)host; (void)border; (void)len;
+    return 0u;
+}
+
 uint64_t switchblade_mac_tiling_stop(uint64_t host, uint64_t wait_ms) {
     (void)host; (void)wait_ms;
     return 1u;

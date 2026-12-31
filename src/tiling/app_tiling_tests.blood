@@ -20,6 +20,29 @@ test "moves are written as the Mac side reads them" {
     assert lines[2].starts_with("F\t0\t0\t")
 }
 
+test "the border is written as the Mac side reads it" {
+    let f = std.text.split(tiling_border_text(TileBorder { wid: 12, rect: ui.Rect.new(5.0, 35.0, 794.0, 890.0), width: 3.0 }, 0x0000ff), "\t")
+    assert f.len() == 7 && f[0] == "12" && f[6] == "255"
+    let edges: [f64; 5] = [5.0, 35.0, 794.0, 890.0, 3.0]
+    for i: u64 in 0..5 { assert (std.num.parse_f64(f[i + 1]) ?? 0.0) == edges[i] }
+}
+
+test "the border takes the accent colour of the settings, also when it changes" {
+    provide { AppTest } {
+        let st = test_launcher(ViewMode.Root, false)
+        st.live.tiling.model.on = true
+        let seen: Vec<u32> = []
+        for accent in [AccentPreset.Sapphire, AccentPreset.Copper, AccentPreset.Teal] {
+            st.overrides.accent = accent
+            app_tiling_draw_border(mut st, HostHandle { raw: 0 })
+            let rgb = (st.live.tiling.border ?? TilingBorderDrawn {}).rgb
+            assert rgb == app_effective_palette(st).mode.accent_surface_row(accent, Surface.AccentSolid, State.Rest).srgb
+            assert !seen.contains(rgb)
+            seen.push(rgb)
+        }
+    }
+}
+
 test "no two tiling shortcuts share a chord, and every workspace has its two" {
     let keys = tiling_keys(5, 12)
     assert keys.len() == 16 + 10 + 5

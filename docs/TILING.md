@@ -51,6 +51,15 @@ swap them.
 The menu bar shows the workspaces that have windows, and the one you are on, which is filled in. One
 that shows on another display has an outline. Click a number to go there.
 
+## The border
+
+The window with the focus has a border in the accent colour you chose in Settings. It goes away while
+you drag a window, and while something that isn't tiled has the focus. Set another width with
+`border` in the rules, or `border = 0` for none.
+
+macOS doesn't tell how round the corners of another app's window are, so with some apps the corners of
+the border don't match exactly.
+
 ## Which windows are tiled
 
 Dialogs, palettes and windows with a fixed size float. Picture-in-picture players and other windows
@@ -67,6 +76,7 @@ to apply it.
 ```toml
 workspaces = 9
 gap = 8
+border = 3
 mod = "alt"
 
 [groups]

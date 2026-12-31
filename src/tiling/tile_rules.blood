@@ -1,5 +1,5 @@
 /// The user's tiling rules (`~/.config/orlok/tiling.toml`): the keys, the number of workspaces, the
-/// gap, and which app belongs on which workspace, floats, is tiled
+/// gap, the border, and which app belongs on which workspace, floats, is tiled
 /// whatever it looks like, or stays in view on every workspace.
 namespace switchblade
 
@@ -19,6 +19,8 @@ pub struct TileRule {
 pub struct TileRules {
     pub count: u64 = TILE_SPACE_DEFAULT
     pub gap: f32 = TILE_GAP_DEFAULT
+    /// How wide the border around the window with the focus is; 0 for none.
+    pub border: f32 = TILE_BORDER_DEFAULT
     /// Modifier bits of every shortcut: 1 Command, 2 Shift, 4 Option, 8 Control.
     pub mods: u32 = TILE_MODS_DEFAULT
     pub rules: Vec<TileRule> = []
@@ -28,6 +30,7 @@ pub struct TileRules {
 priv const TILE_MODS_DEFAULT: u32 = TILE_MODS_OPTION
 pub const TILE_MODS_OPTION: u32 = 4
 priv const TILE_GAP_MAX: u64 = 64
+priv const TILE_BORDER_MAX: u64 = 16
 
 /// What the "Edit Tiling Rules" command writes when there is no file yet. Everything in it is a
 /// comment, so it changes nothing by itself.
@@ -36,6 +39,7 @@ priv const TILE_CONFIG_TEMPLATE: str = """
 
 # workspaces = 9          # 1 to 9
 # gap = 8                 # points between windows
+# border = 3              # points around the window with the focus, up to 16; 0 for no border
 # mod = "alt"             # the keys held for every tiling shortcut, such as "ctrl+alt" or "alt+cmd"
 
 # Names for sets of apps, to use below with an @ in front.
@@ -115,6 +119,7 @@ priv fn tile_rules_parse(text: str) -> (TileRules, Vec<str>) {
             match val {
                 TomlVal.Int { v } => if key == "workspaces" && v >= 1 && v <= TILE_SPACE_MAX { out.count = v }
                     else if key == "gap" && v <= TILE_GAP_MAX { out.gap = v.to_f32() }
+                    else if key == "border" && v <= TILE_BORDER_MAX { out.border = v.to_f32() }
                     else { problems.push("line $line: $key = $v isn't possible") }
                 TomlVal.Str { v } => match (if key == "mod" { tile_rules_mods(v) } else { Option<u32>.None }) {
                     .Some(mods) => out.mods = mods

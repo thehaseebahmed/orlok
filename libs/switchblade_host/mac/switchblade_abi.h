@@ -477,6 +477,9 @@ uint64_t switchblade_mac_tiling_apply(uint64_t host, const uint8_t *moves, uint6
 // The workspaces in the menu bar, one letter each: a active, s shown on another display, o has windows, e empty.
 // No letters take it away.
 uint64_t switchblade_mac_tiling_bar(uint64_t host, const uint8_t *states, uint64_t len);
+// The border around the window with the focus: `wid x y w h width rgb`, tab separated, `x y w h` its outer edge
+// from the top left. No text takes it away.
+uint64_t switchblade_mac_tiling_border(uint64_t host, const uint8_t *border, uint64_t len);
 uint64_t switchblade_mac_tiling_stop(uint64_t host, uint64_t wait_ms);
 // Put windows back from a ledger written by process `owner` (0 for any) and delete it; the number of windows moved.
 uint64_t switchblade_mac_tiling_restore(const uint8_t *ledger, uint64_t len, uint64_t owner);

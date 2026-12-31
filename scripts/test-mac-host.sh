@@ -107,6 +107,10 @@ run_suite storage_dataless_mac_test "${C23_FLAGS[@]}" \
   -framework Cocoa \
   tests/storage_dataless_mac_test.m
 
+run_suite tiling_border_mac_test "${C23_FLAGS[@]}" \
+  -framework Cocoa -framework QuartzCore \
+  tests/tiling_border_mac_test.m
+
 run_suite window_actions_mac_test "${C23_FLAGS[@]}" \
   tests/window_actions_mac_test.m
 
