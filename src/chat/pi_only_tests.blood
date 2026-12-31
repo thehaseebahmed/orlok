@@ -1,0 +1,66 @@
+/// Tests that Pi is Orlok's only AI engine: OpenCode does no work, and nothing selects or opens it.
+/// Upstream's own tests still drive its OpenCode client by setting `ai_engine` directly.
+namespace switchblade
+
+priv const PI_ONLY_NOW_NS: u64 = 10_000_000_000
+priv const PI_ONLY_MINUTE_NS: u64 = 60_000_000_000
+
+/// A live launcher in a fresh home, as `app_boot` leaves it before `app_oc_init`.
+priv fn pi_only_launcher(mode: ViewMode) -> LauncherState {
+    let st = test_launcher(mode, false)
+    st.home = "ORLOK_HOME=/tmp/orlok-pi-only-none"
+    st.visible = true
+    st
+}
+
+/// Fail every request sent so far, and any request a failure leads to, as when no server runs.
+priv fn pi_only_refuse_all(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle) needs { AppServices, HttpSimControl, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let done: u64 = 0
+    for _ in 0..8 {
+        let reqs = HttpSimControl.requests()
+        for i: u64 in done..reqs.len() { HttpSimControl.push_event(sim_http_err(reqs[i].req_id, "refused"), false) }
+        done = reqs.len()
+        app_http_on_ready(mut st, mut vs, host, PI_ONLY_NOW_NS)
+    }
+}
+
+test "starting with Pi never contacts OpenCode and lets the app sleep" {
+    provide { std.sys.Host, std.os.Libc, HttpSimStore, AppTest } { provide { Http.Sim, Clipboard.None, Windows.None, Apps.None } {
+        let host = HostHandle { raw: 1 }
+        let vs = LauncherViewState.new()
+        let st = pi_only_launcher(ViewMode.Root)
+        st.overrides.opencode_url = "https://remote.example.com:4096"
+        st.overrides.ai_model = "example/fast-model"
+        app_oc_init(mut st, host)
+        assert st.chat.engine == AiEngine.Pi && st.chat.configured_model == "example/fast-model"
+        let sent = HttpSimControl.requests().len()
+        pi_only_refuse_all(mut st, mut vs, host)
+        assert app_oc_next_wait_ms(st.live.http, PI_ONLY_NOW_NS + PI_ONLY_MINUTE_NS) == OC_NO_WAIT_MS
+        assert sent == 0 && !st.live.http.oc.auth.loaded
+    } }
+}
+
+test "saving an OpenCode URL or password under Pi starts no OpenCode work" {
+    provide { std.sys.Host, HttpSimStore, AppTest } { provide { Http.Sim } {
+        let host = HostHandle { raw: 1 }
+        let st = pi_only_launcher(ViewMode.Settings)
+        assert app_oc_set_url(mut st, host, "https://remote.example.com:4096", PI_ONLY_NOW_NS)
+        assert app_oc_next_wait_ms(st.live.http, PI_ONLY_NOW_NS) == OC_NO_WAIT_MS
+        app_oc_on_password_changed(mut st, host, PI_ONLY_NOW_NS)
+        assert app_oc_next_wait_ms(st.live.http, PI_ONLY_NOW_NS) == OC_NO_WAIT_MS
+        assert HttpSimControl.requests().len() == 0
+    } }
+}
+
+test "Interrupt Session stops Pi and never calls OpenCode" {
+    provide { std.sys.Host, HttpSimStore, AppTest } { provide { Http.Sim } {
+        let host = HostHandle { raw: 1 }
+        let st = pi_only_launcher(ViewMode.Chat)
+        st.live.http.pi = flow_net()
+        st.live.http.pi.rpc_running = true
+        app_interrupt_oc_session(mut st, host, "ses_pi_1", "session", PI_ONLY_NOW_NS)
+        assert HttpSimControl.requests().len() == 0
+        assert flow_sent(mut st.live.http.pi).any(|l: str| -> bool { l.contains("abort") })
+        assert st.overlay.toast == "Interrupted session"
+    } }
+}

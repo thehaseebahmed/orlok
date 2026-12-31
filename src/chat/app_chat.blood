@@ -583,7 +583,8 @@ priv fn app_finish_oc_interrupt(mut st: LauncherState, sid: str, label: str, now
 /// Interrupt an OpenCode session on explicit user action, waiting for the server in live runs.
 priv fn app_interrupt_oc_session(mut st: LauncherState, host: HostHandle, sid: str, label: str, now_ns: u64) needs { Http } {
     if sid.len() == 0 { return () }
-    if !st.is_live() {
+    if st.overrides.ai_engine is AiEngine.Pi { app_oc_interrupt(mut st, host, sid) }
+    if !st.is_live() || st.overrides.ai_engine is AiEngine.Pi {
         app_finish_oc_interrupt(mut st, sid, label, now_ns)
         return ()
     }

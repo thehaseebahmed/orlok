@@ -12,6 +12,13 @@ priv fn app_oc_next_wait_ms(http: HttpRouter, now_ns: u64) -> u64 {
     std.num.min(w2, pi_w)
 }
 
+/// The chat settings to seed at launch while Pi is the engine. OpenCode's client stays untouched, so it opens
+/// no connection, reads no file and sets no timer.
+priv fn app_pi_seed_chat(mut st: LauncherState) {
+    st.chat.engine = AiEngine.Pi
+    st.chat.configured_model = st.overrides.ai_model.clone()
+}
+
 /// Cancel every in-flight OpenCode HTTP request and queue Pi RPC shutdown.
 priv fn app_oc_shutdown(mut st: LauncherState, host: HostHandle) needs { Http } {
     let _ = pi_net_shutdown(mut st.live.http.pi)
