@@ -1,0 +1,84 @@
+name: CI
+
+# The one check a pull request into dev has to pass. It runs the Windows, Linux and macOS
+# workflows and reports a single result, so a pull request that skips them can still merge.
+on:
+  pull_request:
+    branches: [dev]
+    types: [opened, synchronize, reopened, closed]
+
+permissions:
+  contents: read
+
+# By number, because a merged pull request's ref is dev: merging has to cancel its run.
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  changes:
+    name: What changed
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      app: ${{ steps.diff.outputs.app }}
+    steps:
+      # The merge commit and its parents: the first parent is dev.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      # Not every Markdown file: changelog/*.md ends up in the app and a test reads site/skill.md.
+      - name: Look for changes the app's checks cover
+        id: diff
+        run: |
+          set -euo pipefail
+          files="$(git diff --name-only --no-renames HEAD^1 HEAD)"
+          covered="$(grep -vE '^(docs/|website/|(AGENTS|README)\.md$|\.github/workflows/website\.yml$)' <<< "$files" || true)"
+          if [ -n "$covered" ]; then app=true; else app=false; fi
+          echo "app=$app" | tee -a "$GITHUB_OUTPUT"
+
+  windows:
+    name: Windows
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    uses: ./.github/workflows/windows.yml
+
+  linux:
+    name: Linux
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    uses: ./.github/workflows/linux.yml
+
+  macos:
+    name: macOS
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    uses: ./.github/workflows/macos.yml
+
+  # always(): GitHub counts a skipped required check as passed, so this has to run and fail.
+  result:
+    name: All checks
+    needs: [changes, windows, linux, macos]
+    if: always() && github.event.action != 'closed'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every check passed, or none was needed
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          APP: ${{ needs.changes.outputs.app }}
+          PLATFORMS: ${{ needs.windows.result }} ${{ needs.linux.result }} ${{ needs.macos.result }}
+        run: |
+          echo "What changed: $CHANGES, app: $APP. Windows, Linux, macOS: $PLATFORMS"
+          case "$CHANGES/$APP/$PLATFORMS" in
+            "success/true/success success success") ;;
+            "success/false/skipped skipped skipped") ;;
+            *) echo "::error::A check failed or did not finish."; exit 1 ;;
+          esac
