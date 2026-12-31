@@ -36,5 +36,17 @@ else
     TESTS+=("$f")
   done < <(find src -name '*_tests.blood' -type f | sort)
   TESTS+=(libs/ui{,_*}/*_tests.blood libs/plugin{,-*}/*_tests.blood)
+  # ORLOK_TEST_SHARD=2/4 runs the second of four equal shares, so CI can spread the suite over jobs.
+  if [ -n "${ORLOK_TEST_SHARD:-}" ]; then
+    if ! [[ "$ORLOK_TEST_SHARD" =~ ^([1-9][0-9]?)/([1-9][0-9]?)$ ]] || [ "${BASH_REMATCH[1]}" -gt "${BASH_REMATCH[2]}" ]; then
+      echo "test.sh: ORLOK_TEST_SHARD must look like 2/4, not '$ORLOK_TEST_SHARD'" >&2
+      exit 2
+    fi
+    SHARE=()
+    for ((i = BASH_REMATCH[1] - 1; i < ${#TESTS[@]}; i += BASH_REMATCH[2])); do
+      SHARE+=("${TESTS[$i]}")
+    done
+    TESTS=("${SHARE[@]}")
+  fi
   run_blood --db "$DB" --format=tty test "${TESTS[@]}"
 fi

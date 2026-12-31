@@ -143,9 +143,7 @@ test "projects_refresh_from_env skips uninstalled editors and missing folders, r
         let is_win = std.os.windows()
         let plat = if is_win { Platform.Windows } else { Platform.Linux }
         let tmp = std.r#test.TempDir.with_prefix("sb-proj-test-")?
-        let host_home = tmp.path().clone()
-        let home = test_slash_dir(host_home.clone())
-        defer { if home != host_home { let _ = std.sys.Fs.remove_tree(home) ?? () } }
+        let home = tmp.path().clone()
         let xdg = "${home}/xdg"
         let env = proj_test_win_env(xdg, is_win)
         let existing_a = "${home}/code/acme-web"

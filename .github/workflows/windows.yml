@@ -3,6 +3,10 @@ name: Windows
 # Secret-free Windows 11/Server 2025 x64 build and test gate.
 # No environment, no secrets, no id-token; does not touch .github/release/.
 on:
+  # Runs on dev too, to check each merge and to save the compiled tests that pull requests reuse.
+  push:
+    branches: [dev]
+    paths-ignore: ["docs/**", "**/*.md", "website/**", ".github/workflows/website.yml"]
   pull_request:
     branches: [dev]
     types: [opened, synchronize, reopened, closed]
@@ -23,11 +27,15 @@ defaults:
 
 jobs:
   build-windows:
-    name: Windows x64 (build, C23 host tests, Blood tests, smoke)
+    name: Windows x64 (${{ matrix.part }})
     if: github.event.action != 'closed'
     runs-on: ${{ github.repository == 'anomalyco/switchblade' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'blacksmith-8vcpu-windows-2025' || 'windows-2025' }}
-    # Cold builds can take seven minutes before the full test suite starts, which takes 40 to 55.
-    timeout-minutes: 90
+    # The Blood suite compiles the app about 50 times, an hour in one job, so four jobs share it.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [build, tests 1/4, tests 2/4, tests 3/4, tests 4/4]
+    timeout-minutes: 45
     steps:
       - name: Configure Git LF line endings
         shell: pwsh
@@ -74,6 +82,7 @@ jobs:
         run: bash scripts/install-toolchain.sh windows-x86_64
 
       - name: Style lint, DXIL check, and Blood lint
+        if: matrix.part == 'build'
         run: |
           set -euo pipefail
           bash scripts/style-lint.sh
@@ -83,14 +92,17 @@ jobs:
           bash scripts/store.sh dead
 
       - name: Standalone Windows C23 host tests
+        if: matrix.part == 'build'
         run: bash scripts/test-win-host.sh
 
       - name: Build switchblade.exe and switchblade.com
+        if: matrix.part == 'build'
         env:
           SWITCHBLADE_RUN_TESTS: "0"
         run: bash scripts/build-windows.sh --release -o "$RUNNER_TEMP/out/switchblade.exe"
 
       - name: Smoke test CLI, motion trace, and headless D3D12 render
+        if: matrix.part == 'build'
         run: |
           set -euo pipefail
           out="$(cygpath -u "$RUNNER_TEMP")/out"
@@ -100,7 +112,29 @@ jobs:
           "$out/switchblade.com" --demo --headless-render "$(cygpath -w "$out/root.png")"
           test -s "$out/root.png"
 
-      - name: Run Blood test suite
+      - name: Reuse the tests compiled on dev
+        if: matrix.part != 'build' && github.event_name != 'push'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/blood-cache
+            ${{ runner.temp }}/blood-store
+          key: blood-windows-${{ matrix.part }}-${{ github.sha }}
+          restore-keys: blood-windows-${{ matrix.part }}-
+
+      - name: Run a share of the Blood test suite
+        if: matrix.part != 'build'
         env:
           BLOOD_TEST_PROFILE: "1"
-        run: bash scripts/test.sh
+          PART: ${{ matrix.part }}
+        run: ORLOK_TEST_SHARD="${PART#tests }" bash scripts/test.sh
+
+      # Only dev saves: one set is over 4 GB, and GitHub keeps 10 GB for the whole repository.
+      - name: Save the compiled tests for pull requests
+        if: matrix.part != 'build' && github.event_name == 'push'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/blood-cache
+            ${{ runner.temp }}/blood-store
+          key: blood-windows-${{ matrix.part }}-${{ github.sha }}
