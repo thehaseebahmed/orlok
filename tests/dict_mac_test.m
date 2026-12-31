@@ -141,12 +141,72 @@ static void test_example_leading_colon_stripped(void) {
     assert([pf[4] isEqualToString:@"weeds ran wild"]);
 }
 
+// #1286: exact-match homographs are all kept in order while lower-scoring cross-entries are skipped.
+static void test_homograph_selection_and_merge(void) {
+    NSArray<NSNumber *> *leadIdxs = dict_select_record_indices(
+        @[@"", @"", @"lede"], @[@"lead", @"lead", @"lead"], @"lead");
+    assert(([leadIdxs isEqualToArray:@[@0, @1]]));
+
+    NSArray<NSNumber *> *bassIdxs = dict_select_record_indices(
+        @[@"", @"", @""], @[@"bass", @"bass", @"bass"], @"bass");
+    assert(([bassIdxs isEqualToArray:@[@0, @1, @2]]));
+
+    // Non-exact matches keep only the single best record.
+    NSArray<NSNumber *> *phraseIdxs = dict_select_record_indices(
+        @[@"wild", @"other"], @[@"run wild", @"run wild"], @"run wild");
+    assert(([phraseIdxs isEqualToArray:@[@0]]));
+
+    NSString *lead1 =
+        @"<d:entry d:title=\"lead\" class=\"entry\">"
+        @"<span class=\"hg\"><span class=\"hw\">lead</span><span class=\"prx\"><span class=\"ph\">lēd</span></span></span>"
+        @"<span class=\"sg\"><span class=\"se1\"><span class=\"pos\">verb</span>"
+        @"<span class=\"msDict\"><span class=\"df\">cause a person to go with one</span></span>"
+        @"</span></span></d:entry>";
+    NSString *lead2 =
+        @"<d:entry d:title=\"lead\" class=\"entry\">"
+        @"<span class=\"hg\"><span class=\"hw\">lead</span><span class=\"prx\"><span class=\"ph\">led</span></span></span>"
+        @"<span class=\"sg\"><span class=\"se1\"><span class=\"pos\">noun</span>"
+        @"<span class=\"msDict\"><span class=\"df\">a heavy, bluish-gray, soft, ductile metal</span></span>"
+        @"</span></span></d:entry>";
+    Gui2NoadParser *p1 = parse_noad(@"lead", lead1);
+    Gui2NoadParser *p2 = parse_noad(@"lead", lead2);
+    NSString *merged = dict_format_ok_tsv(@"lead", @"lead", "Oxford American", @[p1, p2], @[]);
+    assert([merged hasPrefix:@"DICT_V1\tOK\tOxford American\nHEAD\tlead\t\tlēd\t\n"]);
+    assert([merged containsString:@"POS\tverb\t\nDEF\t\t0\t\tcause a person to go with one\t\t\n"]);
+    assert([merged containsString:@"POS\tnoun\t\nDEF\t\t0\t\ta heavy, bluish-gray, soft, ductile metal\t\t\n"]);
+
+    // Single-entry formatting stays unchanged.
+    NSString *single = dict_format_ok_tsv(@"lead", @"lead", "Oxford American", @[p1], @[]);
+    assert([single isEqualToString:
+        @"DICT_V1\tOK\tOxford American\nHEAD\tlead\t\tlēd\t\n"
+        @"POS\tverb\t\nDEF\t\t0\t\tcause a person to go with one\t\t\n"]);
+
+    // Exercise the live system dictionary when installed.
+    dict_ensure_init();
+    if (g_noad) {
+        NSArray<NSArray<NSString *> *> *cases = @[
+            @[@"lead", @"metal"],
+            @[@"bass", @"fish"],
+            @[@"tear", @"eye"],
+        ];
+        for (NSArray<NSString *> *c in cases) {
+            NSString *rows = dict_lookup_sync_ns(c[0]);
+            bool hit = false;
+            for (NSString *row in [rows componentsSeparatedByString:@"\n"]) {
+                if ([row hasPrefix:@"DEF\t"] && [row containsString:c[1]]) { hit = true; break; }
+            }
+            assert(hit);
+        }
+    }
+}
+
 int main(void) {
     @autoreleasepool {
         test_phrase_exact_match();
         test_pronunciation_fallback_and_skips();
         test_pronunciation_separator_stripped();
         test_example_leading_colon_stripped();
+        test_homograph_selection_and_merge();
         printf("dict_mac_test: ok\n");
     }
     return 0;

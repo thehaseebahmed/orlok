@@ -6,6 +6,7 @@
 #import <CoreServices/CoreServices.h>
 #import <ImageIO/ImageIO.h>
 #import <Security/Security.h>
+#include <errno.h>
 #include <limits.h>
 #include <math.h>
 #include <pthread.h>
@@ -14,6 +15,8 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -294,7 +297,7 @@ static inline bool g2_bundle_is_running(NSString *bundle) {
 // Automation (Apple Events) preflight decision, kept pure so callers and unit tests share one
 // policy without consulting TCC.
 typedef enum {
-    G2AeSkip = 0,   // Denied, not running, invalid target, or undetermined when prompting is disallowed.
+    G2AeSkip = 0,   // Denied, not running, timed out, invalid target, or undetermined when prompting is disallowed.
     G2AeRun  = 1,   // Already granted (noErr): safe to send Apple Events silently.
     G2AeAsk  = 2,   // Undetermined (errAEEventWouldRequireUserConsent) and caller may prompt.
 } G2AeDecision;
@@ -303,18 +306,6 @@ static inline G2AeDecision g2_ae_decide(OSStatus status, bool may_prompt) {
     if (status == noErr) return G2AeRun;
     if (status == errAEEventWouldRequireUserConsent && may_prompt) return G2AeAsk;
     return G2AeSkip;
-}
-
-// Preflights macOS Automation (Apple Events) permission for a running app by bundle identifier.
-// Returns procNotFound without touching TCC when the target is not running. Never passes
-// ask_user=true on the main thread (Apple requires consent prompts to run off the main thread).
-static inline OSStatus g2_ae_permission(NSString *bundle_id, bool ask_user) {
-    if (!g2_bundle_is_running(bundle_id)) return procNotFound;
-    if (ask_user && [NSThread isMainThread]) ask_user = false;
-    NSAppleEventDescriptor *target = [NSAppleEventDescriptor descriptorWithBundleIdentifier:bundle_id];
-    if (!target || !target.aeDesc) return paramErr;
-    return AEDeterminePermissionToAutomateTarget(
-        target.aeDesc, typeWildCard, typeWildCard, (Boolean)(ask_user ? 1 : 0));
 }
 
 // Topmost visible on-screen browser window in front-to-back z-order (excluding this process).
@@ -495,6 +486,47 @@ static inline NSString *g2_ax_copy_nsstring(AXUIElementRef el, CFStringRef attr)
     else if (CFGetTypeID(v) == CFURLGetTypeID()) out = [(__bridge NSURL *)v absoluteString];
     CFRelease(v);
     return out;
+}
+
+typedef struct {
+    int previous;
+    bool restore;
+} G2DatalessGuard;
+
+static inline bool g2_flags_dataless(uint32_t flags) {
+    return (flags & SF_DATALESS) != 0;
+}
+
+static inline bool g2_path_is_dataless(const char *path) {
+    if (!path || path[0] == '\0') return false;
+    struct stat st;
+    return lstat(path, &st) == 0 && g2_flags_dataless(st.st_flags);
+}
+
+static inline bool g2_path_bytes_dataless(const uint8_t *bytes, size_t len) {
+    char path[PATH_MAX];
+    return g2_copy_nul_bytes(path, sizeof(path), bytes, (uint64_t)len) && g2_path_is_dataless(path);
+}
+
+// Disable dataless materialization on the calling thread only so an offloaded
+// iCloud or File Provider item fails immediately (EDEADLK) instead of stalling.
+// Spawned child processes inherit process scope, not thread scope, so user
+// scripts keep the default policy. Pair with g2_dataless_leave on reused threads.
+static inline G2DatalessGuard g2_dataless_enter(void) {
+    int prev = getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD);
+    if (prev < 0 || prev == IOPOL_MATERIALIZE_DATALESS_FILES_OFF)
+        return (G2DatalessGuard){ .previous = prev, .restore = false };
+    if (setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD,
+                       IOPOL_MATERIALIZE_DATALESS_FILES_OFF) != 0)
+        return (G2DatalessGuard){ .previous = prev, .restore = false };
+    return (G2DatalessGuard){ .previous = prev, .restore = true };
+}
+
+static inline void g2_dataless_leave(G2DatalessGuard guard) {
+    if (!guard.restore) return;
+    int saved = errno;
+    (void)setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, guard.previous);
+    errno = saved;
 }
 
 // What Switchblade's floating panels share: a transparent, dark, unanimated panel that floats at level on

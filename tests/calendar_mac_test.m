@@ -409,6 +409,92 @@ static void test_birthday_calendar_marker(void) {
     assert([fmt_date_in_tz(end, berlin) isEqualToString:@"2027-02-01 00:00 +0100"]);
 }
 
+@interface SbFakeParticipant : NSObject
+@property (nonatomic) BOOL isCurrentUser;
+@property (nonatomic) EKParticipantStatus participantStatus;
+@end
+@implementation SbFakeParticipant
+@end
+
+@interface SbFakeEvent : NSObject
+@property (nonatomic, copy) NSString *title;
+@property (nonatomic, copy) NSString *location;
+@property (nonatomic, copy) NSString *notes;
+@property (nonatomic, copy) NSString *birthdayContactIdentifier;
+@property (nonatomic, strong) NSDate *startDate;
+@property (nonatomic, strong) NSDate *endDate;
+@property (nonatomic, strong) NSURL *URL;
+@property (nonatomic) BOOL isAllDay;
+@property (nonatomic) EKEventStatus status;
+@property (nonatomic, strong) id calendar;
+@property (nonatomic, copy) NSArray *attendees;
+@end
+@implementation SbFakeEvent
+@end
+
+@interface SbFakeEventStore : NSObject
+@property (nonatomic, copy) NSArray *events;
+@end
+@implementation SbFakeEventStore
+- (NSPredicate *)predicateForEventsWithStartDate:(NSDate *)a endDate:(NSDate *)b calendars:(NSArray *)c {
+    (void)a; (void)b; (void)c;
+    return [NSPredicate predicateWithValue:YES];
+}
+- (NSArray *)eventsMatchingPredicate:(NSPredicate *)p {
+    (void)p;
+    return self.events;
+}
+@end
+
+static SbFakeParticipant *make_participant(BOOL is_me, EKParticipantStatus status) {
+    SbFakeParticipant *p = [SbFakeParticipant new];
+    p.isCurrentUser = is_me;
+    p.participantStatus = status;
+    return p;
+}
+
+static SbFakeEvent *make_fake_meeting(NSString *title, double in_minutes, EKEventStatus status, NSArray *attendees) {
+    SbFakeEvent *e = [SbFakeEvent new];
+    e.title = title;
+    e.startDate = [NSDate dateWithTimeIntervalSinceNow:in_minutes * 60.0];
+    e.endDate = [e.startDate dateByAddingTimeInterval:1800.0];
+    e.URL = [NSURL URLWithString:@"https://meet.example.com/abc-defg-hij"];
+    e.status = status;
+    e.attendees = attendees;
+    return e;
+}
+
+// #1283: meetings declined by the current user are skipped, while accepted, pending,
+// tentative, other-attendee-declined, and attendee-less events remain.
+static void test_declined_event_skipped(void) {
+    SbFakeEventStore *store = [SbFakeEventStore new];
+    store.events = @[
+        make_fake_meeting(@"Canceled by organizer", 10, EKEventStatusCanceled,
+                          @[make_participant(YES, EKParticipantStatusAccepted)]),
+        make_fake_meeting(@"Declined by me", 20, EKEventStatusConfirmed,
+                          @[make_participant(NO, EKParticipantStatusAccepted),
+                            make_participant(YES, EKParticipantStatusDeclined)]),
+        make_fake_meeting(@"Declined by colleague", 30, EKEventStatusConfirmed,
+                          @[make_participant(NO, EKParticipantStatusDeclined),
+                            make_participant(YES, EKParticipantStatusAccepted)]),
+        make_fake_meeting(@"Pending reply", 40, EKEventStatusConfirmed,
+                          @[make_participant(YES, EKParticipantStatusPending)]),
+        make_fake_meeting(@"Tentative reply", 50, EKEventStatusConfirmed,
+                          @[make_participant(YES, EKParticipantStatusTentative)]),
+        make_fake_meeting(@"Solo focus block", 60, EKEventStatusConfirmed, nil),
+    ];
+    fetch_eventkit_events((EKEventStore *)store, 1, g2_tsv_slot_next_seq(&g_sched_slot), 1);
+    NSString *tsv = [NSString stringWithUTF8String:g_sched_buf];
+    assert(tsv != nil && [tsv hasPrefix:@"STATUS\tok\n"]);
+    assert(![tsv containsString:@"Canceled by organizer"]);
+    assert(![tsv containsString:@"Declined by me"]);
+    assert([tsv containsString:@"Declined by colleague"]);
+    assert([tsv containsString:@"Pending reply"]);
+    assert([tsv containsString:@"Tentative reply"]);
+    assert([tsv containsString:@"Solo focus block"]);
+    assert(event_lines(tsv).count == 4);
+}
+
 int main(void) {
     @autoreleasepool {
         test_gregorian_draft_date();
@@ -418,6 +504,7 @@ int main(void) {
         test_draft_end_date_across_dst();
         test_search_window_across_dst();
         test_birthday_calendar_marker();
+        test_declined_event_skipped();
         printf("calendar_mac_test (%s): OK\n",
             [NSCalendar currentCalendar].calendarIdentifier.UTF8String);
     }

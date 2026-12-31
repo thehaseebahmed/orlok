@@ -31,9 +31,9 @@ pub struct HotkeyListRow {
     pub unbound: bool = false
 }
 
-/// Status label for a missing hotkey target: quicklinks report "Not found", apps and extensions "Not installed".
+/// Status label for a missing hotkey target: quicklinks and snippets report "Not found", apps and extensions "Not installed".
 priv fn hotkey_missing_label(key: str) -> str {
-    if key.starts_with("ql:") { "Not found" } else { "Not installed" }
+    if key.starts_with("ql:") || key.starts_with("snip:") { "Not found" } else { "Not installed" }
 }
 
 pub fn HotkeyListRow.detail(row: HotkeyListRow) -> str {

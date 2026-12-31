@@ -315,7 +315,7 @@ priv fn view_emit_icon(
 
 @budget(max_heap_allocs: 0)
 pub fn view_emit_glass_card(mut vs: LauncherViewState, glass: GlassConfig, backed: bool, radius: f32, full_clip: ui.Rect) {
-    let rect = ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: full_clip.h }
+    let rect = ui.Rect { x: 0.0, y: 0.0, w: full_clip.w, h: full_clip.h }
     if backed {
         let s = vs.th.surface(Surface.Raised, State.Rest)
         let back = if vs.th.custom.get(ThemeSlot.Surface) is .Some {

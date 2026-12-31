@@ -44,17 +44,17 @@ List every supported view, built-in command ID, policy, and Settings tab for you
 (works whether or not Switchblade is running):
 
 ```sh
-switchblade ctl commands
+switchblade commands
 ```
 
 Command IDs match Switchblade's canonical `cmd:<id>` slugs with the `cmd:` prefix removed (for
 example, `cmd:window_maximize` is `switchblade://command/window_maximize`). View names match
-`--mode` and `switchblade ctl mode`.
+`--mode` and `switchblade mode`.
 
 You can also send a URL to a running instance directly and read the JSON outcome:
 
 ```sh
-switchblade ctl open "switchblade://mode/emoji"
+switchblade open "switchblade://mode/emoji"
 ```
 
 ## Parsing rules
@@ -78,18 +78,18 @@ URL as untrusted and classifies every view and built-in command with a fail-clos
 | --- | --- | --- |
 | `open` | Shows the panel on that view or empty editor. Pre-filled `?q=` text is never auto-submitted and does not trigger HTTP, AI, or plugin requests. | `mode/emoji`, `mode/clipboard`, `mode/camera`, `command/search_files`, `command/paste_deck` |
 | `run` | Runs immediately without showing the panel or activating Switchblade (preserving frontmost app focus with `open -g`). Only non-destructive, reversible commands with no clipboard write or external launch. | Window tiling (`window_maximize`, `window_left_half`, …), `dark_mode`, `show_desktop`, `hide_other_apps`, `unhide_apps`, `keep_awake`, `hidden_files`, `confetti`, audio volume/mute/device cycling, media playback, `reindex_files`, `reload_apps` |
-| `stage` | Opens Root with the command selected and asks you to press Return. Never executes silently and never pre-arms two-step confirmation, so opening the link repeatedly cannot run it. | `sleep`, `sleep_displays`, `lock_screen`, `screen_saver`, `restart`, `shut_down`, `log_out`, `empty_trash`, `eject_disks`, `restart_frontmost_app`, `quit`, `mic_mute`, `dismiss_notifications`, `pick_color`, `screen_ocr`, `media_copy`, `copy_latest_download`, `join_next_meeting`, hotkey/dock/menu-bar toggles |
+| `stage` | Opens Root with the command selected and asks you to press Return. Never executes silently and never pre-arms two-step confirmation, so opening the link repeatedly cannot run it. | `sleep`, `sleep_displays`, `lock_screen`, `screen_saver`, `restart`, `shut_down`, `log_out`, `empty_trash`, `eject_disks`, `quit_frontmost_app`, `restart_frontmost_app`, `quit`, `mic_mute`, `dismiss_notifications`, `pick_color`, `screen_ocr`, `media_copy`, `copy_latest_download`, `join_next_meeting`, hotkey/dock/menu-bar toggles |
 | `deny` | Refused outright. | `update_install`, `open_latest_download`, `quit-all-apps`, `quit-all-other-apps`, `mode/plugin`, `mode/uninstall` |
 
 User scripts, extensions, WebAssembly plugins, quicklinks, and arbitrary shell commands cannot be
 run from `switchblade://`.
 
 For unattended power, lock, or destructive commands from a trusted local script or hotkey tool, use
-`switchblade ctl` over the local same-user control socket instead:
+`switchblade run` over the local same-user control socket instead:
 
 ```sh
-switchblade ctl run cmd:sleep
-switchblade ctl run cmd:lock_screen
+switchblade run cmd:sleep
+switchblade run cmd:lock_screen
 ```
 
 ## Focus preservation on macOS

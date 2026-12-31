@@ -249,4 +249,138 @@ static void test_finder_catalog(NSString *tmp_root) {
         if (pass == 0) SEC_CHECK(changedCount == 5u);
         else SEC_CHECK(changedCount == 0u);
     }
+
+    // #1285: localized app names from InfoPlist.loctable and <loc>.lproj/InfoPlist.strings
+    // are added to alternate names (with soft hyphens stripped) without picking unmatched locales.
+    NSString *locRoot = [tmp_root stringByAppendingPathComponent:@"LocalizedApps"];
+    NSString *calc = [locRoot stringByAppendingPathComponent:@"Calculator.app"];
+    NSString *calcRes = [calc stringByAppendingPathComponent:@"Contents/Resources"];
+    SEC_CHECK([fm createDirectoryAtPath:calcRes withIntermediateDirectories:YES attributes:nil error:nil]);
+    NSDictionary *calcInfo = @{@"CFBundleIdentifier": @"com.example.calc", @"CFBundleName": @"Calculator"};
+    NSDictionary *calcLt = @{
+        @"LocProvenance": @1,
+        @"de": @{@"CFBundleDisplayName": @"Rechner", @"CFBundleName": @"Rechner"},
+        @"fr": @{@"CFBundleDisplayName": @"Calculette"},
+    };
+    SEC_CHECK([calcLt writeToFile:[calcRes stringByAppendingPathComponent:@"InfoPlist.loctable"] atomically:YES]);
+    SEC_CHECK([sb_app_collect_alts(calc, calcInfo, @"Calculator", @[@"de-DE", @"en-US"])
+               isEqualToString:@"Rechner"]);
+    SEC_CHECK([sb_app_collect_alts(calc, calcInfo, @"Calculator", @[@"fr-FR"])
+               isEqualToString:@"Calculette"]);
+    SEC_CHECK([sb_app_collect_alts(calc, calcInfo, @"Calculator", @[@"en-US"])
+               isEqualToString:@""]);
+
+    // Soft hyphen (U+00AD) in localized names is stripped, and CFBundleAlternateNames stay intact.
+    NSString *prefs = [locRoot stringByAppendingPathComponent:@"System Settings.app"];
+    NSString *prefsRes = [prefs stringByAppendingPathComponent:@"Contents/Resources"];
+    SEC_CHECK([fm createDirectoryAtPath:prefsRes withIntermediateDirectories:YES attributes:nil error:nil]);
+    NSDictionary *prefsInfo = @{
+        @"CFBundleIdentifier": @"com.example.prefs",
+        @"CFBundleName": @"System Settings",
+        @"CFBundleAlternateNames": @[@"System Preferences", @"Settings"],
+    };
+    NSDictionary *prefsLt = @{@"de": @{@"CFBundleDisplayName": @"System\u00ADeinstellungen"}};
+    SEC_CHECK([prefsLt writeToFile:[prefsRes stringByAppendingPathComponent:@"InfoPlist.loctable"] atomically:YES]);
+    SEC_CHECK([sb_app_collect_alts(prefs, prefsInfo, @"System Settings", @[@"de"])
+               isEqualToString:@"Systemeinstellungen|System Preferences|Settings"]);
+
+    // Legacy <loc>.lproj/InfoPlist.strings fallback for apps without InfoPlist.loctable.
+    NSString *notes = [locRoot stringByAppendingPathComponent:@"Notes.app"];
+    NSString *notesDe = [notes stringByAppendingPathComponent:@"Contents/Resources/de.lproj"];
+    SEC_CHECK([fm createDirectoryAtPath:notesDe withIntermediateDirectories:YES attributes:nil error:nil]);
+    SEC_CHECK([@"\"CFBundleDisplayName\" = \"Notizen\";\n"
+               writeToFile:[notesDe stringByAppendingPathComponent:@"InfoPlist.strings"]
+                atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+    NSDictionary *notesInfo = @{@"CFBundleIdentifier": @"com.example.notes", @"CFBundleName": @"Notes"};
+    SEC_CHECK([sb_app_collect_alts(notes, notesInfo, @"Notes", @[@"de-AT"]) isEqualToString:@"Notizen"]);
+    SEC_CHECK([sb_app_collect_alts(notes, notesInfo, @"Notes", @[@"ja-JP"]) isEqualToString:@""]);
+
+    // Preferred-language changes invalidate cached catalog fingerprints.
+    SEC_CHECK(sb_app_lang_fingerprint(@[@"de", @"en"]) != sb_app_lang_fingerprint(@[@"en", @"de"]));
+    SEC_CHECK(sb_app_lang_fingerprint(@[@"de"]) == sb_app_lang_fingerprint(@[@"de"]));
+
+    // #1391: wrapped iOS/iPadOS apps (WrappedBundle -> Wrapper/<Name>.app/Info.plist) expose
+    // their CFBundleIdentifier, CFBundleDisplayName, localized names, and running state, while
+    // symlink escapes and non-regular Info.plist files fail closed.
+    NSString *iosRoot = [tmp_root stringByAppendingPathComponent:@"WrappedApps"];
+    NSString *macApp = [iosRoot stringByAppendingPathComponent:@"Mac Reader.app"];
+    NSString *iosApp = [iosRoot stringByAppendingPathComponent:@"iPad Reader.app"];
+    NSString *iosInner = [iosApp stringByAppendingPathComponent:@"Wrapper/Runner.app"];
+    SEC_CHECK([fm createDirectoryAtPath:[macApp stringByAppendingPathComponent:@"Contents"]
+            withIntermediateDirectories:YES attributes:nil error:nil]);
+    SEC_CHECK([(@{@"CFBundleIdentifier": @"com.example.macreader", @"CFBundleDisplayName": @"Journal Mac"})
+               writeToFile:[macApp stringByAppendingPathComponent:@"Contents/Info.plist"] atomically:YES]);
+    SEC_CHECK([fm createDirectoryAtPath:[iosInner stringByAppendingPathComponent:@"de.lproj"]
+            withIntermediateDirectories:YES attributes:nil error:nil]);
+    NSDictionary *iosInfo = @{@"CFBundleIdentifier": @"com.example.ipadreader", @"CFBundleDisplayName": @"Journal iPad"};
+    SEC_CHECK([iosInfo writeToFile:[iosInner stringByAppendingPathComponent:@"Info.plist"] atomically:YES]);
+    SEC_CHECK([@"\"CFBundleDisplayName\" = \"Tagebuch\";\n"
+               writeToFile:[iosInner stringByAppendingPathComponent:@"de.lproj/InfoPlist.strings"]
+                atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+    SEC_CHECK([fm createSymbolicLinkAtPath:[iosApp stringByAppendingPathComponent:@"WrappedBundle"]
+                       withDestinationPath:@"Wrapper/Runner.app" error:nil]);
+
+    // Adversarial wrapped layouts: traversal, absolute target, and symlinked Info.plist.
+    NSString *outside = [tmp_root stringByAppendingPathComponent:@"Outside.app"];
+    SEC_CHECK([fm createDirectoryAtPath:outside withIntermediateDirectories:YES attributes:nil error:nil]);
+    NSString *outsidePlist = [outside stringByAppendingPathComponent:@"Info.plist"];
+    SEC_CHECK([(@{@"CFBundleIdentifier": @"com.example.escaped", @"CFBundleDisplayName": @"Escaped"})
+               writeToFile:outsidePlist atomically:YES]);
+
+    NSString *escRel = [iosRoot stringByAppendingPathComponent:@"EscapeRel.app"];
+    SEC_CHECK([fm createDirectoryAtPath:[escRel stringByAppendingPathComponent:@"Wrapper"]
+            withIntermediateDirectories:YES attributes:nil error:nil]);
+    SEC_CHECK([fm createSymbolicLinkAtPath:[escRel stringByAppendingPathComponent:@"WrappedBundle"]
+                       withDestinationPath:@"../../Outside.app" error:nil]);
+
+    NSString *escAbs = [iosRoot stringByAppendingPathComponent:@"EscapeAbs.app"];
+    SEC_CHECK([fm createDirectoryAtPath:[escAbs stringByAppendingPathComponent:@"Wrapper"]
+            withIntermediateDirectories:YES attributes:nil error:nil]);
+    SEC_CHECK([fm createSymbolicLinkAtPath:[escAbs stringByAppendingPathComponent:@"WrappedBundle"]
+                       withDestinationPath:outside error:nil]);
+
+    NSString *escPlist = [iosRoot stringByAppendingPathComponent:@"EscapePlist.app"];
+    NSString *escPlistInner = [escPlist stringByAppendingPathComponent:@"Wrapper/Bad.app"];
+    SEC_CHECK([fm createDirectoryAtPath:escPlistInner withIntermediateDirectories:YES attributes:nil error:nil]);
+    SEC_CHECK([fm createSymbolicLinkAtPath:[escPlistInner stringByAppendingPathComponent:@"Info.plist"]
+                       withDestinationPath:outsidePlist error:nil]);
+    SEC_CHECK([fm createSymbolicLinkAtPath:[escPlist stringByAppendingPathComponent:@"WrappedBundle"]
+                       withDestinationPath:@"Wrapper/Bad.app" error:nil]);
+
+    NSString *iosCache = [tmp_root stringByAppendingPathComponent:@"wrapped.cache"];
+    const char *iosCacheC = iosCache.fileSystemRepresentation;
+    NSSet<NSString *> *prevBids = nil;
+    if (!running_apps_lock) running_apps_lock = [NSObject new];
+    @synchronized (running_apps_lock) {
+        prevBids = g_run_bids;
+        g_run_bids = [NSSet setWithArray:@[@"com.example.macreader", @"com.example.ipadreader"]];
+    }
+    for (int pass = 0; pass < 2; pass++) {
+        uint8_t ibuf[8192];
+        uint32_t ichanged = 0;
+        uint64_t in = scan_app_roots(iosRoot, @[@[iosRoot, @3]], nil, NO,
+                                     (const uint8_t *)iosCacheC, strlen(iosCacheC), 0,
+                                     ibuf, sizeof(ibuf), test_catalog_count_changed, &ichanged);
+        NSString *irows = [[NSString alloc] initWithBytes:ibuf length:in encoding:NSUTF8StringEncoding];
+        SEC_CHECK([irows containsString:@"\tcom.example.macreader\tMac Reader\tJournal Mac\t\t3\t0\t1\t"]);
+        SEC_CHECK([irows containsString:@"\tcom.example.ipadreader\tiPad Reader\tJournal iPad"]);
+        SEC_CHECK([irows containsString:@"\t3\t0\t1\t"]);
+        BOOL iosRunning = NO;
+        for (NSString *row in [irows componentsSeparatedByString:@"\n"]) {
+            NSArray<NSString *> *cols = [row componentsSeparatedByString:@"\t"];
+            if (cols.count > 9 && [cols[4] isEqualToString:@"iPad Reader"]) {
+                iosRunning = [cols[3] isEqualToString:@"com.example.ipadreader"] &&
+                             [cols[5] hasPrefix:@"Journal iPad"] &&
+                             [cols[9] isEqualToString:@"1"];
+            }
+        }
+        SEC_CHECK(iosRunning);
+        SEC_CHECK(![irows containsString:@"com.example.escaped"]);
+        SEC_CHECK(![irows containsString:@"Escaped"]);
+        if (pass == 1) SEC_CHECK(ichanged == 0u);
+    }
+    @synchronized (running_apps_lock) { g_run_bids = prevBids; }
+
+    SEC_CHECK([sb_app_collect_alts(iosApp, iosInfo, @"iPad Reader", @[@"de-DE"])
+               isEqualToString:@"Journal iPad|Tagebuch"]);
 }

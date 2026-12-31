@@ -254,7 +254,7 @@ priv fn app_back_toggle_mode(mut st: LauncherState, mut vs: LauncherViewState, h
 }
 
 priv fn app_back_empty_backspace_safe(st: LauncherState) -> bool {
-    if st.overlay.actions.open || !(st.overlay.card is PanelCard.None) || st.panel.win_quicklook_open || (st.overlay.confirm_action is .Some) || (st.overlay.confirm_kill is .Some) || (st.overlay.confirm_script is .Some) {
+    if st.overlay.actions.open || !(st.overlay.card is PanelCard.None) || st.panel.win_quicklook_open || (st.overlay.confirm_action is .Some) || (st.overlay.confirm_kill is .Some) || (st.overlay.confirm_script is .Some) || (st.overlay.confirm_plugin is .Some) {
         return false
     }
     match st.mode {

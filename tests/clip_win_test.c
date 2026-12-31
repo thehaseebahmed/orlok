@@ -278,6 +278,7 @@ uint64_t switchblade_mac_write_private_file(const uint8_t *path, uint64_t path_l
 #define PostQuitMessage               fake_PostQuitMessage
 #define CLIP_WIN_TEST_HOOKS
 
+#include "clip_blob_mem.c"
 #include "clip_win.c"
 
 static int g_failures = 0;

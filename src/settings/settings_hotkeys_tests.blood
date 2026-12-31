@@ -99,9 +99,9 @@ test "kinds, alphabetical order, the conflict count and the note under the list"
 }
 
 test "the Hotkeys tab sits after Appearance on macOS, holds the app-wide key settings, and lists every custom hotkey by title" {
-    assert SETTINGS_SECTION_COUNT == 10 && SettingsSection.Hotkeys.slug() == "hotkeys" && SettingsSection.Hotkeys.title() == "Hotkeys"
+    assert SETTINGS_SECTION_COUNT == 7 && SettingsSection.Hotkeys.slug() == "hotkeys" && SettingsSection.Hotkeys.title() == "Hotkeys"
     let mac = settings_sections_for(Platform.MacOS)
-    assert mac.len() == 10 && mac[0] == SettingsSection.General && mac[2] == SettingsSection.Appearance && mac[3] == SettingsSection.Hotkeys
+    assert mac.len() == 7 && mac[0] == SettingsSection.General && mac[2] == SettingsSection.Appearance && mac[3] == SettingsSection.Hotkeys
     assert settings_section_from_slug("Hotkeys") == Option<SettingsSection>.Some(SettingsSection.Hotkeys)
     assert SettingRow.SummonHotkey.section() == SettingsSection.Hotkeys
     let st = hk_launcher()
@@ -270,7 +270,7 @@ test "Linux shows the Hotkeys tab and reports Summon Hotkey conflicts only when 
     st.panel.active_hotkey_registered = true
     st.overrides.hotkeys.push(hk("cmd:emoji", 49, MOD_ALT, "⌥Space"))
     let secs = settings_sections_for(Platform.Linux)
-    assert secs.len() == 9 && secs[3] == SettingsSection.Hotkeys
+    assert secs.len() == 7 && secs[3] == SettingsSection.Hotkeys
     let rows = settings_hotkey_rows(st)
     assert rows.len() == 3 && rows.any(|r: HotkeyListRow| -> bool { r.key == "cmd:emoji" && r.conflict == SUMMON_HOTKEY_TITLE })
     assert hotkey_item_title(st.catalog.cmds, "app:/usr/share/applications/org.gnome.Calculator.desktop") == "org.gnome.Calculator"
@@ -515,7 +515,7 @@ test "unbound built-in commands derive from the catalog, respect platform and La
     // Already-bound cmd:clipboard is not duplicated in unbound.
     assert hk_rows_contain(settings_hotkey_rows(st), "cmd:clipboard")
     assert !hk_rows_contain(unbound, "cmd:clipboard")
-    for want in ["cmd:emoji", CMD_SLUG_GIF, "cmd:timers", "cmd:tabs", "cmd:windows", "cmd:snippets", "cmd:edit_quicklinks", "cmd:weather", "cmd:schedule", "cmd:translate", "cmd:storage", "cmd:system_monitor", "cmd:search_screenshots", "cmd:chat"] {
+    for want in ["cmd:emoji", CMD_SLUG_GIF, "cmd:timers", "cmd:tabs", "cmd:windows", "cmd:snippets", "cmd:edit_quicklinks", "cmd:weather", "cmd:schedule", "cmd:translate", "cmd:storage", "cmd:system_monitor", "cmd:search_screenshots", "cmd:chat", "cmd:quit_frontmost_app"] {
         assert hk_rows_contain(unbound, want)
     }
     for skip in ["cmd:quit-all-apps", "cmd:quit-all-other-apps", "cmd:update_install", "bt:connect:aabbccddeeff"] {
@@ -531,12 +531,12 @@ test "unbound built-in commands derive from the catalog, respect platform and La
     st.platform = Platform.Linux
     let linux = settings_unbound_hotkey_rows(st)
     assert hk_rows_contain(linux, "cmd:emoji") && hk_rows_contain(linux, "cmd:timers")
-    for mac_only in ["cmd:storage", "cmd:search_screenshots", "cmd:dismiss_notifications", "cmd:tabs", "cmd:windows"] {
+    for mac_only in ["cmd:storage", "cmd:search_screenshots", "cmd:dismiss_notifications", "cmd:tabs", "cmd:windows", "cmd:quit_frontmost_app"] {
         assert !hk_rows_contain(linux, mac_only)
     }
     st.platform = Platform.Windows
     let win = settings_unbound_hotkey_rows(st)
-    assert hk_rows_contain(win, "cmd:tabs") && hk_rows_contain(win, "cmd:windows")
+    assert hk_rows_contain(win, "cmd:tabs") && hk_rows_contain(win, "cmd:windows") && hk_rows_contain(win, "cmd:quit_frontmost_app")
     for no_win in ["cmd:storage", "cmd:search_screenshots", "cmd:dismiss_notifications"] {
         assert !hk_rows_contain(win, no_win)
     }

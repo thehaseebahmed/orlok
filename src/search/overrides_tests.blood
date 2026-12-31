@@ -360,12 +360,12 @@ test "SettingRow metadata table and Calendar vs Camera permission snapshots stay
         let r = SettingRow.from_ix(i)
         assert r.slug().len() > 0 && r.title().len() > 0 && r.symbol().len() > 0 && r.section().title().len() > 0
     }
-    assert SettingRow.from_ix(999) == SettingRow.GlassKnobs
+    assert SettingRow.from_ix(999) == SettingRow.OpenCodeCliHint
 
     let st = LauncherState {
         headless: true, demo: true, idx: SearchIndex.from_entries([]), mode: ViewMode.Settings,
         catalog: CatalogRuntimeState { cmds: builtin_commands() },
-        panel: PanelSessionState { perm_bits: 1 | (2 << 2) | (0 << 4), settings: SettingsNavState { tab: SettingsSection.Permissions } },
+        panel: PanelSessionState { perm_bits: 1 | (2 << 2) | (0 << 4), settings: SettingsNavState { tab: SettingsSection.General, page: SettingsPage.Group { group: SettingsGroup.Permissions, sel: 0, scroll: 0.0 } } },
     }
     let vs = LauncherViewState.new()
     let els_a: Vec<UiElement> = []
@@ -629,4 +629,27 @@ test "ignore_secrets defaults to true and persists IS only when false" {
     back.ignore_secrets = true
     assert !OverrideStore.encode_tsv(back).contains("IS\t")
     assert OverrideStore.decode_tsv("IS\t1\n").ignore_secrets
+}
+
+test "UnhideItems toast uses singular for one restored item (#1394)" {
+    provide { std.sys.Host, std.os.Libc } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let st = test_launcher(ViewMode.Root, true)
+            let vs = LauncherViewState.new()
+            st.visible = true
+
+            app_run_system_action(mut st, mut vs, host, SystemAction.UnhideItems, 100)
+            assert st.overlay.toast == "No hidden items"
+
+            let _ = OverrideStore.hide(mut st.overrides, "app:/Applications/Notes.app")
+            app_run_system_action(mut st, mut vs, host, SystemAction.UnhideItems, 200)
+            assert st.overlay.toast == "Restored 1 hidden item"
+
+            let _ = OverrideStore.hide(mut st.overrides, "app:/Applications/Notes.app")
+            let _ = OverrideStore.hide(mut st.overrides, "app:/Applications/Mail.app")
+            app_run_system_action(mut st, mut vs, host, SystemAction.UnhideItems, 300)
+            assert st.overlay.toast == "Restored 2 hidden items"
+        }
+    }
 }

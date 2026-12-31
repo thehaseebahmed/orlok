@@ -226,7 +226,9 @@ priv fn clip_title_case(raw: str) -> str {
         } else {
             out.push_str(raw[i..end])
             let cp: u32 = d.c
-            if !std.text.is_alphanumeric(d.c) && cp != '\'' && cp != CLIP_CURLY_APOSTROPHE {
+            if std.text.is_alphanumeric(d.c) {
+                start_word = false
+            } else if cp != '\'' && cp != CLIP_CURLY_APOSTROPHE {
                 start_word = true
             }
         }

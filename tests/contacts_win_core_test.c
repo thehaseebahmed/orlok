@@ -385,6 +385,362 @@ static void test_vcard_21_charsets(void) {
     assert_eq(small, "\xC3\xB6", "charset transcode stops on code point boundary");
 }
 
+static void test_fax_labels_any_order(void) {
+    SbOut o;
+    sb_out_init(&o);
+    sb_vcard_parse(
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Demo One\r\n"
+        "TEL;TYPE=WORK,FAX:+1 555 0101\r\n"
+        "TEL;TYPE=WORK,VOICE:+1 555 0102\r\n"
+        "TEL;TYPE=FAX,WORK:+1 555 0103\r\n"
+        "TEL;TYPE=HOME;TYPE=FAX:+1 555 0108\r\n"
+        "TEL;TYPE=FAX,FAX:+1 555 0109\r\n"
+        "END:VCARD\r\n",
+        "one.vcf", &o);
+    sb_vcard_parse(
+        "BEGIN:VCARD\r\nVERSION:2.1\r\nFN:Demo Two\r\n"
+        "TEL;WORK;VOICE:+1 555 0104\r\n"
+        "TEL;WORK;FAX:+1 555 0105\r\n"
+        "END:VCARD\r\n",
+        "two.vcf", &o);
+    sb_contact_from_xml(
+        "<c:contact xmlns:c=\"http://schemas.microsoft.com/Contact\">"
+        "<c:NameCollection><c:Name><c:FormattedName>Demo Three</c:FormattedName></c:Name></c:NameCollection>"
+        "<c:PhoneNumberCollection>"
+        "<c:PhoneNumber><c:Number>+1 555 0106</c:Number>"
+        "<c:LabelCollection><c:Label>Business</c:Label><c:Label>Fax</c:Label></c:LabelCollection></c:PhoneNumber>"
+        "<c:PhoneNumber><c:Number>+1 555 0107</c:Number>"
+        "<c:LabelCollection><c:Label>Business</c:Label><c:Label>Voice</c:Label></c:LabelCollection></c:PhoneNumber>"
+        "<c:PhoneNumber><c:Number>+1 555 0110</c:Number>"
+        "<c:LabelCollection><c:Label>Fax</c:Label><c:Label>Personal</c:Label></c:LabelCollection></c:PhoneNumber>"
+        "</c:PhoneNumberCollection></c:contact>",
+        "three.contact", &o);
+    assert_eq(
+        o.p,
+        "C\tone.vcf\tDemo One\t\t\t\t\t\t0\t0\t0\tone.vcf\n"
+        "P\twork fax\t+1 555 0101\n"
+        "P\twork\t+1 555 0102\n"
+        "P\twork fax\t+1 555 0103\n"
+        "P\thome fax\t+1 555 0108\n"
+        "P\tfax\t+1 555 0109\n"
+        "C\ttwo.vcf\tDemo Two\t\t\t\t\t\t0\t0\t0\ttwo.vcf\n"
+        "P\twork\t+1 555 0104\n"
+        "P\twork fax\t+1 555 0105\n"
+        "C\tthree.contact\tDemo Three\t\t\t\t\t\t0\t0\t0\tthree.contact\n"
+        "P\tbusiness fax\t+1 555 0106\n"
+        "P\tbusiness\t+1 555 0107\n"
+        "P\tpersonal fax\t+1 555 0110\n",
+        "fax labels preserved regardless of token order");
+    free(o.p);
+}
+
+static void test_vcard_apple_custom_labels(void) {
+    static const char vcf[] =
+        "BEGIN:VCARD\r\n"
+        "VERSION:3.0\r\n"
+        "FN:Demo One\r\n"
+        "item1.TEL;type=pref:+1 555 0100\r\n"
+        "item1.X-ABLabel:Boat\r\n"
+        "ITEM2.X-ABLabel:Cottage\r\n"
+        "item2.TEL:+1 555 0101\r\n"
+        "item3.EMAIL;type=INTERNET:one@example.com\r\n"
+        "item3.X-ABLabel:_$!<School>!$_\r\n"
+        "item4.ADR;type=HOME:;;9 Pine Rd;Bend;OR;97701;USA\r\n"
+        "item4.X-ABLabel:Cabin\r\n"
+        "item5.TEL;type=WORK:+1 555 0102\r\n"
+        "item5.X-ABLabel:_$!<>!$_\r\n"
+        "item6.TEL;type=CELL:+1 555 0103\r\n"
+        "END:VCARD\r\n"
+        "BEGIN:VCARD\r\n"
+        "VERSION:3.0\r\n"
+        "FN:Demo Two\r\n"
+        "item1.TEL;type=HOME:+1 555 0104\r\n"
+        "END:VCARD\r\n";
+    SbOut o;
+    sb_out_init(&o);
+    sb_vcard_parse(vcf, "one.vcf", &o);
+    assert_eq(
+        o.p,
+        "C\tone.vcf\tDemo One\t\t\t\t\t\t0\t0\t0\tone.vcf\n"
+        "E\tSchool\tone@example.com\n"
+        "P\tBoat\t+1 555 0100\n"
+        "P\tCottage\t+1 555 0101\n"
+        "P\twork\t+1 555 0102\n"
+        "P\tmobile\t+1 555 0103\n"
+        "A\tCabin\t9 Pine Rd\\nBend, OR 97701\\nUSA\n"
+        "C\tone.vcf#2\tDemo Two\t\t\t\t\t\t0\t0\t0\tone.vcf\n"
+        "P\thome\t+1 555 0104\n",
+        "apple X-ABLabel custom and wrapped labels scoped per card");
+    free(o.p);
+}
+
+static void test_vcard_40_tel_uri(void) {
+    static const char vcf[] =
+        "BEGIN:VCARD\r\n"
+        "VERSION:4.0\r\n"
+        "FN:Demo One\r\n"
+        "TEL;VALUE=uri;PREF=1;TYPE=\"voice,home\":tel:+1-555-555-5555;ext=5555\r\n"
+        "TEL;VALUE=uri;TYPE=home:tel:+33-01-23-45-67\r\n"
+        "TEL;VALUE=uri;TYPE=work:TEL:555-0100;phone-context=example.com;ext=42\r\n"
+        "TEL;VALUE=uri;TYPE=cell:tel:\r\n"
+        "TEL;TYPE=work:+1 (202) 555-0199;42\r\n"
+        "END:VCARD\r\n";
+    SbOut o;
+    sb_out_init(&o);
+    sb_vcard_parse(vcf, "one.vcf", &o);
+    assert_eq(
+        o.p,
+        "C\tone.vcf\tDemo One\t\t\t\t\t\t0\t0\t0\tone.vcf\n"
+        "P\thome\t+1-555-555-5555 ext. 5555\n"
+        "P\thome\t+33-01-23-45-67\n"
+        "P\twork\t555-0100 ext. 42\n"
+        "P\twork\t+1 (202) 555-0199;42\n",
+        "vcard 4.0 tel uri unwrapped and plain numbers kept");
+    free(o.p);
+}
+
+static void test_vcard_quoted_param_delimiters(void) {
+    // RFC 6350 section 6.3.1 folded ADR example plus quoted semicolon and >256-byte header.
+    char long_pad[300];
+    memset(long_pad, 'X', sizeof(long_pad) - 1u);
+    long_pad[sizeof(long_pad) - 1u] = 0;
+    char vcf[1024];
+    snprintf(
+        vcf, sizeof(vcf),
+        "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Demo One\r\n"
+        "ADR;GEO=\"geo:12.3457,78.910\";LABEL=\"Mr. John Q. Public, Esq.\\n\r\n"
+        " Mail Drop: TNE QB\\n123 Main Street\\nAny Town, CA  91921-1234\\n\r\n"
+        " U.S.A.\":;;123 Main Street;Any Town;CA;91921-1234;U.S.A.\r\n"
+        "ADR;LABEL=\"Desk: 4; TYPE=HOME; %s\";TYPE=WORK:;;2 Oak St;Seattle;WA;98101;USA\r\n"
+        "END:VCARD\r\n",
+        long_pad);
+    SbOut o;
+    sb_out_init(&o);
+    sb_vcard_parse(vcf, "one.vcf", &o);
+    assert_eq(
+        o.p,
+        "C\tone.vcf\tDemo One\t\t\t\t\t\t0\t0\t0\tone.vcf\n"
+        "A\taddress\t123 Main Street\\nAny Town, CA 91921-1234\\nU.S.A.\n"
+        "A\twork\t2 Oak St\\nSeattle, WA 98101\\nUSA\n",
+        "quoted colons and semicolons in vcard parameters");
+    free(o.p);
+}
+
+typedef struct {
+    int    cards;
+    int    cur_card;
+    int    phase;
+    int    photo_line;
+    char   line[256];
+    size_t line_pos;
+    size_t line_len;
+    size_t total_emitted;
+    size_t max_step;
+} SynthVcf;
+
+static size_t synth_vcf_read(void *ctx, char *buf, size_t cap) {
+    SynthVcf *s = (SynthVcf *)ctx;
+    if (s->max_step > 0u && cap > s->max_step) cap = s->max_step;
+    size_t out = 0u;
+    while (out < cap) {
+        if (s->line_pos < s->line_len) {
+            size_t take = s->line_len - s->line_pos;
+            if (take > cap - out) take = cap - out;
+            memcpy(buf + out, s->line + s->line_pos, take);
+            s->line_pos += take;
+            out += take;
+            continue;
+        }
+        if (s->cur_card >= s->cards) break;
+        s->line_pos = 0u;
+        if (s->phase == 0) {
+            int n = snprintf(s->line, sizeof(s->line),
+                             "%sBEGIN:VCARD\r\nVERSION:3.0\r\nFN:Demo %03d\r\n"
+                             "TEL;TYPE=CELL:+1 555 %04d\r\nPHOTO;ENCODING=b;TYPE=JPEG:",
+                             s->cur_card == 0 ? "\xEF\xBB\xBF" : "", s->cur_card, s->cur_card);
+            s->line_len = (size_t)n;
+            s->photo_line = 0;
+            s->phase = 1;
+        } else if (s->phase == 1 && s->photo_line < 1366) {
+            memset(s->line, 'A', 74u);
+            s->line[74] = '\r';
+            s->line[75] = '\n';
+            s->line[76] = ' ';
+            s->line_len = 77u;
+            s->photo_line++;
+        } else {
+            int n = snprintf(s->line, sizeof(s->line), "\r\nEND:VCARD\r\n");
+            s->line_len = (size_t)n;
+            s->phase = 0;
+            s->cur_card++;
+        }
+    }
+    s->total_emitted += out;
+    return out;
+}
+
+typedef struct {
+    const char *data;
+    size_t      len;
+    size_t      pos;
+    size_t      step;
+} MemSlice;
+
+static size_t mem_slice_read(void *ctx, char *buf, size_t cap) {
+    MemSlice *m = (MemSlice *)ctx;
+    if (m->pos >= m->len) return 0u;
+    size_t take = m->len - m->pos;
+    if (take > cap) take = cap;
+    if (m->step > 0u && take > m->step) take = m->step;
+    memcpy(buf, m->data + m->pos, take);
+    m->pos += take;
+    return take;
+}
+
+static void test_vcard_stream_large_and_chunked(void) {
+    // 90 cards with ~105 KB folded PHOTO lines each (~9 MB total, past the 8 MB read-all cap).
+    SynthVcf sv = { .cards = 90, .max_step = 4093u };
+    SbOut o;
+    sb_out_init(&o);
+    sb_out_cstr(&o, "STATUS\tok\n");
+    sb_vcard_parse_stream(synth_vcf_read, &sv, "all.vcf", &o);
+    assert(sv.total_emitted > 8u * 1024u * 1024u);
+    int count = 0;
+    for (const char *p = o.p; p && (p = strstr(p, "\nC\t")) != NULL; p++) count++;
+    assert(count == 90);
+    assert(strstr(o.p, "\nC\tall.vcf\tDemo 000\t") != NULL);
+    assert(strstr(o.p, "\nC\tall.vcf#90\tDemo 089\t") != NULL);
+    assert(strstr(o.p, "\nP\tmobile\t+1 555 0089\n") != NULL);
+    free(o.p);
+
+    // 1-byte reads must preserve UTF-8 BOM stripping, CRLF folding, and QP soft breaks.
+    static const char tiny[] =
+        "\xEF\xBB\xBF"
+        "BEGIN:VCARD\r\n"
+        "VERSION:2.1\r\n"
+        "FN;QUOTED-PRINTABLE:Caf=C3=A9=\r\n"
+        " One\r\n"
+        "TEL;TYPE=WORK:+1 555\r\n"
+        "  0123\r\n"
+        "END:VCARD\r\n";
+    MemSlice ms = { .data = tiny, .len = sizeof(tiny) - 1u, .pos = 0u, .step = 1u };
+    SbOut ot;
+    sb_out_init(&ot);
+    sb_vcard_parse_stream(mem_slice_read, &ms, "tiny.vcf", &ot);
+    assert_eq(
+        ot.p,
+        "C\ttiny.vcf\tCaf\xC3\xA9 One\t\t\t\t\t\t0\t0\t0\ttiny.vcf\n"
+        "P\twork\t+1 555 0123\n",
+        "1-byte streaming vcard with BOM, CRLF fold, and QP soft break");
+    free(ot.p);
+}
+
+static int count_contact_rows(const char *tsv) {
+    int count = 0;
+    for (const char *p = tsv; p && (p = strstr(p, "\nC\t")) != NULL; p += 3) count++;
+    return count;
+}
+
+static char *make_sample_vcards(int total) {
+    size_t cap = (size_t)total * 400u + 1u;
+    char *vcf = (char *)malloc(cap);
+    assert(vcf != NULL);
+    char *w = vcf;
+    for (int i = 1; i <= total; i++) {
+        int n = snprintf(
+            w, cap - (size_t)(w - vcf),
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nN:Example%04d;Jordan;;;\r\nFN:Jordan Example%04d\r\n"
+            "ORG:Example Company\r\nTITLE:Account Manager\r\n"
+            "TEL;TYPE=CELL:+1 555 555 %04d\r\nTEL;TYPE=WORK:+1 555 556 %04d\r\n"
+            "EMAIL;TYPE=WORK:jordan.example%04d@example.com\r\n"
+            "ADR;TYPE=WORK:;;100 Example Street;Springfield;IL;62701;United States\r\n"
+            "END:VCARD\r\n",
+            i, i, i, i, i);
+        assert(n > 0);
+        w += n;
+    }
+    return vcf;
+}
+
+static void test_vcard_large_address_book_fits(void) {
+    // 8,000 full cards (~2.5 MB TSV) previously stopped silently at 3,276 under the 1 MiB cap.
+    const int total = 8000;
+    char *vcf = make_sample_vcards(total);
+    SbOut out;
+    sb_out_init(&out);
+    sb_out_cstr(&out, "STATUS\tok\n");
+    sb_vcard_parse(vcf, "C:\\Users\\jordan\\Contacts\\contacts.vcf", &out);
+    sb_out_mark_truncated(&out);
+    assert(!out.overflow && !out.truncated);
+    assert(out.n > 2u * 1024u * 1024u && out.n < SB_CONTACTS_MAX_BYTES);
+    assert(count_contact_rows(out.p) == total);
+    assert(strstr(out.p, "\tJordan Example8000\t") != NULL);
+    assert(strstr(out.p, "TRUNCATED\t") == NULL);
+    free(vcf);
+    free(out.p);
+}
+
+static void test_contacts_truncation_rollback_and_marker(void) {
+    const char *path = "C:\\Users\\jordan\\Contacts\\contacts.vcf";
+    char *two = make_sample_vcards(2);
+    SbOut ref;
+    sb_out_init(&ref);
+    sb_out_cstr(&ref, "STATUS\tok\n");
+    sb_vcard_parse(two, path, &ref);
+    assert(!ref.overflow && !ref.truncated && count_contact_rows(ref.p) == 2);
+
+    // Exact fit for 2 cards (including marker reserve and trailing NUL) does not mark truncated.
+    SbOut exact;
+    sb_out_init(&exact);
+    exact.max_bytes = ref.n + SB_CONTACTS_TRUNC_RESERVE + 1u;
+    sb_out_cstr(&exact, "STATUS\tok\n");
+    sb_vcard_parse(two, path, &exact);
+    sb_out_mark_truncated(&exact);
+    assert(!exact.overflow && !exact.truncated);
+    assert_eq(exact.p, ref.p, "exact-fit 2-card output stays untagged");
+    free(exact.p);
+    free(two);
+
+    // Mid-card overflow on card 3 rolls back cleanly to the exact 2-card payload and tags line 2.
+    char *five = make_sample_vcards(5);
+    SbOut capped;
+    sb_out_init(&capped);
+    capped.max_bytes = ref.n + 80u;
+    sb_out_cstr(&capped, "STATUS\tok\n");
+    sb_vcard_parse(five, path, &capped);
+    assert(capped.overflow && capped.truncated);
+    assert_eq(capped.p, ref.p, "overflowing third card rolls back without partial rows");
+    sb_out_mark_truncated(&capped);
+    sb_out_mark_truncated(&capped); // idempotent
+    assert(capped.n < capped.max_bytes);
+    assert(strncmp(capped.p, "STATUS\tok\nTRUNCATED\t1\nC\t", 24u) == 0);
+    assert(count_contact_rows(capped.p) == 2);
+    assert(strstr(capped.p, "Example0003") == NULL);
+    assert(strstr(capped.p + 22u, "TRUNCATED\t") == NULL);
+    free(capped.p);
+    free(five);
+
+    // A single oversized card (or .contact XML card) rolls back to STATUS + TRUNCATED.
+    SbOut tiny;
+    sb_out_init(&tiny);
+    tiny.max_bytes = 64u;
+    sb_out_cstr(&tiny, "STATUS\tok\n");
+    sb_contact_from_xml(
+        "<c:contact><c:NameCollection><c:Name><c:FormattedName>Oversized Person</c:FormattedName></c:Name></c:NameCollection></c:contact>",
+        "C:\\Users\\jordan\\Contacts\\big.contact", &tiny);
+    assert(tiny.overflow && tiny.truncated);
+    sb_out_mark_truncated(&tiny);
+    assert_eq(tiny.p, "STATUS\tok\nTRUNCATED\t1\n", "oversized XML card rolls back cleanly");
+    free(tiny.p);
+
+    // File-count truncation marks an otherwise non-overflowing buffer.
+    ref.truncated = true;
+    sb_out_mark_truncated(&ref);
+    assert(strncmp(ref.p, "STATUS\tok\nTRUNCATED\t1\nC\t", 24u) == 0);
+    assert(count_contact_rows(ref.p) == 2);
+    free(ref.p);
+}
+
 int main(void) {
     test_contact_xml_schema_fields();
     test_contact_xml_anniversary_org_and_modifiers();
@@ -396,6 +752,13 @@ int main(void) {
     test_vcard_address_pobox_and_extended();
     test_contact_xml_address_pobox_and_extended();
     test_vcard_21_charsets();
+    test_fax_labels_any_order();
+    test_vcard_apple_custom_labels();
+    test_vcard_40_tel_uri();
+    test_vcard_quoted_param_delimiters();
+    test_vcard_stream_large_and_chunked();
+    test_vcard_large_address_book_fits();
+    test_contacts_truncation_rollback_and_marker();
     puts("contacts_win_core_test: ok");
     return 0;
 }

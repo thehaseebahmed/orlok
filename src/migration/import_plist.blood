@@ -420,7 +420,7 @@ priv fn te_rewrite_plain(raw: str) -> Result<str, str> {
                 || te_is_fill_tag(norm, i, "%fillarea")
                 || te_is_fill_tag(norm, i, "%fillpopup")
                 || std.text.matches_at(norm, i, "%fillpart")
-                || std.text.matches_at(norm, i, "%snippet:")
+                || mig_starts_ci(norm[i..norm.len()], "%snippet:")
                 || std.text.matches_at(norm, i, "%key:")
                 || std.text.matches_at(norm, i, "%script:")
                 || std.text.matches_at(norm, i, "%time:")

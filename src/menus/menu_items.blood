@@ -156,11 +156,12 @@ priv fn menu_shortcut_tokens(raw: str) -> str {
 /// no-command-key form and keeps its own tokens instead of gaining a synthetic command glyph.
 priv fn menu_shortcut_label(mods: u64, cmd_key: str) -> str {
     if cmd_key.len() == 0 { return "" }
-    if (mods & 8) != 0 {
+    if mods == 8 {
         if std.text.contains(cmd_key, "+") { return menu_shortcut_tokens(cmd_key) }
         return cmd_key.clone()
     }
     let parts: Vec<str> = []
+    if (mods & 16) != 0 { parts.push("🌐") }
     if (mods & 4) != 0 { parts.push("⌃") }
     if (mods & 2) != 0 { parts.push("⌥") }
     if (mods & 1) != 0 { parts.push("⇧") }

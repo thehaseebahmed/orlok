@@ -25,6 +25,7 @@ test "Ignored Patterns: extra Backspace removes last entry, Cmd+Z restores it an
             let st = tabs_state(Platform.MacOS)
             st.home = home.clone()
             st.demo = false
+            st.headless = false
 
             app_open_ignored_patterns_page(mut st)
             iu_add(mut st, mut vs, host, "1", 100)
@@ -139,6 +140,7 @@ test "Ignored Apps: Ctrl+Z restores removed apps, preserves ignored_apps_custom 
             let st = tabs_state(Platform.Linux)
             st.home = home.clone()
             st.demo = false
+            st.headless = false
 
             app_open_ignored_apps_page(mut st)
             let before = st.overrides.clip_ignore.len()
@@ -209,6 +211,7 @@ test "File Ignore Patterns: adds, prunes cached rows, removes with idx_stale, un
             let st = tabs_state(Platform.MacOS)
             st.home = home.clone()
             st.demo = false
+            st.headless = false
             st.rows = [
                 DisplayRow { kind: DisplayRowKind.Entry, title: "main.ts", subtitle: "", kind_label: "Code", copy_text: "/Users/demo/main.ts", uri_key: "file:/Users/demo/main.ts" },
                 DisplayRow { kind: DisplayRowKind.Entry, title: "notes.pdf", subtitle: "", kind_label: "Document", copy_text: "/Users/demo/notes.pdf", uri_key: "file:/Users/demo/notes.pdf" },
@@ -259,13 +262,14 @@ test "Included Folders: validates, persists, marks idx_stale, ignores held Delet
             let st = tabs_state(Platform.MacOS)
             st.home = home.clone()
             st.demo = false
+            st.headless = false
             st.rt.idx_stale = false
 
             app_open_file_include_folders_page(mut st)
             // Reject relative paths and bare disk root with a refusal note and no stale mark.
             iu_add(mut st, mut vs, host, "relative", 90)
             assert st.overrides.file_include_folders.len() == 0 && !st.rt.idx_stale
-            assert st.panel.settings.page is SettingsPage.FileIncludeFolders { note: "Use a ~/ or absolute folder path, not a disk root", .. }
+            assert st.panel.settings.page is SettingsPage.FileIncludeFolders { note: "Use a ~/ or absolute folder path, not / or the system drive root like C:\\", .. }
             app_ignored_page_set(mut st, "", "")
             iu_add(mut st, mut vs, host, "/", 95)
             assert st.overrides.file_include_folders.len() == 0 && !st.rt.idx_stale

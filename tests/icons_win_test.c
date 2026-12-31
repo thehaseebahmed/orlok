@@ -10,12 +10,17 @@
 #define COBJMACROS
 #endif
 #include <windows.h>
+#include <shobjidl.h>
+#include <shlguid.h>
+#include <objbase.h>
+#include <wincodec.h>
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 #include "../libs/switchblade_host/win/gui2_linux.h"
 #include "../libs/switchblade_host/win/icons_win_dwrite.h"
@@ -41,8 +46,12 @@ bool switchblade_win_icon_extract_rgba(const uint8_t *spec, uint64_t spec_len,
                                        uint8_t **out_rgba, uint32_t *out_w, uint32_t *out_h);
 void switchblade_win_icon_free(void *p);
 void switchblade_win_icons_shutdown(void);
+bool switchblade_win_icon_write_png(const char *path_utf8, const uint8_t *rgba, uint32_t w, uint32_t h);
 bool sbw_test_url_icon_wide(const wchar_t *path, uint32_t want,
                             uint8_t **out, uint32_t *ow, uint32_t *oh, bool *out_unsafe);
+bool sbw_test_lnk_icon_wide(const wchar_t *path, uint32_t want, bool explicit_only,
+                            uint8_t **out, uint32_t *ow, uint32_t *oh,
+                            bool *out_unsafe, bool *out_avoid_io);
 bool sbw_test_decode_thumb(uint64_t kind, const uint8_t *spec, uint32_t spec_len,
                            uint16_t req_pw, uint16_t req_ph,
                            uint8_t **out_rgba, uint16_t *out_w, uint16_t *out_h);
@@ -51,6 +60,13 @@ bool sbw_test_hbitmap_to_rgba(HBITMAP hbm, uint8_t **out, uint32_t *ow, uint32_t
 uint32_t sbw_test_icon_source_dim(uint32_t dim);
 void sbw_test_blit_app_icon(const uint8_t *src, uint32_t sw, uint32_t sh,
                             uint8_t *dst, uint32_t dw, uint32_t dh);
+void sbw_test_thumb_mark_failed(uint64_t kind, uint32_t pw, uint32_t ph, uint32_t rad,
+                                const uint8_t *path, uint64_t len);
+bool sbw_test_thumb_is_failed(uint64_t kind, uint32_t pw, uint32_t ph, uint32_t rad,
+                              const uint8_t *path, uint64_t len);
+uint64_t switchblade_mac_evict_thumb(uint64_t host, const uint8_t *path, uint64_t path_len);
+bool sbw_test_materialize_embedded_icon(const wchar_t *icons_dir, const wchar_t *stem,
+                                        uint8_t *out, uint64_t out_cap);
 
 typedef struct UiWinIconAtlas UiWinIconAtlas;
 typedef struct UiWinIconTile {
@@ -70,6 +86,70 @@ const uint8_t *blood_win_icon_atlas_take_dirty_rect(
     UiWinIconAtlas *a, bool force_all, uint32_t *out_dim,
     uint32_t *out_x, uint32_t *out_y, uint32_t *out_w, uint32_t *out_h,
     bool *out_full);
+
+static void write_solid_png_ico_256(const wchar_t *ico_path, const wchar_t *tmp_png_path,
+                                    uint8_t r, uint8_t g, uint8_t b) {
+    const uint32_t dim = 256u;
+    size_t n = (size_t)dim * dim;
+    uint8_t *px = (uint8_t *)malloc(n * 4u);
+    assert(px != NULL);
+    for (size_t i = 0u; i < n; i++) {
+        px[i * 4u + 0u] = r;
+        px[i * 4u + 1u] = g;
+        px[i * 4u + 2u] = b;
+        px[i * 4u + 3u] = 255u;
+    }
+    char png_u8[1024];
+    int pn = WideCharToMultiByte(CP_UTF8, 0, tmp_png_path, -1, png_u8, (int)sizeof(png_u8), NULL, NULL);
+    assert(pn > 1);
+    assert(switchblade_win_icon_write_png(png_u8, px, dim, dim));
+    free(px);
+
+    HANDLE pfh = CreateFileW(tmp_png_path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    assert(pfh != INVALID_HANDLE_VALUE);
+    LARGE_INTEGER fsz;
+    assert(GetFileSizeEx(pfh, &fsz) && fsz.QuadPart > 0 && fsz.QuadPart < 4 * 1024 * 1024);
+    uint32_t png_len = (uint32_t)fsz.QuadPart;
+    uint8_t *png = (uint8_t *)malloc(png_len);
+    assert(png != NULL);
+    DWORD got = 0u;
+    assert(ReadFile(pfh, png, png_len, &got, NULL) && got == png_len);
+    CloseHandle(pfh);
+    (void)DeleteFileW(tmp_png_path);
+
+    // 6-byte ICONDIR + 16-byte ICONDIRENTRY (0x00 width/height encodes 256px).
+    uint8_t hdr[22] = {
+        0u, 0u, 1u, 0u, 1u, 0u,
+        0u, 0u, 0u, 0u, 1u, 0u, 32u, 0u,
+        (uint8_t)(png_len & 0xffu),
+        (uint8_t)((png_len >> 8) & 0xffu),
+        (uint8_t)((png_len >> 16) & 0xffu),
+        (uint8_t)((png_len >> 24) & 0xffu),
+        22u, 0u, 0u, 0u,
+    };
+    HANDLE ifh = CreateFileW(ico_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    assert(ifh != INVALID_HANDLE_VALUE);
+    DWORD wrote = 0u;
+    assert(WriteFile(ifh, hdr, (DWORD)sizeof(hdr), &wrote, NULL) && wrote == (DWORD)sizeof(hdr));
+    assert(WriteFile(ifh, png, png_len, &wrote, NULL) && wrote == png_len);
+    CloseHandle(ifh);
+    free(png);
+}
+
+static void write_test_lnk(const wchar_t *lnk_path, const wchar_t *target, const wchar_t *args,
+                           const wchar_t *icon_loc, int icon_idx) {
+    IShellLinkW *link = NULL;
+    IPersistFile *pf = NULL;
+    assert(SUCCEEDED(CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER,
+                                      &IID_IShellLinkW, (void **)&link)) && link != NULL);
+    assert(SUCCEEDED(IShellLinkW_SetPath(link, target)));
+    if (args) assert(SUCCEEDED(IShellLinkW_SetArguments(link, args)));
+    if (icon_loc) assert(SUCCEEDED(IShellLinkW_SetIconLocation(link, icon_loc, icon_idx)));
+    assert(SUCCEEDED(IShellLinkW_QueryInterface(link, &IID_IPersistFile, (void **)&pf)) && pf != NULL);
+    assert(SUCCEEDED(IPersistFile_Save(pf, lnk_path, TRUE)));
+    IPersistFile_Release(pf);
+    IShellLinkW_Release(link);
+}
 
 static size_t count_visible(const uint8_t *rgba, uint32_t w, uint32_t h) {
     size_t c = 0u;
@@ -95,7 +175,91 @@ static void check_extract(const char *spec, uint32_t sz, bool icon_only, bool re
     switchblade_win_icon_free(rgba);
 }
 
+// Encodes a 64x32 4-quadrant JPEG (TL=red, TR=green, BL=blue, BR=white) via WIC.
+static void encode_quad_jpeg(uint8_t **out_buf, size_t *out_len) {
+    enum { W = 64, H = 32 };
+    uint8_t bgr[W * H * 3];
+    for (uint32_t y = 0u; y < (uint32_t)H; y++) {
+        for (uint32_t x = 0u; x < (uint32_t)W; x++) {
+            uint8_t *p = bgr + ((size_t)y * (uint32_t)W + x) * 3u;
+            if (y < 16u && x < 32u) { p[0] = 0u; p[1] = 0u; p[2] = 255u; }        // R
+            else if (y < 16u)       { p[0] = 0u; p[1] = 255u; p[2] = 0u; }        // G
+            else if (x < 32u)       { p[0] = 255u; p[1] = 0u; p[2] = 0u; }        // B
+            else                    { p[0] = 255u; p[1] = 255u; p[2] = 255u; }    // W
+        }
+    }
+    IWICImagingFactory *fac = NULL;
+    IStream *st = NULL;
+    IWICBitmapEncoder *enc = NULL;
+    IWICBitmapFrameEncode *frame = NULL;
+    assert(SUCCEEDED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
+                                      &IID_IWICImagingFactory, (void **)&fac)) && fac != NULL);
+    assert(SUCCEEDED(CreateStreamOnHGlobal(NULL, TRUE, &st)) && st != NULL);
+    assert(SUCCEEDED(IWICImagingFactory_CreateEncoder(fac, &GUID_ContainerFormatJpeg, NULL, &enc)) && enc != NULL);
+    assert(SUCCEEDED(IWICBitmapEncoder_Initialize(enc, st, WICBitmapEncoderNoCache)));
+    assert(SUCCEEDED(IWICBitmapEncoder_CreateNewFrame(enc, &frame, NULL)) && frame != NULL);
+    assert(SUCCEEDED(IWICBitmapFrameEncode_Initialize(frame, NULL)));
+    assert(SUCCEEDED(IWICBitmapFrameEncode_SetSize(frame, (UINT)W, (UINT)H)));
+    WICPixelFormatGUID fmt = GUID_WICPixelFormat24bppBGR;
+    assert(SUCCEEDED(IWICBitmapFrameEncode_SetPixelFormat(frame, &fmt)));
+    assert(IsEqualGUID(&fmt, &GUID_WICPixelFormat24bppBGR));
+    assert(SUCCEEDED(IWICBitmapFrameEncode_WritePixels(frame, (UINT)H, (UINT)(W * 3), (UINT)sizeof(bgr), bgr)));
+    assert(SUCCEEDED(IWICBitmapFrameEncode_Commit(frame)));
+    assert(SUCCEEDED(IWICBitmapEncoder_Commit(enc)));
+    STATSTG stat;
+    memset(&stat, 0, sizeof(stat));
+    assert(SUCCEEDED(IStream_Stat(st, &stat, STATFLAG_NONAME)));
+    assert(stat.cbSize.QuadPart >= 4u && stat.cbSize.QuadPart < (1u << 20));
+    size_t len = (size_t)stat.cbSize.QuadPart;
+    uint8_t *buf = (uint8_t *)malloc(len);
+    assert(buf != NULL);
+    LARGE_INTEGER zero;
+    zero.QuadPart = 0;
+    assert(SUCCEEDED(IStream_Seek(st, zero, STREAM_SEEK_SET, NULL)));
+    ULONG got = 0u;
+    assert(SUCCEEDED(IStream_Read(st, buf, (ULONG)len, &got)) && got == (ULONG)len);
+    assert(buf[0] == 0xFFu && buf[1] == 0xD8u);
+    IWICBitmapFrameEncode_Release(frame);
+    IWICBitmapEncoder_Release(enc);
+    IStream_Release(st);
+    IWICImagingFactory_Release(fac);
+    *out_buf = buf;
+    *out_len = len;
+}
+
+static void write_jpeg_with_app1(const wchar_t *path, const uint8_t *jpg, size_t jpg_len,
+                                 const uint8_t *payload, size_t payload_len) {
+    assert(payload_len + 2u <= 0xFFFFu);
+    size_t ins = 2u;
+    if (jpg_len >= 6u && jpg[2] == 0xFFu && jpg[3] == 0xE0u) {
+        size_t app0 = 2u + (((size_t)jpg[4] << 8) | (size_t)jpg[5]);
+        if (2u + app0 <= jpg_len) ins = 2u + app0;
+    }
+    uint16_t seg_len = (uint16_t)(payload_len + 2u);
+    uint8_t hdr[4] = { 0xFFu, 0xE1u, (uint8_t)(seg_len >> 8), (uint8_t)(seg_len & 0xFFu) };
+    HANDLE hf = CreateFileW(path, GENERIC_WRITE, 0u, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    assert(hf != INVALID_HANDLE_VALUE);
+    DWORD wrote = 0u;
+    assert(WriteFile(hf, jpg, (DWORD)ins, &wrote, NULL) && wrote == (DWORD)ins);
+    assert(WriteFile(hf, hdr, (DWORD)sizeof(hdr), &wrote, NULL) && wrote == (DWORD)sizeof(hdr));
+    assert(WriteFile(hf, payload, (DWORD)payload_len, &wrote, NULL) && wrote == (DWORD)payload_len);
+    assert(WriteFile(hf, jpg + ins, (DWORD)(jpg_len - ins), &wrote, NULL) && wrote == (DWORD)(jpg_len - ins));
+    CloseHandle(hf);
+}
+
+static void assert_quad_color(const uint8_t *rgba, uint32_t w, uint32_t x, uint32_t y, char want) {
+    const uint8_t *p = rgba + ((size_t)y * w + x) * 4u;
+    assert(p[3] == 255u);
+    if (want == 'R') { assert(p[0] > 180u && p[1] < 60u && p[2] < 60u); }
+    else if (want == 'G') { assert(p[1] > 180u && p[0] < 60u && p[2] < 60u); }
+    else if (want == 'B') { assert(p[2] > 180u && p[0] < 60u && p[1] < 60u); }
+    else { assert(p[0] > 200u && p[1] > 200u && p[2] > 200u); }
+}
+
 int main(void) {
+    // 0. d2d1.dll must stay unloaded until color emoji rendering actually needs it.
+    assert(GetModuleHandleW(L"d2d1.dll") == NULL);
+
     // 1. Every sbw_symbol_map entry must exist in Segoe Fluent Icons (no legacy 0xE0xx/0xE1xx).
     {
         HDC dc = CreateCompatibleDC(NULL);
@@ -231,7 +395,8 @@ int main(void) {
         switchblade_win_icon_free(rgba);
     }
 
-    // 8. Atlas is 2048x2048 and path cache keys are case-insensitive & separator-normalized.
+    // 8. Atlas starts at 1024x1024 (grows to 2048x2048 on demand) and path cache keys are
+    //    case-insensitive & separator-normalized.
     {
         UiWinIconAtlas *a = blood_win_icon_atlas_create();
         assert(a != NULL);
@@ -245,7 +410,7 @@ int main(void) {
         assert(ts.tintable);
         uint32_t dim = 0u;
         const uint8_t *px = blood_win_icon_atlas_take_dirty(a, false, &dim);
-        assert(px != NULL && dim == 2048u);
+        assert(px != NULL && dim == 1024u);
         // Check 1px gutter ring of tintable symbol is (255,255,255,0).
         uint32_t sx = (uint32_t)(ts.u0 * (float)dim + 0.5f);
         uint32_t sy = (uint32_t)(ts.v0 * (float)dim + 0.5f);
@@ -259,7 +424,42 @@ int main(void) {
         UiWinIconTile ts2 = { 0 };
         assert(blood_win_icon_atlas_lookup(a, GUI2_ICON_SF_SYMBOL, 2, (const uint8_t *)"gear", 4u, 20, 20, 0, 1.0f, &ts2));
         assert(blood_win_icon_atlas_take_dirty_rect(a, false, &dim, &dx, &dy, &dw, &dh, &full) != NULL);
-        assert(!full && dim == 2048u && dw == 22u && dh == 22u);
+        assert(!full && dim == 1024u && dw == 22u && dh == 22u);
+
+        // Filling past 1024x1024 grows the atlas to 2048x2048 on the next begin_frame and
+        // preserves existing cached tile pixel coordinates and gutter rings.
+        {
+            UiWinIconAtlas *ga = blood_win_icon_atlas_create();
+            assert(ga != NULL);
+            UiWinIconTile first = { 0 };
+            assert(blood_win_icon_atlas_lookup(ga, GUI2_ICON_SF_SYMBOL, 2, (const uint8_t *)"gear", 4u, 24, 24, 0, 1.0f, &first));
+            uint32_t gdim = 0u;
+            assert(blood_win_icon_atlas_take_dirty(ga, false, &gdim) != NULL && gdim == 1024u);
+            uint32_t fx = (uint32_t)(first.u0 * (float)gdim + 0.5f);
+            uint32_t fy = (uint32_t)(first.v0 * (float)gdim + 0.5f);
+            bool overflowed = false;
+            for (uint32_t k = 0u; k < 20u; k++) {
+                UiWinIconTile big = { 0 };
+                uint16_t sm = (uint16_t)(1000u + k);
+                if (!blood_win_icon_atlas_lookup(ga, GUI2_ICON_SF_SYMBOL, 2, (const uint8_t *)"gear", 4u, 256, 256, sm, 1.0f, &big)) {
+                    overflowed = true;
+                    break;
+                }
+            }
+            assert(overflowed);
+            blood_win_icon_atlas_begin_frame(ga);
+            uint32_t gdx = 0u, gdy = 0u, gdw = 0u, gdh = 0u;
+            bool gfull = false;
+            const uint8_t *gpx = blood_win_icon_atlas_take_dirty_rect(ga, false, &gdim, &gdx, &gdy, &gdw, &gdh, &gfull);
+            assert(gpx != NULL && gfull && gdim == 2048u && gdw == 2048u && gdh == 2048u);
+            UiWinIconTile first_after = { 0 };
+            assert(blood_win_icon_atlas_lookup(ga, GUI2_ICON_SF_SYMBOL, 2, (const uint8_t *)"gear", 4u, 24, 24, 0, 1.0f, &first_after));
+            assert((uint32_t)(first_after.u0 * (float)gdim + 0.5f) == fx);
+            assert((uint32_t)(first_after.v0 * (float)gdim + 0.5f) == fy);
+            const uint8_t *gg = gpx + ((size_t)(fy - 1u) * gdim + fx) * 4u;
+            assert(gg[0] == 255u && gg[1] == 255u && gg[2] == 255u && gg[3] == 0u);
+            blood_win_icon_atlas_destroy(ga);
+        }
 
         // Async mode returns miss immediately for uncached file icons, wakes host, and drains on begin_frame.
         InterlockedExchange(&g_posted_events, 0);
@@ -488,8 +688,44 @@ int main(void) {
         assert(memcmp(rgba, want_rgba, sizeof(want_rgba)) == 0);
         switchblade_win_icon_free(rgba);
         DeleteObject(hbm);
+
+        // #1573: Multi-row top-down (biHeight < 0) and bottom-up (biHeight > 0) 32bpp DIBSections
+        // must both decode top-down without flipping. GetObjectW always reports positive
+        // dsBmih.biHeight (KB186586), so a 1-row DIB cannot catch an inverted top-down DIB.
+        const uint8_t topdown_bgra[2 * 3 * 4] = {
+            10u, 20u, 200u, 100u,  0u, 0u, 255u, 255u,     // row 0 (top): straight-alpha & opaque red
+            0u, 255u, 0u, 255u,    30u, 40u, 50u, 0u,      // row 1 (mid): green & transparent
+            255u, 0u, 0u, 255u,    255u, 255u, 255u, 255u, // row 2 (bot): blue & white
+        };
+        const uint8_t bottomup_bgra[2 * 3 * 4] = {
+            255u, 0u, 0u, 255u,    255u, 255u, 255u, 255u, // mem row 0 (bot)
+            0u, 255u, 0u, 255u,    30u, 40u, 50u, 0u,      // mem row 1 (mid)
+            10u, 20u, 200u, 100u,  0u, 0u, 255u, 255u,     // mem row 2 (top)
+        };
+        const uint8_t want_2x3[2 * 3 * 4] = {
+            200u, 20u, 10u, 100u,  255u, 0u, 0u, 255u,
+            0u, 255u, 0u, 255u,    0u, 0u, 0u, 0u,
+            0u, 0u, 255u, 255u,    255u, 255u, 255u, 255u,
+        };
+        const LONG heights[2] = { -3, 3 };
+        const uint8_t *srcs[2] = { topdown_bgra, bottomup_bgra };
+        for (int ci = 0; ci < 2; ci++) {
+            bmi.bmiHeader.biWidth = 2;
+            bmi.bmiHeader.biHeight = heights[ci];
+            void *dbits = NULL;
+            HBITMAP dhbm = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &dbits, NULL, 0u);
+            assert(dhbm != NULL && dbits != NULL);
+            memcpy(dbits, srcs[ci], sizeof(want_2x3));
+            uint8_t *drgba = NULL;
+            uint32_t dw = 0u, dh = 0u;
+            assert(sbw_test_hbitmap_to_rgba(dhbm, &drgba, &dw, &dh));
+            assert(drgba != NULL && dw == 2u && dh == 3u);
+            assert(memcmp(drgba, want_2x3, sizeof(want_2x3)) == 0);
+            switchblade_win_icon_free(drgba);
+            DeleteObject(dhbm);
+        }
         DeleteDC(dc);
-        printf("  hbitmap alpha normalization ok\n");
+        printf("  hbitmap alpha normalization & top-down/bottom-up row order ok\n");
     }
 
     // 13. Icon source size avoids double downscale, and 256->30 SBW_FIT_APP_ICON area-filters
@@ -539,6 +775,328 @@ int main(void) {
         }
         assert(semi > 0u && full > 400u);
         printf("  icon source dim & 256->30 area blit ok (full=%zu semi=%zu)\n", full, semi);
+    }
+
+    // 14. Embedded app icon PNGs materialize on demand (for single-exe in-app updates),
+    // replace truncated stale files, and decode cleanly via WIC.
+    {
+        wchar_t tmp_base[MAX_PATH];
+        DWORD tn = GetTempPathW(MAX_PATH, tmp_base);
+        assert(tn > 0u && tn < MAX_PATH);
+        wchar_t dir[MAX_PATH + 64];
+        int dw = swprintf(dir, sizeof(dir) / sizeof(dir[0]), L"%lssb-embed-icons-%lu",
+                          tmp_base, (unsigned long)GetCurrentProcessId());
+        assert(dw > 0 && (size_t)dw < sizeof(dir) / sizeof(dir[0]));
+        static const wchar_t *const stems[] = {
+            L"vamp", L"vamp-blood", L"velvet", L"velvet-blood",
+            L"comb", L"spork", L"bubble-wand", L"tulip",
+        };
+        uint8_t out[1024];
+        assert(!sbw_test_materialize_embedded_icon(dir, L"nonexistent", out, sizeof(out)));
+        for (size_t i = 0u; i < sizeof(stems) / sizeof(stems[0]); i++) {
+            out[0] = 0u;
+            assert(sbw_test_materialize_embedded_icon(dir, stems[i], out, sizeof(out)));
+            uint8_t *rgba = NULL;
+            uint32_t w = 0u, h = 0u;
+            assert(switchblade_win_icon_extract_rgba(out, (uint64_t)strlen((const char *)out),
+                                                     64u, 64u, false, &rgba, &w, &h));
+            assert(w == 64u && h == 64u && count_visible(rgba, w, h) > 0u);
+            switchblade_win_icon_free(rgba);
+        }
+        // Truncate tulip.png and confirm materialization restores a valid PNG.
+        wchar_t tulip[MAX_PATH + 96];
+        int tw = swprintf(tulip, sizeof(tulip) / sizeof(tulip[0]), L"%ls\\tulip.png", dir);
+        assert(tw > 0);
+        HANDLE hf = CreateFileW(tulip, GENERIC_WRITE, 0u, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        assert(hf != INVALID_HANDLE_VALUE);
+        DWORD wrote = 0u;
+        assert(WriteFile(hf, "bad", 3u, &wrote, NULL) && wrote == 3u);
+        CloseHandle(hf);
+        assert(sbw_test_materialize_embedded_icon(dir, L"tulip", out, sizeof(out)));
+        WIN32_FILE_ATTRIBUTE_DATA fad;
+        assert(GetFileAttributesExW(tulip, GetFileExInfoStandard, &fad));
+        assert(fad.nFileSizeLow > 1024u);
+        for (size_t i = 0u; i < sizeof(stems) / sizeof(stems[0]); i++) {
+            wchar_t p[MAX_PATH + 96];
+            (void)swprintf(p, sizeof(p) / sizeof(p[0]), L"%ls\\%ls.png", dir, stems[i]);
+            (void)DeleteFileW(p);
+        }
+        (void)RemoveDirectoryW(dir);
+        printf("  embedded app icons materialize ok: 8/8\n");
+    }
+
+    // 15. #1344: Per-path thumbnail eviction forgets prior failures for that path only.
+    {
+        const char *pa = "C:\\synthetic\\shot.bmp";
+        const char *pa_alt = "c:/SYNTHETIC/SHOT.BMP";
+        const char *pb = "C:\\synthetic\\other.bmp";
+        sbw_test_thumb_mark_failed(3u, 120u, 80u, 128u, (const uint8_t *)pa, strlen(pa));
+        sbw_test_thumb_mark_failed(1u, 64u, 64u, 0u, (const uint8_t *)pa, strlen(pa));
+        sbw_test_thumb_mark_failed(3u, 120u, 80u, 128u, (const uint8_t *)pb, strlen(pb));
+        assert(sbw_test_thumb_is_failed(3u, 120u, 80u, 128u, (const uint8_t *)pa, strlen(pa)));
+        assert(sbw_test_thumb_is_failed(1u, 64u, 64u, 0u, (const uint8_t *)pa, strlen(pa)));
+        assert(sbw_test_thumb_is_failed(3u, 120u, 80u, 128u, (const uint8_t *)pb, strlen(pb)));
+
+        (void)switchblade_mac_evict_thumb(1u, (const uint8_t *)pa_alt, strlen(pa_alt));
+        assert(!sbw_test_thumb_is_failed(3u, 120u, 80u, 128u, (const uint8_t *)pa, strlen(pa)));
+        assert(!sbw_test_thumb_is_failed(1u, 64u, 64u, 0u, (const uint8_t *)pa, strlen(pa)));
+        assert(sbw_test_thumb_is_failed(3u, 120u, 80u, 128u, (const uint8_t *)pb, strlen(pb)));
+
+        (void)switchblade_mac_evict_thumb(1u, NULL, 0u);
+        assert(!sbw_test_thumb_is_failed(3u, 120u, 80u, 128u, (const uint8_t *)pb, strlen(pb)));
+        printf("  failed thumbnail per-path eviction ok\n");
+    }
+
+    // 16. #1539: .lnk shortcuts prefer explicit local .ico (including 256x256 PNG-compressed),
+    // keep distinct atlas keys for two profiles sharing one target exe, defer to shell when no
+    // explicit icon location is set, and block UNC/device/ADS/relative icon locations.
+    {
+        HRESULT com_hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+        assert(SUCCEEDED(com_hr) || com_hr == RPC_E_CHANGED_MODE);
+
+        wchar_t tmp[MAX_PATH];
+        DWORD tn = GetTempPathW(MAX_PATH, tmp);
+        assert(tn > 0u && tn < MAX_PATH);
+        unsigned long pid = (unsigned long)GetCurrentProcessId();
+        wchar_t tmp_png[MAX_PATH + 64], ico_a[MAX_PATH + 64], ico_b[MAX_PATH + 64];
+        wchar_t lnk_a[MAX_PATH + 64], lnk_b[MAX_PATH + 64], lnk_misc[MAX_PATH + 64];
+        assert(swprintf(tmp_png, MAX_PATH + 64, L"%lssb-lnk-tmp-%lu.png", tmp, pid) > 0);
+        assert(swprintf(ico_a, MAX_PATH + 64, L"%lssb-lnk-a-%lu.ico", tmp, pid) > 0);
+        assert(swprintf(ico_b, MAX_PATH + 64, L"%lssb-lnk-b-%lu.ico", tmp, pid) > 0);
+        assert(swprintf(lnk_a, MAX_PATH + 64, L"%lssb-lnk-a-%lu.lnk", tmp, pid) > 0);
+        assert(swprintf(lnk_b, MAX_PATH + 64, L"%lssb-lnk-b-%lu.lnk", tmp, pid) > 0);
+        assert(swprintf(lnk_misc, MAX_PATH + 64, L"%lssb-lnk-misc-%lu.lnk", tmp, pid) > 0);
+
+        write_solid_png_ico_256(ico_a, tmp_png, 220u, 30u, 30u);
+        write_solid_png_ico_256(ico_b, tmp_png, 20u, 70u, 230u);
+
+        const wchar_t *shared_exe = L"C:\\Windows\\explorer.exe";
+        write_test_lnk(lnk_a, shared_exe, L"--profile-directory=\"Profile 1\"", ico_a, 0);
+        write_test_lnk(lnk_b, shared_exe, L"--profile-directory=\"Profile 2\"", ico_b, 0);
+
+        // Full 256x256 PNG-compressed .ico frame is extracted directly.
+        {
+            uint8_t *raw = NULL;
+            uint32_t rw = 0u, rh = 0u;
+            bool unsafe = false, avoid_io = false;
+            assert(sbw_test_lnk_icon_wide(lnk_a, 256u, true, &raw, &rw, &rh, &unsafe, &avoid_io));
+            assert(!unsafe && !avoid_io && raw != NULL && rw == 256u && rh == 256u);
+            switchblade_win_icon_free(raw);
+        }
+
+        char u8_a[1024], u8_b[1024], u8_misc[1024];
+        int na = WideCharToMultiByte(CP_UTF8, 0, lnk_a, -1, u8_a, (int)sizeof(u8_a), NULL, NULL);
+        int nb = WideCharToMultiByte(CP_UTF8, 0, lnk_b, -1, u8_b, (int)sizeof(u8_b), NULL, NULL);
+        int nm = WideCharToMultiByte(CP_UTF8, 0, lnk_misc, -1, u8_misc, (int)sizeof(u8_misc), NULL, NULL);
+        assert(na > 1 && nb > 1 && nm > 1);
+        // Match file-search path_join_child mixed separator ("C:\...\Temp/name.lnk").
+        char *last_sep = strrchr(u8_a, '\\');
+        if (last_sep) *last_sep = '/';
+
+        uint8_t *pa = NULL, *pb = NULL, *pgen = NULL;
+        uint32_t aw = 0u, ah = 0u, bw = 0u, bh = 0u, gw = 0u, gh = 0u;
+        assert(switchblade_win_icon_extract_rgba((const uint8_t *)u8_a, (uint64_t)(na - 1),
+                                                 48u, 48u, true, &pa, &aw, &ah));
+        assert(switchblade_win_icon_extract_rgba((const uint8_t *)u8_b, (uint64_t)(nb - 1),
+                                                 48u, 48u, true, &pb, &bw, &bh));
+        assert(switchblade_win_icon_extract_rgba((const uint8_t *)"lnk", 3u,
+                                                 48u, 48u, true, &pgen, &gw, &gh));
+        assert(aw == 48u && ah == 48u && bw == 48u && bh == 48u && gw == 48u && gh == 48u);
+        const uint8_t *ca = pa + (24u * 48u + 24u) * 4u;
+        const uint8_t *cb = pb + (24u * 48u + 24u) * 4u;
+        assert(ca[0] > 180u && ca[1] < 60u && ca[2] < 60u && ca[3] > 200u);
+        assert(cb[2] > 180u && cb[0] < 60u && cb[1] < 100u && cb[3] > 200u);
+        assert(memcmp(pa, pb, 48u * 48u * 4u) != 0);
+        assert(memcmp(pa, pgen, 48u * 48u * 4u) != 0);
+        assert(memcmp(pb, pgen, 48u * 48u * 4u) != 0);
+        switchblade_win_icon_free(pa);
+        switchblade_win_icon_free(pb);
+        switchblade_win_icon_free(pgen);
+
+        // Distinct atlas cache entries even though both shortcuts target the same exe.
+        UiWinIconAtlas *atlas = blood_win_icon_atlas_create();
+        assert(atlas != NULL);
+        UiWinIconTile ta = {0}, tb = {0};
+        assert(blood_win_icon_atlas_lookup(atlas, GUI2_ICON_FILE_PATH, 0,
+                                           (const uint8_t *)u8_a, (uint32_t)(na - 1),
+                                           32u, 32u, 0, 1.0f, &ta));
+        assert(blood_win_icon_atlas_lookup(atlas, GUI2_ICON_FILE_PATH, 0,
+                                           (const uint8_t *)u8_b, (uint32_t)(nb - 1),
+                                           32u, 32u, 0, 1.0f, &tb));
+        assert(ta.u0 != tb.u0 || ta.v0 != tb.v0);
+        blood_win_icon_atlas_destroy(atlas);
+
+        // Environment-variable icon location expands and succeeds.
+        {
+            write_test_lnk(lnk_misc, shared_exe, NULL, L"%SystemRoot%\\explorer.exe", 0);
+            uint8_t *rgba = NULL;
+            uint32_t w = 0u, h = 0u;
+            bool unsafe = false, avoid_io = false;
+            assert(sbw_test_lnk_icon_wide(lnk_misc, 32u, true, &rgba, &w, &h, &unsafe, &avoid_io));
+            assert(!unsafe && !avoid_io && rgba != NULL && w > 0u && h > 0u);
+            switchblade_win_icon_free(rgba);
+        }
+
+        // Shortcut without an explicit icon location defers to shell first and still extracts.
+        {
+            write_test_lnk(lnk_misc, shared_exe, NULL, NULL, 0);
+            uint8_t *rgba = NULL;
+            uint32_t w = 0u, h = 0u;
+            bool unsafe = false, avoid_io = false;
+            assert(!sbw_test_lnk_icon_wide(lnk_misc, 32u, true, &rgba, &w, &h, &unsafe, &avoid_io));
+            assert(!unsafe && !avoid_io && rgba == NULL);
+            assert(switchblade_win_icon_extract_rgba((const uint8_t *)u8_misc, (uint64_t)(nm - 1),
+                                                     32u, 32u, true, &rgba, &w, &h));
+            assert(rgba != NULL && count_visible(rgba, w, h) > 0u);
+            switchblade_win_icon_free(rgba);
+        }
+
+        // Unsafe GetIconLocation paths are rejected without network access.
+        static const wchar_t *const bad_locs[] = {
+            L"\\\\192.0.2.1\\share\\x.ico",
+            L"//192.0.2.1/share/x.ico",
+            L"\\\\?\\UNC\\192.0.2.1\\share\\x.ico",
+            L"\\\\.\\pipe\\sb-nonexistent.ico",
+            L"C:\\Windows\\explorer.exe:stream",
+            L"relative\\icon.ico",
+        };
+        for (size_t i = 0u; i < sizeof(bad_locs) / sizeof(bad_locs[0]); i++) {
+            write_test_lnk(lnk_misc, shared_exe, NULL, bad_locs[i], 0);
+            uint8_t *rgba = NULL;
+            uint32_t w = 0u, h = 0u;
+            bool unsafe = false, avoid_io = false;
+            ULONGLONG t0 = GetTickCount64();
+            bool ok = sbw_test_lnk_icon_wide(lnk_misc, 32u, true, &rgba, &w, &h, &unsafe, &avoid_io);
+            ULONGLONG dt = GetTickCount64() - t0;
+            assert(!ok && rgba == NULL && unsafe && !avoid_io);
+            assert(dt < 1000u);
+        }
+
+        // A UNC .lnk path itself is rejected without touching the network.
+        {
+            uint8_t *rgba = NULL;
+            uint32_t w = 0u, h = 0u;
+            bool unsafe = false, avoid_io = false;
+            ULONGLONG t0 = GetTickCount64();
+            bool ok = sbw_test_lnk_icon_wide(L"\\\\192.0.2.1\\share\\profile.lnk", 32u, true,
+                                             &rgba, &w, &h, &unsafe, &avoid_io);
+            ULONGLONG dt = GetTickCount64() - t0;
+            assert(!ok && rgba == NULL && unsafe && avoid_io);
+            assert(dt < 1000u);
+        }
+
+        (void)DeleteFileW(lnk_a);
+        (void)DeleteFileW(lnk_b);
+        (void)DeleteFileW(lnk_misc);
+        (void)DeleteFileW(ico_a);
+        (void)DeleteFileW(ico_b);
+        if (SUCCEEDED(com_hr)) CoUninitialize();
+        printf("  .lnk custom profile .ico & safety ok\n");
+    }
+
+    // 17. #1573: JPEG EXIF orientation (1, 3, 6, 8) and XMP-only tiff:Orientation (3)
+    // decode upright through the file-search row thumbnail path (icon_only = true).
+    {
+        HRESULT com_hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+        wchar_t tmp_dir[MAX_PATH];
+        DWORD tn = GetTempPathW(MAX_PATH, tmp_dir);
+        assert(tn > 0u && tn < MAX_PATH - 48u);
+        uint8_t *jpg = NULL;
+        size_t jpg_len = 0u;
+        encode_quad_jpeg(&jpg, &jpg_len);
+
+        struct { uint8_t orient; uint32_t ww; uint32_t wh; char tl, tr, bl, br; } cases[] = {
+            { 1u, 64u, 32u, 'R', 'G', 'B', 'W' },
+            { 3u, 64u, 32u, 'W', 'B', 'G', 'R' },
+            { 6u, 32u, 64u, 'B', 'R', 'W', 'G' },
+            { 8u, 32u, 64u, 'G', 'W', 'R', 'B' },
+        };
+        for (size_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            uint8_t exif[32] = {
+                'E', 'x', 'i', 'f', 0x00, 0x00,
+                'I', 'I', 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00,
+                0x01, 0x00,
+                0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00,
+                cases[i].orient, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00,
+            };
+            wchar_t path[MAX_PATH];
+            swprintf(path, MAX_PATH, L"%lssb_exif_%lu_%u.jpg",
+                     tmp_dir, (unsigned long)GetCurrentProcessId(), (unsigned)cases[i].orient);
+            write_jpeg_with_app1(path, jpg, jpg_len, exif, sizeof(exif));
+            char u8[MAX_PATH * 4];
+            int un = WideCharToMultiByte(CP_UTF8, 0u, path, -1, u8, (int)sizeof(u8), NULL, NULL);
+            assert(un > 1);
+            uint8_t *rgba = NULL;
+            uint32_t w = 0u, h = 0u;
+            assert(switchblade_win_icon_extract_rgba((const uint8_t *)u8, (uint64_t)(un - 1),
+                                                     0u, 0u, true, &rgba, &w, &h));
+            assert(rgba != NULL && w == cases[i].ww && h == cases[i].wh);
+            assert_quad_color(rgba, w, w / 4u, h / 4u, cases[i].tl);
+            assert_quad_color(rgba, w, (w * 3u) / 4u, h / 4u, cases[i].tr);
+            assert_quad_color(rgba, w, w / 4u, (h * 3u) / 4u, cases[i].bl);
+            assert_quad_color(rgba, w, (w * 3u) / 4u, (h * 3u) / 4u, cases[i].br);
+            switchblade_win_icon_free(rgba);
+
+            if (cases[i].orient == 1u) {
+                IShellItemImageFactory *sif = NULL;
+                if (SUCCEEDED(SHCreateItemFromParsingName(path, NULL, &IID_IShellItemImageFactory, (void **)&sif)) && sif) {
+                    SIZE sz = { 64, 64 };
+                    HBITMAP hbm = NULL;
+                    if (SUCCEEDED(IShellItemImageFactory_GetImage(
+                            sif, sz, SIIGBF_THUMBNAILONLY | SIIGBF_RESIZETOFIT, &hbm)) && hbm) {
+                        uint8_t *srgba = NULL;
+                        uint32_t sw = 0u, sh = 0u;
+                        assert(sbw_test_hbitmap_to_rgba(hbm, &srgba, &sw, &sh));
+                        assert(srgba != NULL && sw >= 8u && sh >= 8u);
+                        assert_quad_color(srgba, sw, sw / 4u, sh / 4u, 'R');
+                        assert_quad_color(srgba, sw, (sw * 3u) / 4u, sh / 4u, 'G');
+                        assert_quad_color(srgba, sw, sw / 4u, (sh * 3u) / 4u, 'B');
+                        assert_quad_color(srgba, sw, (sw * 3u) / 4u, (sh * 3u) / 4u, 'W');
+                        switchblade_win_icon_free(srgba);
+                        DeleteObject(hbm);
+                    }
+                    IShellItemImageFactory_Release(sif);
+                }
+            }
+            (void)DeleteFileW(path);
+        }
+
+        // XMP-only tiff:Orientation="3" (no EXIF IFD0 tag 274) via System.Photo.Orientation.
+        {
+            static const char xmp_ns[] = "http://ns.adobe.com/xap/1.0/";
+            static const char xmp_xml[] =
+                "<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>"
+                "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">"
+                "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+                "<rdf:Description rdf:about=\"\" xmlns:tiff=\"http://ns.adobe.com/tiff/1.0/\" tiff:Orientation=\"3\"/>"
+                "</rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>";
+            uint8_t xmp[sizeof(xmp_ns) + sizeof(xmp_xml) - 1u];
+            memcpy(xmp, xmp_ns, sizeof(xmp_ns));
+            memcpy(xmp + sizeof(xmp_ns), xmp_xml, sizeof(xmp_xml) - 1u);
+            wchar_t path[MAX_PATH];
+            swprintf(path, MAX_PATH, L"%lssb_xmp_%lu_3.jpg",
+                     tmp_dir, (unsigned long)GetCurrentProcessId());
+            write_jpeg_with_app1(path, jpg, jpg_len, xmp, sizeof(xmp));
+            char u8[MAX_PATH * 4];
+            int un = WideCharToMultiByte(CP_UTF8, 0u, path, -1, u8, (int)sizeof(u8), NULL, NULL);
+            assert(un > 1);
+            uint8_t *rgba = NULL;
+            uint32_t w = 0u, h = 0u;
+            assert(switchblade_win_icon_extract_rgba((const uint8_t *)u8, (uint64_t)(un - 1),
+                                                     0u, 0u, true, &rgba, &w, &h));
+            assert(rgba != NULL && w == 64u && h == 32u);
+            assert_quad_color(rgba, w, w / 4u, h / 4u, 'W');
+            assert_quad_color(rgba, w, (w * 3u) / 4u, h / 4u, 'B');
+            assert_quad_color(rgba, w, w / 4u, (h * 3u) / 4u, 'G');
+            assert_quad_color(rgba, w, (w * 3u) / 4u, (h * 3u) / 4u, 'R');
+            switchblade_win_icon_free(rgba);
+            (void)DeleteFileW(path);
+        }
+
+        free(jpg);
+        if (SUCCEEDED(com_hr)) CoUninitialize();
+        printf("  JPEG EXIF & XMP orientation ok\n");
     }
 
     switchblade_win_icons_shutdown();

@@ -48,13 +48,15 @@ priv fn register_preferred_hotkey(host: HostHandle, platform: Platform, opts: Cl
 }
 
 /// Initialize domain state against an existing native panel. Release uses this same boot path.
-pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_host: bool) -> (LauncherState, LauncherViewState) needs { AppServices, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Env } {
+pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_host: bool) -> (LauncherState, LauncherViewState) needs { AppServices, std.os.Libc, DarwinIoPolicy, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Env } {
     let platform = Platform.detect()
     let offscreen = options.demo || options.headless
     let user_home = get_home_dir()
     let xdg_config_home = std.os.env("XDG_CONFIG_HOME") ?? ""
     let xdg_state_home = std.os.env("XDG_STATE_HOME") ?? ""
+    let xdg_desktop_dir = std.os.env("XDG_DESKTOP_DIR") ?? ""
     let xdg_download_dir = std.os.env("XDG_DOWNLOAD_DIR") ?? ""
+    let xdg_documents_dir = std.os.env("XDG_DOCUMENTS_DIR") ?? ""
     let moz_legacy_home = (std.os.env("MOZ_LEGACY_HOME") ?? "") == "1"
     let home = get_store_home_dir()
     let is_dev_bin = args.len() > 0 && brand_is_dev_binary(args[0])
@@ -139,7 +141,8 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
     } else if overrides_raw.len() == 0 {
         OverrideStore.new()
     } else {
-        OverrideStore.decode_tsv(overrides_raw)
+        let sys_drive = if platform.is_windows() { win_system_drive_letter(win_env) } else { 0 }
+        OverrideStore.decode_tsv_on(overrides_raw, platform, sys_drive)
     }
     let first_run = onboarding_first_run(FirstRunCheck {
         offscreen,
@@ -152,16 +155,17 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
     apply_first_run_defaults(mut overrides, platform, first_run)
     let start_mode = if first_run { ViewMode.Onboarding } else { options.initial_mode }
     let defer_file_index = onboarding_defers_file_index(offscreen, start_mode)
-    // On a visible live Windows launch of the default home root, defer the initial 40k-file walk to
-    // the background app_run_file_scan worker so frame 0 and control.sock respond right away.
-    let bg_file_index = !offscreen && !defer_file_index && !early_quit && platform.is_windows() && !options.start_hidden && custom_roots.len() == 0
+    // On a visible live macOS or Windows launch of the default home root, defer the initial 40k-file
+    // walk to the background app_run_file_scan worker so the hotkey, frame 0 and control.sock respond right away.
+    let bg_file_index = !offscreen && !defer_file_index && !early_quit && (platform.is_windows() || platform.is_macos()) && !options.start_hidden && custom_roots.len() == 0
     let t_files0 = std.sys.Clock.now()
     let idx = if early_quit || defer_file_index || bg_file_index {
         SearchIndex.from_entries([])
     } else if offscreen {
         SearchIndex.from_entries(demo_file_entries())
     } else {
-        index_files_soa_configured(user_home, custom_roots, INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES, win_env, FileIgnoreFilter.from_overrides(overrides, platform), overrides.file_include_folders)
+        let xdg_env = XdgDirsEnv { config_home: xdg_config_home.clone(), desktop_dir: xdg_desktop_dir.clone(), download_dir: xdg_download_dir.clone(), documents_dir: xdg_documents_dir.clone() }
+        index_files_soa_live(user_home, custom_roots, INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES, win_env, FileIgnoreFilter.from_overrides(overrides, platform), overrides.file_include_folders, xdg_env)
     }
     let t_files1 = std.sys.Clock.now()
     let files_ms = (t_files1 - t_files0) / 1_000_000
@@ -199,25 +203,31 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         if loaded.read_failed { app_log(mut boot_logs, "switchblade: could not read widgets.tsv; leaving file untouched") }
         loaded
     }
-    let clipboard = if offscreen {
-        ClipboardHistory.demo(now_epoch_s())
+    let (clipboard, boot_clip_key) = if offscreen {
+        (ClipboardHistory.demo(now_epoch_s()), Vec.new<u8>())
     } else {
-        let loaded = load_clipboard_history(home)
-        if loaded.read_failed {
+        let (loaded, key, recover_note) = clip_boot_load_and_recover(home, mut overrides)
+        if recover_note.len() > 0 { app_log(mut boot_logs, recover_note) }
+        if loaded.locked_reason.len() > 0 {
+            app_log(mut boot_logs, "switchblade: clipboard.tsv is locked: ${loaded.locked_reason}")
+        } else if loaded.read_failed {
             app_log(mut boot_logs, "switchblade: could not read clipboard.tsv; leaving file and cached images untouched")
         }
-        loaded
+        (loaded, key)
     }
     let weather = WeatherState.new()
-    let (locale, locale_currency) = if offscreen {
+    let (locale, locale_currency, locale_tag, tz_name) = if offscreen {
         weather.units = options.proof_weather_units
-        (LocaleFormat {}, DEFAULT_CURRENCY)
+        (LocaleFormat {}, DEFAULT_CURRENCY, "en-US", "")
     } else {
         let locale_raw = host_weather_locale()
         load_weather_prefs(home, mut weather, locale_raw)
         if weather.prefs_read_failed { app_log(mut boot_logs, "switchblade: could not read weather.tsv; leaving file untouched") }
         let cached_wx = load_weather_cache_tsv(home)
-        if cached_wx.len() > 0 { WeatherState.restore_cache(mut weather, cached_wx) }
+        if cached_wx.len() > 0 {
+            WeatherState.restore_cache(mut weather, cached_wx)
+            WeatherState.relabel_for_now(mut weather, now_epoch_s())
+        }
         let loc_env = LocaleEnv {
             lc_all: std.os.env("LC_ALL") ?? "",
             lc_time: std.os.env("LC_TIME") ?? "",
@@ -225,7 +235,8 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
             lc_monetary: std.os.env("LC_MONETARY") ?? "",
             lang: std.os.env("LANG") ?? "",
         }
-        locale_resolve(locale_raw, loc_env)
+        let (fmt, ccy) = locale_resolve(locale_raw, loc_env)
+        (fmt, ccy, locale_resolve_tag(locale_raw, loc_env), locale_resolve_tz(locale_raw, std.os.env("TZ") ?? ""))
     }
     if !offscreen { locale_apply_default_currency(mut overrides, locale_currency) }
     let chat = if options.demo && options.initial_mode is ViewMode.Chat {
@@ -256,7 +267,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
     } else {
         load_custom_theme(ThemePaths { home: home.clone(), user_home: user_home.clone(), xdg_state_home: xdg_state_home.clone(), xdg_config_home: xdg_config_home.clone() }, platform, CustomTheme {})
     }
-    host_sync_glass(host, custom_theme.apply_glass(glass), glass_slots)
+    let glass_backdrop_applied = host_sync_glass(host, custom_theme.apply_glass(glass), glass_slots)
     let knobs_open = if options.start_knobs && !options.headless { host_toggle_knobs(host, 1) } else { false }
     let upd_mode = if options.demo { UpdateRunMode.Demo } else if options.headless { UpdateRunMode.Headless } else { UpdateRunMode.Live }
     let updater = if dev_mode { UpdateState.new_off() } else { app_init_updater(home, overrides, upd_mode, now_epoch_s(), std.sys.Clock.now()) }
@@ -277,6 +288,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
     } else {
         rates_decode_cache_tsv(load_rates_cache_tsv(home))
     }
+    let scripts_scan_path = overrides.scripts_scan_path && platform.is_linux()
     let st = LauncherState {
         platform,
         home: home.clone(),
@@ -292,14 +304,19 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         calc_history,
         rt: HostRuntimeState {
             user_home: user_home.clone(),
+            clip_enc_key: boot_clip_key,
             xdg_config_home,
             xdg_state_home,
+            xdg_desktop_dir,
             xdg_download_dir,
+            xdg_documents_dir,
             moz_legacy_home,
             custom_roots,
             win_env,
             tz_offset_s: host_tz_offset_s(),
+            tz_name,
             locale,
+            locale_tag,
             locale_currency,
             headless_daemon: options.headless_daemon,
             allow_private: options.allow_private,
@@ -313,6 +330,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         panel: PanelSessionState {
             reduced_motion: if options.headless { false } else { host_should_reduce_motion() },
             glass,
+            glass_backdrop_applied,
             glass_slots, system_dark,
             custom_theme,
             knobs_open,
@@ -332,7 +350,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
             emoji_favorites,
             quicklinks: if offscreen { demo_quicklinks() } else { merge_quicklinks_tsv(load_quicklinks_tsv_raw(home)) },
             snippets: if offscreen { SnippetStore.demo() } else { load_snippet_store(home) },
-            scripts: if offscreen { ScriptCatalog.demo() } else { ScriptCatalog.load_from_dir(home) },
+            scripts: if offscreen { ScriptCatalog.demo() } else { ScriptCatalog.load_from_dir(home, scripts_scan_path) },
             exts: if offscreen || options.synthetic_catalog { ext_demo_registry(platform, personal_ai) } else { ExtRegistry.load_for(home, cat, platform) },
         },
         live: LiveWidgetsState {
@@ -359,13 +377,19 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         app_clip_apply_limits(mut st, host, boot_now_s)
         st.live.timers = timers_load_from_disk(st.home, boot_now_s)
         if st.live.timers.read_failed { app_log(mut st.logs, "switchblade: could not read timers.tsv; leaving file untouched") }
-        missed_toast = timers_notify_missed(mut st.live.timers, host, st.run_mode(), boot_now_s, st.rt.tz_offset_s)
-        if missed_toast.len() > 0 { timers_save_to_disk(st.home, st.live.timers) }
+        timers_sync_due_tz(mut st.live.timers, boot_now_s, st.rt.tz_offset_s)
+        missed_toast = timers_notify_missed(mut st.live.timers, host, st.run_mode(), boot_now_s, st.rt.tz_offset_s, st.rt.locale)
+        if missed_toast.len() > 0 { let _ = timers_save_to_disk(st.home, st.live.timers) }
         app_tr_load_prefs(mut st)
+        let clip_enc = clip_encrypt_active(st)
+        st.live.http.lp.skip_media = clip_enc
+        KeyStore.blob_set_capture(clip_enc)
         ClipboardHistory.set_recording(mut st.clipboard, st.overrides.clip_enabled)
         host_clipboard_watch(host, st.clipboard.recording)
-        for p in ClipboardHistory.pending_ocr_paths(st.clipboard) {
-            let _ = host_ocr_image(host, p)
+        if !clip_enc {
+            for p in ClipboardHistory.pending_ocr_paths(st.clipboard) {
+                let _ = host_ocr_image(host, p)
+            }
         }
     }
     let vs = LauncherViewState.new()
@@ -386,6 +410,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
     app_audio_reload(mut st)
     st.dict.tab = options.initial_dict_tab
     app_enter_mode(mut st, mut vs, host, start_mode)
+    if st.clipboard.locked_reason.len() > 0 { app_set_toast(mut st, st.clipboard.locked_reason.clone(), std.sys.Clock.now()) }
     if missed_toast.len() > 0 { app_set_toast(mut st, missed_toast, std.sys.Clock.now()) }
     if !offscreen && platform.is_windows() && hk_note == "Ctrl+Space (Alt+Space taken)" {
         app_set_toast(mut st, "Alt+Space is taken — using Ctrl+Space", std.sys.Clock.now())
@@ -479,11 +504,17 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         if st.mode is ViewMode.Settings {
             if settings_section_from_slug(options.proof_settings_tab) is .Some(sec) {
                 st.panel.settings.tab = settings_effective_tab(sec, st.platform)
+            } else if settings_group_from_slug(options.proof_settings_tab) is .Some(grp) {
+                app_open_settings_group_on_tab(mut st, grp, 0)
             }
-            st.panel.settings.page = if options.proof_settings_page.starts_with("pi-") {
-                pi_proof_settings_page(options.proof_settings_page)
-            } else {
-                proof_settings_page(options.proof_settings_page)
+            if options.proof_settings_page.len() > 0 {
+                if settings_group_from_slug(options.proof_settings_page) is .Some(grp) {
+                    app_open_settings_group_on_tab(mut st, grp, 0)
+                } else if options.proof_settings_page.starts_with("pi-") {
+                    st.panel.settings.page = pi_proof_settings_page(options.proof_settings_page)
+                } else {
+                    st.panel.settings.page = proof_settings_page(options.proof_settings_page)
+                }
             }
             if st.panel.settings.page is SettingsPage.Hyperkey { config: cfg, sel, note, status, .. } {
                 let page = SettingsPage.Hyperkey { config: cfg, sel, note: note.clone(), platform: st.platform, status }
@@ -502,7 +533,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
             if options.proof_settings_page.starts_with("aliases") {
                 if options.proof_settings_page == "aliases-empty" { st.overrides.aliases = [] }
                 app_open_aliases_page(mut st)
-                if options.proof_settings_page == "aliases-edit" { app_aliases_page_key(mut st, KEY_RETURN, 0) }
+                if options.proof_settings_page == "aliases-edit" { app_aliases_page_key(mut st, KEY_RETURN, 0, 0) }
             }
         }
         if options.proof_card == "open-with" {

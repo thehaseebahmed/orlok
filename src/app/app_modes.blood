@@ -10,7 +10,7 @@ priv fn clip_selected_item_idx(st: LauncherState) -> Option<u64> {
 
 priv const CLIP_SAVE_FAILED_TOAST: str = "Could not save clipboard history"
 
-priv fn app_after_clip_used(mut st: LauncherState, cid: ClipId, toast: str, now_ns: u64) needs { Store, std.sys.Clock } {
+priv fn app_after_clip_used(mut st: LauncherState, cid: ClipId, toast: str, now_ns: u64) needs { Store, KeyStore, crypto.Crypto, std.sys.Clock } {
     let _ = ClipboardHistory.promote(mut st.clipboard, cid, now_epoch_s())
     let _ = app_save_clipboard(st)
     app_refresh_clip_keep(mut st, .Some(cid))
@@ -18,6 +18,17 @@ priv fn app_after_clip_used(mut st: LauncherState, cid: ClipId, toast: str, now_
 }
 
 /// Toggle pin on the selected Clipboard row and glide the list to its new order.
+priv fn app_clamp_clip_selection(mut st: LauncherState) {
+    let n = st.input.clip_indices.len()
+    if n == 0 {
+        st.selected = 0
+        st.scroll_y = 0.0
+    } else {
+        if st.selected >= n { st.selected = n - 1 }
+        app_reveal_clip_selection(mut st)
+    }
+}
+
 priv fn app_toggle_clip_pin(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
     let ci = clip_selected_item_idx(st) ?? return ()
     let cid = st.clipboard.items[ci].id
@@ -85,21 +96,24 @@ priv fn app_exec_clip_action(mut st: LauncherState, host: HostHandle, action: Ro
             let is_img = ckind is ClipKind.Image
             let ok = if is_img {
                 let ipath = st.clipboard.items[ci].image_path.clone()
-                host_write_clipboard_image(host, ipath)
+                app_clip_ensure_image_staged(st, ipath) && host_write_clipboard_image(host, ipath)
             } else {
                 app_copy_clip_text(st, host, ci)
-                true
             }
             if ok {
                 host_haptic(host, HapticKind.Alignment)
                 app_after_clip_used(mut st, cid, if is_img { "Copied image" } else { "Copied clip" }, now_ns)
             } else {
-                app_set_toast(mut st, "Image file missing", now_ns)
+                app_set_toast(mut st, if is_img { "Image file missing" } else { "Couldn’t copy to clipboard" }, now_ns)
             }
         }
         RowActionKind.QuickLook => {
             if live_io && (ckind is ClipKind.Image) {
-                if !app_quicklook_toggle(mut st, host, st.clipboard.items[ci].image_path) { app_set_toast(mut st, "Image file missing", now_ns) }
+                if clip_encrypt_active(st) {
+                    app_set_toast(mut st, "Quick Look is unavailable while clipboard encryption is on", now_ns)
+                } else if !app_quicklook_toggle(mut st, host, st.clipboard.items[ci].image_path) {
+                    app_set_toast(mut st, "Image file missing", now_ns)
+                }
             }
         }
         RowActionKind.CopyOcrText => if ckind is ClipKind.Image {
@@ -140,7 +154,12 @@ priv fn app_exec_clip_action(mut st: LauncherState, host: HostHandle, action: Ro
             }
             let now_pin = ClipboardHistory.is_pinned(st.clipboard, cid)
             host_haptic(host, HapticKind.Alignment)
-            app_refresh_clip_keep(mut st, .Some(cid))
+            if !now_pin && st.input.clip_filter == ClipFilter.Pinned {
+                app_refresh_clip_keep(mut st, .None)
+                app_clamp_clip_selection(mut st)
+            } else {
+                app_refresh_clip_keep(mut st, .Some(cid))
+            }
             app_set_toast(mut st, if now_pin { "Pinned" } else { "Unpinned" }, now_ns)
         }
         RowActionKind.DeleteClip => {
@@ -153,14 +172,7 @@ priv fn app_exec_clip_action(mut st: LauncherState, host: HostHandle, action: Ro
             }
             app_unlink_evicted_clip_files(mut st)
             app_refresh_clip_keep(mut st, .None)
-            let n = st.input.clip_indices.len()
-            if n == 0 {
-                st.selected = 0
-                st.scroll_y = 0.0
-            } else {
-                if st.selected >= n { st.selected = n - 1 }
-                app_reveal_clip_selection(mut st)
-            }
+            app_clamp_clip_selection(mut st)
             app_set_toast(mut st, "Deleted", now_ns)
         }
         RowActionKind.SaveClipSnippet => app_clip_save_snippet(mut st, ci, now_ns)
@@ -267,7 +279,7 @@ priv fn app_exec_pid_port_action(mut st: LauncherState, mut vs: LauncherViewStat
 
 priv fn build_process_view_actions(st: LauncherState) -> Vec<RowAction> {
     let out: Vec<RowAction> = if st.selected < st.live.proc_indices.len() {
-        build_process_port_actions(st.live.procs[st.live.proc_indices[st.selected]].port)
+        build_process_port_actions(proc_matched_port(st.live.procs[st.live.proc_indices[st.selected]], st.query))
     } else { [] }
     act_push_refresh(mut out, RowActionKind.ProcessRefresh, "Refresh Processes")
     if st.query.len() == 0 && st.live.proc_indices.len() > 1 {
@@ -294,7 +306,7 @@ priv fn app_exec_proc_action(mut st: LauncherState, mut vs: LauncherViewState, h
         app_refresh_processes(mut st, mut vs, host, now_ns)
     } else if st.selected < st.live.proc_indices.len() {
         let proc = st.live.procs[st.live.proc_indices[st.selected]]
-        app_exec_pid_port_action(mut st, mut vs, host, proc.pid, proc.port, action, now_ns)
+        app_exec_pid_port_action(mut st, mut vs, host, proc.pid, proc_matched_port(proc, st.query), action, now_ns)
     }
 }
 
@@ -414,8 +426,10 @@ priv fn app_camera_copy_scan(mut st: LauncherState, host: HostHandle, now_ns: u6
     if !CameraState.has_scan(st.live.cam) { return () }
     let payload = st.live.cam.scan_payload.clone()
     let kind = if st.live.cam.scan_kind.len() > 0 { st.live.cam.scan_kind.clone() } else { "Code" }
+    if !host_write_clipboard(host, payload) {
+        return app_set_toast(mut st, "Couldn’t copy to clipboard", now_ns)
+    }
     st.live.cam.scan_last_copied = payload.clone()
-    host_write_clipboard(host, payload)
     host_haptic(host, HapticKind.Generic)
     app_set_toast(mut st, "Copied $kind", now_ns)
     st.dirty = true
@@ -615,6 +629,9 @@ priv fn find_command_row_ix(rows: Vec<DisplayRow>, uri_key: str) -> Option<u64> 
 /// Root widget strip (shown on empty Root and as a live preview inside ViewMode.Widgets).
 priv fn app_sync_live_widgets(mut st: LauncherState, now_s: i64) {
     WidgetConfig.sync_plugins(mut st.live.widgets_cfg, st.live.plugin_root.plugin_widgets)
+    if st.is_live() {
+        WeatherState.relabel_for_now(mut st.weather, now_s)
+    }
     let empty_root = root_is_empty(st)
     let show_strip = empty_root || st.mode is ViewMode.Widgets
     // A result can insert a card ahead of the one under keyboard focus.

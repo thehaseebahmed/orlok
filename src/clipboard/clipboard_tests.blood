@@ -710,6 +710,7 @@ test "pinned image clips render both their thumbnail and a trailing pin indicato
             CatalogIndex.demo(),
             ix,
             FrameOptions { mode: ViewMode.Clipboard, headless: true, reduced_motion: true },
+            false,
             "",
             0.0,
             0,
@@ -752,4 +753,12 @@ test "macOS paste-back checks Secure Event Input, tags TransientType, and restor
             assert desktop.contains(needle)
         }
     }
+}
+
+test "clipboard size label uses singular for one character" {
+    assert clip_size_label(1, 0) == "0 chars"
+    assert clip_size_label(1, 1) == "1 char"
+    assert clip_size_label(1, 2) == "2 chars"
+    assert clip_size_label(2, 1) == "2 lines · 1 char"
+    assert clip_size_label(2, 5) == "2 lines · 5 chars"
 }

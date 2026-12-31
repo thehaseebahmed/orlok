@@ -221,9 +221,18 @@ void     sb_sh_xcb_xkb_reload(LinuxShell *s, bool force);
 void     sb_sh_xcb_xkb_handle_event(LinuxShell *s, const xcb_generic_event_t *ev);
 
 // Single-instance daemon socket + CLI parsing (shell_linux_daemon.c)
-bool sb_sh_resolve_daemon_sock_path(char *out, size_t out_sz, bool create_dir);
-bool sb_sh_send_daemon_cmd(const char *sock_path, const char *cmd);
-int  sb_sh_bind_daemon_socket(const char *sock_path);
+typedef enum SbDaemonCmdStatus {
+    SB_DAEMON_CMD_OK = 0,
+    SB_DAEMON_CMD_BUSY,
+    SB_DAEMON_CMD_UNREACHABLE,
+    SB_DAEMON_CMD_ERROR,
+} SbDaemonCmdStatus;
+
+bool              sb_sh_resolve_daemon_sock_path(char *out, size_t out_sz, bool create_dir);
+SbDaemonCmdStatus sb_sh_send_daemon_cmd_status(const char *sock_path, const char *cmd);
+bool              sb_sh_send_daemon_cmd(const char *sock_path, const char *cmd);
+int               sb_sh_bind_daemon_socket(const char *sock_path);
+bool              sb_sh_claim_daemon_socket(LinuxShell *s);
 void sb_sh_parse_argv(LinuxShell *s, int argc, const char *const *argv, const char *env_ctl, bool *want_quit);
 void sb_sh_parse_cmdline(LinuxShell *s, bool *want_quit);
 void sb_sh_handle_daemon_clients(LinuxShell *s);

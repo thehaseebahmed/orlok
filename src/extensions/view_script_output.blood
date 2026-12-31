@@ -197,7 +197,8 @@ priv fn app_script_output_scroll(mut st: LauncherState, dy: f32, now_ns: u64) ->
 priv fn app_script_output_copy(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Clipboard } {
     if st.overlay.script_out.text.len() == 0 { return () }
     let text = st.overlay.script_out.text.clone()
-    let msg = "Copied output (${std.text.char_count(text)} chars)"
+    let n = std.text.char_count(text)
+    let msg = if n == 1 { "Copied output (1 char)" } else { "Copied output ($n chars)" }
     app_copy_to_clipboard(mut st, host, text, msg, now_ns)
 }
 

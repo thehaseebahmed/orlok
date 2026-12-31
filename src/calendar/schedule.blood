@@ -489,7 +489,7 @@ pub fn ScheduleState.rebuild_rows(mut sc: ScheduleState, query: str, now_s: i64,
         let ok = if terms.len() == 0 {
             true
         } else {
-            let hay = std.text.lower("${ev.title} ${ev.cal_name} ${ev.location}")
+            let hay = idx_lower("${ev.title} ${ev.cal_name} ${ev.location}")
             for t in terms {
                 if find_sub_from(hay, t, 0) is .None { break false }
             } else {

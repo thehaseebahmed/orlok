@@ -32,7 +32,7 @@ pub enum DeepLinkPolicy {
     RunBackground,
     /// Reveal Root with the command selected (never executed, never pre-armed).
     Stage,
-    /// Refuse from URLs; callers must use `switchblade ctl` or the UI directly.
+    /// Refuse from URLs; callers must use the `switchblade` CLI or the UI directly.
     Deny,
 }
 
@@ -63,6 +63,7 @@ pub enum DeepLink {
         mode: ViewMode,
         query: str,
         settings_tab: Option<SettingsSection>,
+        settings_group: Option<SettingsGroup> = .None,
     },
     /// Reveal the panel and run a view/editor-opening `SystemAction` (`DeepLinkPolicy.Open`).
     OpenCommand {
@@ -226,7 +227,7 @@ pub fn deep_link_action_policy(action: SystemAction) -> DeepLinkPolicy {
         | SystemAction.WindowMaximize | SystemAction.WindowAlmostMaximize
         | SystemAction.WindowMaximizeWidth | SystemAction.WindowMaximizeHeight
         | SystemAction.WindowCenter | SystemAction.WindowReasonableSize | SystemAction.WindowRestore
-        | SystemAction.WindowNextDisplay | SystemAction.WindowPreviousDisplay
+        | SystemAction.WindowNextDisplay | SystemAction.WindowPreviousDisplay | SystemAction.WindowDisplayBelow
         | SystemAction.WindowMakeLarger | SystemAction.WindowMakeSmaller
         | SystemAction.WindowMoveUp | SystemAction.WindowMoveDown
         | SystemAction.WindowMoveLeft | SystemAction.WindowMoveRight
@@ -250,7 +251,7 @@ pub fn deep_link_action_policy(action: SystemAction) -> DeepLinkPolicy {
         SystemAction.Sleep | SystemAction.SleepDisplays | SystemAction.LockScreen
         | SystemAction.StartScreenSaver | SystemAction.Restart | SystemAction.ShutDown
         | SystemAction.LogOut | SystemAction.EmptyTrash | SystemAction.EjectAllDisks
-        | SystemAction.RestartFrontmostApp | SystemAction.ResetAllRanking | SystemAction.UnhideItems
+        | SystemAction.QuitFrontmostApp | SystemAction.RestartFrontmostApp | SystemAction.ResetAllRanking | SystemAction.UnhideItems
         | SystemAction.QuitSwitchblade | SystemAction.DismissNotifications
         | SystemAction.ToggleMicMute | SystemAction.MediaCopyTrack | SystemAction.CopyLatestDownload
         | SystemAction.PickColor | SystemAction.ScreenOcr | SystemAction.SaveCurrentPage
@@ -337,6 +338,7 @@ priv fn deep_link_decode_component(raw: str) -> Result<str, DeepLinkError> {
 priv struct DeepLinkQuery {
     query: str = ""
     tab: Option<SettingsSection> = .None
+    group: Option<SettingsGroup> = .None
 }
 
 priv fn deep_link_parse_query(raw_q: str, allow_q: bool, allow_tab: bool) -> Result<DeepLinkQuery, DeepLinkError> {
@@ -375,8 +377,14 @@ priv fn deep_link_parse_query(raw_q: str, allow_q: bool, allow_tab: bool) -> Res
             if !deep_link_is_slug_segment(val) {
                 return .Err(DeepLinkError.InvalidTab { tab: val })
             }
-            let sec = settings_section_from_slug(val) ?? return .Err(DeepLinkError.InvalidTab { tab: val })
-            out.tab = .Some(sec)
+            if settings_section_from_slug(val) is .Some(sec) {
+                out.tab = .Some(sec)
+            } else if settings_group_from_slug(val) is .Some(grp) {
+                out.tab = .Some(grp.section())
+                out.group = .Some(grp)
+            } else {
+                return .Err(DeepLinkError.InvalidTab { tab: val })
+            }
             seen_tab = true
         } else {
             return .Err(DeepLinkError.UnknownParam { key: raw_key.clone() })
@@ -483,7 +491,7 @@ pub fn deep_link_parse(raw: str, options: DeepLinkParseOptions) -> Result<DeepLi
                 .Ok(q) => q
                 .Err(e) => return .Err(e)
             }
-            .Ok(DeepLink.OpenView { mode, query: qp.query, settings_tab: qp.tab })
+            .Ok(DeepLink.OpenView { mode, query: qp.query, settings_tab: qp.tab, settings_group: qp.group })
         }
         "command" => {
             let id = seg_opt ?? return .Err(DeepLinkError.Malformed { detail: "missing command id" })
@@ -575,6 +583,7 @@ priv fn app_deep_link_rebuild_root_local(mut st: LauncherState, mut vs: Launcher
     app_sync_query_metrics(mut st, host)
     dt_sync_memo(mut st.input.dt_memo, st.query)
     let now_s = now_epoch_s()
+    let _ = app_clip_prune_expired(mut st, now_s)
     let ctx = app_build_root_query_ctx(st, st.query, SearchScope.Root, MAX_RESULTS, now_s, st.input.dt_memo)
     st.live.stocks.quote = ctx.stock_quote.clone()
     st.rows = build_root_rows_borrowed(
@@ -665,10 +674,16 @@ pub fn app_dispatch_deep_link(
     now_ns: u64,
 ) -> Result<DeepLinkOutcome, DeepLinkError> needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     match link {
-        DeepLink.OpenView { mode, query, settings_tab } => {
+        DeepLink.OpenView { mode, query, settings_tab, settings_group } => {
             if !deep_link_view_support(mode).supports(st.platform) {
                 return .Err(DeepLinkError.UnsupportedPlatform {
                     target: "mode/${ctl_mode_name(mode)}",
+                    reason: st.platform.unavailable(),
+                })
+            }
+            if settings_group is .Some(grp) && !grp.support().supports(st.platform) {
+                return .Err(DeepLinkError.UnsupportedPlatform {
+                    target: "settings?tab=${grp.slug()}",
                     reason: st.platform.unavailable(),
                 })
             }
@@ -678,15 +693,19 @@ pub fn app_dispatch_deep_link(
                     reason: st.platform.unavailable(),
                 })
             }
-            if !st.visible { app_summon(mut st, mut vs, host, now_ns) }
             if !(st.overlay.card is PanelCard.None) { app_close_card(mut st) }
-            app_enter_mode(mut st, mut vs, host, mode)
+            if !st.visible { app_summon_mode(mut st, mut vs, host, mode, now_ns) }
+            else { app_enter_mode(mut st, mut vs, host, mode) }
             app_clear_root_back(mut st)
-            if mode is ViewMode.Settings && settings_tab is .Some(sec) {
-                st.panel.settings.tab = settings_effective_tab(sec, st.platform)
-                st.selected = 0
-                st.scroll_y = 0.0
-                st.dirty = true
+            if mode is ViewMode.Settings {
+                if settings_group is .Some(grp) {
+                    app_open_settings_group_on_tab(mut st, grp, 0)
+                } else if settings_tab is .Some(sec) {
+                    st.panel.settings.tab = settings_effective_tab(sec, st.platform)
+                    st.selected = 0
+                    st.scroll_y = 0.0
+                    st.dirty = true
+                }
             }
             app_deep_link_apply_query(mut st, mut vs, host, query, now_ns)
             LauncherViewState.settle_motion(mut vs)

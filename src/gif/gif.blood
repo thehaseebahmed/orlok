@@ -370,6 +370,15 @@ priv fn gif_install_hint(tool: GifTool, platform: Platform) -> str {
 }
 
 priv const GIF_TOO_LARGE_ERROR: str = "The video is larger than 200 MB."
+priv const GIF_EMPTY_RANGE_ERROR: str = "That time range is outside the video. Try an earlier start time."
+priv const GIF_NO_FRAMES_ERROR: str = "No video frames in that time range. Check that it’s inside the video."
+
+/// True when ffmpeg failed because the selected range produced zero video frames.
+priv fn gif_ffmpeg_empty_output(output: str) -> bool {
+    output.contains("Error writing trailer: Invalid argument")
+        || output.contains("Output file is empty, nothing was encoded")
+        || output.contains("Nothing was written into output file")
+}
 
 /// True when a run never started because its program is missing.
 priv fn gif_tool_missing(exit_code: u32, output: str) -> bool {
@@ -406,6 +415,7 @@ priv fn gif_tool_error(tool: GifTool, exit_code: u32, output: str, platform: Pla
         GifTool.Ffmpeg => if output.contains("No such filter: 'drawtext'") { "This ffmpeg can’t draw captions (no drawtext). Remove the caption or install an ffmpeg built with freetype." }
             else if output.contains("Invalid data found") || output.contains("does not contain any stream") { "That file isn’t a video ffmpeg can read." }
             else if output.contains("No such file or directory") { "The video file is missing." }
+            else if gif_ffmpeg_empty_output(output) { GIF_NO_FRAMES_ERROR }
             else if first.len() > 0 { "ffmpeg: $first" }
             else { "ffmpeg failed (exit $exit_code)." }
     }

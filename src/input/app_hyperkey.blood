@@ -136,10 +136,14 @@ priv fn app_hyperkey_change(mut st: LauncherState, host: HostHandle, sel: u64, f
     let row = HyperkeyRow.from_ix(sel)
     let next = hyperkey_apply_row_for(st.overrides.hyperkey, row, forward, st.platform)
     st.overrides.hyperkey = next
-    save_override_store(st.home, st.overrides)
+    let saved = !st.is_live() || try_save_override_store(st.home, st.overrides)
     app_hyperkey_sync(mut st, host)
     app_hyperkey_page_show(mut st, sel)
     host_haptic(host, HapticKind.Alignment)
+    if !saved {
+        app_set_toast(mut st, "Couldn't save settings", now_ns)
+        return ()
+    }
     if st.panel.hyperkey_status == HyperkeyStatus.Pending { return () }
     let note = hyperkey_page_note(st)
     app_set_toast(mut st, if note.len() > 0 { note } else { hyperkey_change_toast_for(next, row, st.platform) }, now_ns)

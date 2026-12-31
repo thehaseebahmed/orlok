@@ -10,11 +10,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define SB_CONTACTS_MAX_BYTES (1024u * 1024u)
-#define SB_CONTACTS_MAX_FILES 4096u
+#define SB_CONTACTS_MAX_BYTES (8u * 1024u * 1024u)
+#define SB_CONTACTS_MAX_FILES 16384u
 #define SB_CONTACTS_MAX_FIELDS 24u
 #define SB_CONTACTS_FIELD_MAX 1024u
 #define SB_CONTACTS_PATH_MAX 2048u
+#define SB_CONTACTS_TRUNC_ROW "TRUNCATED\t1\n"
+#define SB_CONTACTS_TRUNC_RESERVE (sizeof(SB_CONTACTS_TRUNC_ROW) - 1u)
 
 // ---------------------------------------------------------------------------------------------
 // ASCII helpers & bounded UTF-8 output with TSV escaping.
@@ -52,26 +54,39 @@ typedef struct {
     char  *p;
     size_t n;
     size_t cap;
+    size_t max_bytes;
     bool   overflow;
+    bool   truncated;
 } SbOut;
 
 static inline void sb_out_init(SbOut *o) {
     o->p = NULL;
     o->n = 0u;
     o->cap = 0u;
+    o->max_bytes = SB_CONTACTS_MAX_BYTES;
     o->overflow = false;
+    o->truncated = false;
+}
+
+static inline size_t sb_out_limit(const SbOut *o) {
+    return o->max_bytes ? o->max_bytes : SB_CONTACTS_MAX_BYTES;
 }
 
 static inline void sb_out_reserve(SbOut *o, size_t add) {
     if (o->overflow) return;
-    if (add > SB_CONTACTS_MAX_BYTES - 1u || o->n > SB_CONTACTS_MAX_BYTES - 1u - add) {
+    size_t limit = sb_out_limit(o);
+    if (limit == 0u || add > limit - 1u || o->n > limit - 1u - add) {
         o->overflow = true;
         return;
     }
     size_t need = o->n + add + 1u;
     if (need <= o->cap) return;
     size_t cap = o->cap ? o->cap : 4096u;
-    while (cap < need) cap *= 2u;
+    while (cap < need) {
+        if (cap >= limit) { cap = limit; break; }
+        cap = (cap > limit / 2u) ? limit : cap * 2u;
+    }
+    if (cap > limit) cap = limit;
     char *q = (char *)realloc(o->p, cap);
     if (!q) {
         o->overflow = true;
@@ -79,6 +94,33 @@ static inline void sb_out_reserve(SbOut *o, size_t add) {
     }
     o->p = q;
     o->cap = cap;
+}
+
+// Inserts TRUNCATED\t1 right after the leading STATUS line (or at the end if absent) when
+// any contact or file was omitted at the byte or file-count cap.
+static inline void sb_out_mark_truncated(SbOut *out) {
+    if (!out || !out->truncated || !out->p || out->n == 0u) return;
+    static const char marker[] = SB_CONTACTS_TRUNC_ROW;
+    size_t mlen = sizeof(marker) - 1u;
+    size_t limit = sb_out_limit(out);
+    if (limit <= mlen + 1u || out->n > limit - 1u - mlen) return;
+    const char *nl = (const char *)memchr(out->p, '\n', out->n);
+    size_t ins = (nl && out->n >= 7u && memcmp(out->p, "STATUS\t", 7u) == 0)
+        ? (size_t)(nl - out->p) + 1u
+        : out->n;
+    if (ins + mlen <= out->n && memcmp(out->p + ins, marker, mlen) == 0) return;
+    if (ins == out->n && out->n >= mlen && memcmp(out->p + out->n - mlen, marker, mlen) == 0) return;
+    size_t need = out->n + mlen + 1u;
+    if (need > out->cap) {
+        char *q = (char *)realloc(out->p, need);
+        if (!q) return;
+        out->p = q;
+        out->cap = need;
+    }
+    if (ins < out->n) memmove(out->p + ins + mlen, out->p + ins, out->n - ins);
+    memcpy(out->p + ins, marker, mlen);
+    out->n += mlen;
+    out->p[out->n] = 0;
 }
 
 static inline void sb_out_bytes(SbOut *o, const char *s, size_t n) {
@@ -289,10 +331,35 @@ static inline char *sb_xml_text_first(const char *from, const char *end, const c
     return sb_xml_text_in(from, end, fallback);
 }
 
-// Reads the first descriptive <Label> (skipping Preferred/Voice modifiers), falling back to <Type>.
+// Combines the first descriptive non-fax label with a fax modifier regardless of token order
+// (for example "work" + fax -> "work fax", fax alone -> "fax").
+static inline bool sb_finish_label(const char *primary, bool has_fax, char *out, size_t cap) {
+    if (!out || cap == 0u) return false;
+    if (has_fax) {
+        if (primary && primary[0] && cap > 5u) {
+            size_t n = strlen(primary);
+            if (n > cap - 5u) n = cap - 5u;
+            memcpy(out, primary, n);
+            memcpy(out + n, " fax", 5u);
+        } else {
+            sb_copy_text(out, cap, "fax");
+        }
+        return true;
+    }
+    if (primary && primary[0]) {
+        sb_copy_text(out, cap, primary);
+        return true;
+    }
+    return false;
+}
+
+// Reads the first descriptive <Label> (skipping Preferred/Voice modifiers) while keeping any Fax
+// modifier regardless of order, falling back to <Type>.
 static inline void sb_xml_pick_label(const char *body, const char *end, char *out, size_t cap) {
     if (!out || cap == 0u) return;
     out[0] = 0;
+    char primary[64] = {0};
+    bool has_fax = false;
     const char *cur = body;
     const char *lbl_end = NULL;
     const char *lbl = NULL;
@@ -303,11 +370,12 @@ static inline void sb_xml_pick_label(const char *body, const char *end, char *ou
         free(v);
         sb_lower_ascii(tmp);
         if (tmp[0] && strcmp(tmp, "preferred") != 0 && strcmp(tmp, "voice") != 0) {
-            sb_copy_text(out, cap, tmp);
-            return;
+            if (strcmp(tmp, "fax") == 0) has_fax = true;
+            else if (!primary[0]) sb_copy_text(primary, sizeof(primary), tmp);
         }
         cur = lbl_end;
     }
+    if (sb_finish_label(primary, has_fax, out, cap)) return;
     char *typ = sb_xml_text_in(body, end, "Type");
     sb_copy_text(out, cap, typ);
     free(typ);
@@ -344,6 +412,7 @@ static inline void sb_parse_birthday_text(const char *v, int *year, int *month, 
 
 typedef struct {
     char label[64];
+    char group[64];
     char value[SB_CONTACTS_FIELD_MAX];
 } SbField;
 
@@ -412,7 +481,14 @@ static inline void sb_out_fields(SbOut *out, const char *tag, const SbField *fie
 
 static inline void sb_out_contact(SbOut *out, const SbCard *c, const char *open_path, int card_index, bool vcard) {
     if (!open_path || !open_path[0]) return;
-    if (out->overflow || out->n > SB_CONTACTS_MAX_BYTES - 8192u) return;
+    size_t limit = sb_out_limit(out);
+    if (out->overflow || out->truncated || limit <= SB_CONTACTS_TRUNC_RESERVE + 1u ||
+        out->n > limit - 1u - SB_CONTACTS_TRUNC_RESERVE) {
+        out->overflow = true;
+        out->truncated = true;
+        return;
+    }
+    size_t mark = out->n;
 
     sb_out_cstr(out, "C\t");
     sb_out_tsv(out, open_path);
@@ -436,6 +512,14 @@ static inline void sb_out_contact(SbOut *out, const SbCard *c, const char *open_
     sb_out_fields(out, "E\t", c->emails, c->n_emails);
     sb_out_fields(out, "P\t", c->phones, c->n_phones);
     sb_out_fields(out, "A\t", c->addresses, c->n_addresses);
+
+    // Roll back any partial card so every emitted contact stays intact and the marker still fits.
+    if (out->overflow || out->n > limit - 1u - SB_CONTACTS_TRUNC_RESERVE) {
+        out->n = mark;
+        if (out->p) out->p[mark] = 0;
+        out->overflow = true;
+        out->truncated = true;
+    }
 }
 
 static inline void sb_add_field(SbField *fields, int *count, const char *label, const char *value) {

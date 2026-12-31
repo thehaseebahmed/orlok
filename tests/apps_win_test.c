@@ -100,6 +100,8 @@ extern void     sb_apps_win_test_hidden_add(HWND h);
 extern bool     sb_apps_win_test_hidden_has(HWND h);
 extern bool     sb_apps_win_test_hidden_remove(HWND h);
 extern void     sb_apps_win_test_hidden_clear_mem(void);
+extern size_t   sb_apps_win_test_hidden_count(void);
+extern int      sb_apps_win_test_close_hwnd(HWND h);
 extern int      sb_apps_win_test_unhide_show_cmd(void);
 extern bool     sb_apps_win_test_assoc_key(const wchar_t *file, wchar_t *out, size_t cap, bool *is_dir);
 extern bool     sb_apps_win_test_resolve_app_paths_exe(const wchar_t *raw, wchar_t *out, size_t cap);
@@ -125,6 +127,14 @@ extern void   ww_test_mark_overflow(int kind, bool *apps_dirty, bool *files_dirt
 extern void   ww_test_evict_drained_file_icons(uint64_t host, const uint8_t *buf, size_t len);
 extern bool   ww_test_profile_child_entry(const wchar_t *profile, const char *profile_u8,
                                           const wchar_t *child_name, int *out_added, bool *out_recursive);
+extern bool   ww_test_path_matches_disk_case(const wchar_t *wpath, size_t segs);
+extern int    ww_test_max_roots(void);
+extern int    ww_test_max_custom_roots(void);
+
+static LRESULT CALLBACK ignore_close_wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_CLOSE) return 0;
+    return DefWindowProcW(h, m, w, l);
+}
 
 static void touch_file(const wchar_t *path) {
     HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -455,6 +465,49 @@ static void test_cpu_delta_and_hidden_and_assoc(const wchar_t *tmp) {
 
     // #1049: unhide must preserve maximized/minimized state without activating.
     assert(sb_apps_win_test_unhide_show_cmd() == SW_SHOWNA);
+
+    // #1335: posting WM_CLOSE to a hidden app window keeps it tracked if the app cancels
+    // (ignores WM_CLOSE), so Unhide and a second graceful Quit still find it; once destroyed,
+    // it is pruned from the hidden list.
+    {
+        WNDCLASSW wc = { 0 };
+        wc.lpfnWndProc = ignore_close_wndproc;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.lpszClassName = L"SbTestIgnoreClose";
+        assert(RegisterClassW(&wc) != 0);
+        HWND ed = CreateWindowExW(0, wc.lpszClassName, L"Unsaved", WS_OVERLAPPEDWINDOW,
+                                  0, 0, 100, 100, NULL, NULL, wc.hInstance, NULL);
+        assert(ed != NULL);
+        assert(!IsWindowVisible(ed));
+        sb_apps_win_test_hidden_add(ed);
+        assert(sb_apps_win_test_close_hwnd(ed) == 1);
+        MSG m;
+        while (PeekMessageW(&m, ed, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+        assert(IsWindow(ed));
+        assert(sb_apps_win_test_hidden_has(ed));
+        assert(sb_apps_win_test_close_hwnd(ed) == 1);
+        while (PeekMessageW(&m, ed, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+        assert(sb_apps_win_test_hidden_has(ed));
+        DestroyWindow(ed);
+        assert(!sb_apps_win_test_hidden_has(ed));
+        assert(sb_apps_win_test_hidden_count() == 0u);
+        (void)UnregisterClassW(wc.lpszClassName, wc.hInstance);
+    }
+
+    // #1329 & #1330: NTFS case-only rename check and raised watch-root limits.
+    {
+        assert(ww_test_max_custom_roots() >= 65);
+        assert(ww_test_max_roots() >= 128);
+        wchar_t lo[MAX_PATH], hi[MAX_PATH];
+        swprintf(lo, MAX_PATH, L"%ls\\readme.md", tmp);
+        swprintf(hi, MAX_PATH, L"%ls\\README.md", tmp);
+        touch_file(lo);
+        assert(ww_test_path_matches_disk_case(lo, 1u));
+        assert(MoveFileW(lo, hi));
+        assert(!ww_test_path_matches_disk_case(lo, 1u));
+        assert(ww_test_path_matches_disk_case(hi, 1u));
+        DeleteFileW(hi);
+    }
 
     // Association keys: directory, dotfile, extensionless, normal extension.
     wchar_t key[64];

@@ -95,6 +95,7 @@ pub enum HostReadOp {
     MenuItemsRead
     HyperkeyMapping
     SummonHotkeyTrigger
+    HotkeyTrigger { id: u64 }
     StorageRead
     UpdateEnv
     CtlTake
@@ -104,7 +105,7 @@ pub enum HostReadOp {
 @budget(max_heap_allocs: 0)
 pub fn HostReadOp.default_cap(op: HostReadOp) -> u64 {
     match op {
-        HostReadOp.ClipboardSource | HostReadOp.EmojiSemanticQuery | HostReadOp.WeatherLocale | HostReadOp.SummonHotkeyTrigger => 260
+        HostReadOp.ClipboardSource | HostReadOp.EmojiSemanticQuery | HostReadOp.WeatherLocale | HostReadOp.SummonHotkeyTrigger | HostReadOp.HotkeyTrigger { .. } => 260
         HostReadOp.AppIconPath | HostReadOp.ClipboardPollImage | HostReadOp.ReadClipboardImage | HostReadOp.CameraSnap => 1024
         HostReadOp.CameraDevices => 2048
         HostReadOp.CameraScanRead | HostReadOp.MediaRead | HostReadOp.UpdateEnv | HostReadOp.ScreenCaptureRead => 4096
@@ -112,7 +113,8 @@ pub fn HostReadOp.default_cap(op: HostReadOp) -> u64 {
         HostReadOp.AppsForFile | HostReadOp.AudioRead | HostReadOp.DropRead => 16384
         HostReadOp.AxReadContext => 20480
         HostReadOp.RunningApps => 32768
-        HostReadOp.DictLookup | HostReadOp.DictRead | HostReadOp.ScanScripts | HostReadOp.ScreenOcrRead | HostReadOp.CtlTake => 65536
+        HostReadOp.DictLookup | HostReadOp.DictRead | HostReadOp.ScanScripts | HostReadOp.ScreenOcrRead => 65536
+        HostReadOp.CtlTake => CTL_TAKE_MAX_CAP
         HostReadOp.ScriptRead => 73728
         HostReadOp.WatchDrainFiles => 131072
         HostReadOp.TabsRead => TABS_READ_BUF_CAP
@@ -124,7 +126,8 @@ pub fn HostReadOp.default_cap(op: HostReadOp) -> u64 {
         HostReadOp.HyperkeyMapping => HYPERKEY_READ_BUF_CAP
         HostReadOp.ReadClipboard | HostReadOp.ReadClipboardForPaste => 262144
         HostReadOp.ScanApps | HostReadOp.WatchDrainApps => 1_048_576
-        HostReadOp.ListProcesses | HostReadOp.StorageRead | HostReadOp.ScheduleRead | HostReadOp.CtlCall => 524288
+        HostReadOp.ListProcesses | HostReadOp.StorageRead | HostReadOp.ScheduleRead => 524288
+        HostReadOp.CtlCall => CTL_CALL_BUF_CAP
         HostReadOp.ContactsRead => CONTACTS_READ_BUF_CAP
         HostReadOp.SysmonRead => SYSMON_READ_CAP
     }
@@ -135,7 +138,7 @@ priv fn HostReadOp.is_single_line(op: HostReadOp) -> bool {
     match op {
         HostReadOp.AppIconPath | HostReadOp.ClipboardPollImage | HostReadOp.ReadClipboardImage | HostReadOp.ClipboardSource
         | HostReadOp.ReadActiveBrowserTab | HostReadOp.CameraScanRead | HostReadOp.EmojiSemanticQuery | HostReadOp.CameraSnap
-        | HostReadOp.WeatherLocale | HostReadOp.SummonHotkeyTrigger | HostReadOp.MenuItemsRequest { .. } => true
+        | HostReadOp.WeatherLocale | HostReadOp.SummonHotkeyTrigger | HostReadOp.HotkeyTrigger { .. } | HostReadOp.MenuItemsRequest { .. } => true
         HostReadOp.ScanApps | HostReadOp.WatchDrainApps | HostReadOp.WatchDrainFiles | HostReadOp.RunningApps | HostReadOp.AppsForFile
         | HostReadOp.ListProcesses | HostReadOp.ReadClipboard | HostReadOp.ReadClipboardForPaste | HostReadOp.DropRead | HostReadOp.AxReadContext
         | HostReadOp.DictLookup | HostReadOp.DictRead
@@ -216,6 +219,7 @@ priv fn host_fill_read_op(op: HostReadOp, host: u64, a: str, b: str, mut buf: [u
         HostReadOp.MenuItemsRead => switchblade_host.DesktopHost.menu_items_read(host, mut buf)
         HostReadOp.HyperkeyMapping => switchblade_host.DesktopHost.hyperkey_read_mapping(host, mut buf)
         HostReadOp.SummonHotkeyTrigger => switchblade_host.DesktopHost.read_summon_hotkey(host, mut buf)
+        HostReadOp.HotkeyTrigger { id } => switchblade_host.DesktopHost.read_hotkey_trigger(host, id, mut buf)
         HostReadOp.UpdateEnv => {
             let n = switchblade_host.DesktopHost.update_env(mut buf)
             if n >= buf.len() { 0 } else { n }
@@ -330,6 +334,11 @@ priv fn host_set_panel_height(host: HostHandle, h_pt: u64, sync_tx: bool) needs 
     Panel.set_height(host, h_pt, sync_tx)
 }
 
+/// Enable or disable edge/corner drag resizing on the floating panel (macOS; no-op elsewhere).
+priv fn host_set_panel_resizable(host: HostHandle, enabled: bool) needs { Panel } {
+    Panel.set_resizable(host, enabled)
+}
+
 priv fn host_set_dock_icon_visible(host: HostHandle, visible: bool) needs { System } {
     System.set_dock_icon_visible(host, visible)
 }
@@ -382,6 +391,10 @@ priv fn host_read_summon_hotkey(host: HostHandle) -> str needs { Input } {
     Input.read_summon_hotkey(host)
 }
 
+priv fn host_read_hotkey_trigger(host: HostHandle, hotkey_id: u64) -> str needs { Input } {
+    Input.read_hotkey_trigger(host, hotkey_id)
+}
+
 /// Fill `ev_buf` from its start with queued host events, waiting up to `wait_ms`; returns how many it wrote.
 /// The headless CLI script steps once right before the wait, so a proof run replays its events in order.
 priv fn host_poll(host: HostHandle, wait_ms: u64, mut ev_buf: [ui.HostEvent]) -> u64 needs { Panel } {
@@ -408,6 +421,11 @@ priv fn host_reassert_panel_key(host: HostHandle) -> bool needs { Panel } {
 /// Begin a native window drag from the current mouse-down event; false outside a drag band.
 priv fn host_start_drag(host: HostHandle) -> bool needs { Panel } {
     Panel.start_drag(host)
+}
+
+/// Begin a native file-URL drag session for an existing file, folder, or app path.
+priv fn host_start_file_drag(host: HostHandle, path: str) -> bool needs { Panel } {
+    Panel.start_file_drag(host, path)
 }
 
 /// Clear any dragged panel offset and re-center the panel at its default position on the active display.
@@ -454,7 +472,7 @@ pub fn host_close(host: HostHandle) needs { ui.WindowHost, switchblade_host.Desk
 
 /// Push the 64-byte Switchblade glass knobs to the Knobs HUD and the derived 28-byte `ui.GlassKnobs` to
 /// the window's native glass.
-priv fn host_sync_glass(host: HostHandle, g: GlassConfig, slots: GlassSlots) needs { Panel } {
+priv fn host_sync_glass(host: HostHandle, g: GlassConfig, slots: GlassSlots) -> bool needs { Panel } {
     Panel.sync_glass(host, g, slots)
 }
 

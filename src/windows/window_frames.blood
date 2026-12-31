@@ -1,5 +1,5 @@
 /// Window Management frame math, half-cycling, display placement, and per-window Restore history.
-/// Pure Blood: computes exact AX (top-left, Y-down) tiling rects for the 38 Rectangle-style window
+/// Pure Blood: computes exact AX (top-left, Y-down) tiling rects for the 39 Rectangle-style window
 /// commands over a WINFRAME_V1 display snapshot from windows_mac.m. No host dependencies.
 namespace switchblade
 
@@ -22,7 +22,7 @@ priv const WIN_GAP_MAX_PT: u64 = 64
 priv const WIN_GAP_PRESETS: [u64; 6] = [0, 4, 8, 12, 16, 24]
 priv const WIN_GAP_PRESET_COUNT: u64 = 6
 
-/// The 38 Rectangle-style window commands, all hotkey-bindable and Root-searchable.
+/// The 39 Rectangle-style window commands, all hotkey-bindable and Root-searchable.
 @derive(Eq, Copy)
 pub enum WinCommand {
     LeftHalf,
@@ -52,6 +52,7 @@ pub enum WinCommand {
     Restore,
     NextDisplay,
     PreviousDisplay,
+    DisplayBelow,
     MakeLarger,
     MakeSmaller,
     MoveUp,
@@ -95,6 +96,7 @@ pub fn WinCommand.title(cmd: WinCommand) -> str {
         WinCommand.Restore => "Restore"
         WinCommand.NextDisplay => "Next Display"
         WinCommand.PreviousDisplay => "Previous Display"
+        WinCommand.DisplayBelow => "Display Below"
         WinCommand.MakeLarger => "Make Larger"
         WinCommand.MakeSmaller => "Make Smaller"
         WinCommand.MoveUp => "Move Up"
@@ -475,6 +477,7 @@ pub struct WindowLayoutState {
 pub enum WinPlan {
     SetFrame { rect: ui.Rect, label: str }
     ToggleFullscreen { enter: bool }
+    NoOp
     NoTarget
     NoRestoreHistory
 }
@@ -631,6 +634,18 @@ priv fn win_plan_command_opts(mut layout: WindowLayoutState, cmd: WinCommand, ge
     let gap_eff = win_effective_gap(vis, win_pt_as_units(gap, cur_scale))
     let (target_idx, half_cmd): (u64, WinCommand) = if cmd is WinCommand.NextDisplay || cmd is WinCommand.PreviousDisplay {
         (win_display_step(cur_idx, geom.displays.len(), cmd), cmd)
+    } else if cmd is WinCommand.DisplayBelow {
+        let below = win_display_vertical_neighbor(geom.displays, cur_idx, false) ?? return WinPlan.NoOp
+        (below, cmd)
+    } else if (cmd is WinCommand.Maximize) && (opts.half_cycle is WinHalfCycle.Displays) && geom.displays.len() > 1 {
+        let raw_max = vis.inset(gap_eff)
+        let cur_max = if target_resizable { raw_max } else { win_clamp_fixed(raw_max, cur_frame.w, cur_frame.h, vis) }
+        let rep_here = same_repeat && win_rects_close(layout.last_expected, cur_max, tol)
+        if win_on_max_slot(cur_frame, cur_max, tol, snap_tol, rep_here) {
+            (win_display_vertical_neighbor(geom.displays, cur_idx, true) ?? cur_idx, cmd)
+        } else {
+            (cur_idx, cmd)
+        }
     } else if cycle && cmd != WinCommand.CenterHalf && (opts.half_cycle is WinHalfCycle.Displays) && geom.displays.len() > 1 {
         let raw_half = if cmd is WinCommand.LeftHalf | WinCommand.RightHalf {
             win_half_span_x(vis, cmd, 0, gap_eff)
@@ -671,7 +686,7 @@ priv fn win_plan_command_opts(mut layout: WindowLayoutState, cmd: WinCommand, ge
         }
         WinCommand.TopLeftQuarter | WinCommand.TopRightQuarter
             | WinCommand.BottomLeftQuarter | WinCommand.BottomRightQuarter => win_quarter_rect(vis, cmd, gap_eff)
-        WinCommand.Maximize => vis.inset(gap_eff)
+        WinCommand.Maximize => dst_vis.inset(dst_gap)
         WinCommand.AlmostMaximize => {
             let frac = win_almost_max_normalize(opts.almost_max_pct).to_f32() / 100.0
             let w = vis.w * frac
@@ -703,7 +718,7 @@ priv fn win_plan_command_opts(mut layout: WindowLayoutState, cmd: WinCommand, ge
         WinCommand.MoveRight => win_nudge(cur_frame, win_span_bounds(geom.displays, cur_idx, cur_frame), win_pt_as_units(WIN_MOVE_STEP_PT, cur_scale), 0.0)
         WinCommand.MoveToLeftEdge | WinCommand.MoveToRightEdge
             | WinCommand.MoveToTopEdge | WinCommand.MoveToBottomEdge => win_move_to_edge(cur_frame, vis, cmd, gap_eff)
-        WinCommand.NextDisplay | WinCommand.PreviousDisplay =>
+        WinCommand.NextDisplay | WinCommand.PreviousDisplay | WinCommand.DisplayBelow =>
             win_move_to_display(cur_frame, vis, dst_vis, gap_eff,
                 win_pt_as_units(gap, win_units_scale(geom.displays[target_idx], physical)))
         WinCommand.Restore | WinCommand.ToggleFullscreen => vis.inset(gap_eff)

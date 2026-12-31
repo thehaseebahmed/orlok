@@ -45,6 +45,9 @@ priv fn summon_label_key_ascii(label: str) -> u32 {
 @budget(max_heap_allocs: 0)
 priv fn summon_hotkey_from_chord_key(mac_keycode: u32, mods_raw: u32, key_ascii_raw: u32) -> SummonHotkey {
     let mods = mods_raw & SUMMON_MOD_MASK
+    if mac_keycode == SUMMON_KEY_DOUBLE_TAP.to_u32() && hotkey_is_single_mod(mods) {
+        return SummonHotkey.DoubleTap { mods }
+    }
     let key_ascii = summon_normalize_layout_ascii(mac_keycode, key_ascii_raw)
     if mac_keycode == KEYCODE_SPACE.to_u32() && key_ascii == 0 {
         if mods == MOD_CMD { return SummonHotkey.CmdSpace }
@@ -88,7 +91,7 @@ priv fn summon_hotkey_chord(hk: SummonHotkey) -> (u32, u32) {
 @budget(max_heap_allocs: 0)
 priv fn summon_double_tap_supported(platform: Platform, mods: u32) -> bool {
     if platform.is_macos() {
-        mods == MOD_CMD || mods == MOD_ALT || mods == MOD_CTRL || mods == MOD_SHIFT
+        hotkey_is_single_mod(mods)
     } else if platform.is_windows() {
         mods == MOD_CMD || mods == MOD_ALT || mods == MOD_SHIFT
     } else {
@@ -190,8 +193,7 @@ priv fn summon_hotkey_raw_label(hk: SummonHotkey) -> str {
 /// Linux display label matching `shell_linux_hotkeys.h` (`MOD_CMD` -> Ctrl, `MOD_ALT` -> Alt,
 /// `MOD_CTRL` -> Super, `MOD_SHIFT` -> Shift).
 priv fn summon_hotkey_linux_label(hk: SummonHotkey) -> str {
-    let win = shortcut_text(Platform.Windows, summon_hotkey_raw_label(hk))
-    if win.starts_with("Win+") { "Super+${win[4..win.len()]}" } else { win }
+    shortcut_text(Platform.Linux, summon_hotkey_raw_label(hk))
 }
 
 /// True on a Linux Wayland session under Hyprland, whose GlobalShortcuts portal registers shortcuts

@@ -120,6 +120,7 @@ void desktop_position_panel_on_active_screen(SwitchbladeDesktop *d) {
 
 uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_q4, uint64_t start_hidden) {
     if (host == 0) return 0;
+    (void)g2_dataless_enter(); // Never block the main thread materializing offloaded cloud files.
     SwitchbladeDesktop *prev = desktop_current();
     if (prev) (void)switchblade_mac_detach_panel(prev->host);
 
@@ -156,6 +157,7 @@ uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_q4, 
     gui2_notify_install_delegate();
     switchblade_url_attach(host);
     switchblade_drop_attach(host);
+    desktop_drag_attach(host);
 
     @autoreleasepool {
         dispatch_async(ax_serial_queue(), ^{ ax_init_global_timeout(); });
@@ -385,6 +387,7 @@ uint64_t switchblade_mac_detach_panel(uint64_t host) {
         ax_access_unwatch(d);
         switchblade_url_detach(host);
         switchblade_drop_detach(host);
+        desktop_drag_detach(host);
         @autoreleasepool {
             (void)switchblade_mac_set_menu_bar_visible(host, 0uLL);
             NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
@@ -440,7 +443,7 @@ uint64_t switchblade_mac_should_suppress_blur(uint64_t host) {
     if (d->camera_ctrl && atomic_load(&d->camera_active)) {
         if (gui2_camera_status_code(d->camera_ctrl) == 2u) return 1uLL;
     }
-    if (gui2_sys_quicklook_visible() || launcher_import_panel_active()) return 1uLL;
+    if (atomic_load(&d->file_drag_active) || gui2_sys_quicklook_visible() || launcher_import_panel_active()) return 1uLL;
     @autoreleasepool {
         if ([NSColorPanel sharedColorPanelExists] && [[NSColorPanel sharedColorPanel] isVisible]) return 1uLL;
     }

@@ -420,6 +420,7 @@ static inline void sb_sh_wl_setup_surface_scale(LinuxShell *s, int32_t *out_lw, 
 
 static inline void sb_sh_wl_destroy_surface_exts(LinuxShell *s) {
     sb_sh_wl_ime_on_hide(s);
+    sb_sh_wl_clip_on_blur(s);
     if (s->wl_ptr_surf && s->wl_ptr_surf == s->wl_surf) s->wl_ptr_surf = NULL;
     s->wl_ptr_down = false;
     if (s->wl_layer_surf) { sb_zwlr_layer_surface_v1_destroy(s->wl_layer_surf); s->wl_layer_surf = NULL; }

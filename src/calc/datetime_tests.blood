@@ -579,3 +579,69 @@ test "tab after leading in or is matches space-separated datetime queries" {
     assert l_t1.title == l_sp.title && l_t1.copy_text == l_sp.copy_text
     assert l_t2.title == l_sp.title && l_t2.copy_text == l_sp.copy_text
 }
+test "yearless ranges and relative shifts across New Year resolve forward (#1213)" {
+    let dec21: i64 = days_from_civil(2026, 12, 21) * DT_DAY_S + 20 * 3600
+    let cases: [(str, str); 10] = [
+        ("days between christmas and new year", "7 days"),
+        ("days between dec 20 and jan 5", "16 days"),
+        ("days between 2026-12-20 and 2027-01-05", "16 days"),
+        ("days between 2027-01-05 and 2026-12-20", "16 days"),
+        ("days between jan 10 and mar 10", "59 days"),
+        ("days between christmas and today", "4 days"),
+        ("2 weeks before new year", "2026-12-18"),
+        ("2 weeks before jan 15", "2027-01-01"),
+        ("days until new year", "11"),
+        ("days until jan 15", "25"),
+    ]
+    for (q, want) in cases {
+        let got = eval_datetime_in(q, dec21, -8 * 3600, .None, LocaleFormat {})
+        assert got is .Some(_)
+        if got is .Some(a) { assert a.copy_text == want }
+    }
+    if eval_datetime_in("days between christmas and new year", dec21, -8 * 3600, .None, LocaleFormat {}) is .Some(a) {
+        assert a.subtitle == "2026-12-25 → 2027-01-01"
+    }
+    // Also holds between Christmas and New Year's Day (2026-12-30).
+    let dec30: i64 = days_from_civil(2026, 12, 30) * DT_DAY_S + 20 * 3600
+    assert eval_datetime_in("days between christmas and new year", dec30, -8 * 3600, .None, LocaleFormat {}) is .Some(DateTimeAnswer { copy_text: "7 days", .. })
+    assert eval_datetime_in("days between dec 20 and jan 5", dec30, -8 * 3600, .None, LocaleFormat {}) is .Some(DateTimeAnswer { copy_text: "16 days", .. })
+    assert eval_datetime_in("2 weeks before new year", dec30, -8 * 3600, .None, LocaleFormat {}) is .Some(DateTimeAnswer { copy_text: "2026-12-18", .. })
+    assert eval_datetime_in("days between today and new year", dec30, -8 * 3600, .None, LocaleFormat {}) is .Some(DateTimeAnswer { copy_text: "2 days", .. })
+}
+
+test "after and from shifts keep this year's recently passed date (#1474)" {
+    let dec30: i64 = days_from_civil(2026, 12, 30) * DT_DAY_S + 20 * 3600
+    let cases: [(str, str); 7] = [
+        ("30 days after dec 15", "2027-01-14"),
+        ("10 days after dec 28", "2027-01-07"),
+        ("90 days from dec 1", "2027-03-01"),
+        ("3 days after christmas", "2026-12-28"),
+        ("2 weeks after thanksgiving", "2026-12-10"),
+        ("dec 15 + 30 days", "2027-01-14"),
+        ("2 weeks before new year", "2026-12-18"),
+    ]
+    for (q, want) in cases {
+        let got = eval_datetime_in(q, dec30, -8 * 3600, .None, LocaleFormat {})
+        assert got is .Some(_)
+        if got is .Some(a) { assert a.copy_text == want }
+    }
+}
+
+test "date minus a span or date resolves across New Year like before and between (#1475)" {
+    let dec21: i64 = days_from_civil(2026, 12, 21) * DT_DAY_S + 20 * 3600
+    let cases: [(str, str); 8] = [
+        ("2 weeks before new year", "2026-12-18"),
+        ("new year - 2 weeks", "2026-12-18"),
+        ("2 weeks before jan 15", "2027-01-01"),
+        ("jan 15 - 2 weeks", "2027-01-01"),
+        ("days between dec 20 and jan 5", "16 days"),
+        ("jan 5 - dec 20", "16 days"),
+        ("new year - christmas", "7 days"),
+        ("2027-01-05 - 2026-12-20", "16 days"),
+    ]
+    for (q, want) in cases {
+        let got = eval_datetime_in(q, dec21, -8 * 3600, .None, LocaleFormat {})
+        assert got is .Some(_)
+        if got is .Some(a) { assert a.copy_text == want }
+    }
+}

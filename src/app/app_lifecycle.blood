@@ -248,7 +248,7 @@ priv fn rank_root_app_lifecycle(
         return hits
     }
 
-    let f_low = std.text.lower(f_trim)
+    let f_low = idx_lower(f_trim)
     let f_terms = split_query_terms(f_low)
     if f_terms.len() == 0 { return 0 }
     let sum_len: u64 = 0

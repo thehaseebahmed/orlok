@@ -13,7 +13,7 @@ pub struct CtlLogsArgs { pub limit: u32 = 50, pub clear: bool = false }
 @derive(std.Json) pub struct CtlRunArgs { pub command: str, pub reveal: bool = false }
 @derive(std.Json) pub struct CtlOpenUrlArgs { pub url: str }
 @derive(std.Json) pub struct CtlToastArgs { pub message: str, pub reveal: bool = false }
-@derive(std.Json) pub struct CtlQuicklinkAddArgs { pub keyword: str, pub url: str, pub name: str = "", pub symbol: str = "", pub app: str = "", @std.Json(omit_empty: true) pub orig_keyword: str = "" }
+@derive(std.Json) pub struct CtlQuicklinkAddArgs { pub keyword: str, pub url: str, pub name: str = "", pub symbol: str = "", pub app: str = "", @std.Json(omit_empty: true) pub label: str = "", @std.Json(omit_empty: true) pub orig_keyword: str = "" }
 @derive(std.Json) pub struct CtlKeywordArgs { pub keyword: str }
 @derive(std.Json) pub struct CtlSaveTabArgs { pub keyword: str = "", pub name: str = "" }
 @derive(std.Json) pub struct CtlSnippetAddArgs { pub name: str, pub content: str, pub keyword: str = "" }

@@ -215,6 +215,7 @@ priv fn rank_root_settings(
     let best: Vec<SettingSearchHit> = Vec.with_capacity(cap)
     for i: u64 in 0..SETTING_ROW_COUNT {
         let r = SettingRow.from_ix(i)
+        if r.as_group() is .Some { continue }
         let m = r.meta()
         if !m.support.supports(ctx.platform) || !m.section.support().supports(ctx.platform) || !r.applies_to(overrides.ai_engine) { continue }
         let mr = setting_score_row(m, ctx.platform, terms, info)

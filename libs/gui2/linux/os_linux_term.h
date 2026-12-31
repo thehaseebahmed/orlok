@@ -7,7 +7,9 @@
 
 static const char *const k_os_lin_fallback_terms[] = {
     "xdg-terminal-exec", "ghostty", "kitty", "alacritty", "foot",
-    "wezterm", "konsole", "gnome-terminal", "ptyxis", "xterm",
+    "wezterm", "konsole", "gnome-terminal", "ptyxis",
+    "xfce4-terminal", "mate-terminal", "terminator",
+    "x-terminal-emulator", "xterm",
 };
 
 // Return the flag(s) a terminal expects before a multi-word command argv.
@@ -70,6 +72,15 @@ static void exec_term_prefix(char *const *prefix, size_t npref, const char *flag
     execvp(prefix[0], targv);
 }
 
+static bool os_lin_fallback_term_supported(const char *term) {
+    // foot is Wayland-only and exits immediately in an X11 session.
+    if (strcmp(term, "foot") != 0) return true;
+    const char *wl = getenv("WAYLAND_DISPLAY");
+    if (wl && wl[0]) return true;
+    const char *st = getenv("XDG_SESSION_TYPE");
+    return st && strcmp(st, "wayland") == 0;
+}
+
 static void exec_in_terminal(char *const *cmd_argv, size_t cmd_argc) {
     char tbuf[1024];
     char *tparts[24];
@@ -83,7 +94,7 @@ static void exec_in_terminal(char *const *cmd_argv, size_t cmd_argc) {
     }
     for (size_t i = 0; i < sizeof(k_os_lin_fallback_terms) / sizeof(k_os_lin_fallback_terms[0]); i++) {
         const char *term = k_os_lin_fallback_terms[i];
-        if (!os_lin_has_cmd(term)) continue;
+        if (!os_lin_fallback_term_supported(term) || !os_lin_has_cmd(term)) continue;
         const char *f1 = NULL, *f2 = NULL;
         os_lin_term_exec_flags(term, &f1, &f2);
         char *p = (char *)term;
@@ -97,7 +108,8 @@ bool os_lin_has_terminal(void) {
     size_t nt = os_lin_split_term_argv(getenv("TERMINAL"), tbuf, sizeof(tbuf), tparts, 24u);
     if (nt > 0 && os_lin_has_cmd(tparts[0])) return true;
     for (size_t i = 0; i < sizeof(k_os_lin_fallback_terms) / sizeof(k_os_lin_fallback_terms[0]); i++) {
-        if (os_lin_has_cmd(k_os_lin_fallback_terms[i])) return true;
+        const char *term = k_os_lin_fallback_terms[i];
+        if (os_lin_fallback_term_supported(term) && os_lin_has_cmd(term)) return true;
     }
     return false;
 }

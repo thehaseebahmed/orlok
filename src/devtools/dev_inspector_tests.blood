@@ -605,6 +605,13 @@ test "Dev Inspector classifies IANA special-purpose IPv4 CIDR ranges instead of 
         ("198.19.0.0/24", "(Benchmarking)"),
         ("240.0.0.0/4", "(Reserved)"),
         ("255.255.255.255/32", "(Limited Broadcast)"),
+        ("0.0.0.0/0", "(Default Route)"),
+        ("0.0.0.0/1", "(Mixed)"),
+        ("10.0.0.0/7", "(Mixed)"),
+        ("172.0.0.0/8", "(Mixed)"),
+        ("192.0.0.0/8", "(Mixed)"),
+        ("192.168.0.0/15", "(Mixed)"),
+        ("224.0.0.0/3", "(Mixed)"),
     ]
     for (q, want) in cases {
         if dev_inspect_build(q, DI_TEST_NOW_S) is .Some(m) {
@@ -613,4 +620,32 @@ test "Dev Inspector classifies IANA special-purpose IPv4 CIDR ranges instead of 
             assert false
         }
     }
+}
+
+test "Cron Inspector computes next runs for named fields, stepped ranges, and uneven steps" {
+    let now_s = days_from_civil(2026, 12, 16) * DT_DAY_S + 20 * 3600
+    let num_runs = cron_next_runs(CronFields { minute: "0", hour: "9", dom: "*", month: "*", dow: "1-5" }, now_s, 0, 5)
+    let name_runs = cron_next_runs(CronFields { minute: "0", hour: "9", dom: "*", month: "*", dow: "MON-FRI" }, now_s, 0, 5)
+    assert num_runs.len() == 5 && name_runs.len() == 5
+    for i: u64 in 0..5 { assert num_runs[i] == name_runs[i] }
+
+    let mwf = cron_next_runs(CronFields { minute: "0", hour: "9", dom: "*", month: "*", dow: "mon,wed,fri" }, now_s, 0, 2)
+    assert mwf.len() == 2
+    assert mwf[0] == days_from_civil(2026, 12, 18) * DT_DAY_S + 9 * 3600
+    assert mwf[1] == days_from_civil(2026, 12, 21) * DT_DAY_S + 9 * 3600
+
+    let jan = cron_next_runs(CronFields { minute: "30", hour: "4", dom: "1", month: "jan", dow: "*" }, now_s, 0, 1)
+    assert jan.len() == 1 && jan[0] == days_from_civil(2027, 1, 1) * DT_DAY_S + 4 * 3600 + 1800
+
+    let stepped = cron_next_runs(CronFields { minute: "0", hour: "9-17/2", dom: "*", month: "*", dow: "*" }, now_s, 0, 5)
+    let next_day = days_from_civil(2026, 12, 17) * DT_DAY_S
+    let want_hrs: [i64; 5] = [9, 11, 13, 15, 17]
+    assert stepped.len() == 5
+    for i: u64 in 0..5 { assert stepped[i] == next_day + want_hrs[i] * 3600 }
+
+    let m45 = dev_inspect_build("*/45 * * * *", now_s) ?? { assert false; return () }
+    assert m45.fields[0].value == "Every hour at :00, :45"
+    assert m45.fields[1].value == "*/45 · step 45 from 0"
+    let r45 = cron_next_runs(CronFields { minute: "*/45", hour: "*", dom: "*", month: "*", dow: "*" }, now_s, 0, 3)
+    assert r45.len() == 3 && r45[0] == now_s + 2700 && r45[1] == now_s + 3600 && r45[2] == now_s + 6300
 }

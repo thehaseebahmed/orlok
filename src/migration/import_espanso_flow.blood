@@ -233,19 +233,28 @@ priv fn esp_fold_plain_flow(raw: str) -> str {
     bytes_into_str(out)
 }
 
+priv fn esp_is_flow_colon_sep(s: str, i: u64, after_quote: bool) -> bool {
+    if after_quote || i + 1 >= s.len() { return true }
+    let nb = s.byte(i + 1)
+    nb == ' ' || nb == '\t' || nb == '\n' || nb == ',' || nb == '}' || nb == ']'
+}
+
 /// Scan a balanced nested `{...}` or `[...]` flow node starting at `at`, returning the index after it.
 priv fn esp_scan_flow_node(s: str, at: u64) -> Option<u64> {
     let stack: Vec<u8> = []
+    let at_start = true
+    let after_quote = false
     let i = at
     while i < s.len() {
         let b = s.byte(i)
-        if b == '"' {
-            let (_, end) = esp_parse_double_quoted(s, i) ?? return .None
-            i = end
-            continue
-        }
-        if b == '\'' {
-            let (_, end) = esp_parse_single_quoted(s, i) ?? return .None
+        if (b == '"' || b == '\'') && at_start {
+            let (_, end) = if b == '"' {
+                esp_parse_double_quoted(s, i) ?? return .None
+            } else {
+                esp_parse_single_quoted(s, i) ?? return .None
+            }
+            at_start = false
+            after_quote = true
             i = end
             continue
         }
@@ -253,13 +262,30 @@ priv fn esp_scan_flow_node(s: str, at: u64) -> Option<u64> {
             while i < s.len() && s.byte(i) != '\n' { i += 1 }
             continue
         }
+        if b == ' ' || b == '\t' || b == '\n' {
+            i += 1
+            continue
+        }
         if b == '{' || b == '[' {
             if stack.len() >= ESP_MAX_FLOW_DEPTH { return .None }
             stack.push(if b == '{' { '}' } else { ']' })
+            at_start = true
+            after_quote = false
         } else if b == '}' || b == ']' {
             let want = (try stack.pop()).ok() ?? return .None
             if want != b { return .None }
             if stack.len() == 0 { return .Some(i + 1) }
+            at_start = false
+            after_quote = false
+        } else if b == ',' {
+            at_start = true
+            after_quote = false
+        } else if b == ':' {
+            at_start = esp_is_flow_colon_sep(s, i, after_quote)
+            after_quote = false
+        } else {
+            at_start = false
+            after_quote = false
         }
         i += 1
     }
@@ -356,59 +382,243 @@ priv fn esp_parse_flow_map(s: str) -> Option<Vec<(str, str)>> {
     .None
 }
 
-/// Advance flow-brace balance across one line; returns `(closed, ok)`.
-priv fn esp_flow_line_step(line: str, mut depth: u64, mut in_quote: u8) -> (bool, bool) {
+@derive(Copy)
+priv struct EspFlowScan {
+    depth: u64 = 0
+    in_quote: u8 = 0
+    at_start: bool = true
+    after_quote: bool = false
+    close_byte: u8 = '}'
+}
+
+/// Advance flow-collection balance across one line; returns `(closed, ok)`.
+/// Quotes only start a quoted scalar at the beginning of a flow token, so apostrophes and
+/// quotes inside plain scalars (such as `don't` or `6'2"`) stay ordinary characters.
+priv fn esp_flow_line_step(line: str, mut st: EspFlowScan) -> (bool, bool) {
     let escaped = false
-    for k: u64 in 0..line.len() {
+    let k: u64 = 0
+    while k < line.len() {
         let b = line.byte(k)
-        if in_quote == '"' {
+        if st.in_quote == '"' {
             if escaped { escaped = false }
             else if b == '\\' { escaped = true }
-            else if b == '"' { in_quote = 0 }
-        } else if in_quote == '\'' {
-            if b == '\'' { in_quote = 0 }
+            else if b == '"' { st.in_quote = 0; st.at_start = false; st.after_quote = true }
+        } else if st.in_quote == '\'' {
+            if b == '\'' {
+                if k + 1 < line.len() && line.byte(k + 1) == '\'' {
+                    k += 2
+                    continue
+                }
+                st.in_quote = 0
+                st.at_start = false
+                st.after_quote = true
+            }
         } else if b == '#' && (k == 0 || line.byte(k - 1) == ' ' || line.byte(k - 1) == '\t') {
             break ()
-        } else if b == '"' || b == '\'' {
-            in_quote = b
+        } else if b == ' ' || b == '\t' {
+            ()
+        } else if (b == '"' || b == '\'') && st.at_start {
+            st.in_quote = b
+            st.at_start = false
+            st.after_quote = false
         } else if b == '{' || b == '[' {
-            depth += 1
-            if depth > ESP_MAX_FLOW_DEPTH { return (true, false) }
+            st.depth += 1
+            if st.depth > ESP_MAX_FLOW_DEPTH { return (true, false) }
+            st.at_start = true
+            st.after_quote = false
         } else if b == '}' || b == ']' {
-            if depth == 0 { return (true, false) }
-            depth -= 1
-            if depth == 0 {
-                return (true, b == '}' && esp_trailing_ok(line, k + 1))
+            if st.depth == 0 { return (true, false) }
+            st.depth -= 1
+            st.at_start = false
+            st.after_quote = false
+            if st.depth == 0 {
+                return (true, b == st.close_byte && esp_trailing_ok(line, k + 1))
             }
+        } else if b == ',' {
+            st.at_start = true
+            st.after_quote = false
+        } else if b == ':' {
+            st.at_start = esp_is_flow_colon_sep(line, k, st.after_quote)
+            st.after_quote = false
+        } else {
+            st.at_start = false
+            st.after_quote = false
         }
+        k += 1
     }
     (false, true)
 }
 
-/// Collect a single-line or multi-line `{...}` match entry and apply its fields to `m`.
-priv fn esp_apply_flow_entry(mut m: EspansoMatch, first: str, seq_indent: u64, lines: Vec<str>, next_i: u64) -> u64 {
-    let depth: u64 = 0
-    let in_quote: u8 = 0
-    let (closed, ok) = esp_flow_line_step(first, mut depth, mut in_quote)
+/// Collect a single-line or multi-line `{...}` or `[...]` flow node whose continuation lines
+/// are indented by at least `min_indent` spaces.
+priv fn esp_collect_flow_node(first: str, min_indent: u64, close_byte: u8, lines: Vec<str>, next_i: u64) -> (Option<str>, u64) {
+    let st = EspFlowScan { close_byte }
+    let (closed, ok) = esp_flow_line_step(first, mut st)
     let buf = std.bytes.Bytes.with_capacity(first.len() + 32)
     buf.push_str(first)
     let i = next_i
     while !closed && i < lines.len() {
         let line = lines[i]
-        let allow_unindented = if in_quote == 0 { esp_is_blank_or_comment(line) } else { esp_is_blank(line) }
-        if !allow_unindented && esp_count_spaces(line) <= seq_indent { break () }
+        let allow_unindented = if st.in_quote == 0 { esp_is_blank_or_comment(line) } else { esp_is_blank(line) }
+        if !allow_unindented && esp_count_spaces(line) < min_indent { break () }
         buf.push_byte('\n')
         buf.push_str(line)
         i += 1
-        let (c, step_ok) = esp_flow_line_step(line, mut depth, mut in_quote)
+        let (c, step_ok) = esp_flow_line_step(line, mut st)
         closed = c
         ok = step_ok
     }
-    if !closed || !ok {
-        m.invalid_reason = "Malformed match entry"
-        return i
+    if !closed || !ok { return (.None, i) }
+    (.Some(bytes_into_str(buf)), i)
+}
+
+/// Skip a block value below a mapping key at `parent_indent`, including a YAML 1.2 block
+/// sequence whose `-` entries are aligned flush with the key.
+priv fn esp_skip_block_value(lines: Vec<str>, start: u64, parent_indent: u64) -> u64 {
+    let i = start
+    let in_flush_seq = false
+    let saw_content = false
+    while i < lines.len() {
+        let line = lines[i]
+        if esp_is_blank_or_comment(line) {
+            i += 1
+            continue
+        }
+        if line == "---" || line == "..." { break () }
+        let sp = esp_count_spaces(line)
+        if sp > parent_indent {
+            saw_content = true
+            i += 1
+            continue
+        }
+        if sp == parent_indent && (!saw_content || in_flush_seq) {
+            let rest = line[sp..line.len()]
+            if rest == "-" || rest.starts_with("- ") {
+                saw_content = true
+                in_flush_seq = true
+                i += 1
+                continue
+            }
+        }
+        break ()
     }
-    let pairs = match esp_parse_flow_map(bytes_into_str(buf)) {
+    i
+}
+
+/// Advance past the value of an ignored mapping field, including multi-line flow collections,
+/// block scalars, and quoted or plain flow scalars. Returns `(ok, next_line)`.
+priv fn esp_skip_field_value(val: str, key_indent: u64, lines: Vec<str>, next_i: u64, trailing_nl: bool) -> (bool, u64) {
+    let s = std.text.trim(val)
+    if s.len() == 0 || s.byte(0) == '#' {
+        return (true, esp_skip_block_value(lines, next_i, key_indent))
+    }
+    let first = s.byte(0)
+    if first == '[' || first == '{' {
+        let close: u8 = if first == '[' { ']' } else { '}' }
+        let (raw, after) = esp_collect_flow_node(s, key_indent, close, lines, next_i)
+        return (raw.is_some(), after)
+    }
+    if first == '&' || first == '*' || first == '!' {
+        return (true, esp_skip_children(lines, next_i, key_indent))
+    }
+    if first == '"' || first == '\'' {
+        let (parsed, after) = esp_read_quoted_scalar(s, key_indent, lines, next_i)
+        return (parsed.is_some(), after)
+    }
+    let (_, after) = esp_read_field_scalar(s, key_indent, lines, next_i, trailing_nl)
+    (true, after)
+}
+
+priv fn esp_push_var_name(mut names: Vec<str>, raw: str) {
+    if esp_parse_scalar(raw) is .Some(n) && n.len() > 0 && !names.contains(n) {
+        names.push(n)
+    }
+}
+
+/// Collect variable names declared under any top-level `global_vars:` sequence so shadowed
+/// `date`, `time`, or `clipboard` variables are skipped instead of silently using defaults.
+priv fn esp_collect_global_vars(lines: Vec<str>) -> Vec<str> {
+    let names: Vec<str> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i]
+        if esp_is_blank_or_comment(line) || line == "---" || line == "..." || line.byte(0) == ' ' || line.byte(0) == '\t' {
+            i += 1
+            continue
+        }
+        let is_gv = match esp_split_key_val(line) {
+            .Some((key, val)) => key == "global_vars" && esp_strip_inline_comment(val).len() == 0
+            .None => false
+        }
+        i += 1
+        if !is_gv { continue }
+        let seq_indent: Option<u64> = .None
+        while i < lines.len() {
+            let gl = lines[i]
+            if esp_is_blank_or_comment(gl) { i += 1; continue }
+            if gl == "---" || gl == "..." { break () }
+            let sp = esp_count_spaces(gl)
+            let rest = gl[sp..gl.len()]
+            let is_dash = rest == "-" || rest.starts_with("- ")
+            if seq_indent is .None {
+                if !is_dash { break () }
+                seq_indent = .Some(sp)
+            }
+            let si = seq_indent ?? 0
+            if sp < si || (sp == si && !is_dash) { break () }
+            if !is_dash { i += 1; continue }
+            let after_dash = if rest.len() > 2 { rest[2..rest.len()].clone() } else { "" }
+            let entry_indent: Option<u64> = .None
+            i += 1
+            if !esp_is_blank_or_comment(after_dash) {
+                let ta = std.text.trim(after_dash)
+                if ta.byte(0) == '{' {
+                    let (raw, after) = esp_collect_flow_node(ta, si + 1, '}', lines, i)
+                    i = after
+                    if raw is .Some(text) {
+                        if esp_parse_flow_map(text) is .Some(pairs) {
+                            for (fk, fv) in pairs {
+                                if fk == "name" { esp_push_var_name(mut names, fv) }
+                            }
+                        }
+                    }
+                    continue
+                }
+                entry_indent = .Some(sp + 2 + esp_count_spaces(after_dash))
+                if esp_split_key_val(after_dash) is .Some((fk, fv)) && fk == "name" {
+                    esp_push_var_name(mut names, fv)
+                }
+            }
+            while i < lines.len() {
+                let fl = lines[i]
+                if esp_is_blank_or_comment(fl) { i += 1; continue }
+                if fl == "---" || fl == "..." { break () }
+                let fsp = esp_count_spaces(fl)
+                if fsp <= si { break () }
+                if entry_indent is .None { entry_indent = .Some(fsp) }
+                if fsp == (entry_indent ?? fsp) {
+                    if esp_split_key_val(fl[fsp..fl.len()]) is .Some((fk, fv)) && fk == "name" {
+                        esp_push_var_name(mut names, fv)
+                    }
+                }
+                i += 1
+            }
+        }
+    }
+    names
+}
+
+/// Collect a single-line or multi-line `{...}` match entry and apply its fields to `m`.
+priv fn esp_apply_flow_entry(mut m: EspansoMatch, first: str, seq_indent: u64, lines: Vec<str>, next_i: u64) -> u64 {
+    let (raw, i) = esp_collect_flow_node(first, seq_indent + 1, '}', lines, next_i)
+    let text = match raw {
+        .Some(t) => t
+        .None => {
+            m.invalid_reason = "Malformed match entry"
+            return i
+        }
+    }
+    let pairs = match esp_parse_flow_map(text) {
         .Some(ps) => ps
         .None => {
             m.invalid_reason = "Malformed match entry"

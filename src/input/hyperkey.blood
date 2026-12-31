@@ -337,7 +337,7 @@ priv fn hyperkey_status_note(s: HyperkeyStatus) -> str {
         HyperkeyStatus.Off | HyperkeyStatus.Active => ""
         HyperkeyStatus.Pending | HyperkeyStatus.Ready => "Checking the keyboard mapping"
         HyperkeyStatus.NoKeyboard => "Connect a keyboard. $BRAND_NAME will retry automatically."
-        HyperkeyStatus.NeedsAccessibility => "Needs Accessibility: allow $BRAND_NAME in Settings › Permissions"
+        HyperkeyStatus.NeedsAccessibility => "Needs Accessibility: allow $BRAND_NAME in Settings › General › Permissions"
         HyperkeyStatus.NeedsInputMonitoring => "Enable $BRAND_NAME in System Settings › Privacy & Security › Input Monitoring."
         HyperkeyStatus.Failed => "Couldn’t verify the keyboard mapping. Check for other remapping apps."
     }

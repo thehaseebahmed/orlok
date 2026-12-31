@@ -36,6 +36,7 @@
 #include <wchar.h>
 #include <wctype.h>
 #include "switchblade_abi.h"
+#include "watch_win_core.h"
 
 #ifndef REG_NOTIFY_THREAD_AGNOSTIC
 #define REG_NOTIFY_THREAD_AGNOSTIC 0x10000000L
@@ -48,7 +49,6 @@
 #define WW_DEBOUNCE_MS         300u
 #define WW_RUNNING_DEBOUNCE_MS 200u
 #define WW_RETRY_MS            5000u
-#define WW_MAX_ROOTS           32
 #define WW_MAX_DEPTH           7u
 #define WW_NOTIFY_BYTES        (63u * 1024u)   // stays under the 64 KiB SMB notify cap
 #define WW_SET_CAP             1024u
@@ -98,7 +98,7 @@ typedef struct {
     uint64_t         host;
 
     char         home[WW_PATH_CAP];
-    char         custom_roots[WW_MAX_ROOTS][WW_PATH_CAP];
+    char         custom_roots[WW_MAX_CUSTOM_ROOTS][WW_PATH_CAP];
     int          custom_root_count;
     bool         has_custom_roots;
     char         cache[WW_PATH_CAP];
@@ -204,15 +204,9 @@ static wchar_t *ww_env_dir(const wchar_t *var, const wchar_t *suffix) {
     return full;
 }
 
-// root + "/" + relative, always with '/' so rows match SearchIndex's own walk paths.
+// root + "/" + relative (no extra '/' after a drive root like "D:\\") to match SearchIndex paths.
 static bool ww_join(char *dst, size_t cap, const char *base, const char *rel) {
-    size_t bl = strlen(base);
-    size_t rl = strlen(rel);
-    if (bl == 0u || rl == 0u || bl + 1u + rl + 1u > cap) return false;
-    memcpy(dst, base, bl);
-    dst[bl] = '/';
-    memcpy(dst + bl + 1u, rel, rl + 1u);
-    return true;
+    return ww_join_path(dst, cap, base, rel);
 }
 
 // ============================================================================
@@ -324,8 +318,10 @@ static bool ww_excluded_dir(const char *s, size_t n) {
                         ww_ci_eq(s, 8, "carthage");
         case 9:  return ww_ci_eq(s, 9, "worktrees") || ww_ci_eq(s, 9, "zig-cache") ||
                         ww_ci_eq(s, 9, "elm-stuff") || ww_ci_eq(s, 9, "artifacts");
-        case 10: return ww_ci_eq(s, 10, "code cache") || ww_ci_eq(s, 10, "xcuserdata");
-        case 11: return ww_ci_eq(s, 11, "deriveddata") || ww_ci_eq(s, 11, "__pycache__");
+        case 10: return ww_ci_eq(s, 10, "code cache") || ww_ci_eq(s, 10, "xcuserdata") ||
+                        ww_ci_eq(s, 10, "config.msi");
+        case 11: return ww_ci_eq(s, 11, "deriveddata") || ww_ci_eq(s, 11, "__pycache__") ||
+                        ww_ci_eq(s, 11, "$winreagent");
         case 12: return ww_ci_eq(s, 12, "applications") || ww_ci_eq(s, 12, "node_modules") ||
                         ww_ci_eq(s, 12, "$recycle.bin") || ww_ci_eq(s, 12, "onedrivetemp");
         case 13: return ww_ci_eq(s, 13, "site-packages") || ww_ci_eq(s, 13, "oss-harnesses");
@@ -341,7 +337,8 @@ static bool ww_excluded_dir(const char *s, size_t n) {
 static bool ww_bundle_suffix(const char *s, size_t n) {
     return ww_ci_ends_with(s, n, ".xcodeproj", 10u) || ww_ci_ends_with(s, n, ".xcworkspace", 12u) ||
            ww_ci_ends_with(s, n, ".framework", 10u) || ww_ci_ends_with(s, n, ".bundle", 7u) ||
-           ww_ci_ends_with(s, n, ".pkg", 4u) || ww_ci_ends_with(s, n, ".photoslibrary", 14u);
+           ww_ci_ends_with(s, n, ".pkg", 4u) || ww_ci_ends_with(s, n, ".photoslibrary", 14u) ||
+           ww_ci_ends_with(s, n, ".screenstudio", 13u) || ww_ci_ends_with(s, n, ".mindnode", 9u);
 }
 
 static bool ww_attrs_hidden_system(DWORD attrs) {
@@ -391,6 +388,7 @@ static bool ww_rel_allowed(const char *rel, bool is_dir) {
         if (depth > WW_MAX_DEPTH) return false;
         if (!slash) {
             if (is_dir && ww_excluded_dir(c, sn)) return false;
+            if (!is_dir && ww_excluded_file_u8(c, sn)) return false;
             return true;
         }
         if (ww_bundle_suffix(c, sn) || ww_excluded_dir(c, sn)) return false;
@@ -482,6 +480,49 @@ static bool ww_is_link_reparse_path(const wchar_t *wp, DWORD attrs) {
     return is_link;
 }
 
+static bool ww_find_leaf_cb(
+    const wchar_t *prefix, wchar_t *out_name, size_t cap, bool *out_missing, void *ctx
+) {
+    (void)ctx;
+    if (out_missing) *out_missing = false;
+    WIN32_FIND_DATAW fd;
+    HANDLE fh = FindFirstFileW(prefix, &fd);
+    if (fh == INVALID_HANDLE_VALUE) {
+        DWORD err = GetLastError();
+        if (out_missing && (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)) {
+            *out_missing = true;
+        }
+        return false;
+    }
+    FindClose(fh);
+    size_t n = wcslen(fd.cFileName);
+    if (n + 1u > cap) return false;
+    memcpy(out_name, fd.cFileName, (n + 1u) * sizeof(wchar_t));
+    return true;
+}
+
+// Check the relative components of `wp` (below its matching watched root) against the
+// exact on-disk casing so the stale spelling of a case-only rename emits 'D' (#1329).
+// Modifies `wp` in place.
+static bool ww_path_matches_disk_case(const WinWatch *w, const char *path, size_t path_len, wchar_t *wp) {
+    if (!wp || !wp[0]) return false;
+    size_t best_root_len = 0u;
+    size_t segs = 1u;
+    if (w && path) {
+        for (int i = 0; i < w->root_count; i++) {
+            if (w->roots[i].kind != WW_KIND_FILES) continue;
+            size_t rl = strlen(w->roots[i].path);
+            if (rl <= best_root_len) continue;
+            size_t s = ww_rel_segment_count(path, path_len, w->roots[i].path, rl);
+            if (s > 0u) {
+                best_root_len = rl;
+                segs = s;
+            }
+        }
+    }
+    return ww_path_matches_disk_with(wp, segs, ww_find_leaf_cb, NULL);
+}
+
 static void ww_flush_files(WinWatch *w) {
     bool full = w->files_full;
     size_t rec = 0u;
@@ -498,10 +539,12 @@ static void ww_flush_files(WinWatch *w) {
             wchar_t *wp = ww_utf8_to_wide((const uint8_t *)path, (uint64_t)l);
             DWORD attrs = wp ? GetFileAttributesW(wp) : INVALID_FILE_ATTRIBUTES;
             bool is_link = ww_is_link_reparse_path(wp, attrs);
+            bool alive = attrs != INVALID_FILE_ATTRIBUTES && !ww_attrs_hidden_system(attrs) && !is_link;
+            if (alive && !ww_path_matches_disk_case(w, path, l, wp)) alive = false;
             free(wp);
-            // Missing paths, hidden/system files, and symlinks/junctions emit 'D'; OneDrive cloud
-            // placeholder reparse points (IO_REPARSE_TAG_CLOUD*) stay 'U'.
-            char tag = (attrs == INVALID_FILE_ATTRIBUTES || ww_attrs_hidden_system(attrs) || is_link) ? 'D' : 'U';
+            // Missing paths, stale-case spellings after a rename, hidden/system files, and
+            // symlinks/junctions emit 'D'; OneDrive cloud placeholders (IO_REPARSE_TAG_CLOUD*) stay 'U'.
+            char tag = alive ? 'U' : 'D';
             if (rec + l + 3u > WW_FILES_TSV_CAP) {
                 full = true;
                 break;
@@ -751,10 +794,9 @@ static bool ww_watch_profile_child(WinWatch *w, const WinRoot *profile, const wc
     return true;
 }
 
-static void ww_add_userprofile_roots(WinWatch *w, const wchar_t *profile, const char *profile_u8) {
+static int ww_add_userprofile_base(WinWatch *w, const wchar_t *profile, const char *profile_u8) {
     // Watch resolved Known Folders (handles OneDrive Known Folder Move and redirected drives)
-    // plus %USERPROFILE% non-recursively and its non-excluded top-level subdirectories, so
-    // constant AppData writes never wake the watcher thread.
+    // plus %USERPROFILE% non-recursively so constant AppData writes never wake the watcher thread.
     static const KNOWNFOLDERID *const kfs[] = {
         &FOLDERID_Desktop, &FOLDERID_Documents, &FOLDERID_Downloads,
         &FOLDERID_Pictures, &FOLDERID_Music,
@@ -770,8 +812,13 @@ static void ww_add_userprofile_roots(WinWatch *w, const wchar_t *profile, const 
     if (ww_root_add(w, profile, profile_u8, WW_KIND_FILES, false)) {
         w->roots[w->root_count - 1].profile_root = true;
     }
+    return added;
+}
 
-    added += ww_scan_profile_children(w, profile, profile_u8, false);
+static void ww_add_userprofile_children(
+    WinWatch *w, const wchar_t *profile, const char *profile_u8, int base_added
+) {
+    int added = base_added + ww_scan_profile_children(w, profile, profile_u8, false);
     if (added == 0) {
         for (int i = 0; i < w->root_count; i++) {
             if (w->roots[i].kind == WW_KIND_FILES && ww_paths_equal_ci(w->roots[i].wpath, profile)) {
@@ -806,19 +853,35 @@ static void ww_roots_init(WinWatch *w) {
         }
     }
 
+    // Reserve slots for Known Folders, %USERPROFILE%, and every explicit Included Folder
+    // before scanning extra top-level profile subdirectories so a crowded home directory
+    // can never starve user-configured Included Folders (#1330).
     int n_file_roots = w->has_custom_roots ? w->custom_root_count : (w->home[0] ? 1 : 0);
     wchar_t *up = n_file_roots > 0 ? ww_env_dir(L"USERPROFILE", L"") : NULL;
+    int profile_idx = -1;
+    int profile_base_added = 0;
     for (int i = 0; i < n_file_roots; i++) {
         const char *file_root = w->has_custom_roots ? w->custom_roots[i] : w->home;
         if (!file_root[0]) continue;
         wchar_t *wr = ww_utf8_to_wide((const uint8_t *)file_root, (uint64_t)strlen(file_root));
         if (!wr) continue;
         if (up && ww_paths_equal_ci(wr, up)) {
-            ww_add_userprofile_roots(w, wr, file_root);
+            if (profile_idx < 0) {
+                profile_idx = i;
+                profile_base_added = ww_add_userprofile_base(w, wr, file_root);
+            }
         } else {
             (void)ww_root_add(w, wr, file_root, WW_KIND_FILES, true);
         }
         free(wr);
+    }
+    if (profile_idx >= 0) {
+        const char *file_root = w->has_custom_roots ? w->custom_roots[profile_idx] : w->home;
+        wchar_t *wr = ww_utf8_to_wide((const uint8_t *)file_root, (uint64_t)strlen(file_root));
+        if (wr) {
+            ww_add_userprofile_children(w, wr, file_root, profile_base_added);
+            free(wr);
+        }
     }
     free(up);
 }
@@ -978,12 +1041,14 @@ static void ww_handle_entry(WinWatch *w, WinRoot *r, const wchar_t *name, DWORD 
     }
     // Filter excluded names, dotfiles, bundles, and excessive depth before touching the disk.
     if (!ww_rel_allowed(rel, false)) return;
+    bool drive_root = ww_is_drive_root_u8(r->path);
+    if (drive_root && ww_is_drive_root_excluded_rel(rel, false)) return;
     char full[WW_PATH_CAP];
     if (!ww_join(full, sizeof(full), r->path, rel)) return;
     wchar_t *fw = ww_utf8_to_wide((const uint8_t *)full, (uint64_t)strlen(full));
     DWORD attrs = fw ? GetFileAttributesW(fw) : INVALID_FILE_ATTRIBUTES;
     bool is_dir = attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u;
-    if (is_dir && !ww_rel_allowed(rel, true)) {
+    if (is_dir && (!ww_rel_allowed(rel, true) || (drive_root && ww_is_drive_root_excluded_rel(rel, true)))) {
         free(fw);
         return;
     }
@@ -1171,22 +1236,24 @@ static DWORD WINAPI ww_thread(LPVOID arg) {
                     r->listening = false;
                     if (err == ERROR_OPERATION_ABORTED) {
                         // Cancellation (stop): nothing to report.
-                    } else if (err == ERROR_ACCESS_DENIED || err == ERROR_INVALID_HANDLE ||
-                               err == ERROR_PATH_NOT_FOUND || err == ERROR_FILE_NOT_FOUND ||
-                               err == ERROR_INVALID_PARAMETER) {
+                    } else if (err == ERROR_NOTIFY_ENUM_DIR) {
+                        // Buffer overflow: handle stays healthy, request a full rescan and re-arm.
+                        ww_mark_root_overflow(w, r);
+                        dirty = true;
+                        deadline = now + WW_DEBOUNCE_MS;
+                        if (!atomic_load(&w->stopping)) ww_root_arm(r);
+                    } else {
+                        // Deleted, denied, unsupported, or disconnected/unmounted drive (such as
+                        // ERROR_NOT_READY, ERROR_DEVICE_NOT_CONNECTED, ERROR_NO_MEDIA_IN_DRIVE, or
+                        // ERROR_NETNAME_DELETED): close and retry on WW_RETRY_MS instead of spinning.
                         ww_root_close(r);
                         r->dead = true;
+                        if (retry_at <= now) retry_at = now + WW_RETRY_MS;
                         if (r->kind == WW_KIND_APPS) {
                             w->apps_dirty = true;
                             dirty = true;
                             deadline = now + WW_DEBOUNCE_MS;
                         }
-                    } else {
-                        // ERROR_NOTIFY_ENUM_DIR (buffer overflow) or any other failure: no paths.
-                        ww_mark_root_overflow(w, r);
-                        dirty = true;
-                        deadline = now + WW_DEBOUNCE_MS;
-                        if (!atomic_load(&w->stopping)) ww_root_arm(r);
                     }
                 }
             }
@@ -1327,7 +1394,7 @@ uint64_t switchblade_mac_watch_start(
     if (home && home_len > 0u) (void)ww_copy_trim_path(w->home, sizeof(w->home), home, home_len);
     if (custom_root && root_len > 0u) {
         w->has_custom_roots = true;
-        for (uint64_t off = 0u; off < root_len && w->custom_root_count < WW_MAX_ROOTS; ) {
+        for (uint64_t off = 0u; off < root_len && w->custom_root_count < WW_MAX_CUSTOM_ROOTS; ) {
             const uint8_t *nul = (const uint8_t *)memchr(custom_root + off, 0, (size_t)(root_len - off));
             uint64_t slen = nul ? (uint64_t)(nul - (custom_root + off)) : (root_len - off);
             if (slen > 0u && ww_copy_trim_path(w->custom_roots[w->custom_root_count], WW_PATH_CAP, custom_root + off, slen)) {
@@ -1487,13 +1554,26 @@ bool ww_test_format_profile_child_u8(const wchar_t *profile, const char *profile
     return ww_format_profile_child_u8(profile, profile_u8, child, out, cap);
 }
 void ww_test_mark_overflow(int kind, bool *apps_dirty, bool *files_dirty, bool *files_full) {
-    WinWatch w;
-    memset(&w, 0, sizeof(w));
-    ww_mark_overflow(&w, kind);
-    if (apps_dirty) *apps_dirty = w.apps_dirty;
-    if (files_dirty) *files_dirty = w.files_dirty;
-    if (files_full) *files_full = w.files_full;
+    WinWatch *w = (WinWatch *)calloc(1u, sizeof(WinWatch));
+    if (!w) return;
+    ww_mark_overflow(w, kind);
+    if (apps_dirty) *apps_dirty = w->apps_dirty;
+    if (files_dirty) *files_dirty = w->files_dirty;
+    if (files_full) *files_full = w->files_full;
+    free(w);
 }
+bool ww_test_path_matches_disk_case(const wchar_t *wpath, size_t segs) {
+    if (!wpath) return false;
+    size_t n = wcslen(wpath);
+    wchar_t *copy = (wchar_t *)malloc((n + 1u) * sizeof(wchar_t));
+    if (!copy) return false;
+    memcpy(copy, wpath, (n + 1u) * sizeof(wchar_t));
+    bool ok = ww_path_matches_disk_with(copy, segs, ww_find_leaf_cb, NULL);
+    free(copy);
+    return ok;
+}
+int ww_test_max_roots(void) { return WW_MAX_ROOTS; }
+int ww_test_max_custom_roots(void) { return WW_MAX_CUSTOM_ROOTS; }
 void ww_test_evict_drained_file_icons(uint64_t host, const uint8_t *buf, size_t len) {
     ww_evict_drained_file_icons(host, buf, len);
 }

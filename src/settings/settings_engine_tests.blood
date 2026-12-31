@@ -3,7 +3,7 @@ namespace switchblade
 
 priv const SHARED_AI_ROWS: [SettingRow; 2] = [SettingRow.AiEngine, SettingRow.AiCommandsModel]
 priv const PI_ROWS: [SettingRow; 5] = [SettingRow.PiSetup, SettingRow.PiApiKeys, SettingRow.PiOAuth, SettingRow.PiLocalModels, SettingRow.PiMcpConsent]
-priv const OPENCODE_ROWS: [SettingRow; 3] = [SettingRow.OpenCodeUrl, SettingRow.OpenCodePassword, SettingRow.OpenCodeCliHint]
+priv const OPENCODE_ROWS: [SettingRow; 2] = [SettingRow.OpenCodeUrl, SettingRow.OpenCodePassword]
 
 priv fn engine_state(engine: AiEngine) -> LauncherState {
     let st = tabs_state(Platform.MacOS)
@@ -40,6 +40,8 @@ test "Settings search finds an engine's rows only while that engine is selected"
             st.query = r.title()
             assert tabs_has_row(settings_state_rows(st), r) == (engine is AiEngine.OpenCode)
         }
+        st.query = SettingRow.OpenCodeCliHint.title()
+        assert tabs_has_row(settings_state_rows(st), SettingRow.OpenCodeCliHint) == (engine is AiEngine.OpenCode)
     }
 }
 

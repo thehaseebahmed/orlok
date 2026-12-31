@@ -595,6 +595,43 @@ static void test_wl_data_device_offer_lifecycle(void) {
     assert(!as_fake(o_big)->alive && g_clip_ticks == ticks_before);
     assert(kSbWlClipOfferOps.snapshot(s.wl_clip, &snap) && !snap.has_offer && !snap.overflow);
 
+    // 4b. Blur after selection(NULL) preserves gen > 0 and !has_offer so explicit clear survives.
+    uint64_t clear_gen = snap.gen;
+    assert(clear_gen > 0u);
+    sb_sh_wl_clip_on_blur(&s);
+    assert(kSbWlClipOfferOps.snapshot(s.wl_clip, &snap) && snap.gen == clear_gen && !snap.has_offer);
+
+    // 4c. Blur and hide drop active + pending offers and reset gen to 0 without pushing a tick;
+    //     exact mixed-case MIME spelling is forwarded verbatim on receive().
+    s.wl_has_data_control = false;
+    struct wl_data_offer *o_blur = (struct wl_data_offer *)fake_alloc(&wl_data_offer_interface, 3u);
+    struct wl_data_offer *o_bpend = (struct wl_data_offer *)fake_alloc(&wl_data_offer_interface, 3u);
+    dl->data_offer(dev_fp->listener_data, s.wl_clip->dev, o_blur);
+    ol->offer(as_fake(o_blur)->listener_data, o_blur, "image/PNG");
+    dl->selection(dev_fp->listener_data, s.wl_clip->dev, o_blur);
+    dl->data_offer(dev_fp->listener_data, s.wl_clip->dev, o_bpend);
+    assert(kSbWlClipOfferOps.snapshot(s.wl_clip, &snap) && snap.gen > clear_gen && snap.has_offer);
+    uint64_t blur_gen = snap.gen;
+    g_flushes = 0u;
+    assert(kSbWlClipOfferOps.receive(s.wl_clip, blur_gen, "image/PNG", 2));
+    assert(strcmp(as_fake(o_blur)->ns, "image/PNG") == 0 && as_fake(o_blur)->dest_w == 2 && g_flushes == 1u);
+    ticks_before = g_clip_ticks;
+    sb_sh_wl_clip_on_blur(&s);
+    assert(!as_fake(o_blur)->alive && !as_fake(o_bpend)->alive && g_clip_ticks == ticks_before);
+    assert(kSbWlClipOfferOps.snapshot(s.wl_clip, &snap) && snap.gen == 0u && !snap.has_offer &&
+           !snap.overflow && snap.mimes[0] == '\0');
+    assert(!kSbWlClipOfferOps.receive(s.wl_clip, blur_gen, "image/PNG", 2) && g_flushes == 1u);
+
+    // Re-focus selection gets a strictly monotonic gen; hide (destroy_surface_exts) also drops it.
+    struct wl_data_offer *o_hide = (struct wl_data_offer *)fake_alloc(&wl_data_offer_interface, 3u);
+    dl->data_offer(dev_fp->listener_data, s.wl_clip->dev, o_hide);
+    ol->offer(as_fake(o_hide)->listener_data, o_hide, "text/plain");
+    dl->selection(dev_fp->listener_data, s.wl_clip->dev, o_hide);
+    assert(kSbWlClipOfferOps.snapshot(s.wl_clip, &snap) && snap.gen > blur_gen && snap.has_offer);
+    sb_sh_wl_destroy_surface_exts(&s);
+    assert(!as_fake(o_hide)->alive);
+    assert(kSbWlClipOfferOps.snapshot(s.wl_clip, &snap) && snap.gen == 0u && !snap.has_offer);
+
     // 5. Teardown destroys any remaining pending/selection offer, releases dev (v3), destroys mgr.
     struct wl_data_offer *o_sel = (struct wl_data_offer *)fake_alloc(&wl_data_offer_interface, 3u);
     struct wl_data_offer *o_pend = (struct wl_data_offer *)fake_alloc(&wl_data_offer_interface, 3u);

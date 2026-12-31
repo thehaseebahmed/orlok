@@ -24,6 +24,7 @@
 #include <unistd.h>
 #include "switchblade_internal.h"
 #include "switchblade_mac_util.h"
+#include "app_localized_mac.h"
 
 int64_t switchblade_mac_tz_offset_s(void) {
     time_t now = time(NULL);
@@ -121,54 +122,7 @@ static uint32_t compute_delta_cpu_x10(pid_t pid, uint64_t cur_cpu_ns, uint64_t n
     return 0u;
 }
 
-#define PROC_PORT_CACHE_CAP 2048u
-typedef struct {
-    pid_t    pid;
-    uint64_t start_sec;
-    uint64_t cached_ns;
-    uint16_t port;
-    bool     used;
-} ProcPortCache;
-static ProcPortCache g_port_cache[PROC_PORT_CACHE_CAP];
-
-static uint16_t find_listening_tcp_port(pid_t pid, uint64_t start_sec, uint64_t now_ns) {
-    uint32_t slot = ((uint32_t)pid * 2654435761u) & (PROC_PORT_CACHE_CAP - 1u);
-    ProcPortCache *ce = &g_port_cache[slot];
-    if (ce->used && ce->pid == pid && ce->start_sec == start_sec &&
-        now_ns >= ce->cached_ns && (now_ns - ce->cached_ns) < 5000000000uLL) {
-        return ce->port;
-    }
-    int buf_sz = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, NULL, 0);
-    if (buf_sz <= 0 || buf_sz > 256 * 1024) return 0;
-    struct proc_fdinfo *fds = (struct proc_fdinfo *)malloc((size_t)buf_sz);
-    if (!fds) return 0;
-    int actual = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds, buf_sz);
-    uint16_t found_port = 0;
-    if (actual > 0) {
-        int count = actual / (int)sizeof(struct proc_fdinfo);
-        for (int i = 0; i < count; i++) {
-            if (fds[i].proc_fdtype != PROX_FDTYPE_SOCKET) continue;
-            struct socket_fdinfo si;
-            int sr = proc_pidfdinfo(pid, fds[i].proc_fd, PROC_PIDFDSOCKETINFO, &si, (int)sizeof(si));
-            if (sr != (int)sizeof(si)) continue;
-            if (si.psi.soi_kind == SOCKINFO_TCP &&
-                si.psi.soi_proto.pri_tcp.tcpsi_state == TSI_S_LISTEN) {
-                uint16_t port = (uint16_t)ntohs((uint16_t)si.psi.soi_proto.pri_tcp.tcpsi_ini.insi_lport);
-                if (port > 0) {
-                    found_port = port;
-                    break;
-                }
-            }
-        }
-    }
-    free(fds);
-    ce->pid = pid;
-    ce->start_sec = start_sec;
-    ce->cached_ns = now_ns;
-    ce->port = found_port;
-    ce->used = true;
-    return found_port;
-}
+#include "sys_ports_mac.h"
 
 uint64_t switchblade_mac_list_processes(uint64_t host, uint8_t *buf, uint64_t cap) {
     if (!buf || cap == 0) return 0;
@@ -234,14 +188,16 @@ uint64_t switchblade_mac_list_processes(uint64_t host, uint8_t *buf, uint64_t ca
             next_samples[next_count].wall_ns = now_wall_ns;
             next_count++;
         }
-        uint16_t port = find_listening_tcp_port(pid, (uint64_t)tai.pbsd.pbi_start_tvsec, now_wall_ns);
+        char ports_buf[PROC_PORTS_PER_PID * 6u + 1u];
+        find_listening_tcp_ports(pid, (uint64_t)tai.pbsd.pbi_start_tvsec, now_wall_ns,
+                                 ports_buf, sizeof(ports_buf));
 
-        char line[512];
+        char line[768];
         int ln = snprintf(
-            line, sizeof(line), "%d\t%u\t%llu\t%u\t%s\t%s\n",
-            (int)pid, cpu_x10, mem_mb, (unsigned)port, name_clean, cmd_clean
+            line, sizeof(line), "%d\t%u\t%llu\t%s\t%s\t%s\n",
+            (int)pid, cpu_x10, mem_mb, ports_buf, name_clean, cmd_clean
         );
-        if (ln <= 0) continue;
+        if (ln <= 0 || (size_t)ln >= sizeof(line)) continue;
         if (written + (uint64_t)ln > cap) break;
         memcpy(buf + written, line, (size_t)ln);
         written += (uint64_t)ln;
@@ -432,9 +388,10 @@ static void running_apps_sets(NSSet<NSString *> **out_paths, NSSet<NSString *> *
 static uint64_t app_bundle_fingerprint(
     const struct stat *st,
     const struct stat *pst, bool has_plist,
-    const struct stat *rst, bool has_res
+    const struct stat *rst, bool has_res,
+    uint64_t lang_fp
 ) {
-    const uint64_t fields[9] = {
+    const uint64_t fields[10] = {
         (uint64_t)st->st_ino,
         (uint64_t)st->st_mtimespec.tv_sec,
         (uint64_t)st->st_mtimespec.tv_nsec,
@@ -444,12 +401,15 @@ static uint64_t app_bundle_fingerprint(
         has_plist ? (uint64_t)pst->st_mtimespec.tv_nsec : 0u,
         has_res ? (uint64_t)rst->st_mtimespec.tv_sec : 0u,
         has_res ? (uint64_t)rst->st_mtimespec.tv_nsec : 0u,
+        lang_fp,
     };
     return g2_fnv1a64_nonzero(fields, sizeof(fields));
 }
 
 static NSArray<NSString *> *app_dir_names(NSString *dirPath) {
-    DIR *d = opendir(dirPath.fileSystemRepresentation);
+    const char *fs = dirPath.fileSystemRepresentation;
+    if (!fs || g2_path_is_dataless(fs)) return @[];
+    DIR *d = opendir(fs);
     if (!d) return @[];
     NSMutableArray<NSString *> *names = [NSMutableArray array];
     struct dirent *de;
@@ -479,6 +439,8 @@ static void collect_app_bundles(
     Gui2AppPathCb changed,
     void *changedCtx
 ) {
+    NSArray<NSString *> *prefLangs = NSLocale.preferredLanguages;
+    uint64_t langFp = sb_app_lang_fingerprint(prefLangs);
     for (NSString *nm in names) {
         NSString *full = [dirPath stringByAppendingPathComponent:nm];
         struct stat st;
@@ -490,14 +452,15 @@ static void collect_app_bundles(
         [seenCanon addObject:canon];
 
         long long mtime = (long long)st.st_mtime;
-        NSString *plistPath = [canon stringByAppendingPathComponent:@"Contents/Info.plist"];
+        NSString *resPath = nil;
+        NSString *plistPath = sb_app_info_paths(canon, &resPath);
         struct stat pst;
         bool hasPlist = (stat(plistPath.fileSystemRepresentation, &pst) == 0);
         if (hasPlist && (long long)pst.st_mtime > mtime) mtime = (long long)pst.st_mtime;
         struct stat rst;
-        bool hasRes = (stat([canon stringByAppendingPathComponent:@"Contents/Resources"].fileSystemRepresentation, &rst) == 0);
+        bool hasRes = (stat(resPath.fileSystemRepresentation, &rst) == 0);
         char fpHex[17];
-        snprintf(fpHex, sizeof(fpHex), "%016llx", (unsigned long long)app_bundle_fingerprint(&st, &pst, hasPlist, &rst, hasRes));
+        snprintf(fpHex, sizeof(fpHex), "%016llx", (unsigned long long)app_bundle_fingerprint(&st, &pst, hasPlist, &rst, hasRes, langFp));
         NSString *fp = [NSString stringWithUTF8String:fpHex];
         NSString *stem = [nm substringToIndex:nm.length - 4];
 
@@ -518,7 +481,8 @@ static void collect_app_bundles(
                 const char *cpath = canon.fileSystemRepresentation;
                 if (cpath) changed(changedCtx, (const uint8_t *)cpath, (uint32_t)strlen(cpath));
             }
-            NSData *pdata = [NSData dataWithContentsOfFile:plistPath];
+            bool plistDataless = g2_flags_dataless(st.st_flags) || (hasPlist && g2_flags_dataless(pst.st_flags));
+            NSData *pdata = plistDataless ? nil : [NSData dataWithContentsOfFile:plistPath];
             if (pdata) {
                 id pl = [NSPropertyListSerialization propertyListWithData:pdata
                                                                   options:NSPropertyListImmutable
@@ -529,29 +493,7 @@ static void collect_app_bundles(
                     if ([info[@"CFBundleIdentifier"] isKindOfClass:[NSString class]]) {
                         bid = g2_tsv_field_ns(info[@"CFBundleIdentifier"], 160);
                     }
-                    NSMutableArray<NSString *> *alts = [NSMutableArray array];
-                    for (NSString *k in @[@"CFBundleDisplayName", @"CFBundleName"]) {
-                        id v = info[k];
-                        if ([v isKindOfClass:[NSString class]]) {
-                            NSString *sv = g2_tsv_field_ns((NSString *)v, 100);
-                            if (sv.length > 0 && [sv caseInsensitiveCompare:stem] != NSOrderedSame && ![alts containsObject:sv]) {
-                                [alts addObject:sv];
-                            }
-                        }
-                    }
-                    id altVal = info[@"CFBundleAlternateNames"];
-                    if ([altVal isKindOfClass:[NSArray class]]) {
-                        for (id x in (NSArray *)altVal) {
-                            if ([x isKindOfClass:[NSString class]]) {
-                                NSString *sv = g2_tsv_field_ns((NSString *)x, 100);
-                                if (sv.length > 0 && ![alts containsObject:sv]) [alts addObject:sv];
-                            }
-                        }
-                    } else if ([altVal isKindOfClass:[NSString class]]) {
-                        NSString *sv = g2_tsv_field_ns((NSString *)altVal, 100);
-                        if (sv.length > 0 && ![alts containsObject:sv]) [alts addObject:sv];
-                    }
-                    altsStr = [[alts componentsJoinedByString:@"|"] stringByReplacingOccurrencesOfString:@"\t" withString:@" "];
+                    altsStr = sb_app_collect_alts(canon, info, stem, prefLangs);
 
                     NSMutableArray<NSString *> *kws = [NSMutableArray array];
                     id kwVal = info[@"MDItemKeywords"];
@@ -608,6 +550,7 @@ static uint64_t scan_app_roots(
     Gui2AppPathCb changed, void *changed_ctx
 ) {
     if (!buf || cap == 0) return 0;
+    G2DatalessGuard dl = g2_dataless_enter();
     @autoreleasepool {
         NSMutableDictionary<NSString *, NSArray<NSString *> *> *cacheMap = [NSMutableDictionary dictionary];
         NSString *cachePathStr = nil;
@@ -654,7 +597,8 @@ static uint64_t scan_app_roots(
                             &cacheDirty, ignore_cache != 0, changed, changed_ctx);
 
             // Depth-1 non-symlink, non-.app subdirectories (e.g. /Applications/Utilities)
-            DIR *d = opendir(root.fileSystemRepresentation);
+            const char *rootFs = root.fileSystemRepresentation;
+            DIR *d = (rootFs && !g2_path_is_dataless(rootFs)) ? opendir(rootFs) : NULL;
             if (!d) continue;
             NSMutableArray<NSString *> *subdirs = [NSMutableArray array];
             struct dirent *de;
@@ -664,7 +608,7 @@ static uint64_t scan_app_roots(
                 if (!nm || [nm.lowercaseString hasSuffix:@".app"]) continue;
                 NSString *sub = [root stringByAppendingPathComponent:nm];
                 struct stat lst;
-                if (lstat(sub.fileSystemRepresentation, &lst) == 0 && S_ISDIR(lst.st_mode)) {
+                if (lstat(sub.fileSystemRepresentation, &lst) == 0 && S_ISDIR(lst.st_mode) && !g2_flags_dataless(lst.st_flags)) {
                     [subdirs addObject:sub];
                 }
             }
@@ -716,7 +660,9 @@ static uint64_t scan_app_roots(
             }
         }
 
-        return g2_copy_utf8_out(outTsv, buf, cap, true);
+        uint64_t written = g2_copy_utf8_out(outTsv, buf, cap, true);
+        g2_dataless_leave(dl);
+        return written;
     }
 }
 
@@ -767,7 +713,7 @@ uint64_t switchblade_mac_should_reduce_motion(void) {
     return [NSWorkspace sharedWorkspace].accessibilityDisplayShouldReduceMotion ? 1uLL : 0uLL;
 }
 
-// Language & Region: temperature pref ("F"/"C"/"-"), region, locale identifier, and clock ("24"/"12"/"-").
+// Language & Region: temperature pref ("F"/"C"/"-"), region, locale identifier, clock ("24"/"12"/"-"), and IANA tz.
 uint64_t switchblade_mac_weather_locale(uint8_t *buf, uint64_t cap) {
     if (!buf || cap == 0) return 0;
     @autoreleasepool {
@@ -783,7 +729,9 @@ uint64_t switchblade_mac_weather_locale(uint8_t *buf, uint64_t cap) {
         const char *clk = "-";
         if (jfmt && ([jfmt rangeOfString:@"H"].location != NSNotFound || [jfmt rangeOfString:@"k"].location != NSNotFound)) clk = "24";
         else if (jfmt && ([jfmt rangeOfString:@"h"].location != NSNotFound || [jfmt rangeOfString:@"K"].location != NSNotFound)) clk = "12";
-        int n = snprintf((char *)buf, (size_t)cap, "%s\t%s\t%s\t%s", pref, rc ? rc : "", lc ? lc : "", clk);
+        NSString *tzn = [NSTimeZone localTimeZone].name;
+        const char *tz = tzn ? [tzn UTF8String] : "";
+        int n = snprintf((char *)buf, (size_t)cap, "%s\t%s\t%s\t%s\t%s", pref, rc ? rc : "", lc ? lc : "", clk, tz ? tz : "");
         if (n <= 0) return 0;
         return (uint64_t)n < cap ? (uint64_t)n : cap - 1;
     }

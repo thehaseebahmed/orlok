@@ -302,18 +302,18 @@ test "--hotkey parses cmd+space and opt+space and overrides startup_wants_cmd_sp
 
 test "a blank Settings query lists the active tab and a filter lists every match from any tab" {
     let all = settings_visible_rows_for("", Platform.MacOS)
-    assert all.len() == SETTING_ROW_COUNT && settings_visible_rows_for("   ", Platform.MacOS).len() == SETTING_ROW_COUNT
+    assert all.len() == SETTING_ROW_COUNT - 1 && settings_visible_rows_for("   ", Platform.MacOS).len() == SETTING_ROW_COUNT - 1
     assert settings_query_is_blank("") && settings_query_is_blank("   ") && !settings_query_is_blank(" glass ")
-    let labs = settings_active_rows(SettingsSection.Labs, "   ", Platform.MacOS)
-    assert labs.len() == 2 && labs[0] == SettingRow.LabsExpandMotion && labs[1] == SettingRow.GlassKnobs
+    let oc = settings_active_rows(SettingsSection.OpenCode, "   ", Platform.MacOS)
+    assert oc.len() == 9 && oc[0] == SettingRow.AiEngine && oc[1] == SettingRow.AiCommandsModel && oc[2] == SettingRow.PiSetup && oc[3] == SettingRow.PiApiKeys && oc[4] == SettingRow.PiOAuth && oc[5] == SettingRow.PiLocalModels && oc[6] == SettingRow.PiMcpConsent && oc[7] == SettingRow.OpenCodeUrl && oc[8] == SettingRow.OpenCodePassword
     let filt = settings_visible_rows_for("glass", Platform.MacOS)
-    let from_labs = settings_active_rows(SettingsSection.Labs, "glass", Platform.MacOS)
-    assert filt.len() == 2 && from_labs.len() == filt.len() && from_labs[0] == SettingRow.Glass && from_labs[1] == SettingRow.GlassKnobs
+    let from_oc = settings_active_rows(SettingsSection.OpenCode, "glass", Platform.MacOS)
+    assert filt.len() == 3 && from_oc.len() == filt.len() && from_oc[0] == SettingRow.Glass && from_oc[1] == SettingRow.GlassKnobs && from_oc[2] == SettingRow.GroupGlassMotion
     let st = test_launcher(ViewMode.Settings, true)
-    st.panel.settings.tab = SettingsSection.Labs
-    assert settings_state_viewport(st).count == 2 && settings_state_viewport(st).sections.len() == 0
+    st.panel.settings.tab = SettingsSection.OpenCode
+    assert settings_state_viewport(st).count == 7 && settings_state_viewport(st).sections.len() == 0
     st.query = "glass"
-    assert settings_state_viewport(st).count == 2
+    assert settings_state_viewport(st).count == 3
 }
 
 test "⌘ alone waits 300 ms before Root swaps row badges for ⌘1..⌘9, waking exactly once when they appear" {
@@ -614,6 +614,7 @@ priv layer ClipTickPanel: Panel {
     fn set_visible(host: HostHandle, visible: bool) { let _ = host; let _ = visible }
     fn set_window_level(host: HostHandle, level: ui.WindowLevel) -> bool { let _ = host; let _ = level; false }
     fn set_height(host: HostHandle, h_pt: u64, sync_tx: bool) { let _ = host; let _ = h_pt; let _ = sync_tx }
+    fn set_resizable(host: HostHandle, enabled: bool) { let _ = host; let _ = enabled }
     fn poll(host: HostHandle, wait_ms: u64, mut ev_buf: [ui.HostEvent]) -> u64 {
         let _ = host; let _ = wait_ms
         if ev_buf.len() == 0 { return 0 }
@@ -624,6 +625,7 @@ priv layer ClipTickPanel: Panel {
     fn has_key_focus(host: HostHandle) -> bool { let _ = host; true }
     fn reassert_key(host: HostHandle) -> bool { let _ = host; true }
     fn start_drag(host: HostHandle) -> bool { let _ = host; false }
+    fn start_file_drag(host: HostHandle, path: str) -> bool { let _ = host; let _ = path; false }
     fn reset_position(host: HostHandle) -> bool { let _ = host; false }
     fn present_icons(host: HostHandle, mut fb: ui.FrameBuffers, mut icons: Vec<ui.IconRun>, mut text: std.bytes.Bytes, flags: u64) {
         let _ = host; let _ = fb.quads.len(); let _ = icons.len(); let _ = text.len(); let _ = flags
@@ -632,7 +634,7 @@ priv layer ClipTickPanel: Panel {
     fn render_screenshot(host: HostHandle, mut fb: ui.FrameBuffers, mut icons: Vec<ui.IconRun>, mut text: std.bytes.Bytes, path: str) -> bool {
         let _ = host; let _ = fb.quads.len(); let _ = icons.len(); let _ = text.len(); let _ = path; false
     }
-    fn sync_glass(host: HostHandle, g: GlassConfig, slots: GlassSlots) { let _ = host; let _ = g; let _ = slots.saved.len() }
+    fn sync_glass(host: HostHandle, g: GlassConfig, slots: GlassSlots) -> bool { let _ = host; let _ = g; let _ = slots.saved.len(); true }
     fn read_glass(host: HostHandle, fallback: GlassConfig) -> GlassConfig { let _ = host; fallback }
     fn toggle_knobs(host: HostHandle, mode: u64) -> bool { let _ = host; let _ = mode; false }
     fn origin(host: HostHandle) -> Option<(f32, f32)> { let _ = host; .None }

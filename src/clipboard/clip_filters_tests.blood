@@ -133,12 +133,12 @@ test "clipboard footer hides Stack hint when paste stack is non-empty and zero c
         let options = FrameOptions { mode: ViewMode.Clipboard, headless: true, reduced_motion: true }
 
         let vs_hit = LauncherViewState.new()
-        let _ = render_clipboard_view(mut vs_hit, h, CatalogIndex.new(), [0], options, "", 0.0, 0, 0.0, GlassConfig {}, ActionsMenuState {}, "", CF_TEST_NOW, 0, full)
+        let _ = render_clipboard_view(mut vs_hit, h, CatalogIndex.new(), [0], options, false, "", 0.0, 0, 0.0, GlassConfig {}, ActionsMenuState {}, "", CF_TEST_NOW, 0, full)
         assert cf_has_footer_hint(vs_hit, "Paste Next") && cf_has_footer_hint(vs_hit, "Deck")
         assert cf_has_footer_hint(vs_hit, "Stack") && cf_has_footer_hint(vs_hit, "Actions")
 
         let vs_empty = LauncherViewState.new()
-        let _ = render_clipboard_view(mut vs_empty, h, CatalogIndex.new(), [], options, "no-such-clip", 40.0, 0, 0.0, GlassConfig {}, ActionsMenuState {}, "", CF_TEST_NOW, 0, full)
+        let _ = render_clipboard_view(mut vs_empty, h, CatalogIndex.new(), [], options, false, "no-such-clip", 40.0, 0, 0.0, GlassConfig {}, ActionsMenuState {}, "", CF_TEST_NOW, 0, full)
         assert cf_has_footer_hint(vs_empty, "Paste Next") && cf_has_footer_hint(vs_empty, "Deck")
         assert !cf_has_footer_hint(vs_empty, "Stack") && cf_has_footer_hint(vs_empty, "Actions")
     }

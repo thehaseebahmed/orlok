@@ -276,7 +276,7 @@ test "Linux lists its own packs under Extensions with no macOS words" {
         assert r.key != "ext:cleanshot" && r.key != "ext:speedtest"
         assert !std.text.contains(r.detail, "Mac") && !std.text.contains(r.title, "Finder")
     }
-    assert settings_sections_for(Platform.Linux).len() == 9
+    assert settings_sections_for(Platform.Linux).len() == 7
 }
 
 test "Extensions keeps the Root app icon on a folded pack and badges command rows at the same size" {

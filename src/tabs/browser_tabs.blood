@@ -72,11 +72,7 @@ priv fn tabs_host_from_url(url: str) -> str {
     } else {
         authority.clone()
     }
-    let bare = if lp_find_byte_from(host, ':', 0) is .Some(colon) {
-        host[0..colon].clone()
-    } else {
-        host.clone()
-    }
+    let bare = url_strip_port(host)
     if std.text.starts_with(bare, "www.") { bare[4..bare.len()].clone() } else { bare }
 }
 

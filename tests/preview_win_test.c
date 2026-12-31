@@ -324,6 +324,12 @@ int main(void) {
     switchblade_win_preview_close();
     SetEnvironmentVariableW(L"SWITCHBLADE_HEADLESS", NULL);
 
+    // #1405: Suppress WM_DPICHANGED suggested rect during programmatic cross-DPI placement.
+    assert(sbp_should_apply_dpi_rect(false, true));
+    assert(!sbp_should_apply_dpi_rect(true, true));
+    assert(!sbp_should_apply_dpi_rect(false, false));
+    assert(!sbp_should_apply_dpi_rect(true, false));
+
     printf("preview_win_test: ok\n");
     return 0;
 }

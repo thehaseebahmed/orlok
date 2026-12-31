@@ -448,8 +448,8 @@ priv fn host_write_clipboard_as(host: HostHandle, text: str, kind: ClipboardWrit
     Clipboard.write_text(host, text, kind)
 }
 
-priv fn host_write_clipboard(host: HostHandle, text: str) needs { Clipboard } {
-    let _ = host_write_clipboard_as(host, text, ClipboardWriteKind.Standard)
+priv fn host_write_clipboard(host: HostHandle, text: str) -> bool needs { Clipboard } {
+    host_write_clipboard_as(host, text, ClipboardWriteKind.Standard)
 }
 
 priv fn host_clipboard_sync(host: HostHandle) needs { Clipboard } {

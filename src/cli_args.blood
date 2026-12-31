@@ -111,7 +111,7 @@ pub const CLI_USAGE: str = "usage: switchblade [flag...] [switchblade://...]
 
 agent control & headless daemon (zero windows, zero CUA):
   --headless-daemon            persistent offscreen Metal/D3D12/Vulkan daemon controlled over --socket
-  switchblade ctl <op> ...     status, inspect, screenshot, mode, search, run, open, commands, toast, logs, quit
+  switchblade <op> ...         status, inspect, screenshot, mode, search, run, open, commands, toast, logs, quit
   switchblade config <op> ...  list, get, set or reset settings (config --help)
   switchblade ai-model         get, set or reset the default AI command model (ai-model --help)
   switchblade ext <op> ...     new, install, remove, validate, list, icons, logs (ext --help)
@@ -145,7 +145,7 @@ proofs (synthetic data only):
                                over GIF, gif-empty, gif-long, gif-converting or gif-failed;
                                over Root with a crypto query, quote-mixed (BTC), quote-loading or quote-unavailable
   --settings-tab SECTION       open Settings on a tab: general, search, appearance, hotkeys, clipboard,
-                               extensions, opencode, permissions, updates, labs
+                               extensions, opencode (or legacy permissions, updates, labs)
   --settings-page NAME         open a Settings sub-view: ignored-apps, ignored-apps-empty,
                                ignored-patterns, opencode-password, ai-model, ai-model-set, hyperkey,
                                hyperkey-shift, hyperkey-ax, hyperkey-input, hyperkey-waiting, aliases, aliases-empty,

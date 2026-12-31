@@ -7,6 +7,14 @@ priv const PLUGIN_INLINE_MAX_PROVIDERS: u64 = 8
 priv const PLUGIN_INLINE_MAX_PER_PROVIDER: u64 = 5
 priv const PLUGIN_INLINE_MAX_TOTAL: u64 = 10
 
+/// Pending two-step confirmation for an inline Root plugin action with `confirm` text or `destructive = true`.
+@derive(Eq)
+pub struct PendingInlinePluginConfirm {
+    pub uri_key: str
+    pub action_id: str
+    pub item_id: str
+}
+
 /// One active or lazily spawned `mode = "inline"` WASM search provider.
 pub struct InlineProvider {
     pub uri_key: str = ""
@@ -226,10 +234,27 @@ priv fn plugin_inline_find_item(pr: PluginRootState, uri_key: str, item_id: str)
     .None
 }
 
+priv fn plugin_inline_find_action(pr: PluginRootState, uri_key: str, item_id: str, action_id: str) -> Option<plugin.Action> {
+    if action_id.len() == 0 { return .None }
+    let it = plugin_inline_find_item(pr, uri_key, item_id) ?? return .None
+    for a in it.actions {
+        if a.id == action_id { return .Some(a.clone()) }
+    }
+    .None
+}
+
 /// First non-destructive action `(action_id, item_id, title)` for a `PluginInline` Root row.
 priv fn plugin_inline_primary_action(pr: PluginRootState, uri_key: str, item_id: str) -> Option<(str, str, str)> {
     let it = plugin_inline_find_item(pr, uri_key, item_id) ?? return .None
     plugin_first_safe_action(it.actions, it.id)
+}
+
+/// First action `(action_id, item_id, title)` matching `(key, mods)` for a `PluginInline` Root row.
+priv fn plugin_inline_shortcut_action(pr: PluginRootState, uri_key: str, item_id: str, key: u32, mods: KeyMods) -> Option<(str, str, str)> {
+    let want = plugin_format_chord(key, mods)
+    if want.len() == 0 { return .None }
+    let it = plugin_inline_find_item(pr, uri_key, item_id) ?? return .None
+    plugin_find_shortcut_in(it.actions, it.id, want)
 }
 
 /// Build the `⌘K` actions list for a `PluginInline` Root row and record dispatch targets.

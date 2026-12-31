@@ -84,10 +84,13 @@ priv fn plugin_sync_live_kv(
             plugin_apply_kv_to_slot(mut st.live.plugin_root.plugin_widgets[i].inst, kv, is_secrets)
         }
     }
-    for i: u64 in 0..st.live.plugin_root.hook_plugins.len() {
-        if st.live.plugin_root.hook_plugins[i].slug == slug
-            && st.live.plugin_root.hook_plugins[i].instance_id != source_instance_id {
-            plugin_apply_kv_to_slot(mut st.live.plugin_root.hook_plugins[i].inst, kv, is_secrets)
+    // Lifecycle hook instances never receive the secrets grant; keep secrets out of their memory.
+    if !is_secrets {
+        for i: u64 in 0..st.live.plugin_root.hook_plugins.len() {
+            if st.live.plugin_root.hook_plugins[i].slug == slug
+                && st.live.plugin_root.hook_plugins[i].instance_id != source_instance_id {
+                plugin_apply_kv_to_slot(mut st.live.plugin_root.hook_plugins[i].inst, kv, false)
+            }
         }
     }
 }

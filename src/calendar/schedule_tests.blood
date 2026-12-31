@@ -14,6 +14,23 @@ test "extract_video_link detects Google Meet, Zoom, Teams, and FaceTime across u
     assert p5 is VideoProvider.None
 }
 
+test "extract_video_link only treats Teams meeting paths as Join Teams" {
+    let zoom = "https://us02web.zoom.us/j/123456789"
+    for (notes, want_label, want_url) in [
+        ("https://teams.microsoft.com/l/meetup-join/19%3ameeting_EXAMPLE%40thread.v2/0", "Join Teams", "https://teams.microsoft.com/l/meetup-join/19%3ameeting_EXAMPLE%40thread.v2/0"),
+        ("https://teams.microsoft.com/meet/123456789?p=abc", "Join Teams", "https://teams.microsoft.com/meet/123456789?p=abc"),
+        ("https://teams.live.com/meet/9381726354", "Join Teams", "https://teams.live.com/meet/9381726354"),
+        ("Agenda: https://teams.microsoft.com/l/channel/19%3Aexample%40thread.tacv2/General?groupId=1 Join: $zoom", "Join Zoom", zoom.clone()),
+        ("Chat: https://teams.microsoft.com/l/chat/19%3Aexample%40thread.v2/conversations Join: $zoom", "Join Zoom", zoom.clone()),
+        ("Deck: https://teams.microsoft.com/l/file/EXAMPLE?fileType=pptx", "Open", ""),
+        ("Chat: https://teams.live.com/l/chat/19%3Aexample", "Open", ""),
+        ("https://teams.microsoft.com/l/meetup-join/", "Open", ""),
+    ] {
+        let (p, url) = extract_video_link("", "", notes)
+        assert video_provider_join_label(p) == want_label && url == want_url
+    }
+}
+
 test "extract_video_link rejects bare provider homepages and prefers promoted full room URLs" {
     let bare = [
         "https://meet.google.com/", "https://meet.google.com/?authuser=0",

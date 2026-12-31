@@ -167,6 +167,8 @@ pub struct OverrideStore {
     pub clip_in_search_set: bool = false
     /// Include files and folders in Root search (`FS` row). Search Files always shows them.
     pub files_in_search: bool = true
+    /// Index executables on PATH as Script Commands on Linux (`SP` row; defaults to false).
+    pub scripts_scan_path: bool = false
     /// The fiat code money converts to when a query names no target (`DC` row once explicitly chosen).
     pub default_currency: str = DEFAULT_CURRENCY
     pub default_currency_set: bool = false
@@ -193,6 +195,7 @@ pub struct OverrideStore {
     pub file_ignore_patterns: Vec<str> = []
     /// Skip high-confidence API keys, tokens, and private keys while recording (`IS` row only when false).
     pub ignore_secrets: bool = true
+    pub clip_encrypt: bool = false
     /// Panel startup and Labs flags (`F` = compact panel on open, `L` = spring expand; both default false).
     pub labs_focused_search: bool = false
     pub labs_focused_search_set: bool = false
@@ -415,10 +418,11 @@ pub fn OverrideStore.unignore_clip_pattern(mut o: OverrideStore, raw: str) -> bo
 pub fn OverrideStore.add_alias(mut o: OverrideStore, alias_raw: str, key: str) {
     let a = std.text.lower(std.text.trim(alias_raw))
     if key.len() == 0 || a.len() == 0 || a.len() > ALIAS_MAX { return () }
+    let af = idx_lower(a)
     for item in o.aliases {
-        if item.alias == a && item.key == key { return () }
+        if idx_lower(item.alias) == af && item.key == key { return () }
     }
-    o.aliases.retain(|item: UserAlias| -> bool { item.alias != a })
+    o.aliases.retain(|item: UserAlias| -> bool { idx_lower(item.alias) != af })
     o.aliases.push(UserAlias { alias: a, key: key.clone() })
 }
 
@@ -438,10 +442,10 @@ pub fn OverrideStore.set_aliases(mut o: OverrideStore, aliases: Vec<str>, key: s
 
 /// Remove one alias from `key`, leaving its other aliases intact; false when `key` did not own it.
 pub fn OverrideStore.remove_alias(mut o: OverrideStore, alias_raw: str, key: str) -> bool {
-    let a = std.text.lower(std.text.trim(alias_raw))
+    let a = idx_lower(std.text.trim(alias_raw))
     if a.len() == 0 { return false }
     let before = o.aliases.len()
-    o.aliases.retain(|item: UserAlias| -> bool { !(item.key == key && item.alias == a) })
+    o.aliases.retain(|item: UserAlias| -> bool { !(item.key == key && idx_lower(item.alias) == a) })
     o.aliases.len() < before
 }
 
@@ -460,10 +464,11 @@ pub fn OverrideStore.alias_match_tier(o: OverrideStore, key: str, q_low: str) ->
         let best: u64 = 0
         for item in o.aliases {
             if item.key == key {
-                if item.alias == q_low {
+                let al = idx_lower(item.alias)
+                if al == q_low {
                     best = 2
                     break ()
-                } else if std.text.starts_with(item.alias, q_low) && best < 1 {
+                } else if std.text.starts_with(al, q_low) && best < 1 {
                     best = 1
                 }
             }

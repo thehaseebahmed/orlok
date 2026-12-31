@@ -116,6 +116,11 @@ test "chat context wire parses selection, secure exclusion and empty snapshots" 
 
     let clip = ContextAttachment.from_clipboard_text("copied text")
     assert ContextAttachment.chip_label(clip) == "Clipboard · 11 chars"
+    assert ContextAttachment.chip_label(ContextAttachment.from_clipboard_text("7")) == "Clipboard · 1 char"
+    let one_sel = ContextAttachment.parse_wire("2\t1\tBrave\tcom.brave.Browser\t\t\t1\n7")
+    assert ContextAttachment.chip_label(one_sel) == "Selection · Brave · 1 char"
+    let one_bare = ContextAttachment.parse_wire("2\t1\t\t\t\t\t1\n7")
+    assert ContextAttachment.chip_label(one_bare) == "Selection · 1 char"
 }
 
 test "chat context builds the XML prompt and derives the workspace directory" {
@@ -607,7 +612,7 @@ test "permission.asked T\\t3 renders Needs approval pill instead of Failed and r
     assert std.text.contains(rendered, "Needs approval")
     assert !std.text.contains(rendered, "Failed")
 
-    ChatState.resolve_permission(mut st, true, 1_200_000_000)
+    ChatState.resolve_permission(mut st, "", true, 1_200_000_000)
     assert !ChatState.needs_permission(st)
     assert st.pending_perm_id == ""
     assert st.tools[0].state == ToolState.Done

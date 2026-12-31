@@ -103,9 +103,10 @@ pub fn ContextAttachment.parse_wire(raw: str) -> ContextAttachment {
 pub fn ContextAttachment.chip_label(ctx: ContextAttachment) -> str {
     let n: u64 = std.text.char_count(ctx.selected_text)
     if ctx.attached && ctx.selected_text.len() > 0 {
-        if ctx.from_clipboard { "Clipboard · $n chars" }
-        else if ctx.app_name.len() > 0 { "Selection · ${ctx.app_name} · $n chars" }
-        else { "Selection · $n chars" }
+        let count = if n == 1 { "1 char" } else { "$n chars" }
+        if ctx.from_clipboard { "Clipboard · $count" }
+        else if ctx.app_name.len() > 0 { "Selection · ${ctx.app_name} · $count" }
+        else { "Selection · $count" }
     } else if ctx.status == AxStatus.ExcludedSecure { "Secure field excluded" }
     else { "" }
 }
@@ -280,7 +281,9 @@ pub struct ChatState {
     pub adopted_title: str = ""
     pub adopted_dir: str = ""
     pub adopted_status: OcStatus = OcStatus.Idle
-    /// An AI command run's own session id (see `ai_run_sid`); "" for the rolling Ask AI slot.
+    /// Server-minted session ID for the active quick session; "" until `POST /api/session` returns.
+    pub server_sid: str = ""
+    /// An AI command or Translate run's local handle (see `ai_run_sid`); "" for the rolling Ask AI slot.
     pub run_sid: str = ""
     /// The AI command whose answer this transcript shows as a result view; "" for a normal thread.
     pub result_title: str = ""
@@ -290,6 +293,7 @@ pub struct ChatState {
     pub turns: Vec<ChatTurn> = []
     pub lines: Vec<ChatLine> = []
     pub fences: Vec<ChatCodeFence> = []
+    pub tables: Vec<ChatTable> = []
     pub cards: Vec<ChatUserCard> = []
     pub tools: Vec<ToolPill> = []
     pub total_h: f32 = 0.0
@@ -303,6 +307,8 @@ pub struct ChatState {
     pub copied_fence_idx: Option<u32> = Option<u32>.None
     pub pending_perm_id: str = ""
     pub pending_perm_action: str = ""
+    /// Earlier pending permission requests waiting behind `(pending_perm_id, pending_perm_action)`.
+    pub queued_perms: Vec<OcPendingPerm> = []
     /// Active and retired `assistantMessageID` values so late events from an interrupted or steered
     /// turn never bleed into the next turn.
     pub active_msg_id: str = ""
@@ -367,9 +373,13 @@ pub fn ChatState.steering_chip_label(st: ChatState) -> str {
     if st.adopted_sid.len() == 0 { "" } else { "Steering · ${st.adopted_title}" }
 }
 
-/// Active session ID: the adopted OpenCode session when steering, else the rolling quick-ask slot.
+/// Active session ID: the adopted OpenCode session when steering, the server-minted ID once
+/// created, or the local pending quick-session handle before `POST /api/session` returns.
 pub fn ChatState.session_id(st: ChatState) -> str {
-    if st.adopted_sid.len() > 0 { st.adopted_sid.clone() } else if st.run_sid.len() > 0 { st.run_sid.clone() } else { "ses_switchblade_quick_${st.gen}" }
+    if st.adopted_sid.len() > 0 { st.adopted_sid.clone() }
+    else if st.server_sid.len() > 0 { st.server_sid.clone() }
+    else if st.run_sid.len() > 0 { st.run_sid.clone() }
+    else { "ses_switchblade_quick_${st.gen}" }
 }
 
 /// True while a turn waits for or streams its answer.
@@ -385,14 +395,22 @@ pub fn ChatState.needs_permission(st: ChatState) -> bool {
         || st.tools.any(|t: ToolPill| -> bool { t.state == ToolState.NeedsApproval })
 }
 
-/// Clear pending permission state locally after an inline Approve (`approve == true`) or Deny (`false`).
-pub fn ChatState.resolve_permission(mut st: ChatState, approve: bool, now_ns: u64) {
-    st.pending_perm_id = ""
-    st.pending_perm_action = ""
-    if st.adopted_sid.len() > 0 && st.adopted_status is OcStatus.Permission { st.adopted_status = OcStatus.Busy }
-    let next_tool = if approve { ToolState.Done } else { ToolState.Failed }
-    for i in 0..st.tools.len() {
-        if st.tools[i].state == ToolState.NeedsApproval { st.tools[i].state = next_tool }
+/// Resolve one pending permission request locally (or the active one when `perm_id == ""`) after an
+/// inline Approve (`approve == true`) or Deny (`false`), keeping `Permission` while others wait.
+pub fn ChatState.resolve_permission(mut st: ChatState, perm_id: str, approve: bool, now_ns: u64) {
+    let _ = oc_perm_remove(mut st.pending_perm_id, mut st.pending_perm_action, mut st.queued_perms, perm_id)
+    if st.pending_perm_id.len() > 0 {
+        if st.adopted_sid.len() > 0 { st.adopted_status = OcStatus.Permission }
+        let lbl = oc_perm_pill_label(st.pending_perm_action)
+        for i in 0..st.tools.len() {
+            if st.tools[i].state == ToolState.NeedsApproval { st.tools[i].name = lbl.clone() }
+        }
+    } else {
+        if st.adopted_sid.len() > 0 && st.adopted_status is OcStatus.Permission { st.adopted_status = OcStatus.Busy }
+        let next_tool = if approve { ToolState.Done } else { ToolState.Failed }
+        for i in 0..st.tools.len() {
+            if st.tools[i].state == ToolState.NeedsApproval { st.tools[i].state = next_tool }
+        }
     }
     st.last_activity_ns = now_ns
 }
@@ -433,8 +451,7 @@ pub fn ChatState.finalize_for_steer(mut st: ChatState, now_ns: u64) {
 
 /// Finalize the live turn after `/interrupt`: keeps existing text and retires its message IDs.
 pub fn ChatState.interrupt(mut st: ChatState, now_ns: u64) {
-    st.pending_perm_id = ""
-    st.pending_perm_action = ""
+    let _ = oc_perm_clear(mut st.pending_perm_id, mut st.pending_perm_action, mut st.queued_perms)
     st.retry_note = ""
     if chat_is_live(st) {
         chat_retire_active_msgs(mut st)
@@ -450,8 +467,7 @@ pub fn ChatState.interrupt(mut st: ChatState, now_ns: u64) {
 }
 
 priv fn chat_arm_turn_wait(mut st: ChatState, now_ns: u64) {
-    st.pending_perm_id = ""
-    st.pending_perm_action = ""
+    let _ = oc_perm_clear(mut st.pending_perm_id, mut st.pending_perm_action, mut st.queued_perms)
     st.retry_note = ""
     st.phase = ChatPhase.WaitingFirstToken
     st.ask_started_ns = now_ns

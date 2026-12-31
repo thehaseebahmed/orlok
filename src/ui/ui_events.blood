@@ -5,6 +5,8 @@ priv const MOD_CMD: u32 = 1
 priv const MOD_SHIFT: u32 = 2
 priv const MOD_ALT: u32 = 4
 priv const MOD_CTRL: u32 = 8
+/// Matches `UI_MOD_RIGHT_BUTTON` in `libs/ui/mac/ui_abi.h`, `libs/gui2/linux/gui2_linux.h`, and `libs/ui/win/compat/ui_host_abi.h`.
+priv const MOD_RIGHT_BUTTON: u32 = 32
 /// The Hyper chord (`⌃⌥⌘`) collapses to a single four-point-star cap in hotkey labels.
 priv const MOD_HYPER: u32 = MOD_CMD | MOD_ALT | MOD_CTRL
 
@@ -93,6 +95,7 @@ priv const MENU_SYSTEM_WAKE: i32 = 332
 priv const MENU_APPEARANCE_CHANGED: i32 = 334
 priv const MENU_AUDIO_READY: i32 = 335
 priv const MENU_HOTKEY_STATUS: i32 = 336
+priv const MENU_EJECT_FAILED: i32 = 337
 priv const MENU_STORAGE_READY: i32 = 333
 priv const MENU_CONTEXT_READY: i32 = 401
 priv const MENU_PASTE_DISPATCHED: i32 = switchblade_host.MENU_PASTE_DISPATCHED
@@ -137,11 +140,11 @@ pub enum HostMenuEvent {
     StatusOpen, StatusSettings, ToggleMenuBar, StatusJoinMeeting, ScheduleCreateDone,
     ColorPicked, ColorCancelled, ScheduleReady, ClipOcrReady,
     ScreenOcrReady, ScriptDone, UpdateReady, ControlReq,
-    DictReady, TabsReady, AppearanceChanged, AudioReady, HotkeyStatus, StorageReady, WindowsReady, TilingChanged, TilingGo, CmdTabNext, CmdTabPrev, CmdTabApp, CmdTabAppPrev, CmdTabCommit, CmdTabCancel, UninstallScanReady, UninstallDone, ContactsReady, FocusCheck, MediaReady, AppsReady, FilesChanged, BluetoothReady, MenuItemsReady,
+    DictReady, TabsReady, AppearanceChanged, AudioReady, HotkeyStatus, EjectFailed, StorageReady, WindowsReady, TilingChanged, TilingGo, CmdTabNext, CmdTabPrev, CmdTabApp, CmdTabAppPrev, CmdTabCommit, CmdTabCancel, UninstallScanReady, UninstallDone, ContactsReady, FocusCheck, MediaReady, AppsReady, FilesChanged, BluetoothReady, MenuItemsReady,
     ContextReady, EmojiSemanticReady, PasteDispatched, PastePartial, HttpReady, FilesDropped, ScreenCaptureReady, RunningAppsChanged, SystemWake, Unknown,
 }
 
-priv const MENU_EVENT_TABLE: [(i32, HostMenuEvent); 51] = [
+priv const MENU_EVENT_TABLE: [(i32, HostMenuEvent); 52] = [
     (MENU_GLASS_CHANGED, HostMenuEvent.GlassChanged), (MENU_GLASS_SAVE, HostMenuEvent.GlassSave),
     (MENU_GLASS_COPY, HostMenuEvent.GlassCopy), (MENU_GLASS_PRESET, HostMenuEvent.GlassPreset),
     (MENU_KNOBS_CLOSED, HostMenuEvent.KnobsClosed), (MENU_STATUS_OPEN, HostMenuEvent.StatusOpen),
@@ -165,6 +168,7 @@ priv const MENU_EVENT_TABLE: [(i32, HostMenuEvent); 51] = [
     (MENU_APPEARANCE_CHANGED, HostMenuEvent.AppearanceChanged),
     (MENU_AUDIO_READY, HostMenuEvent.AudioReady), (MENU_HOTKEY_STATUS, HostMenuEvent.HotkeyStatus),
     (MENU_TILING_CHANGED, HostMenuEvent.TilingChanged), (MENU_TILING_GO, HostMenuEvent.TilingGo),
+    (MENU_EJECT_FAILED, HostMenuEvent.EjectFailed),
     (MENU_STORAGE_READY, HostMenuEvent.StorageReady),
     (MENU_MEDIA_READY, HostMenuEvent.MediaReady), (MENU_APPS_READY, HostMenuEvent.AppsReady),
     (MENU_SYSTEM_WAKE, HostMenuEvent.SystemWake),

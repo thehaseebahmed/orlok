@@ -65,12 +65,9 @@ test "the currency picker opens on the saved currency, filters by code or name, 
         let host = HostHandle { raw: 0 }
         let vs = LauncherViewState.new()
         let st = tabs_state(Platform.MacOS)
-        app_settings_set_tab(mut st, mut vs, host, SettingsSection.General)
-        let rows = settings_state_rows(st)
-        let at: u64 = for i: u64 in 0..rows.len() { if rows[i] == SettingRow.DefaultCurrency { break i } } else { 99 }
-        assert at < rows.len() && settings_enter_label(SettingRow.DefaultCurrency) == "Choose"
+        app_return_to_settings(mut st, mut vs, host, SettingRow.DefaultCurrency)
+        assert settings_selected_row(st) is .Some(SettingRow.DefaultCurrency) && settings_enter_label(SettingRow.DefaultCurrency) == "Choose"
         assert tabs_snapshot(mut vs, st).elements.any(|e: UiElement| -> bool { e.ref_id == "setting:default_currency" && e.value == "USD" })
-        st.selected = at
         app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 100)
         assert settings_has_page(st)
         let page = tabs_snapshot(mut vs, st)
@@ -96,7 +93,7 @@ test "the currency picker opens on the saved currency, filters by code or name, 
         assert dc_picker(st) == ("idr", 0, 0.0)
         assert tabs_snapshot(mut vs, st).elements.any(|e: UiElement| -> bool { e.ref_id == "chrome:search" && e.value == "idr" })
         app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 150)
-        assert !settings_has_page(st) && st.overrides.default_currency == "IDR" && settings_selected_row(st) is .Some(SettingRow.DefaultCurrency)
+        assert st.panel.settings.page is SettingsPage.Group { group: SettingsGroup.More, .. } && st.overrides.default_currency == "IDR" && settings_selected_row(st) is .Some(SettingRow.DefaultCurrency)
         assert settings_snapshot(st).default_currency == "IDR" && st.overlay.toast == "Default currency: Indonesian Rupiah"
 
         app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 160)
@@ -108,13 +105,13 @@ test "the currency picker opens on the saved currency, filters by code or name, 
         app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 180)
         assert settings_has_page(st)
         app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 190)
-        assert !settings_has_page(st) && st.overrides.default_currency == "IDR" && st.mode is ViewMode.Settings
+        assert st.panel.settings.page is SettingsPage.Group { group: SettingsGroup.More, .. } && st.overrides.default_currency == "IDR" && st.mode is ViewMode.Settings
 
         app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 200)
         app_handle_key(mut st, mut vs, host, KEY_UP, MOD_CMD, 210)
         let lv = currency_page_viewport(RATES_FIAT_CODES.len())
         app_settings_page_click(mut st, host, PANEL_W * 0.5, lv.row_y(0.0, 1) + ROW_H * 0.5, 0, 220)
-        assert !settings_has_page(st) && st.overrides.default_currency == "EUR"
+        assert st.panel.settings.page is SettingsPage.Group { group: SettingsGroup.More, .. } && st.overrides.default_currency == "EUR"
     }
 }
 

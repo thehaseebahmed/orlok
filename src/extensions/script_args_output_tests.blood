@@ -503,5 +503,13 @@ test "fullOutput shows more than 4096 short lines and reports when the line cap 
         assert wrap_lines == ["a", "abcd"] && wrap_tr
         let capped_state = ScriptOutputState { open: true, lines: cap_lines, lines_truncated: true }
         assert script_output_status(capped_state) == "First 2 lines"
+
+        // Copying from the script output view uses singular for one character.
+        app_script_output_open(mut st, mut vs, host, "One", "terminal", "7", 0, false, 400)
+        app_script_output_copy(mut st, host, 410)
+        assert st.overlay.toast == "Copied output (1 char)"
+        app_script_output_open(mut st, mut vs, host, "Two", "terminal", "42", 0, false, 420)
+        app_script_output_copy(mut st, host, 430)
+        assert st.overlay.toast == "Copied output (2 chars)"
     }
 }

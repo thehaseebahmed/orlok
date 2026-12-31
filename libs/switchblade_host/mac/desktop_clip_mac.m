@@ -452,6 +452,8 @@ static size_t g_drop_len = 0u;
 
 static void desktop_on_file_drop(void *ctx, const char *paths_nl, uint64_t len) {
     (void)ctx;
+    SwitchbladeDesktop *d = desktop_current();
+    if (d && atomic_load(&d->file_drag_active)) return;
     if (!paths_nl || len == 0uLL || len > SB_DROP_BUF_CAP) return;
     if (memchr(paths_nl, 0, (size_t)len) != NULL) return;
     pthread_mutex_lock(&g_drop_mu);

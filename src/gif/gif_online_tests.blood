@@ -589,3 +589,133 @@ test "online GIF search clears stale debounce and in-flight request when typing 
         assert gif_anim_wait_ms(st, 60_000, 62_000 * ms) == 60_000
     } }
 }
+
+test "online GIF previews that failed retry on re-enter, filter switch, and show, not on the same page" {
+    provide { std.sys.Host, HttpSimStore, AppTest } { provide { Http.Sim } {
+        let tmp = "${std.sys.temp_dir()}/sb-gif-prev-retry-${std.sys.Process.pid()}"
+        let _ = (try std.sys.Fs.remove_tree(tmp)).ok()
+        defer { let _ = (try std.sys.Fs.remove_tree(tmp)).ok() }
+        let home = resolve_store_home(tmp, "$tmp/sb")
+        std.sys.Fs.make_dir_all(host_config_path(home, "gifs"))?
+        std.sys.Fs.write(host_config_path(home, GIF_CONFIG_FILE), std.bytes.of_str("provider\tklipy\nklipy_key\t$GIF_TEST_KEY\n"))?
+
+        let host = HostHandle { raw: 1 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, false)
+        st.home = home.clone()
+        st.rt.user_home = tmp.clone()
+        st.visible = true
+
+        app_enter_mode(mut st, mut vs, host, ViewMode.Gif)
+        app_gif_tick(mut st)
+        app_gif_set_filter(mut st, host, GifFilter.Online)
+        app_gif_online_tick(mut st, host, 1_000_000_000)
+        assert HttpSimControl.requests().len() == 1
+        HttpSimControl.push_event(sim_http_resp(HttpSimControl.requests()[0].req_id, 200, gif_test_klipy_json(), 0), false)
+        app_http_on_ready(mut st, mut vs, host, 2_000_000_000)
+        let first_sent = HttpSimControl.requests().len()
+        assert first_sent > 1
+        for i in 1..first_sent {
+            HttpSimControl.push_event(sim_http_err(HttpSimControl.requests()[i].req_id, "network_error"), false)
+        }
+        app_http_on_ready(mut st, mut vs, host, 3_000_000_000)
+        assert st.live.gif.online.items[0].preview_failed
+
+        // Staying on the page must not keep re-requesting failed previews.
+        app_gif_online_tick(mut st, host, 4_000_000_000)
+        assert HttpSimControl.requests().len() == first_sent
+
+        // Re-entering GIFs retries failed previews without repeating the cached search.
+        app_enter_mode(mut st, mut vs, host, ViewMode.Root)
+        app_enter_mode(mut st, mut vs, host, ViewMode.Gif)
+        app_gif_tick(mut st)
+        app_gif_online_tick(mut st, host, 600_000_000_000)
+        let after_reenter = HttpSimControl.requests().len()
+        assert after_reenter > first_sent
+        assert !st.live.gif.online.items[0].preview_failed
+        for i in first_sent..after_reenter {
+            HttpSimControl.push_event(sim_http_err(HttpSimControl.requests()[i].req_id, "network_error"), false)
+        }
+        app_http_on_ready(mut st, mut vs, host, 601_000_000_000)
+        assert st.live.gif.online.items[0].preview_failed
+
+        // Switching filter away and back retries failed previews even without a tick in between.
+        app_gif_set_filter(mut st, host, GifFilter.Library)
+        app_gif_set_filter(mut st, host, GifFilter.Online)
+        app_gif_online_tick(mut st, host, 610_000_000_000)
+        let after_filter = HttpSimControl.requests().len()
+        assert after_filter > after_reenter
+        for i in after_reenter..after_filter {
+            HttpSimControl.push_event(sim_http_err(HttpSimControl.requests()[i].req_id, "network_error"), false)
+        }
+        app_http_on_ready(mut st, mut vs, host, 611_000_000_000)
+        assert st.live.gif.online.items[0].preview_failed
+
+        // Hiding and showing the panel also retries failed previews.
+        app_hide(mut st, host)
+        st.visible = true
+        app_gif_online_tick(mut st, host, 620_000_000_000)
+        assert HttpSimControl.requests().len() > after_filter
+    } }
+}
+
+test "clicking Cancel in the GIF footer cancels the active download instead of restarting it" {
+    provide { std.sys.Host, HttpSimStore, AppTest } { provide { Http.Sim } {
+        let tmp = "${std.sys.temp_dir()}/sb-gif-cancel-${std.sys.Process.pid()}"
+        let _ = (try std.sys.Fs.remove_tree(tmp)).ok()
+        defer { let _ = (try std.sys.Fs.remove_tree(tmp)).ok() }
+        let home = resolve_store_home(tmp, "$tmp/sb")
+        std.sys.Fs.make_dir_all("${host_config_path(home, "gifs")}/gifs")?
+
+        let host = HostHandle { raw: 1 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Gif, false)
+        st.home = home.clone()
+        st.rt.user_home = tmp.clone()
+        st.visible = true
+        app_gif_tick(mut st)
+        st.live.gif.config.provider = GifProvider.Giphy
+        st.live.gif.config.giphy_key = GIF_TEST_KEY
+        st.query = "ship"
+        st.live.gif.online.last_query = "ship"
+        st.live.gif.online.has_fetched = true
+        st.live.gif.online.fetched_provider = GifProvider.Giphy
+        st.live.gif.online.fetched_query = "ship"
+        st.live.gif.online.items = [GifItem {
+            path: "",
+            name: "Ship It",
+            tags: "",
+            source: "https://giphy.com/gifs/ship-it-abc123",
+            hay: "ship it",
+            width: 200,
+            height: 150,
+            provider: GifProvider.Giphy,
+            remote_id: "abc123",
+            preview_url: "https://media1.giphy.com/media/abc123/200w.gif",
+            full_url: "https://media1.giphy.com/media/abc123/giphy-downsized.gif",
+            page_url: "https://giphy.com/gifs/ship-it-abc123",
+        }]
+        app_gif_rebuild_hits(mut st.live.gif, st.query)
+
+        for click in [false, true] {
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 20)
+            assert st.live.gif.online.pending_action is .Some
+            provide { TextMeasure.Fixed } {
+                render_launcher(mut vs, st, FrameOptions { mode: ViewMode.Gif, headless: true }, 1764590400, 25)
+            }
+            let cancel_rect = for h in vs.footer_hits {
+                if h.label == "Cancel" { break h.rect }
+            } else { ui.Rect.zero() }
+            assert cancel_rect.w > 0.0
+            let before = HttpSimControl.requests().len()
+            if click {
+                app_handle_mouse_down(mut st, mut vs, host, cancel_rect.x + cancel_rect.w * 0.5, cancel_rect.y + cancel_rect.h * 0.5, 0, 30)
+            } else {
+                app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 30)
+            }
+            assert st.live.gif.online.pending_action is .None
+            assert HttpSimControl.requests().len() == before
+            assert st.overlay.toast == "Cancelled download"
+        }
+    } }
+}

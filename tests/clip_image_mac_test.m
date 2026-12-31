@@ -89,6 +89,7 @@ static FakeImagePasteboard *g_fake_pb = nil;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wnullability-completeness"
 #include "desktop_clip_mac.m"
+#include "clip_blob_mem.c"
 #include "sys_media_mac.m"
 #pragma clang diagnostic pop
 

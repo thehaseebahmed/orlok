@@ -26,7 +26,8 @@ priv fn watch_restore_root_selection(rows: Vec<DisplayRow>, prev_sel: u64, keep_
 
 priv fn app_watch_roots(st: LauncherState) -> Vec<str> {
     if st.rt.synthetic_catalog || !st.is_live() { return [] }
-    effective_watch_roots(st_user_home(st), st.rt.custom_roots, st.overrides.file_include_folders, st.platform)
+    let sys_drive = if st.platform.is_windows() { win_system_drive_letter(st.rt.win_env) } else { 0 }
+    effective_watch_roots_with_sys(st_user_home(st), st.rt.custom_roots, st.overrides.file_include_folders, st.platform, sys_drive)
 }
 
 priv fn app_watch_start(mut st: LauncherState, host: HostHandle) needs { Apps } {
@@ -58,17 +59,15 @@ priv fn app_refresh_root_after_watch(mut st: LauncherState, mut vs: LauncherView
     if !(st.mode is ViewMode.Root) { return () }
     // A held favorite springs home when its list survives the update, and is let go when it doesn't.
     app_pin_drag_cancel(mut st, mut vs, std.sys.Clock.now())
+    vs.file_drag = .None
+    let was_visible = root_row_visible(st, prev_sel)
     let keys = if vs.row_flip.held { root_flip_keys(st.rows) } else { [] }
     app_rebuild_rows(mut st, host)
     if vs.row_flip.active && (keys.len() == 0 || keys != root_flip_keys(st.rows)) { vs.row_flip = RootRowFlip {} }
     let (next_sel, close_acts) = watch_restore_root_selection(st.rows, prev_sel, keep_uri, st.overlay.actions.open)
     st.selected = next_sel
     if close_acts { ActionsMenuState.close(mut st.overlay.actions) }
-    if prev_sel == 0 && !st.overlay.actions.open {
-        st.scroll_y = 0.0
-    } else {
-        st.scroll_y = root_viewport(st).reveal(st.scroll_y, root_viewport_row(st, st.selected))
-    }
+    st.scroll_y = root_scroll_after_refresh(st, prev_sel, st.selected, was_visible)
     st.dirty = true
 }
 
@@ -173,11 +172,12 @@ priv fn app_file_scan_due(st: LauncherState) -> bool {
 /// A single scoped worker owns the new index. The main thread keeps its old
 /// snapshot and pumps normal input, animation and control events until handoff.
 /// The scope also keeps dev reload and shutdown from unloading a running worker.
-priv fn app_run_file_scan(host: HostHandle, mut st: LauncherState, mut vs: LauncherViewState, mut events: [ui.HostEvent], mut clip: [u8]) needs { AppServices, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Env } {
+priv fn app_run_file_scan(host: HostHandle, mut st: LauncherState, mut vs: LauncherViewState, mut events: [ui.HostEvent], mut clip: [u8]) needs { AppServices, std.os.Libc, DarwinIoPolicy, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Env } {
     let home = st_user_home(st)
     let roots = st.rt.custom_roots.clone()
     if st.platform.is_windows() && st.is_live() { st.rt.win_env = WinEnv.from_env() }
     let win_env = st.rt.win_env.clone()
+    let xdg_env = XdgDirsEnv { config_home: st.rt.xdg_config_home.clone(), desktop_dir: st.rt.xdg_desktop_dir.clone(), download_dir: st.rt.xdg_download_dir.clone(), documents_dir: st.rt.xdg_documents_dir.clone() }
     let file_filter = FileIgnoreFilter.from_overrides(st.overrides, st.platform)
     let include_folders = st.overrides.file_include_folders.clone()
     let started = std.sys.Clock.now()
@@ -187,7 +187,7 @@ priv fn app_run_file_scan(host: HostHandle, mut st: LauncherState, mut vs: Launc
     let done = std.sync.WaitFlag.new()
     let result = scope {
         let job = fork {
-            let next = provide { std.sys.SystemFs } { index_files_soa_configured(home, roots, INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES, win_env, file_filter, include_folders) }
+            let next = provide { std.sys.SystemFs } { index_files_soa_live(home, roots, INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES, win_env, file_filter, include_folders, xdg_env) }
             done.notify_all()
             next
         }

@@ -609,9 +609,9 @@ test "audio_paired_device_index matches dual-direction devices by UID hash or na
             st.catalog.cmds = builtin_commands()
             app_sync_audio_cmds(mut st)
 
-            let acts_unpaired = build_audio_actions(st.live.audio, st.overrides, 0)
+            let acts_unpaired = build_audio_actions(st.live.audio, st.overrides, 0, "")
             assert !(for x in acts_unpaired { if x.kind is RowActionKind.AudioSetBoth { break true } } else { false })
-            let acts_paired = build_audio_actions(st.live.audio, st.overrides, 1)
+            let acts_paired = build_audio_actions(st.live.audio, st.overrides, 1, "")
             assert (for x in acts_paired { if x.kind is RowActionKind.AudioSetBoth { break true } } else { false })
 
             let ap_target = audio_device_target_at(st.live.audio.devices, 1)
@@ -672,7 +672,7 @@ test "audio_paired_device_index pairs split-UID Bluetooth headset only when unam
     AudioState.rebuild_filtered(mut one, "")
     assert audio_paired_device_index(one.devices, 0) == Option<u64>.Some(1)
     assert audio_paired_device_index(one.devices, 1) == Option<u64>.Some(0)
-    let acts = build_audio_actions(one, OverrideStore.new(), 0)
+    let acts = build_audio_actions(one, OverrideStore.new(), 0, "")
     assert (for x in acts { if x.kind is RowActionKind.AudioSetBoth { break true } } else { false })
 
     // Two distinct headsets sharing the same name and transport must not be paired by list order.

@@ -125,9 +125,9 @@ priv fn ime_field_cursor(field: ui.Rect, pad_x: f32, text: str, cursor: u64, anc
 }
 
 /// Anchor the native IME cursor at the ⌘K Actions popover's search footer caret.
-priv fn ime_actions_cursor(actions: ActionsMenuState) -> ui.ImeCursor {
-    let shell = actions_popover_rect(actions)
-    let field = actions_search_rect(actions)
+priv fn ime_actions_cursor(actions: ActionsMenuState, panel_w: f32, panel_h: f32) -> ui.ImeCursor {
+    let shell = actions_popover_rect_in(actions, panel_w, panel_h)
+    let field = actions_search_rect_in(actions, panel_w, panel_h)
     let max_qw = POP_W - POP_SPINE_X * 2.0
     let qw = std.num.clamp(actions.query_w, 0.0, max_qw)
     let cx = shell.x + POP_SPINE_X + (if actions.query.len() > 0 && !actions.query_sel_all { qw } else { 0.0 })
@@ -186,7 +186,7 @@ priv fn app_ime_cursor_for(st: LauncherState) -> ui.ImeCursor needs { TextMeasur
         (st.mode is ViewMode.Camera | ViewMode.AppIcon | ViewMode.SystemMonitor | ViewMode.Speedtest | ViewMode.Uninstall)
         || (st.mode is ViewMode.Onboarding && !(st.onb_step() is OnbStep.TryIt))
         || (st.mode is ViewMode.Clipboard && st.overlay.paste_deck.open)
-        || (st.mode is ViewMode.Settings && (st.panel.settings.page is SettingsPage.Hyperkey { .. } | SettingsPage.Aliases { .. } | SettingsPage.Fallbacks { .. }))
+        || (st.mode is ViewMode.Settings && (st.panel.settings.page is SettingsPage.Hyperkey { .. } | SettingsPage.Aliases { .. } | SettingsPage.Fallbacks { .. } | SettingsPage.Group { .. }))
     )
     if !st.visible || st.overlay.actions.recording() || !(st.overlay.card is PanelCard.None) || no_text {
         return ui.ImeCursor.inactive()
@@ -197,7 +197,8 @@ priv fn app_ime_cursor_for(st: LauncherState) -> ui.ImeCursor needs { TextMeasur
         return ime_field_cursor(r, SETTINGS_FIELD_PAD_X, ed.draft, ed.cursor, ed.anchor, TYPE_LABEL)
     }
     if st.overlay.actions.open {
-        return ime_actions_cursor(st.overlay.actions)
+        let (pw, ph) = app_panel_size(st)
+        return ime_actions_cursor(st.overlay.actions, pw, ph)
     }
     if template_form_open(st) {
         let form = st.overlay.tpl_form
@@ -226,6 +227,7 @@ priv fn app_ime_cursor_for(st: LauncherState) -> ui.ImeCursor needs { TextMeasur
             QuicklinkField.Name => ime_field_cursor(r, QL_FORM_PAD_X, ed.name, ed.name_cursor, ed.name_anchor, TYPE_LABEL)
             QuicklinkField.Url => ime_field_cursor(r, QL_FORM_PAD_X, ed.url, ed.url_cursor, ed.url_anchor, TYPE_LABEL)
             QuicklinkField.App => ui.ImeCursor.inactive()
+            QuicklinkField.Label => ime_field_cursor(r, QL_FORM_PAD_X, ed.label, ed.label_cursor, ed.label_anchor, TYPE_LABEL)
         }
     }
     if st.mode is ViewMode.Onboarding {
@@ -251,6 +253,13 @@ priv fn app_ime_cursor_for(st: LauncherState) -> ui.ImeCursor needs { TextMeasur
                 let h = std.num.min(20.0, r.h)
                 let pos = tr_utf16_len(draft)
                 return ui.ImeCursor.at(ui.Rect { x: r.x + SETTINGS_FIELD_PAD_X, y: r.y + (r.h - h) * 0.5, w: 1.5, h }, pos, pos)
+            }
+            SettingsPage.Applications { query, caret, anchor, hidden_n, .. } => {
+                let reserved = if hidden_n > 0 { SETTINGS_MATCH_W + SPINE_X - HEADER_INSET_X } else { 0.0 }
+                return ime_field_cursor(mode_header_search_rect(reserved), 0.0, query, caret, anchor, TYPE_SEARCH)
+            }
+            SettingsPage.Currency { query, caret, anchor, .. } => {
+                return ime_field_cursor(mode_header_search_rect(0.0), 0.0, query, caret, anchor, TYPE_SEARCH)
             }
             _ => ()
         }

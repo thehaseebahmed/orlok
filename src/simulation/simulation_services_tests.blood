@@ -3,7 +3,7 @@
 namespace switchblade
 
 /// Default test wiring for `AppServices`: offline demo/no-op host services + deterministic `TextMeasure.Fixed`.
-pub layer AppTest = { Http.None, Clipboard.Demo, Windows.Demo, Tiling.Demo, Apps.Demo, Store.None, Notify.None, TextMeasure.Fixed, Shell.Demo, Input.Demo, Calendar.Demo, Contacts.Demo, Tabs.Demo, Devices.Demo, System.Demo, Lookup.Demo, Extensions.Demo, Updater.Demo, Panel.None, ControlSocket.None, PiRpc.None, plugin.host.Entropy.Deterministic }
+pub layer AppTest = { Http.None, Clipboard.Demo, Windows.Demo, Tiling.Demo, Apps.Demo, Store.None, Notify.None, TextMeasure.Fixed, Shell.Demo, Input.Demo, Calendar.Demo, Contacts.Demo, Tabs.Demo, Devices.Demo, System.Demo, Lookup.Demo, Extensions.Demo, Updater.Demo, Panel.None, ControlSocket.None, PiRpc.None, plugin.host.Entropy.Deterministic, KeyStore.None, CryptoDisabled }
 
 /// No-op `Clipboard` layer that refuses every write/paste and returns empty reads/polls.
 pub layer Clipboard.None: Clipboard {
@@ -721,5 +721,61 @@ test "source filters use only the latest app after a repeated copy" {
         app_poll_clipboard(mut st, host, mut buf)
         assert ClipboardHistory.filter_by(st.clipboard, "from:charlie", ClipFilter.All).len() == 1
         assert ClipboardHistory.filter_by(st.clipboard, "from:bravo", ClipFilter.All).len() == 0
+    } }
+}
+
+test "copy actions report failure and keep panel open when clipboard writes fail" {
+    let host = HostHandle { raw: 0 }
+    provide { std.sys.Host, ClipboardSimStore, AppTest } { provide { Clipboard.Sim, Windows.None, Apps.None } {
+        let vs = LauncherViewState.new()
+        assert host_write_clipboard(host, "before")
+        ClipboardSimControl.set_reject_writes(true)
+        ClipboardSimControl.set_reject_pastes(true)
+
+        // Calculator Return keeps the panel open and reports the failure instead of hiding.
+        let calc = test_launcher(ViewMode.Root, false)
+        calc.visible = true
+        app_set_query_plain(mut calc, "20+3")
+        app_refresh_results(mut calc, mut vs, host)
+        assert calc.rows.len() > 0 && (calc.rows[0].kind is DisplayRowKind.Calc)
+        app_exec_root_action(mut calc, mut vs, host, 0, RowActionKind.CopyResult, 100)
+        assert calc.visible && !calc.panel.reset_to_root_on_show
+        assert calc.overlay.toast == "Couldn’t copy to clipboard"
+        assert ClipboardSimControl.read_text() == "before"
+
+        // Snippets, paste-back fallback, Clipboard History, chat, and OpenCode fallback report failure.
+        let sid = SnippetStore.add(mut calc.catalog.snippets, SnippetInput { keyword: "zqs", name: "Test snippet", symbol: "", content: "snippet text" })
+        app_copy_snippet(mut calc, host, sid, 200)
+        assert calc.overlay.toast == "Couldn’t copy to clipboard"
+        app_paste_back_text(mut calc, host, "hello", "hello", false, 300)
+        assert calc.overlay.toast == "Couldn’t copy to clipboard"
+        app_oc_report_open_failed(mut calc, host, "ses_123", 350)
+        assert calc.overlay.toast == "No opencode:// handler found; run 'opencode --session ses_123'"
+
+        let clip = test_launcher(ViewMode.Clipboard, false)
+        clip.clipboard.recording = true
+        assert ClipboardHistory.record(mut clip.clipboard, "saved clip", 10)
+        app_refresh_clip_keep_at(mut clip, .None, 10)
+        app_exec_clip_action(mut clip, host, RowActionKind.CopyResult, 400)
+        assert clip.overlay.toast == "Couldn’t copy to clipboard"
+
+        let chat = test_launcher(ViewMode.Chat, false)
+        let _ = ChatState.begin_turn(mut chat.chat, "hi", 450)
+        assert ChatState.apply_event(mut chat.chat, OcEvent.TextDelta { msg_id: "", ordinal: 0, text: "answer" }, 460)
+        assert ChatState.apply_event(mut chat.chat, OcEvent.Idle, 470)
+        app_chat_copy_or_attach(mut chat, host, 500)
+        assert chat.overlay.toast == "Couldn’t copy to clipboard"
+        assert ClipboardSimControl.read_text() == "before"
+
+        // Once writes succeed again, normal copy toasts and calculator dismiss return.
+        ClipboardSimControl.set_reject_writes(false)
+        app_copy_snippet(mut calc, host, sid, 600)
+        assert calc.overlay.toast == "Copied Test snippet" && ClipboardSimControl.read_text() == "snippet text"
+        app_exec_clip_action(mut clip, host, RowActionKind.CopyResult, 700)
+        assert clip.overlay.toast == "Copied clip" && ClipboardSimControl.read_text() == "saved clip"
+        app_chat_copy_or_attach(mut chat, host, 800)
+        assert chat.overlay.toast == "Copied answer" && ClipboardSimControl.read_text() == "answer"
+        app_exec_root_action(mut calc, mut vs, host, 0, RowActionKind.CopyResult, 900)
+        assert !calc.visible && calc.panel.reset_to_root_on_show && ClipboardSimControl.read_text() == "23"
     } }
 }

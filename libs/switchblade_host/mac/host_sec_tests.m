@@ -1,7 +1,5 @@
 // Executable C/ObjC security test harness for Switchblade's macOS host modules
-// (libs/switchblade_host/mac/host_sec_tests.m).
-//
-// Zero network, zero GUI windows. Includes the real production Objective-C/C translation units
+// (libs/switchblade_host/mac/host_sec_tests.m). Zero network, zero GUI windows. Includes the real production Objective-C/C translation units
 // directly so static helpers (upd_verify_zip_bounds, upd_verify_unpacked_tree, upd_swap_bundles,
 // sb_ip_str_is_public, SbHttpDelegate, subtask_should_strip_env,
 // subtask_build_env_from, gui2_scripts_run_async, ext_timeout_for_exe, sys_probe_safe_image_dims) are exercised
@@ -29,6 +27,7 @@
 #include "update_mac.m"
 #include "http_mac.m"
 #include "sys_mac.m"
+#include "clip_blob_mem.c"
 #include "sys_media_mac.m"
 #include "sys_schedule_mac.m"
 #include "contacts_mac.m"

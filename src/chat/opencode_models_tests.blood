@@ -652,7 +652,7 @@ test "oc_linux scheme handler and terminal launch scripts handle POSIX sh stubs"
         let _ = (try std.sys.Fs.write("$bin/nohup", std.bytes.of_str("#!/bin/sh\nexec \"${d}@\"\n"))).ok()
         let _ = (try std.sys.Fs.write("$bin/foot", std.bytes.of_str("#!/bin/sh\nprintf '%s\\n' \"${d}*\" > '$log'\n"))).ok()
         assert shell_exec_ok("/bin/chmod", ["0755", "$bin/opencode", "$bin/nohup", "$bin/foot"])
-        assert ocmt_run_sh(term_sh, "export PATH='$bin' HOME='$tmp/home' TERMINAL=''", "ses_abc123")
+        assert ocmt_run_sh(term_sh, "export PATH='$bin' HOME='$tmp/home' TERMINAL='' WAYLAND_DISPLAY=wayland-0", "ses_abc123")
         let _ = shell_exec_ok("/bin/sh", ["-c", "for i in 1 2 3 4 5 6 7 8 9 10; do [ -s '$log' ] && exit 0; sleep 0.05; done; exit 1"])
         let got = (try std.sys.Fs.read_text(log)).ok() ?? ""
         assert std.text.contains(got, "$bin/opencode --session ses_abc123")

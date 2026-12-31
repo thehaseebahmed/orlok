@@ -674,10 +674,11 @@ static void test_desktop_icon_theme_directories(void) {
     write_bytes(app48, png_sig, sizeof(png_sig));
     write_bytes(esc_png, png_sig, sizeof(png_sig));
 
-    const char *env_names[3] = { "HOME", "XDG_DATA_HOME", "XDG_DATA_DIRS" };
-    char *saved[3];
-    for (int i = 0; i < 3; i++) saved[i] = getenv(env_names[i]) ? strdup(getenv(env_names[i])) : NULL;
+    const char *env_names[4] = { "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_DATA_DIRS" };
+    char *saved[4];
+    for (int i = 0; i < 4; i++) saved[i] = getenv(env_names[i]) ? strdup(getenv(env_names[i])) : NULL;
     set_or_unset("HOME", home);
+    set_or_unset("XDG_CONFIG_HOME", NULL);
     set_or_unset("XDG_DATA_HOME", data);
     set_or_unset("XDG_DATA_DIRS", empty_dirs);
 
@@ -694,9 +695,11 @@ static void test_desktop_icon_theme_directories(void) {
     write_file(desk, "[Desktop Entry]\nType=Application\nName=Esc\nExec=/bin/true\nIcon=sb-escape-probe\n");
     assert(!gui2_linux_find_desktop_icon(desk, out, sizeof(out)));
 
-    for (int i = 0; i < 3; i++) { set_or_unset(env_names[i], saved[i]); free(saved[i]); }
+    for (int i = 0; i < 4; i++) { set_or_unset(env_names[i], saved[i]); free(saved[i]); }
     rm_rf(base);
 }
+
+#include "icon_linux_test_cases.h"
 
 int main(void) {
     test_sysmon_battery_skips_empty_slot();
@@ -704,6 +707,7 @@ int main(void) {
     test_desktop_icon_escaped_space();
     test_desktop_tryexec_requires_regular_exec();
     test_desktop_icon_localized();
+    test_desktop_icon_lookup_fixes();
     test_desktop_icon_theme_directories();
     printf("desktop_meta_linux_test: ok\n");
     return 0;

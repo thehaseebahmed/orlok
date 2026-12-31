@@ -45,7 +45,8 @@ test "right-associative power, negative and fractional exponents" {
     assert calc_matches("2^1.5", "2.8284271247", "2^1.5")
     assert calc_matches("2^-3^2", "0.001953125", "2^-3^2")
     assert calc_matches("(-2)^-3", "-0.125", "(-2)^-3")
-    assert calc_matches("10^-300", "0", "10^-300")
+    assert calc_matches("10^-300", "1e-300", "10^-300")
+    assert calc_matches("10^-400", "0", "10^-400")
     assert eval_calc("2^1000") is .Some(_)
     assert eval_calc("10^308") is .Some(_)
 }
@@ -131,7 +132,7 @@ test "format_calc_number handles integers, decimals, trimming, and negative zero
     assert format_calc_number(-42.0) == "-42"
     assert format_calc_number(0.0) == "0"
     assert format_calc_number(-0.0) == "0"
-    assert format_calc_number(-0.000000000001) == "0"
+    assert format_calc_number(-0.000000000001) == "-1e-12"
     assert format_calc_number(0.1 + 0.2) == "0.3"
     assert format_calc_number(1.0 / 3.0) == "0.3333333333"
     assert format_calc_number(2.0 / 3.0) == "0.6666666667"
@@ -169,6 +170,52 @@ test "format_calc_number switches to scientific notation above 1e15" {
         assert a.formatted == "1.071509e301"
         assert a.expr == "2^1000"
     }
+}
+
+test "very small non-zero results use scientific notation while cancellation noise stays 0 (#1212)" {
+    assert calc_matches("1/100000000000", "1e-11", "1/100000000000")
+    assert calc_matches("1/1000000000000", "1e-12", "1/1000000000000")
+    assert calc_matches("5/2000000000000", "2.5e-12", "5/2000000000000")
+    assert calc_matches("0.000001 * 0.000001", "1e-12", "0.000001 * 0.000001")
+    assert calc_matches("1.6 * 10^-19", "1.6e-19", "1.6 * 10^-19")
+    assert calc_matches("-1.6 * 10^-19", "-1.6e-19", "-1.6 * 10^-19")
+    assert calc_matches("6.626 * 10^-34 * 3 * 10^8", "1.9878e-25", "6.626 * 10^-34 * 3 * 10^8")
+    assert calc_matches("1/1000000000000 * 1000000000000", "1", "1/1000000000000 * 1000000000000")
+    assert calc_matches("1 - 1 + 10^-20", "1e-20", "1 - 1 + 10^-20")
+    assert calc_matches("sin(10^-20)", "1e-20", "sin(10^-20)")
+    assert calc_matches("tan(10^-20)", "1e-20", "tan(10^-20)")
+    // IEEE 754 cancellation and trig-zero rounding noise still collapse to 0.
+    assert calc_matches("sin(pi)", "0", "sin(pi)")
+    assert calc_matches("sin(tau)", "0", "sin(tau)")
+    assert calc_matches("cos(pi / 2)", "0", "cos(pi / 2)")
+    assert calc_matches("tan(pi)", "0", "tan(pi)")
+    assert calc_matches("0.1 + 0.2 - 0.3", "0", "0.1 + 0.2 - 0.3")
+    assert calc_matches("0.3 - 0.1 - 0.2", "0", "0.3 - 0.1 - 0.2")
+    assert calc_matches("1000.1 - 1000 - 0.1", "0", "1000.1 - 1000 - 0.1")
+}
+
+test "amplified cancellation and fractional remainder noise snap to 0 (#1478)" {
+    for q in [
+        "0.1 + 0.2 - 0.3",
+        "sin(pi)",
+        "(10.1 - 10) * 10 - 1",
+        "1000 * (1.005 - 1) - 5",
+        "(100.3 - 100) * 10 - 3",
+        "(20.4 - 20) * 5 - 2",
+        "1 / (10.1 - 10) - 10",
+        "4.2 mod 0.7",
+        "-4.2 mod 0.7",
+        "0.3 mod 0.1",
+        "-0.3 mod 0.1",
+        "1.0 mod 0.1",
+    ] {
+        assert calc_matches(q, "0", q)
+    }
+    // Genuine tiny values and exact large-integer remainders remain intact.
+    assert calc_matches("1.6 * 10^-19", "1.6e-19", "1.6 * 10^-19")
+    assert calc_matches("10^-20 mod 1", "1e-20", "10^-20 mod 1")
+    assert calc_matches("1000000000000000 mod 3", "1", "1000000000000000 mod 3")
+    assert calc_matches("10 mod 3", "1", "10 mod 3")
 }
 
 test "base literals, base conversions, dates, and malformed thousands separators" {
