@@ -18,9 +18,10 @@ pub fn tile_border(m: TileModel) -> Option<TileBorder> {
     if !m.on || m.focus_elsewhere || width == 0.0 { return .None }
     let w = m.wins[tile_find(m, m.focus) ?? return .None]
     if w.out { return .None }
-    let d = tile_display_of(m, w.space) ?? return .None
+    if tile_display_of(m, w.space) is .None { return .None }
     let at = if w.moving { w.asked } else { w.frame }
-    .Some(TileBorder { wid: w.wid, rect: tile_border_rect(at, m.displays[d].visible, width), width })
+    let visible = m.displays[tile_display_at(m, at)].visible
+    .Some(TileBorder { wid: w.wid, rect: tile_border_rect(at, visible, width), width })
 }
 
 /// Around the window, in the gap beside it. Where the window reaches the edge of the display there is

@@ -2,6 +2,12 @@
 /// the system's windows through the model to the next moves.
 namespace switchblade
 
+@derive(Eq, Copy)
+pub struct TilingBorderDrawn {
+    pub border: Option<TileBorder> = .None
+    pub rgb: u32 = 0
+}
+
 pub struct TilingState {
     pub model: TileModel = TileModel {}
     /// Watching, and waiting for the first report.
@@ -14,8 +20,8 @@ pub struct TilingState {
     pub saved: str = ""
     /// What the menu bar shows.
     pub bar: str = ""
-    /// The border on screen.
-    pub border: str = ""
+    /// The border as last drawn; none when it has to be drawn again.
+    pub border: Option<TilingBorderDrawn> = .None
     /// The rules file as last read, and when.
     pub rules_text: str = ""
     pub rules_read_ms: u64 = 0
@@ -115,9 +121,8 @@ priv fn tiling_moves_text(seq: u64, moves: Vec<TileMove>) -> str {
     out
 }
 
-priv fn tiling_border_text(b: TileBorder, colors: Palette) -> str {
+priv fn tiling_border_text(b: TileBorder, rgb: u32) -> str {
     let r = b.rect
-    let rgb = colors.surface_row(Surface.AccentSolid, State.Rest).srgb
     "${b.wid}\t${r.x}\t${r.y}\t${r.w}\t${r.h}\t${b.width}\t$rgb"
 }
 
@@ -228,8 +233,8 @@ priv fn app_toggle_tiling(mut st: LauncherState, host: HostHandle, now_ns: u64) 
 priv fn app_tiling_on_report(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Tiling, Input, Notify, Store, std.sys.Fs } {
     if !st.live.tiling.starting && !st.live.tiling.model.on { return () }
     let rep = tiling_parse(Tiling.read(host)) ?? return ()
-    // The Mac host takes the border away when a drag begins.
-    if rep.dropped != 0 { st.live.tiling.border = "" }
+    // The Mac host may have taken the border away for a drag.
+    st.live.tiling.border = .None
     let count = st.live.tiling.model.count
     let new_rules = false
     if st.live.tiling.starting {
@@ -271,10 +276,11 @@ priv fn app_tiling_act(mut st: LauncherState, host: HostHandle) needs { Tiling, 
 /// Bring the border in line with the focus and the accent colour. Both can change at any time.
 priv fn app_tiling_draw_border(mut st: LauncherState, host: HostHandle) needs { Tiling } {
     if !st.live.tiling.model.on { return () }
-    let border = if tile_border(st.live.tiling.model) is .Some(b) { tiling_border_text(b, app_effective_palette(st)) } else { "" }
-    if border == st.live.tiling.border { return () }
-    Tiling.border(host, border)
-    st.live.tiling.border = border
+    let rgb = app_effective_palette(st).surface_row(Surface.AccentSolid, State.Rest).srgb
+    let now = TilingBorderDrawn { border: tile_border(st.live.tiling.model), rgb }
+    if st.live.tiling.border == .Some(now) { return () }
+    Tiling.border(host, if now.border is .Some(b) { tiling_border_text(b, rgb) } else { "" })
+    st.live.tiling.border = .Some(now)
 }
 
 /// Save the arrangement for the next start.

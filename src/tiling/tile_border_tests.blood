@@ -125,23 +125,29 @@ test "no border while something that isn't tiled has the focus" {
     }
 }
 
-test "a window that is dropped where it was gets its border back" {
+test "a floating window that its app puts on another display has the border around it there" {
+    let d = dk_new()
+    d.displays = [dk_display("A", 0.0), dk_display("B", 1600.0)]
+    dk_open(mut d, 1)
+    let m = dk_start(mut d)
+    assert dk_key(mut d, mut m, TileCommand.Float)
+    d.rows[0].frame = ui.Rect.new(2000.0, 200.0, 400.0, 300.0)
+    let _ = dk_settle(mut d, mut m)
+    assert tile_border(m) == .Some(TileBorder { wid: 1, rect: tb_around(d, 1), width: TILE_BORDER_DEFAULT })
+}
+
+test "every report has the border drawn again, as the Mac host may have hidden it for a drag" {
     provide { AppTest } {
-        let host = HostHandle { raw: 0 }
-        let st = test_launcher(ViewMode.Root, false)
-        st.live.tiling = TilingState { starting: true, owner: 1 }
-        provide { Tiling.Stub(TK_REPORT) } {
-            provide { std.sys.Host } { app_tiling_on_report(mut st, host, 0) }
-            app_tiling_draw_border(mut st, host)
-        }
-        let drawn = st.live.tiling.border
-        assert drawn.starts_with("12\t")
-        provide { Tiling.Stub(std.text.replace(TK_REPORT, "TILING_V1\t0\t0\t0\t", "TILING_V1\t9\t0\t12\t")) } {
-            provide { std.sys.Host } { app_tiling_on_report(mut st, host, 1_000_000_000) }
-            // The Mac host took it away when the drag began, so the same border has to go out again.
-            assert st.live.tiling.border == ""
-            app_tiling_draw_border(mut st, host)
-            assert st.live.tiling.border.starts_with("12\t")
+        provide { Tiling.Stub(TK_REPORT), std.sys.Host } {
+            let host = HostHandle { raw: 0 }
+            let st = test_launcher(ViewMode.Root, false)
+            st.live.tiling = TilingState { starting: true, owner: 1 }
+            for now: u64 in [0u64, 1_000_000_000] {
+                app_tiling_on_report(mut st, host, now)
+                assert st.live.tiling.border is .None
+                app_tiling_draw_border(mut st, host)
+                assert st.live.tiling.border is .Some(drawn) && (drawn.border ?? TileBorder {}).wid == 12
+            }
         }
     }
 }
