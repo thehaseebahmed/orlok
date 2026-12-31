@@ -13,13 +13,11 @@ on:
     # Paths that never end up in the app or its packages. Not every Markdown
     # file: changelog/*.md is compiled into the app as its release notes.
     paths-ignore:
-      - .github/workflows/deploy.yml
       - .github/workflows/website.yml
       - AGENTS.md
       - README.md
       - docs/**
       - site/**
-      - site-deploy/**
       - tools/web/**
       - website/**
   release:
@@ -169,7 +167,10 @@ jobs:
           echo "WGPU_NATIVE_PREFIX=$RUNNER_TEMP/wgpu" >> "$GITHUB_ENV"
       - name: Install the pinned Blood toolchain
         run: bash scripts/install-toolchain.sh linux-x86_64
+      # The Linux workflow already runs the test suite on every pull request into dev.
       - name: Test and build orlok
+        env:
+          ORLOK_RUN_TESTS: ${{ github.base_ref == 'dev' && '0' || '1' }}
         run: |
           bash scripts/build-linux.sh --release
           .build/orlok --demo --motion-trace
