@@ -35,6 +35,15 @@ Orlok updates from its own GitHub releases and trusts only its own key ([UPDATES
 
 The Updates workflow tries a real update on each system whenever these files change.
 
+## OpenCode is switched off
+
+Orlok runs AI on [Pi](PI.md) only. Upstream changes its OpenCode client often, so its files (`src/chat/opencode_*.blood`) and tests stay in the tree. They differ from upstream only in brand names and two labels: `kind_label` in `opencode_sessions.blood` and the default model's subtitle in `opencode_models.blood`.
+
+- `AiEngine.from_slug` in `src/chat/pi_config.blood` doesn't know `opencode`, so the app never sets `AiEngine.OpenCode`. Only tests do.
+- The `app_oc_*` functions in `src/host/host_http.blood` and `host_ai_engine.blood` return early, or call Pi, while the engine is Pi.
+- When a merge adds an `oc_net_*` call, give it the same check. When it adds a label that says OpenCode, write "Pi" for who answers and "AI" for an action.
+- `src/chat/pi_only_tests.blood` fails when startup, Settings, `ctl` or a label brings OpenCode back.
+
 ## Artwork
 
 These files hold Orlok's artwork under Switchblade's names, so a sync shows a conflict when upstream changes one. Keep Orlok's version:

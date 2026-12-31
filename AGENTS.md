@@ -54,7 +54,7 @@ One-shot checks:
 
 - Use `--demo` for every screenshot and proof. Never commit real clipboard data, personal paths or other private data.
 - Keep the password-manager skips, retention limits and `0600` file permissions.
-- Don't modify `~/.config/opencode/opencode.json`. Chat connects to a stock OpenCode server on `:4096`.
+- Don't modify `~/.config/opencode/opencode.json`. AI runs on Pi only ([docs/PI.md](docs/PI.md)).
 
 ## Writing Blood
 
