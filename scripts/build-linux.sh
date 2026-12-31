@@ -81,7 +81,7 @@ if [ "$RUN_TESTS" = "1" ]; then
   # The picture decoder's own tests need Cairo only (tests/image_linux_test.c).
   IMAGE_TEST="$(mktemp)"
   "${BLOOD_CC:-clang}" -std=c11 -O2 -Wall -Wextra -Werror -Ilibs/gui2/linux -Ilibs/ui/mac -Ilibs/switchblade_host/mac \
-    $(pkg-config --cflags cairo) tests/image_linux_test.c libs/gui2/linux/image_linux.c \
+    $(pkg-config --cflags cairo) tests/image_linux_test.c libs/gui2/linux/image_linux.c libs/switchblade_host/mac/clip_blob_mem.c \
     $(pkg-config --libs cairo) -lpthread -ldl -lm -o "$IMAGE_TEST"
   "$IMAGE_TEST"
   rm -f "$IMAGE_TEST"
