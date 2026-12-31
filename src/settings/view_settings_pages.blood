@@ -267,7 +267,7 @@ priv fn render_settings_ai_model_page(mut vs: LauncherViewState, ed: AiModelEdit
         view_text(mut vs, line, clip, "How $BRAND_NAME chooses a model", size: TYPE_LABEL, weight: 1, ink: Ink.Title)
         view_text(mut vs, line.offset(0.0, 26.0), clip, "A command’s own model takes priority. Otherwise it uses this default.", size: TYPE_LABEL)
         view_text(mut vs, line.offset(0.0, 58.0), clip, "Without a default", size: TYPE_UI, weight: 1, ink: Ink.Quiet)
-        view_text(mut vs, line.offset(0.0, 82.0), clip, "Ask AI and AI commands use the OpenCode server’s default model.", size: TYPE_LABEL)
+        view_text(mut vs, line.offset(0.0, 82.0), clip, "Ask AI and AI commands use Pi’s default model.", size: TYPE_LABEL)
         view_text(mut vs, line.offset(0.0, 148.0), clip, "CLI: $BRAND_CLI ai-model --help", size: TYPE_UI, ink: Ink.Faint)
     }
     let hints: Vec<FooterHint> = []

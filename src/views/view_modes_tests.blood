@@ -327,7 +327,7 @@ test "Root search placeholder, rich empty state, Quicklinks search and 30 pt for
                 render_launcher(mut vs_empty, st, FrameOptions { mode: ViewMode.Root, headless: true }, 1700000000, 2000)
             }
             assert vt_find_run(vs_empty, "No results for “nonexistentxyz”") is .Some
-            assert vt_find_run(vs_empty, "Check your spelling or press ⇥ to ask OpenCode") is .Some
+            assert vt_find_run(vs_empty, "Check your spelling or press ⇥ to ask AI") is .Some
 
             st.mode = ViewMode.Quicklinks
             st.query = ""

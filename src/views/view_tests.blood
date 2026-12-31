@@ -438,7 +438,7 @@ test "live OpenCode turns auto-surface in Root strip and duplicate unpinned rows
     let live_ws = build_active_root_widgets(LiveWidgetsState { widgets_cfg: WidgetConfig.default_config(), schedule: sc.clone() }, wd, clip, chat, cat, OverrideStore.new(), now, 0)
     assert live_ws.len() == 2 && live_ws[1].kind == WidgetKind.OpenCode && live_ws[1].trail == "Thinking…"
     assert widget_strip_primary_label(live_ws[0]) == "Join Meet"
-    assert widget_strip_primary_label(live_ws[1]) == "Open OpenCode"
+    assert widget_strip_primary_label(live_ws[1]) == "Open Chat"
 
     let cmds = builtin_commands()
     let ov = OverrideStore.new()

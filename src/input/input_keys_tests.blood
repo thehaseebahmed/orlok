@@ -633,7 +633,7 @@ test "Tab in SearchScope.Files and explicit Root paths autocompletes instead of 
             assert st.rows.len() == 0 && app_root_tab_target(st) == RootTabTarget.None
             let snap_empty = ik_render_snap(mut vs, st)
             assert snap_empty.audit_warnings.len() == 0
-            assert !std.text.contains(bytes_into_str(vs.text), "ask OpenCode")
+            assert !std.text.contains(bytes_into_str(vs.text), "ask AI")
             app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 400)
             app_handle_key(mut st, mut vs, host, KEY_TAB, MOD_SHIFT, 410)
             assert st.mode is ViewMode.Root && st.scope is SearchScope.Files && st.query == "~/doesnotexist"

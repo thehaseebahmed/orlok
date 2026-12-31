@@ -448,7 +448,7 @@ priv fn row_from_oc_session(s: OpenCodeSession, now_s: i64, rc: RankReceipt) -> 
         kind: DisplayRowKind.OpenCodeSession,
         title: s.title.clone(),
         subtitle: oc_session_subtitle(s, now_s),
-        kind_label: "OpenCode",
+        kind_label: "Chat",
         copy_text: s.id.clone(),
         uri_key: "oc:${s.id}",
         hl_mask64: rc.hl_mask64,

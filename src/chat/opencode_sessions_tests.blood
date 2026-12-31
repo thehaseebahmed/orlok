@@ -110,7 +110,7 @@ test "Root triggers (oc, session, sessions, opencode, steer) and fuzzy title/rep
         assert rows[0].subtitle == "switchblade · Needs Permission"
         assert rows[1].subtitle == "switchblade · Working"
         assert rows[2].subtitle == "switchblade · 4m ago"
-        assert rows[0].kind_label == "OpenCode"
+        assert rows[0].kind_label == "Chat"
         assert row_jewel_ink(rows[0]) == Ink.Warn
         assert row_jewel_ink(rows[1]) == Ink.Ok
         assert row_jewel_ink(rows[2]) == Ink.Accent
@@ -142,14 +142,14 @@ priv fn oc_test_widgets(cfg: WidgetConfig, sessions: Vec<OpenCodeSession>, now_s
     )
 }
 
-test "OpenCode Root widget, once enabled, labels itself OpenCode and reflects permission and working counts" {
+test "OpenCode Root widget, once enabled, labels itself Pi and reflects permission and working counts" {
     let now_s: i64 = 1_764_590_400
     let on = WidgetConfig.from_slug_list("opencode")
     let ws_perm = oc_test_widgets(on, oc_demo_sessions(now_s), now_s)
     assert ws_perm.len() == 1
     assert ws_perm[0].kind == WidgetKind.OpenCode
     assert ws_perm[0].symbol == "terminal.fill"
-    assert ws_perm[0].badge == "OpenCode"
+    assert ws_perm[0].badge == "Pi"
     assert ws_perm[0].title == "Needs approval"
     assert ws_perm[0].detail == "Refactor Metal shader pass"
     assert ws_perm[0].trail == "switchblade"
@@ -161,13 +161,13 @@ test "OpenCode Root widget, once enabled, labels itself OpenCode and reflects pe
     ]
     let ws_busy = oc_test_widgets(on, two_busy, now_s)
     assert ws_busy.len() == 1
-    assert ws_busy[0].badge == "OpenCode" && ws_busy[0].title == "2 working"
+    assert ws_busy[0].badge == "Pi" && ws_busy[0].title == "2 working"
     assert ws_busy[0].detail == "Audit ABI signatures"
     assert ws_busy[0].icon_ink == Ink.Ok
 
     let all_idle: Vec<OpenCodeSession> = [OpenCodeSession { id: "ses_3", title: "Done", dir_name: "switchblade", updated_ms: 1000, status: OcStatus.Idle }]
     let ws_idle = oc_test_widgets(on, all_idle, now_s)
-    assert ws_idle.len() == 1 && ws_idle[0].badge == "OpenCode" && ws_idle[0].title == "Ask anything"
+    assert ws_idle.len() == 1 && ws_idle[0].badge == "Pi" && ws_idle[0].title == "Ask anything"
 }
 
 test "a disabled OpenCode widget stays hidden while background sessions work or wait on permission" {

@@ -617,7 +617,7 @@ test "ai-model CLI validates before dispatch and keeps legacy AM and unrelated s
     for bad in ["", "/model", "a/b c", "a/b#", "a/b#x#y", "a/#variant", "https://example.org", "a//b", "a/b\nx"] {
         assert ctl_parse_ai_model_cli(["ai-model", "set", bad.clone()]) is .Err
     }
-    assert ai_model_cli_help().contains("server default") && CTL_USAGE.contains("ai-model") && CLI_USAGE.contains("ai-model")
+    assert ai_model_cli_help().contains("Pi's default") && CTL_USAGE.contains("ai-model") && CLI_USAGE.contains("ai-model")
     provide { std.sys.Host, std.os.Libc, AppTest } {
         provide { switchblade_host.DesktopHost, Store.Live } {
             let tmp = std.os.temp_dir("/tmp", "sb_ai_model_ctl")?

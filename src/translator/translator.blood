@@ -273,7 +273,7 @@ priv fn tr_parse_google(raw: str) -> Option<(str, str)> {
 
 /// Honest error copy shown when Google Translate returns HTTP 429 (or is cooling down after one).
 priv fn tr_google_rate_limited_error(mod_sym: str) -> str {
-    "Google Translate rate-limited this request. Press ${mod_sym}K for Open in Browser, or use OpenCode."
+    "Google Translate rate-limited this request. Press ${mod_sym}K for Open in Browser, or use Pi."
 }
 
 /// Apply a Google Translate reply to the run it answers. False for a stale or foreign reply;

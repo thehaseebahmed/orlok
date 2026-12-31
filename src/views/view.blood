@@ -476,7 +476,7 @@ priv fn view_emit_root_body(
                 let q_disp = if q_trim.len() <= 36 { q_trim } else { "${q_trim[0..utf8_floor(q_trim, 35)]}…" }
                 let msg = if tab_target == RootTabTarget.AskSubmit || tab_target == RootTabTarget.AskStage {
                     let tab_k = if opts.platform.is_windows() { "Tab" } else { "⇥" }
-                    "Check your spelling or press $tab_k to ask OpenCode"
+                    "Check your spelling or press $tab_k to ask AI"
                 } else {
                     "Check your spelling or try a different path"
                 }

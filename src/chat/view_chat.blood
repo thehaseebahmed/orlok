@@ -557,7 +557,8 @@ priv fn chat_emit_empty_state(mut vs: LauncherViewState, chat: ChatState, vp_cli
         } else {
             "Type a message and press $enter to steer"
         }
-        view_emit_empty_state(mut vs, EmptyState { symbol: "terminal.fill", headline: chat_clamp_80(chat.adopted_title), message: msg, hint_label: "Open in OpenCode", hint_keys: "⌘J" }, vp_clip)
+        let (hint_label, hint_keys) = if chat.engine is AiEngine.Pi { ("Chat History", "⌘H") } else { ("Open in OpenCode", "⌘J") }
+        view_emit_empty_state(mut vs, EmptyState { symbol: "terminal.fill", headline: chat_clamp_80(chat.adopted_title), message: msg, hint_label, hint_keys }, vp_clip)
         return ()
     }
     if chat.engine is AiEngine.Pi {

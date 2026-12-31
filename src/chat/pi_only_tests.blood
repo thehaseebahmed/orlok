@@ -123,3 +123,68 @@ test "a chat session offers no way to open OpenCode" {
         assert chat.visible && chat.mode is ViewMode.Chat && chat.chat.turns.len() > 0 && chat.overlay.toast == ""
     }
 }
+
+/// Fail when the text drawn for `st` names OpenCode.
+priv fn pi_only_check_drawn(st: LauncherState) needs { std.sys.Host, AppServices } {
+    let vs = LauncherViewState.new()
+    provide { TextMeasure.Fixed } {
+        render_launcher(mut vs, st, FrameOptions { mode: st.mode, headless: true }, 1_764_590_400, 1_000_000_000)
+    }
+    let drawn = bytes_into_str(vs.text)
+    assert drawn.len() > 0
+    assert !drawn.contains("OpenCode")
+}
+
+test "Root and Chat name Pi or AI, not OpenCode" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = oct_launcher()
+        st.query = "nonexistentxyz"
+        pi_only_check_drawn(st)
+        st.rows = fallback_rows(builtin_quicklinks(), builtin_commands(), ["cmd:chat"], st.query)
+        assert st.rows.len() > 0
+        pi_only_check_drawn(st)
+        app_set_query_plain(mut st, "session")
+        app_rebuild_rows(mut st, host)
+        assert st.rows[0].kind is DisplayRowKind.OpenCodeSession
+        pi_only_check_drawn(st)
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 100)
+        assert st.mode is ViewMode.Chat && ChatState.is_adopted(st.chat)
+        pi_only_check_drawn(st)
+    }
+}
+
+test "Translate names Pi, not OpenCode" {
+    provide { std.sys.Host, AppTest } {
+        let st = test_launcher(ViewMode.Translate, true)
+        for only in [false, true] {
+            st.live.translator.opencode_only = only
+            for status in [TrStatus.Idle, TrStatus.Ready] {
+                st.live.translator.status = status
+                pi_only_check_drawn(st)
+            }
+        }
+    }
+}
+
+test "the widget and Settings pages name Pi or AI, not OpenCode" {
+    provide { std.sys.Host, AppTest } {
+        pi_only_check_drawn(test_launcher(ViewMode.Widgets, true))
+        let st = test_launcher(ViewMode.Settings, true)
+        st.panel.settings.page = proof_settings_page("ai-model")
+        pi_only_check_drawn(st)
+        st.panel.settings.page = SettingsPage.Fallbacks { items: fallback_items(builtin_quicklinks(), ["cmd:chat"]), sel: 0, scroll: 0.0 }
+        pi_only_check_drawn(st)
+    }
+    let cards = build_active_root_widgets(LiveWidgetsState { widgets_cfg: WidgetConfig.from_slug_list("opencode") }, WeatherState.new(), ClipboardHistory.new(), ChatState.new(1), CatalogIndex.new(), OverrideStore.new(), 1_800_000_000, 0)
+    assert cards.len() == 1
+    assert !cards[0].badge.contains("OpenCode") && !widget_strip_primary_label(cards[0]).contains("OpenCode")
+}
+
+test "commands and ai-model help name Pi or AI, not OpenCode" {
+    for cmd in builtin_commands() {
+        assert !cmd.title.contains("OpenCode") && !cmd.subtitle.contains("OpenCode")
+    }
+    assert !ai_model_cli_help().contains("OpenCode")
+}
