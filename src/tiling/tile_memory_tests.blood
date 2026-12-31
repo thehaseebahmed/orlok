@@ -372,6 +372,8 @@ priv layer Store.TilingTest: Store needs { std.sys.Fs } {
         true
     }
     fn unlink(path: str) { std.sys.Fs.remove(path) ?? () }
+    fn read_private_bytes(_path: str) -> BytesRead { BytesRead.Missing }
+    fn write_private_bytes(_path: str, _data: [u8]) -> bool { false }
 }
 
 priv const TK_REPORT: str = "TILING_V1\t0\t0\t0\t12\t1\t0\nDSP\tone\t0.0\t0.0\t1600.0\t1000.0\t0.0\t30.0\t1600.0\t900.0\nWIN\t12\t501\t16\t100.0\t120.0\t500.0\t400.0\tcom.apple.Safari\tSafari\nWIN\t13\t502\t16\t10.5\t20.0\t300.0\t200.0\tcom.apple.Notes\tNotes\nWIN\t14\t503\t16\t50.0\t60.0\t300.0\t200.0\tcom.apple.Terminal\tTerminal\n"

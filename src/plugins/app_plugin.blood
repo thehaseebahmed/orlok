@@ -143,7 +143,7 @@ priv fn app_plugin_suspend(mut st: LauncherState, host: HostHandle, now_ns: u64)
             st.live.plugin.next_timer_ms = inst.next_timer_ms()
             st.live.plugin.inst = .Some(move inst)
             app_plugin_apply_outcome(mut st, host, outcome, now_ns, 0)
-            if st.live.plugin.inst is .Some && st.live.plugin.no_view && app_plugin_in_flight(st) == 0 {
+            if st.live.plugin.inst is .Some && app_plugin_no_view_idle(st) {
                 app_plugin_close(mut st, host)
             }
         }
@@ -275,11 +275,7 @@ priv fn app_plugin_spawn_bytes(
         trigger: .Command { name: meta.command.clone(), arg: meta.arg.clone() },
         plugin: plugin.Info { slug: meta.slug.clone(), version: meta.version.clone() },
         selection: sel,
-        env: plugin.Env {
-            platform: plugin_abi_platform(st.platform),
-            theme: plugin_abi_theme(st),
-            reduced_motion: st.panel.reduced_motion,
-        },
+        env: plugin_abi_env(st),
         now_ms: turn.now_ms,
         mono_ms: turn.mono_ms,
         last_trap: prev_trap,
@@ -332,7 +328,7 @@ priv fn app_plugin_in_flight(st: LauncherState) -> u64 {
     }
 }
 
-/// True when a `no_view` plugin has no in-flight HTTP, pending yield, or scheduled timer left.
+/// True when a `no_view` plugin has no in-flight HTTP, pending yield, scheduled timer, or pending image copy left.
 priv fn app_plugin_no_view_idle(st: LauncherState) -> bool {
     st.live.plugin.no_view
         && app_plugin_in_flight(st) == 0
@@ -363,6 +359,8 @@ priv fn app_plugin_apply_outcome(
     if store_dirty { app_plugin_persist_store(mut st, false) }
     if secrets_dirty { app_plugin_persist_store(mut st, true) }
     let follow_ups: Vec<plugin.Event> = []
+    let open_failed = false
+    let want_close = false
     for eff in outcome.effects {
         match eff {
             .HttpSend(h) => {
@@ -409,13 +407,19 @@ priv fn app_plugin_apply_outcome(
                 if done is .Some(ev) { follow_ups.push(ev) }
             }
             .Toast { message } => app_plugin_toast(mut st, host, message, now_ns)
-            .OpenUrl { url } => { let _ = Extensions.open_url(url) }
-            .ClosePanel => {
-                if st.visible && !st.live.plugin.suspended { app_hide(mut st, host) }
+            .OpenUrl { url } => {
+                if !Extensions.open_url(url) {
+                    open_failed = true
+                    app_plugin_toast(mut st, host, "Couldn't open link", now_ns)
+                }
             }
+            .ClosePanel => want_close = true
             .StoreDirty | .SecretsDirty => ()
             .YieldRequested => st.live.plugin.yield_pending = true
         }
+    }
+    if want_close && !open_failed && st.visible && !st.live.plugin.suspended {
+        app_hide(mut st, host)
     }
     for ev in outcome.pending_events {
         follow_ups.push(ev.clone())
@@ -557,7 +561,7 @@ priv fn plugin_http_event_to_abi(plugin_req_id: u64, ev: HttpEvent) -> plugin.Ev
         }
         HttpEventKind.Error => .HttpDone {
             id,
-            result: .Err(plugin.Error { kind: .Network, detail: "HTTP request failed" }),
+            result: .Err(plugin_http_error(ev.meta)),
         }
     }
 }
@@ -574,7 +578,6 @@ priv fn app_plugin_on_http(
     if instance_id == 0 { return () }
     if st.live.plugin.instance_id != instance_id {
         app_plugin_root_on_http(mut st, host, instance_id, plugin_req_id, ev, now_ns)
-        app_plugin_hooks_on_http(mut st, host, instance_id, plugin_req_id, ev, now_ns)
         return ()
     }
     let is_terminal = !(ev.kind is HttpEventKind.Headers || ev.kind is HttpEventKind.Chunk)
@@ -717,17 +720,17 @@ priv fn app_plugin_dispatch_action(
 priv fn app_plugin_tick(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
     app_plugin_root_tick(mut st, host, now_ns)
     app_plugin_hooks_tick(mut st, host, now_ns)
-    if st.live.plugin.inst is .None || st.live.plugin.suspended { return () }
+    if st.live.plugin.inst is .None || (st.live.plugin.suspended && !st.live.plugin.no_view) { return () }
     if st.live.plugin.yield_pending {
         st.live.plugin.yield_pending = false
         app_plugin_send_event(mut st, host, .Continue, now_ns)
-        if st.live.plugin.inst is .None || st.live.plugin.suspended { return () }
+        if st.live.plugin.inst is .None || (st.live.plugin.suspended && !st.live.plugin.no_view) { return () }
     }
     let mono_ms = now_ns / 1_000_000
     if st.live.plugin.next_timer_ms is .Some(next_ms) && mono_ms >= next_ms {
         let now_ms: i64 = now_epoch_ms()
         let fired: u64 = 0
-        while fired < plugin.host.MAX_ACTIVE_TIMERS && st.live.plugin.inst is .Some && !st.live.plugin.suspended {
+        while fired < plugin.host.MAX_ACTIVE_TIMERS && st.live.plugin.inst is .Some && (!st.live.plugin.suspended || st.live.plugin.no_view) {
             let .Some(due_ms) = st.live.plugin.next_timer_ms else { break () }
             if mono_ms < due_ms { break () }
             let (popped, next) = plugin_pop_due_timer(mut st.live.plugin.inst, mono_ms)
@@ -746,7 +749,7 @@ priv fn app_plugin_tick(mut st: LauncherState, host: HostHandle, now_ns: u64) ne
 @budget(max_heap_allocs: 0)
 priv fn app_plugin_next_wait_ms(st: LauncherState, now_ns: u64) -> Option<u64> {
     let inline_w = plugin_min_wait_ms(plugin_inline_next_wait_ms(st, now_ns), plugin_hooks_next_wait_ms(st, now_ns))
-    let active_w: Option<u64> = if st.live.plugin.suspended {
+    let active_w: Option<u64> = if st.live.plugin.suspended && !st.live.plugin.no_view {
         .None
     } else if st.live.plugin.yield_pending {
         .Some(1)

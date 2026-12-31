@@ -185,6 +185,60 @@ priv fn win_on_half_slot(cur: ui.Rect, half: ui.Rect, cmd: WinCommand, tol: f32,
     }
 }
 
+/// Nearest display strictly above (`above == true`) or below `displays[cur]` in Y-down coordinates
+/// whose frame overlaps `displays[cur]` horizontally. Does not wrap; returns `.None` when no
+/// display lies in that direction (such as side-by-side or diagonal monitors).
+@budget(max_heap_allocs: 0)
+priv fn win_display_vertical_neighbor(displays: Vec<WinDisplay>, cur: u64, above: bool) -> Option<u64> {
+    let n = displays.len()
+    if n <= 1 || cur >= n { return Option<u64>.None }
+    let base = displays[cur].frame
+    let base_cx = base.x + base.w * 0.5
+    let best: u64 = n
+    let best_gap: f32 = 0.0
+    let best_overlap: f32 = 0.0
+    let best_dx: f32 = 0.0
+    for i: u64 in 0..n {
+        if i == cur { continue }
+        let d = displays[i].frame
+        let in_dir = if above {
+            d.bottom() <= base.y + 1.0 && d.y < base.y
+        } else {
+            d.y >= base.bottom() - 1.0 && d.bottom() > base.bottom()
+        }
+        if !in_dir { continue }
+        let overlap = std.num.min(base.right(), d.right()) - std.num.max(base.x, d.x)
+        if overlap <= 0.0 { continue }
+        let vgap = ui.nonneg_f32(if above { base.y - d.bottom() } else { d.y - base.bottom() })
+        let dx = ((d.x + d.w * 0.5) - base_cx).abs()
+        let better = if best == n {
+            true
+        } else if (vgap - best_gap).abs() > 1.0 {
+            vgap < best_gap
+        } else if (overlap - best_overlap).abs() > 1.0 {
+            overlap > best_overlap
+        } else {
+            dx < best_dx
+        }
+        if better {
+            best = i
+            best_gap = vgap
+            best_overlap = overlap
+            best_dx = dx
+        }
+    }
+    if best < n { Option<u64>.Some(best) } else { Option<u64>.None }
+}
+
+/// Whether cur already fills the display's maximized slot, absorbing cell-grid rounding up to
+/// `snap_tol` when immediately repeating Maximize on the same window.
+@budget(max_heap_allocs: 0)
+priv fn win_on_max_slot(cur: ui.Rect, full: ui.Rect, tol: f32, snap_tol: f32, repeated: bool) -> bool {
+    if win_rects_close(cur, full, tol) { return true }
+    repeated && (cur.x - full.x).abs() <= tol && (cur.y - full.y).abs() <= tol
+        && (cur.w - full.w).abs() <= snap_tol && (cur.h - full.h).abs() <= snap_tol
+}
+
 /// Resolve the destination (display index, half command) when cycling half-slots across displays.
 @budget(max_heap_allocs: 0)
 priv fn win_half_next_display_slot(displays: Vec<WinDisplay>, cur_idx: u64, cmd: WinCommand) -> (u64, WinCommand) {

@@ -73,6 +73,12 @@ priv fn f2p_is_excluded(hidden_paths: Vec<str>, ignore_patterns: Vec<str>, platf
     (hidden_paths.len() > 0 || ignore_patterns.len() > 0) && file_is_excluded(hidden_paths, ignore_patterns, entry.path, entry.kind is EntryKind.Dir, platform)
 }
 
+@inline
+priv fn f2p_skip_entry(hidden_paths: Vec<str>, ignore_patterns: Vec<str>, platform: Platform, files_only: bool, entry: FileEntry) -> bool {
+    (files_only && (entry.kind is EntryKind.Dir || entry.path.len() == 0))
+        || f2p_is_excluded(hidden_paths, ignore_patterns, platform, entry)
+}
+
 @budget(max_heap_allocs: 0)
 priv fn f2p_term_matches_home(t: str, home_lower: str, win: bool) -> bool {
     let hlen = home_lower.len()
@@ -82,30 +88,31 @@ priv fn f2p_term_matches_home(t: str, home_lower: str, win: bool) -> bool {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn f2p_has_home_term(terms: Vec<str>, home_lower: str, win: bool) -> bool {
+priv fn f2p_needs_term_norm(terms: Vec<str>, home_lower: str, win: bool) -> bool {
     for t in terms {
         if f2p_term_matches_home(t, home_lower, win) { return true }
+        if win && t.contains("\\") { return true }
     }
     false
 }
 
-/// Rewrite query terms starting with the indexed home folder to `~` so pasted absolute paths match
-/// `FileEntry.path_lower` (which `format_dir_display` stores shortened to `~`).
-priv fn f2p_shorten_home_terms(terms: Vec<str>, home_lower: str, win: bool) -> Vec<str> {
+/// Rewrite query terms starting with the indexed home folder to `~` and, on Windows, fold `\` to
+/// `/` so pasted absolute, `~`-prefixed, and relative paths match `FileEntry.path_lower`.
+priv fn f2p_normalize_terms(terms: Vec<str>, home_lower: str, win: bool) -> Vec<str> {
     let hlen = home_lower.len()
     let out: Vec<str> = Vec.with_capacity(terms.len())
     for t in terms {
-        if f2p_term_matches_home(t, home_lower, win) {
+        let s = if f2p_term_matches_home(t, home_lower, win) {
             if t.len() == hlen {
-                out.push("~")
+                "~"
             } else {
-                let raw_tail = t[hlen..t.len()].clone()
-                let tail = if win { win_normalize_copy_path(raw_tail) } else { raw_tail }
-                out.push("~$tail")
+                let tail = t[hlen..t.len()]
+                "~$tail"
             }
         } else {
-            out.push(t.clone())
+            t.clone()
         }
+        out.push(if win && s.contains("\\") { s.replace("\\", "/") } else { s })
     }
     out
 }
@@ -137,18 +144,32 @@ priv fn search_files_two_phase_visible(
     ignore_patterns: Vec<str>,
     platform: Platform,
 ) -> FileSearchTwoPhase {
+    search_files_two_phase_filtered(idx, terms, in_files_scope, catalog_strong_hits, limit, hidden_paths, ignore_patterns, platform, false)
+}
+
+/// Same as `search_files_two_phase_visible`, optionally skipping directories and freed slots before
+/// capping so matching folders cannot crowd out files or suppress Stage 2.
+priv fn search_files_two_phase_filtered(
+    idx: SearchIndex,
+    terms: Vec<str>,
+    in_files_scope: bool,
+    catalog_strong_hits: u64,
+    limit: u64,
+    hidden_paths: Vec<str>,
+    ignore_patterns: Vec<str>,
+    platform: Platform,
+    files_only: bool,
+) -> FileSearchTwoPhase {
     let hits: Vec<FileMatchHit> = Vec.with_capacity(limit)
     let n = idx.entries.len()
     let nt = terms.len()
     if nt == 0 || n == 0 || limit == 0 {
         return FileSearchTwoPhase { hits, stage1_survivors: 0, stage2_dp_rows: 0 }
     }
-    if idx.home_lower.len() > 0 {
-        let win_home = platform.is_windows() || is_win_drive_prefix(idx.home_lower) || is_win_unc_path(idx.home_lower)
-        if f2p_has_home_term(terms, idx.home_lower, win_home) {
-            let mapped = f2p_shorten_home_terms(terms, idx.home_lower, win_home)
-            return search_files_two_phase_visible(idx, mapped, in_files_scope, catalog_strong_hits, limit, hidden_paths, ignore_patterns, platform)
-        }
+    let win_paths = platform.is_windows() || is_win_drive_prefix(idx.home_lower) || is_win_unc_path(idx.home_lower)
+    if (idx.home_lower.len() > 0 || win_paths) && f2p_needs_term_norm(terms, idx.home_lower, win_paths) {
+        let mapped = f2p_normalize_terms(terms, idx.home_lower, win_paths)
+        return search_files_two_phase_filtered(idx, mapped, in_files_scope, catalog_strong_hits, limit, hidden_paths, ignore_patterns, platform, files_only)
     }
     let t_cm: Vec<u64> = Vec.with_capacity(nt)
     let t_bm: Vec<u64> = Vec.with_capacity(nt)
@@ -189,7 +210,7 @@ priv fn search_files_two_phase_visible(
                     let mr = match_contiguous(idx.entries[i].name, idx.entries[i].name_lower, ws, t0)
                     if mr.lexical_cb >= min_lex {
                         matched_name = true
-                        if !f2p_is_excluded(hidden_paths, ignore_patterns, platform, idx.entries[i]) {
+                        if !f2p_skip_entry(hidden_paths, ignore_patterns, platform, files_only, idx.entries[i]) {
                             let nlen = idx.entries[i].name.len()
                             let dep = idx.entries[i].depth
                             f2p_insert_top(mut hits, FileMatchHit {
@@ -206,7 +227,7 @@ priv fn search_files_two_phase_visible(
             if !matched_name && allow_path && (idx.path_masks[i] & cm0) == cm0 && (idx.path_bigrams[i] & bm0) == bm0 {
                 let can_enter = hits.len() < limit || hits[limit - 1].order_cb < max_path_sc
                 if can_enter {
-                    if find_sub_from(idx.entries[i].path_lower, t0, 0) is .Some && !f2p_is_excluded(hidden_paths, ignore_patterns, platform, idx.entries[i]) {
+                    if find_sub_from(idx.entries[i].path_lower, t0, 0) is .Some && !f2p_skip_entry(hidden_paths, ignore_patterns, platform, files_only, idx.entries[i]) {
                         let nlen = idx.entries[i].name.len()
                         let dep = idx.entries[i].depth
                         f2p_insert_top(mut hits, FileMatchHit {
@@ -255,7 +276,7 @@ priv fn search_files_two_phase_visible(
                     break false
                 }
             } else { true }
-            if ok && tot >= min_lex && !f2p_is_excluded(hidden_paths, ignore_patterns, platform, idx.entries[i]) {
+            if ok && tot >= min_lex && !f2p_skip_entry(hidden_paths, ignore_patterns, platform, files_only, idx.entries[i]) {
                 let nlen = idx.entries[i].name.len()
                 let dep = idx.entries[i].depth
                 let prior = if best_cls is MatchClass.PathOnly { f2p_depth_prior(dep) - 600 } else { f2p_depth_prior(dep) }
@@ -289,7 +310,7 @@ priv fn search_files_two_phase_visible(
                 }
                 let k_val = (idx.entries[i].depth.to_u64() << 16) | std.num.min(idx.entries[i].name.len(), 65535)
                 if cands.len() == cap_m && k_val >= cands[cap_m - 1].1 { continue }
-                if f2p_is_excluded(hidden_paths, ignore_patterns, platform, idx.entries[i]) { continue }
+                if f2p_skip_entry(hidden_paths, ignore_patterns, platform, files_only, idx.entries[i]) { continue }
                 cands.insert_top_k(move (i, k_val), cap_m, |a: (u64, u64), b: (u64, u64)| -> bool { a.1 < b.1 })
             }
         } else {
@@ -315,7 +336,7 @@ priv fn search_files_two_phase_visible(
                 if !all_ok || !name_ok { continue }
                 let k_val = (idx.entries[i].depth.to_u64() << 16) | std.num.min(idx.entries[i].name.len(), 65535)
                 if cands.len() == cap_m && k_val >= cands[cap_m - 1].1 { continue }
-                if f2p_is_excluded(hidden_paths, ignore_patterns, platform, idx.entries[i]) { continue }
+                if f2p_skip_entry(hidden_paths, ignore_patterns, platform, files_only, idx.entries[i]) { continue }
                 cands.insert_top_k(move (i, k_val), cap_m, |a: (u64, u64), b: (u64, u64)| -> bool { a.1 < b.1 })
             }
         }
@@ -523,12 +544,10 @@ priv fn f2p_learned_file_hits(
     let extra: Vec<FileMatchHit> = []
     let nt = terms.len()
     if nt == 0 || idx.entries.len() == 0 { return extra }
-    if idx.home_lower.len() > 0 {
-        let win_home = platform.is_windows() || is_win_drive_prefix(idx.home_lower) || is_win_unc_path(idx.home_lower)
-        if f2p_has_home_term(terms, idx.home_lower, win_home) {
-            let mapped = f2p_shorten_home_terms(terms, idx.home_lower, win_home)
-            return f2p_learned_file_hits(idx, base_hits, mapped, in_files_scope, allow_fuzzy, usage, hidden_paths, ignore_patterns, platform)
-        }
+    let win_paths = platform.is_windows() || is_win_drive_prefix(idx.home_lower) || is_win_unc_path(idx.home_lower)
+    if (idx.home_lower.len() > 0 || win_paths) && f2p_needs_term_norm(terms, idx.home_lower, win_paths) {
+        let mapped = f2p_normalize_terms(terms, idx.home_lower, win_paths)
+        return f2p_learned_file_hits(idx, base_hits, mapped, in_files_scope, allow_fuzzy, usage, hidden_paths, ignore_patterns, platform)
     }
     let t_cm: Vec<u64> = Vec.with_capacity(nt)
     let t_bm: Vec<u64> = Vec.with_capacity(nt)

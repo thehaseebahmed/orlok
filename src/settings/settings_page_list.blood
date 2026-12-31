@@ -43,6 +43,7 @@ priv fn settings_page_list(page: SettingsPage) -> Option<(ListViewport, f32)> {
         SettingsPage.Fallbacks { items, scroll, .. } => .Some((fallbacks_page_viewport(items.len()), scroll))
         SettingsPage.Applications { items, scroll, .. } => .Some((apps_page_viewport(items.len()), scroll))
         SettingsPage.Currency { query, scroll, extra, .. } => .Some((currency_page_viewport(currency_matches(query, extra).len()), scroll))
+        SettingsPage.Group { group, scroll, platform, .. } => .Some((settings_group_viewport(settings_group_rows(group, platform).len()), scroll))
         SettingsPage.None | SettingsPage.OpenCodeUrl { .. } | SettingsPage.OpenCodePassword { .. } | SettingsPage.Hyperkey { .. } => .None
         SettingsPage.PiSetup { .. } | SettingsPage.PiApiKeys { .. } | SettingsPage.PiOAuth { .. } | SettingsPage.PiLocalModels { .. } | SettingsPage.PiMcpConsent { .. } => .None
     }
@@ -71,6 +72,7 @@ priv fn settings_page_scrolled(move page: SettingsPage, y: f32) -> SettingsPage 
         SettingsPage.Fallbacks { items, sel, scroll: _ } => SettingsPage.Fallbacks { items, sel, scroll: y }
         SettingsPage.Applications { query, items, sel, scroll: _, hidden_n, caret, anchor } => SettingsPage.Applications { query, items, sel, scroll: y, hidden_n, caret, anchor }
         SettingsPage.Currency { query, sel, scroll: _, saved, extra, caret, anchor } => SettingsPage.Currency { query, sel, scroll: y, saved, extra, caret, anchor }
+        SettingsPage.Group { group, sel, scroll: _, platform } => SettingsPage.Group { group, sel, scroll: y, platform }
         other => other
     }
 }

@@ -469,6 +469,17 @@ static BOOL upd_swap_bundles(NSString *staged, NSString *dest, NSString **err_ou
     return NO;
 }
 
+static const char *const kUpdRelaunchScript =
+    "i=0; while kill -0 \"$1\" 2>/dev/null && [ \"$i\" -lt \"$4\" ]; do "
+    "i=$((i + 1)); sleep 0.1; done; "
+    "if \"$3\" -g -n \"$2\" --args --background; then "
+    "sleep 2; if ps -xww -o comm= | grep -Fx -- \"$6\" >/dev/null 2>&1; then exit 0; fi; "
+    "fi; "
+    "if [ -d \"$5\" ]; then "
+    "rm -rf \"$2.failed\"; mv \"$2\" \"$2.failed\" && mv \"$5\" \"$2\" && rm -rf \"$2.failed\"; "
+    "exec \"$3\" -g -n \"$2\" --args --background; "
+    "fi";
+
 static BOOL upd_relaunch_and_exit(NSString *dest_app, NSString **err_out) {
     NSString *svc = [NSString stringWithFormat:@"gui/%u/%@", (unsigned)getuid(), kReleaseBundleId];
     if (upd_run_tool(@"/bin/launchctl", @[@"print", svc], UPD_LAUNCHCTL_TIMEOUT_S, @"launchctl print", nil)
@@ -480,21 +491,10 @@ static BOOL upd_relaunch_and_exit(NSString *dest_app, NSString **err_out) {
     NSString *exe_name = [info isKindOfClass:[NSDictionary class]] ? info[@"CFBundleExecutable"] : nil;
     if (![exe_name isKindOfClass:[NSString class]] || exe_name.length == 0) exe_name = @"switchblade";
     NSString *exe_path = [[dest_app stringByAppendingPathComponent:@"Contents/MacOS"] stringByAppendingPathComponent:exe_name];
-    // comm= lists programs without their arguments, or this script would find itself.
-    static const char *kScript =
-        "i=0; while kill -0 \"$1\" 2>/dev/null && [ \"$i\" -lt \"$4\" ]; do "
-        "i=$((i + 1)); sleep 0.1; done; "
-        "if \"$3\" -g -n \"$2\" --args --background; then "
-        "sleep 2; if ps -axwwo comm= | grep -F -- \"$6\" >/dev/null 2>&1; then exit 0; fi; "
-        "fi; "
-        "if [ -d \"$5\" ]; then "
-        "rm -rf \"$2.failed\"; mv \"$2\" \"$2.failed\" && mv \"$5\" \"$2\" && rm -rf \"$2.failed\"; "
-        "exec \"$3\" -g -n \"$2\" --args --background; "
-        "fi";
     char pid_str[32];
     snprintf(pid_str, sizeof(pid_str), "%d", (int)getpid());
     char *argv[] = {
-        "/bin/sh", "-c", (char *)kScript, "switchblade-relaunch",
+        "/bin/sh", "-c", (char *)kUpdRelaunchScript, "switchblade-relaunch",
         pid_str, (char *)dest_app.fileSystemRepresentation, "/usr/bin/open", "100",
         (char *)prev_app.fileSystemRepresentation, (char *)exe_path.fileSystemRepresentation, NULL
     };

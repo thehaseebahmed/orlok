@@ -6,7 +6,15 @@
 //     tests/watch_mac_test.m -o /tmp/watch_mac_test && /tmp/watch_mac_test
 #include <assert.h>
 #include <stdio.h>
+#include <stdatomic.h>
+#include "switchblade_mac_util.h"
+static _Atomic bool g_fake_dataless_flag = false;
+static bool fake_flags_dataless(uint32_t flags) {
+    return atomic_load(&g_fake_dataless_flag) || g2_flags_dataless(flags);
+}
+#define g2_flags_dataless fake_flags_dataless
 #include "watch_mac.m"
+#undef g2_flags_dataless
 
 uint64_t switchblade_desktop_live_host(uint64_t h) { return h; }
 
@@ -259,6 +267,128 @@ static void test_symlink_and_case_root_remap(const char *base) {
     destroy_state(w);
 }
 
+typedef struct {
+    int evict_count;
+    int wipe_count;
+    char paths[4][PATH_MAX];
+} EvictLog;
+
+static void record_evict(void *ctx, const uint8_t *path, uint32_t len) {
+    EvictLog *log = (EvictLog *)ctx;
+    if (log->evict_count < 4 && len < PATH_MAX) {
+        memcpy(log->paths[log->evict_count], path, len);
+        log->paths[log->evict_count][len] = '\0';
+    }
+    log->evict_count++;
+}
+
+static void record_wipe(void *ctx) {
+    ((EvictLog *)ctx)->wipe_count++;
+}
+
+static void test_drain_files_evicts_icons(void) {
+    WatchState *w = make_state();
+    EvictLog log = { 0 };
+    w->ctx = &log;
+    w->evict = record_evict;
+    w->wipe = record_wipe;
+    g_watch = w;
+
+    const char *delta = "U\t/tmp/shot1.png\nD\t/tmp/shot2.png\n";
+    memcpy(w->files_tsv, delta, strlen(delta));
+    w->files_len = strlen(delta);
+    uint8_t buf[256];
+    uint64_t n = switchblade_mac_watch_drain_files(1u, buf, sizeof(buf));
+    assert(n == strlen(delta));
+    assert(log.evict_count == 2 && log.wipe_count == 0);
+    assert(strcmp(log.paths[0], "/tmp/shot1.png") == 0);
+    assert(strcmp(log.paths[1], "/tmp/shot2.png") == 0);
+
+    memcpy(w->files_tsv, "F\t\n", 3);
+    w->files_len = 3;
+    n = switchblade_mac_watch_drain_files(1u, buf, sizeof(buf));
+    assert(n == 3 && log.wipe_count == 1);
+
+    g_watch = NULL;
+    destroy_state(w);
+}
+
+static void test_package_leaves_and_dataless_guard(const char *base) {
+    WatchState *w = make_state();
+    watch_add_root(&w->roots, &w->raw_roots, (const uint8_t *)base, strlen(base));
+
+    char ss_leaf[PATH_MAX], ss_inner[PATH_MAX], mn_leaf[PATH_MAX], mn_inner[PATH_MAX];
+    snprintf(ss_leaf, sizeof(ss_leaf), "%s/Demo.screenstudio", base);
+    snprintf(ss_inner, sizeof(ss_inner), "%s/Demo.ScreenStudio/recording.mp4", base);
+    snprintf(mn_leaf, sizeof(mn_leaf), "%s/Plan.mindnode", base);
+    snprintf(mn_inner, sizeof(mn_inner), "%s/Plan.MindNode/contents.xml", base);
+    assert(files_path_allowed(w, ss_leaf, kFSEventStreamEventFlagItemIsDir));
+    assert(!files_path_allowed(w, ss_inner, kFSEventStreamEventFlagItemIsFile));
+    assert(files_path_allowed(w, mn_leaf, kFSEventStreamEventFlagItemIsDir));
+    assert(!files_path_allowed(w, mn_inner, kFSEventStreamEventFlagItemIsFile));
+
+    assert(g2_flags_dataless(SF_DATALESS));
+    assert(g2_flags_dataless(SF_DATALESS | UF_COMPRESSED));
+    assert(!g2_flags_dataless(UF_COMPRESSED));
+    assert(!g2_flags_dataless(0u));
+    assert(!g2_path_is_dataless(NULL));
+    assert(!g2_path_is_dataless(""));
+    assert(!g2_path_is_dataless(base));
+    assert(!g2_path_bytes_dataless((const uint8_t *)base, strlen(base)));
+
+    int proc_before = getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS);
+    int orig = getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD);
+    assert(orig >= 0);
+    const int policies[] = {
+        IOPOL_MATERIALIZE_DATALESS_FILES_DEFAULT,
+        IOPOL_MATERIALIZE_DATALESS_FILES_ON,
+        IOPOL_MATERIALIZE_DATALESS_FILES_OFF,
+    };
+    for (size_t i = 0; i < sizeof(policies) / sizeof(policies[0]); i++) {
+        assert(setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, policies[i]) == 0);
+        G2DatalessGuard g = g2_dataless_enter();
+        assert(getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD) ==
+               IOPOL_MATERIALIZE_DATALESS_FILES_OFF);
+        assert(getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS) == proc_before);
+        errno = EDEADLK;
+        g2_dataless_leave(g);
+        assert(errno == EDEADLK);
+        assert(getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD) == policies[i]);
+        assert(getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS) == proc_before);
+    }
+    assert(setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, orig) == 0);
+
+    // watch_files_flush restores the caller thread's dataless policy on exit.
+    char note[PATH_MAX];
+    snprintf(note, sizeof(note), "%s/plain.txt", base);
+    touch_file(note, 0600);
+    const char *note_p = note;
+    dispatch_sync(w->watch_q, ^{
+        int q_orig = getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD);
+        assert(setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD,
+                              IOPOL_MATERIALIZE_DATALESS_FILES_ON) == 0);
+        w->files_len = 0;
+        assert(file_set_add(w, note_p, strlen(note_p)));
+        watch_files_flush(w);
+        assert(getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD) ==
+               IOPOL_MATERIALIZE_DATALESS_FILES_ON);
+        assert(setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, q_orig) == 0);
+    });
+    assert(tsv_has_row(w, 'U', note));
+
+    // An SF_DATALESS directory emits a leaf-only 'L' row so the indexer never descends into it.
+    char cloud_dir[PATH_MAX];
+    snprintf(cloud_dir, sizeof(cloud_dir), "%s/Offloaded", base);
+    assert(mkdir(cloud_dir, 0700) == 0);
+    const char *cloud_batch[] = { cloud_dir, note };
+    atomic_store(&g_fake_dataless_flag, true);
+    flush_paths(w, cloud_batch, 2u);
+    atomic_store(&g_fake_dataless_flag, false);
+    assert(tsv_has_row(w, 'L', cloud_dir));
+    assert(tsv_has_row(w, 'U', note));
+    destroy_state(w);
+}
+
 int main(void) {
     char tmpl[] = "/private/tmp/sb_watch_mac_test.XXXXXX";
     char *base = mkdtemp(tmpl);
@@ -266,6 +396,8 @@ int main(void) {
     test_dropped_events(base);
     test_case_only_rename(base);
     test_symlink_and_case_root_remap(base);
+    test_drain_files_evicts_icons();
+    test_package_leaves_and_dataless_guard(base);
     [NSFileManager.defaultManager removeItemAtPath:@(base) error:nil];
     printf("watch_mac_test: ok\n");
     return 0;

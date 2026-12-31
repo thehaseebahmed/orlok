@@ -528,7 +528,7 @@ priv fn win_direct_path_row(hit: DirectPathHit) -> DisplayRow {
 priv fn build_direct_path_actions() -> Vec<RowAction> {
     [
         act_make(RowActionKind.RunCommand, "Open", "arrow.up.forward.app", "↵"),
-        act_make(RowActionKind.RevealInFinder, "Show in File Explorer", "folder", ""),
+        act_make_kw(RowActionKind.RevealInFinder, ActionSpec { title: "Show in File Explorer", symbol: "folder", shortcut: "", keywords: ACT_REVEAL_KEYWORDS }),
         act_make(RowActionKind.CopyPath, "Copy Path", "doc.on.doc", "⌘⇧C"),
         act_make_kw(RowActionKind.CopyName, ActionSpec { title: "Copy Name", symbol: "textformat", shortcut: "", keywords: "filename basename file name" }),
     ]

@@ -3,41 +3,41 @@ namespace switchblade
 
 priv fn app_step_emoji_skin_tone(mut st: LauncherState, host: HostHandle, forward: bool, now_ns: u64) needs { AppServices } {
     st.overrides.emoji_skin_tone = st.overrides.emoji_skin_tone.step(forward)
-    save_override_store(st.home, st.overrides)
     host_haptic(host, HapticKind.Alignment)
     let sample = emoji_apply_skin_tone("👋", st.overrides.emoji_skin_tone)
-    app_set_toast(mut st, "Emoji skin tone: $sample ${st.overrides.emoji_skin_tone.label()}", now_ns)
+    app_save_overrides_toast(mut st, "Emoji skin tone: $sample ${st.overrides.emoji_skin_tone.label()}", now_ns)
     st.dirty = true
 }
 
-priv fn app_settings_set_accent(mut st: LauncherState, host: HostHandle, acc: AccentPreset) needs { AppServices } {
+priv fn app_settings_set_accent(mut st: LauncherState, host: HostHandle, acc: AccentPreset, now_ns: u64) needs { AppServices } {
     if acc != st.overrides.accent {
         st.overrides.accent = acc
-        save_override_store(st.home, st.overrides)
         host_haptic(host, HapticKind.Alignment)
+        app_save_overrides_toast(mut st, "", now_ns)
     }
     st.dirty = true
 }
 
 priv fn app_settings_set_app_icon(mut st: LauncherState, host: HostHandle, raw_slug: str, now_ns: u64) needs { AppServices } {
     let slug = normalize_app_icon(raw_slug)
+    let msg = "App Icon · ${app_icon_toast_label(slug, st.overrides.app_icon_blood)}"
     if slug != st.overrides.app_icon {
         st.overrides.app_icon = slug.clone()
-        save_override_store(st.home, st.overrides)
         let _ = host_apply_app_icon(slug, st.overrides.app_icon_blood)
         host_haptic(host, HapticKind.Alignment)
+        app_save_overrides_toast(mut st, msg, now_ns)
+    } else {
+        app_set_toast(mut st, msg, now_ns)
     }
-    app_set_toast(mut st, "App Icon · ${app_icon_toast_label(slug, st.overrides.app_icon_blood)}", now_ns)
     st.dirty = true
 }
 
 priv fn app_toggle_app_icon_blood(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
     if !app_icon_has_thread(st.overrides.app_icon) { return () }
     st.overrides.app_icon_blood = !st.overrides.app_icon_blood
-    save_override_store(st.home, st.overrides)
     let _ = host_apply_app_icon(st.overrides.app_icon, st.overrides.app_icon_blood)
     host_haptic(host, HapticKind.Alignment)
-    app_set_toast(mut st, "App Icon · ${app_icon_toast_label(st.overrides.app_icon, st.overrides.app_icon_blood)}", now_ns)
+    app_save_overrides_toast(mut st, "App Icon · ${app_icon_toast_label(st.overrides.app_icon, st.overrides.app_icon_blood)}", now_ns)
     st.dirty = true
 }
 
@@ -48,6 +48,7 @@ priv fn app_toggle_summon_hotkey(mut st: LauncherState, host: HostHandle, now_ns
 
 priv fn app_restore_spotlight_hotkey(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
     let keep_other = st.panel.active_hotkey_registered && !(st.panel.active_summon_hotkey is SummonHotkey.CmdSpace)
+    let saved = true
     let active_ok = if keep_other {
         true
     } else {
@@ -57,7 +58,7 @@ priv fn app_restore_spotlight_hotkey(mut st: LauncherState, host: HostHandle, no
         st.panel.active_hotkey_registered = opt_ok
         if opt_ok {
             st.overrides.summon_hotkey = SummonHotkey.OptSpace
-            save_override_store(st.home, st.overrides)
+            saved = !st.is_live() || try_save_override_store(st.home, st.overrides)
         }
         opt_ok
     }
@@ -72,17 +73,17 @@ priv fn app_restore_spotlight_hotkey(mut st: LauncherState, host: HostHandle, no
         app_sync_hotkey_cmds(mut st)
         app_set_toast(mut st, if active_ok { "$BRAND_NAME set to $cur — re-enable Spotlight in System Settings" } else { "⌥Space unavailable — re-enable Spotlight in System Settings" }, now_ns)
     }
+    if !saved { app_set_toast(mut st, "Couldn't save settings", now_ns) }
 }
 
 priv fn app_toggle_dock_icon(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
     st.overrides.show_dock_icon = !st.overrides.show_dock_icon
     st.overrides.show_dock_icon_set = true
-    save_override_store(st.home, st.overrides)
     host_set_dock_icon_visible(host, st.overrides.show_dock_icon)
     if st.overrides.show_dock_icon && (st.overrides.app_icon != DEFAULT_APP_ICON || st.overrides.app_icon_blood) {
         let _ = host_apply_app_icon(st.overrides.app_icon, st.overrides.app_icon_blood)
     }
-    app_set_toast(mut st, if st.overrides.show_dock_icon { "Dock icon shown" } else { "Dock icon hidden" }, now_ns)
+    app_save_overrides_toast(mut st, if st.overrides.show_dock_icon { "Dock icon shown" } else { "Dock icon hidden" }, now_ns)
 }
 
 priv fn app_toggle_login_item(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
@@ -121,25 +122,22 @@ priv fn feedback_issue_url(version: str, channel: str, platform: Platform) -> st
 
 priv fn app_step_window_gaps(mut st: LauncherState, host: HostHandle, forward: bool, now_ns: u64) needs { AppServices } {
     st.overrides.window_gaps_pt = win_gaps_step(st.overrides.window_gaps_pt, forward)
-    save_override_store(st.home, st.overrides)
     host_haptic(host, HapticKind.Alignment)
-    app_set_toast(mut st, "Window gaps: ${win_gaps_label(st.overrides.window_gaps_pt, st.platform)}", now_ns)
+    app_save_overrides_toast(mut st, "Window gaps: ${win_gaps_label(st.overrides.window_gaps_pt, st.platform)}", now_ns)
     st.dirty = true
 }
 
 priv fn app_step_almost_maximize_size(mut st: LauncherState, host: HostHandle, forward: bool, now_ns: u64) needs { AppServices } {
     st.overrides.almost_maximize_pct = win_almost_max_step(st.overrides.almost_maximize_pct, forward)
-    save_override_store(st.home, st.overrides)
     host_haptic(host, HapticKind.Alignment)
-    app_set_toast(mut st, "Almost Maximize: ${win_almost_max_label(st.overrides.almost_maximize_pct)}", now_ns)
+    app_save_overrides_toast(mut st, "Almost Maximize: ${win_almost_max_label(st.overrides.almost_maximize_pct)}", now_ns)
     st.dirty = true
 }
 
 priv fn app_step_window_cycling(mut st: LauncherState, host: HostHandle, forward: bool, now_ns: u64) needs { AppServices } {
     st.overrides.window_cycling = st.overrides.window_cycling.step(forward)
-    save_override_store(st.home, st.overrides)
     host_haptic(host, HapticKind.Alignment)
-    app_set_toast(mut st, "Half-window cycling: ${st.overrides.window_cycling.label()}", now_ns)
+    app_save_overrides_toast(mut st, "Half-window cycling: ${st.overrides.window_cycling.label()}", now_ns)
     st.dirty = true
 }
 
@@ -153,5 +151,126 @@ priv fn app_send_feedback(mut st: LauncherState, host: HostHandle, now_ns: u64) 
         app_hide(mut st, host)
     } else {
         app_set_toast(mut st, "Couldn't open feedback page", now_ns)
+    }
+}
+
+/// Step the selected row's value: accent, UI scale, default panel, glass preset, clip policy, or expand motion.
+priv fn app_settings_step(mut st: LauncherState, host: HostHandle, forward: bool, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+    let row = settings_selected_row(st) ?? return ()
+    if row == SettingRow.AiEngine {
+        app_step_ai_engine(mut st, host, now_ns)
+    } else if row == SettingRow.Appearance {
+        app_settings_step_appearance(mut st, host, forward, now_ns)
+    } else if row == SettingRow.Accent {
+        app_settings_set_accent(mut st, host, accent_step(st.overrides.accent, forward), now_ns)
+    } else if row == SettingRow.UiScale {
+        app_step_ui_scale(mut st, host, forward, now_ns)
+    } else if row == SettingRow.LabsFocusedSearch {
+        app_toggle_labs_focused_search(mut st, host, now_ns)
+    } else if row == SettingRow.Glass {
+        app_settings_step_glass(mut st, host, forward)
+    } else if row == SettingRow.GlassKnobs && st.platform.is_windows() {
+        app_settings_step_backdrop(mut st, host, forward, now_ns)
+    } else if row == SettingRow.ClipRetention || row == SettingRow.ClipMaxItems || row == SettingRow.ClipMaxBytes || row == SettingRow.ClipEnterAction {
+        app_settings_step_clip(mut st, host, row, forward, now_ns)
+    } else if row == SettingRow.LabsExpandMotion {
+        app_step_labs_expand_motion(mut st, host, now_ns)
+    } else if row == SettingRow.EmojiSkinTone {
+        app_step_emoji_skin_tone(mut st, host, forward, now_ns)
+    } else if row == SettingRow.WindowGaps {
+        app_step_window_gaps(mut st, host, forward, now_ns)
+    } else if row == SettingRow.AlmostMaximizeSize {
+        app_step_almost_maximize_size(mut st, host, forward, now_ns)
+    } else if row == SettingRow.WindowCycling {
+        app_step_window_cycling(mut st, host, forward, now_ns)
+    }
+}
+
+/// ↵, Space or a click on the selected row: drill into a nested group, App Icon 3D Studio or Widgets,
+/// open a full-panel editor, step a preset, flip a switch, or open a privacy pane.
+priv fn app_settings_activate(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+    if !settings_has_page(st) && (app_settings_hotkey_activate(mut st, host) || app_settings_ext_activate(mut st, host, now_ns)) { return () }
+    let row = settings_selected_row(st) ?? return ()
+    if row.as_group() is .Some(group) {
+        app_open_settings_group(mut st, group, 0)
+        return ()
+    }
+    match row {
+        SettingRow.AiEngine | SettingRow.Appearance | SettingRow.Accent | SettingRow.UiScale | SettingRow.LabsFocusedSearch | SettingRow.Glass | SettingRow.LabsExpandMotion | SettingRow.EmojiSkinTone | SettingRow.WindowGaps | SettingRow.AlmostMaximizeSize | SettingRow.WindowCycling => app_settings_step(mut st, host, true, now_ns)
+        SettingRow.AppIcon => app_enter_mode_from_settings(mut st, mut vs, host, ViewMode.AppIcon, SettingRow.AppIcon)
+        SettingRow.Widgets => app_enter_mode_from_settings(mut st, mut vs, host, ViewMode.Widgets, SettingRow.Widgets)
+        SettingRow.GlassKnobs => if st.platform.is_windows() { app_settings_step_backdrop(mut st, host, true, now_ns) } else { st.panel.knobs_open = host_toggle_knobs(host, 2); st.dirty = true }
+        SettingRow.SummonHotkey => app_open_summon_recorder(mut st, host)
+        SettingRow.CmdTabSwitcher => app_toggle_cmd_tab_switcher(mut st, host, now_ns)
+        SettingRow.Hyperkey => app_open_hyperkey_page(mut st)
+        SettingRow.HotkeyToggleVisibility => app_toggle_hotkey_visibility(mut st, host, now_ns)
+        SettingRow.Applications => app_open_apps_page(mut st)
+        SettingRow.Aliases => app_open_aliases_page(mut st)
+        SettingRow.FallbackCommands => app_open_fallbacks_page(mut st)
+        SettingRow.ImportLauncher => if !st.is_live() { app_set_toast(mut st, "Import disabled in demo", now_ns) } else { app_import(mut st, mut vs, host, false, now_ns) }
+        SettingRow.LoginItem => app_toggle_login_item(mut st, host, now_ns)
+        SettingRow.DockIcon => app_toggle_dock_icon(mut st, host, now_ns)
+        SettingRow.MenuBarIcon => app_toggle_menu_bar_icon(mut st, host, now_ns)
+        SettingRow.MeetingNotifications => app_toggle_meeting_notifications(mut st, host, now_ns)
+        SettingRow.SnippetsAutoExpand => app_toggle_snippets_auto_expand(mut st, host, now_ns)
+        SettingRow.ClipboardHistory => app_toggle_clip_history(mut st, host, now_ns)
+        SettingRow.ClipRetention | SettingRow.ClipMaxItems | SettingRow.ClipMaxBytes | SettingRow.ClipEnterAction => app_settings_step(mut st, host, true, now_ns)
+        SettingRow.ClipIgnoredApps => app_open_ignored_apps_page(mut st)
+        SettingRow.ClipIgnoredPatterns => app_open_ignored_patterns_page(mut st)
+        SettingRow.ClipIgnoreSecrets => app_toggle_ignore_secrets(mut st, host, now_ns)
+        SettingRow.ClipEncrypt => app_toggle_clip_encrypt(mut st, host, now_ns)
+        SettingRow.LinkPreviews => app_toggle_link_previews(mut st, host, now_ns)
+        SettingRow.ClipInSearch => app_toggle_clip_in_search(mut st, host, now_ns)
+        SettingRow.FilesInSearch => app_toggle_files_in_search(mut st, host, now_ns)
+        SettingRow.FileIncludeFolders => app_open_file_include_folders_page(mut st)
+        SettingRow.FileIgnorePatterns => app_open_file_ignore_patterns_page(mut st)
+        SettingRow.DefaultCurrency => app_open_currency_page(mut st)
+        SettingRow.ExtensionsFolder => app_open_extensions_folder(mut st, host, now_ns)
+        SettingRow.PiSetup => app_open_pi_setup_page(mut st)
+        SettingRow.PiApiKeys => app_open_pi_api_keys_page(mut st)
+        SettingRow.PiOAuth => app_open_pi_oauth_page(mut st)
+        SettingRow.PiLocalModels => app_open_pi_local_models_page(mut st)
+        SettingRow.PiMcpConsent => app_open_pi_mcp_page(mut st)
+        SettingRow.OpenCodeUrl => app_open_oc_url_page(mut st)
+        SettingRow.OpenCodePassword => app_open_oc_password_page(mut st)
+        SettingRow.OpenCodeCliHint => app_activate_opencode_cli_hint(mut st, host, now_ns)
+        SettingRow.AiCommandsModel => app_open_ai_model_page(mut st)
+        SettingRow.ScreenShare => app_toggle_screen_share(mut st, host, now_ns)
+        SettingRow.AutoUpdates => app_toggle_auto_updates(mut st, now_ns)
+        SettingRow.CheckUpdates => app_check_updates(mut st, host, now_ns)
+        SettingRow.SendFeedback => app_send_feedback(mut st, host, now_ns)
+        SettingRow.Accessibility => app_settings_request_perm(mut st, host, PermissionKind.Accessibility, now_ns)
+        SettingRow.Camera => app_settings_request_perm(mut st, host, PermissionKind.Camera, now_ns)
+        SettingRow.Calendar => app_settings_request_perm(mut st, host, PermissionKind.Calendar, now_ns)
+        SettingRow.Contacts => if st.platform.is_windows() {
+            app_request_contacts(mut st, host, true)
+            app_set_toast(mut st, "Reading Windows Contacts…", now_ns)
+        } else {
+            app_settings_request_perm(mut st, host, PermissionKind.Contacts, now_ns)
+            if settings_contacts_perm(st) is PermState.Restricted {
+                app_set_toast(mut st, "Check Screen Time or ask your administrator", now_ns)
+            } else if settings_contacts_perm(st) is PermState.Unavailable {
+                app_set_toast(mut st, "Can’t verify access. Check Privacy & Security › Contacts.", now_ns)
+            }
+        }
+        SettingRow.LabsHideRowTypes => app_toggle_labs_hide_row_types(mut st, host, now_ns)
+        SettingRow.LabsInlineGhost => app_toggle_labs_inline_ghost(mut st, host, now_ns)
+        SettingRow.GroupWindowManagement | SettingRow.GroupPermissions | SettingRow.GroupUpdates | SettingRow.GroupMore | SettingRow.GroupIndexing | SettingRow.GroupLimits | SettingRow.GroupGlassMotion => ()
+    }
+}
+
+/// Settings keys the list stepping doesn't take: ↵, and ←/→ on any horizontal stepper row (even
+/// while filtering, matching the footer's `Change ← →` hint).
+priv fn app_settings_key(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, key: u32, now_ns: u64) -> bool needs { AppServices, std.sys.Fs, std.sys.Clock } {
+    let arrow = key == KEY_LEFT || key == KEY_RIGHT
+    let cycles = if settings_selected_row(st) is .Some(r) { r.cycles_for(st.platform) } else { false }
+    if key == KEY_RETURN {
+        app_settings_activate(mut st, mut vs, host, now_ns)
+        true
+    } else if arrow && cycles {
+        app_settings_step(mut st, host, key == KEY_RIGHT, now_ns)
+        true
+    } else {
+        false
     }
 }

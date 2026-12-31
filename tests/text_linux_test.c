@@ -573,9 +573,12 @@ static void rm_tree(const char *root) {
     (void)system(cmd);
 }
 
+#include "text_linux_bidi_test_cases.h"
+
 int main(void) {
     FcInit();
     test_fc_index_named_instance();
+    test_bidi_and_rtl_truncation();
 
     // Discover fonts from the caller's Fontconfig before installing private configs.
     char reg_path[512] = { 0 }, bold_path[512] = { 0 };

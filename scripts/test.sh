@@ -28,7 +28,7 @@ log_run() {
 }
 trap 'rc=$?; log_run "$rc"' EXIT
 if [ "$#" -gt 0 ]; then
-  "$BLOOD" --db "$DB" --format=tty test "$@"
+  run_blood --db "$DB" --format=tty test "$@"
 else
   # Every test file the workspace owns: the app's and the shared ui toolkit's.
   TESTS=()
@@ -36,5 +36,5 @@ else
     TESTS+=("$f")
   done < <(find src -name '*_tests.blood' -type f | sort)
   TESTS+=(libs/ui{,_*}/*_tests.blood libs/plugin{,-*}/*_tests.blood)
-  "$BLOOD" --db "$DB" --format=tty test "${TESTS[@]}"
+  run_blood --db "$DB" --format=tty test "${TESTS[@]}"
 fi

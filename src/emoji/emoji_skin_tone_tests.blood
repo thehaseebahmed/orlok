@@ -135,15 +135,15 @@ test "Settings General exposes Emoji Skin Tone under Default Currency and cycles
         let host = HostHandle { raw: 0 }
         let vs = LauncherViewState.new()
         let st = test_launcher(ViewMode.Settings, true)
-        app_settings_set_tab(mut st, mut vs, host, SettingsSection.General)
-        let rows = settings_state_rows(st)
+        app_open_settings_group_on_tab(mut st, SettingsGroup.More, 0)
+        let rows = settings_group_rows(SettingsGroup.More, st.platform)
         let cur_ix: u64 = for i: u64 in 0..rows.len() { if rows[i] == SettingRow.DefaultCurrency { break i } } else { 99 }
         let tone_ix: u64 = for i: u64 in 0..rows.len() { if rows[i] == SettingRow.EmojiSkinTone { break i } } else { 99 }
         assert tone_ix == cur_ix + 1
         assert SettingRow.EmojiSkinTone.cycles() && settings_enter_label(SettingRow.EmojiSkinTone) == "Next"
         assert tabs_snapshot(mut vs, st).elements.any(|e: UiElement| -> bool { e.ref_id == "setting:emoji_skin_tone" && e.value == "Default" })
 
-        st.selected = tone_ix
+        app_open_settings_group(mut st, SettingsGroup.More, tone_ix)
         app_handle_key(mut st, mut vs, host, KEY_RIGHT, 0, 10)
         assert st.overrides.emoji_skin_tone == EmojiSkinTone.Light
         app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 20)
@@ -158,7 +158,7 @@ test "Settings General exposes Emoji Skin Tone under Default Currency and cycles
         let rvs = LauncherViewState.new()
         let snap = settings_snapshot(st)
         provide { TextMeasure.Fixed } {
-            render_settings_view(mut rvs, snap, "", 0.0, FrameOptions { mode: ViewMode.Settings }, tone_ix, 0.0, GlassConfig {}, "", ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H })
+            render_settings_group_page(mut rvs, snap, SettingsGroup.More, tone_ix, 0.0, "", ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H }, GlassConfig {})
         }
         assert st_has_run(rvs, "Emoji Skin Tone") && st_has_run(rvs, "Dark") && est_has_emoji_icon(rvs, "👋🏿")
     }

@@ -265,6 +265,7 @@ priv fn view_emit_settings_row(mut vs: LauncherViewState, s: SettingsSnapshot, r
         SettingRow.ClipIgnoredApps => view_emit_settings_drill(mut vs, cy, settings_ignored_label(s.clip_ignored_n), is_sel, clip)
         SettingRow.ClipIgnoredPatterns => view_emit_settings_drill(mut vs, cy, settings_ignored_patterns_label(s.clip_ignored_patterns_n), is_sel, clip)
         SettingRow.ClipIgnoreSecrets => view_emit_widget_switch(mut vs, cy, s.ignore_secrets, clip)
+        SettingRow.ClipEncrypt => view_emit_widget_switch(mut vs, cy, s.clip_encrypt, clip)
         SettingRow.LinkPreviews => view_emit_widget_switch(mut vs, cy, s.link_previews, clip)
         SettingRow.ClipInSearch => view_emit_widget_switch(mut vs, cy, s.clip_in_search, clip)
         SettingRow.FilesInSearch => view_emit_widget_switch(mut vs, cy, s.files_in_search, clip)
@@ -298,10 +299,10 @@ priv fn view_emit_settings_row(mut vs: LauncherViewState, s: SettingsSnapshot, r
             }
         }
         SettingRow.OpenCodePassword => view_emit_settings_drill(mut vs, cy, oc_password_state_label(s.opencode_password_set), is_sel, clip)
-        SettingRow.OpenCodeCliHint => view_emit_settings_value(mut vs, cy, "$BRAND_CLI ctl opencode-url <url>", is_sel, clip)
+        SettingRow.OpenCodeCliHint => view_emit_settings_value(mut vs, cy, "$BRAND_CLI opencode-url <url>", is_sel, clip)
         SettingRow.AiCommandsModel => view_emit_settings_drill(mut vs, cy, view_fit_text(s.ai_model_label, 280.0, TYPE_LABEL, 0), is_sel, clip)
         SettingRow.ScreenShare => view_emit_widget_switch(mut vs, cy, s.screen_share_private, clip)
-        SettingRow.AutoUpdates => view_emit_widget_switch(mut vs, cy, s.auto_updates, clip)
+        SettingRow.AutoUpdates => if s.update_off_reason.len() > 0 { view_emit_settings_value(mut vs, cy, "Off", is_sel, clip) } else { view_emit_widget_switch(mut vs, cy, s.auto_updates, clip) }
         SettingRow.CheckUpdates => {
             let lbl = if s.update_pill.len() > 0 { s.update_pill.clone() } else { "v$SWITCHBLADE_VERSION · Can’t update" }
             if s.update_ready {
@@ -318,6 +319,11 @@ priv fn view_emit_settings_row(mut vs: LauncherViewState, s: SettingsSnapshot, r
         SettingRow.LabsExpandMotion => view_emit_settings_value(mut vs, cy, if s.labs_expand_spring { "Spring" } else { "Instant" }, is_sel, clip)
         SettingRow.LabsHideRowTypes => view_emit_widget_switch(mut vs, cy, s.labs_hide_row_types, clip)
         SettingRow.LabsInlineGhost => view_emit_widget_switch(mut vs, cy, s.labs_inline_ghost, clip)
+        SettingRow.GroupWindowManagement | SettingRow.GroupPermissions | SettingRow.GroupUpdates | SettingRow.GroupMore | SettingRow.GroupIndexing | SettingRow.GroupLimits | SettingRow.GroupGlassMotion => {
+            if row.as_group() is .Some(group) {
+                view_emit_settings_drill(mut vs, cy, settings_group_summary(group, s), is_sel, clip)
+            }
+        }
     }
 }
 
@@ -332,9 +338,28 @@ priv fn settings_enter_label(row: SettingRow) -> str {
         SettingRow.DefaultCurrency => "Choose"
         SettingRow.OpenCodeCliHint => "Copy"
         SettingRow.SummonHotkey => "Change"
-        SettingRow.CmdTabSwitcher | SettingRow.HotkeyToggleVisibility | SettingRow.LoginItem | SettingRow.DockIcon | SettingRow.MenuBarIcon | SettingRow.MeetingNotifications | SettingRow.SnippetsAutoExpand | SettingRow.ClipboardHistory | SettingRow.ClipIgnoreSecrets | SettingRow.LinkPreviews | SettingRow.ClipInSearch | SettingRow.FilesInSearch | SettingRow.ScreenShare | SettingRow.GlassKnobs | SettingRow.AutoUpdates | SettingRow.LabsHideRowTypes | SettingRow.LabsInlineGhost => "Toggle"
+        SettingRow.CmdTabSwitcher | SettingRow.HotkeyToggleVisibility | SettingRow.LoginItem | SettingRow.DockIcon | SettingRow.MenuBarIcon | SettingRow.MeetingNotifications | SettingRow.SnippetsAutoExpand | SettingRow.ClipboardHistory | SettingRow.ClipIgnoreSecrets | SettingRow.ClipEncrypt | SettingRow.LinkPreviews | SettingRow.ClipInSearch | SettingRow.FilesInSearch | SettingRow.ScreenShare | SettingRow.GlassKnobs | SettingRow.AutoUpdates | SettingRow.LabsHideRowTypes | SettingRow.LabsInlineGhost => "Toggle"
         SettingRow.CheckUpdates => "Check"
-        SettingRow.PiSetup | SettingRow.PiOAuth | SettingRow.PiLocalModels | SettingRow.ExtensionsFolder | SettingRow.AppIcon | SettingRow.ImportLauncher | SettingRow.SendFeedback | SettingRow.Widgets | SettingRow.Accessibility | SettingRow.Camera | SettingRow.Calendar | SettingRow.Contacts => "Open"
+        SettingRow.PiSetup | SettingRow.PiOAuth | SettingRow.PiLocalModels | SettingRow.ExtensionsFolder | SettingRow.AppIcon | SettingRow.ImportLauncher | SettingRow.SendFeedback | SettingRow.Widgets | SettingRow.Accessibility | SettingRow.Camera | SettingRow.Calendar | SettingRow.Contacts | SettingRow.GroupWindowManagement | SettingRow.GroupPermissions | SettingRow.GroupUpdates | SettingRow.GroupMore | SettingRow.GroupIndexing | SettingRow.GroupLimits | SettingRow.GroupGlassMotion => "Open"
+    }
+}
+
+/// Platform- and state-aware ↵ footer label for `sel_row`, shared with nested group sub-pages.
+@budget(max_heap_allocs: 0)
+priv fn settings_row_enter_label(s: SettingsSnapshot, sel_row: SettingRow) -> str {
+    if sel_row is SettingRow.GlassKnobs && s.glass_backdrop.len() > 0 {
+        "Next"
+    } else if sel_row is SettingRow.AutoUpdates && s.update_off_reason.len() > 0 {
+        "Why Off?"
+    } else if sel_row is SettingRow.Contacts && s.platform.is_macos() {
+        match s.contacts_perm {
+            PermState.NotAsked => "Allow Contacts"
+            PermState.Restricted => "Why Restricted?"
+            PermState.Unavailable => "Check Access"
+            _ => "Open System Settings"
+        }
+    } else {
+        settings_enter_label(sel_row)
     }
 }
 
@@ -381,10 +406,6 @@ priv fn render_settings_view(
                 view_emit_settings_hotkey_row(mut vs, s.hotkey_rows[row_i - ext_end].clone(), ry, is_sel, list_clip)
             }
         }
-        if !s.filtering && s.tab == SettingsSection.Updates {
-            let r = ui.Rect { x: ROW_TEXT_X, y: lv.row_y(scroll_y, lv.count) + (ROW_H - 18.0) * 0.5, w: PANEL_W - SPINE_X - ROW_TEXT_X, h: 18.0 }
-            view_text(mut vs, r, list_clip, s.update_note, size: TYPE_UI, ink: Ink.Faint)
-        }
         if !s.filtering && s.tab == SettingsSection.Hotkeys {
             view_emit_hotkeys_tab_note(mut vs, s.hotkey_rows, s.summon_conflict, lv, scroll_y, list_clip)
             if s.platform.is_linux() {
@@ -414,14 +435,7 @@ priv fn render_settings_view(
     let hints: Vec<FooterHint> = [FooterHint { label: "Section", keys: ["⇥"] }]
     if selected < fixed && sel_row.cycles_for(s.platform) { hints.push(FooterHint { label: "Change", keys: ["←", "→"] }) }
     if selected < fixed {
-        let enter = if sel_row is SettingRow.GlassKnobs && s.glass_backdrop.len() > 0 { "Next" } else if sel_row is SettingRow.Contacts && s.platform.is_macos() {
-            match s.contacts_perm {
-                PermState.NotAsked => "Allow Contacts"
-                PermState.Restricted => "Why Restricted?"
-                PermState.Unavailable => "Check Access"
-                _ => "Open System Settings"
-            }
-        } else { settings_enter_label(sel_row) }
+        let enter = settings_row_enter_label(s, sel_row)
         hints.push(FooterHint { label: enter, keys: ["↵"], primary: true })
         if sel_row is SettingRow.SummonHotkey { hints.push(footer_actions_hint_for(s.platform)) }
     } else if selected < ext_end {

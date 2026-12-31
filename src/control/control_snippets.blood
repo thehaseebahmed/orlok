@@ -6,6 +6,7 @@ priv struct CtlSnippetMutation {
     reply: str = ""
     next: SnippetStore = SnippetStore.new()
     select_id: Option<SnippetId> = Option<SnippetId>.None
+    removed_key: str = ""
 }
 
 priv fn ctl_mutate_snippets(
@@ -16,6 +17,7 @@ priv fn ctl_mutate_snippets(
     persist: bool,
 ) -> CtlSnippetMutation needs { Store, std.sys.Fs } {
     let change = SnippetChange.Append
+    let removed_key = ""
     let (select_id, reply) = match op {
         ControlOp.SnippetsAdd => {
             let content = json_str(req, "content")
@@ -57,8 +59,10 @@ priv fn ctl_mutate_snippets(
                 .Err(msg) => return CtlSnippetMutation { reply: ctl_err_json(msg) }
             }
             let index = SnippetStore.index_of(store, id) ?? return CtlSnippetMutation { reply: ctl_err_json("snippet not found: $kw") }
+            let key = snippet_key(store.items[index])
             change = SnippetChange.Remove { index }
             let _ = SnippetStore.delete(mut store, id)
+            if !snippet_has_key(store, key) { removed_key = key }
             (Option<SnippetId>.None, ctl_ok_json("{\"removed\":${jstr(kw)}}"))
         }
         _ => return CtlSnippetMutation { reply: ctl_err_json("unsupported snippet mutation") }
@@ -66,5 +70,5 @@ priv fn ctl_mutate_snippets(
     if persist && !save_snippet_change(home, mut store, change) {
         return CtlSnippetMutation { reply: ctl_err_json("failed to persist snippets") }
     }
-    CtlSnippetMutation { ok: true, reply, next: store, select_id }
+    CtlSnippetMutation { ok: true, reply, next: store, select_id, removed_key }
 }

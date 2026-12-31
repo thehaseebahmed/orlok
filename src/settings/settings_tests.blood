@@ -36,38 +36,26 @@ priv fn st_snapshot(query: str, accent: AccentPreset, ax: bool) -> SettingsSnaps
     st_snapshot_tab(SettingsSection.Appearance, query, accent, ax)
 }
 
-test "settings list General, Search, Appearance, Hotkeys, Clipboard, Extensions, OpenCode, Permissions, Updates and Labs as tabs at rest and search every tab while a query filters them" {
+test "settings list seven nested tabs at rest and search every tab while a query filters them" {
     let rows = st_rows("")
-    assert rows.len() == SETTING_ROW_COUNT && SETTING_ROW_COUNT == 61
+    assert rows.len() == SETTING_ROW_COUNT && SETTING_ROW_COUNT == 69
     assert SettingRow.ClipRetention.title() == "Retention"
-    assert rows == [
-        SettingRow.LoginItem, SettingRow.MenuBarIcon, SettingRow.DockIcon, SettingRow.MeetingNotifications, SettingRow.SnippetsAutoExpand, SettingRow.DefaultCurrency, SettingRow.EmojiSkinTone, SettingRow.WindowGaps, SettingRow.AlmostMaximizeSize, SettingRow.WindowCycling, SettingRow.ScreenShare, SettingRow.ImportLauncher,
-        SettingRow.FilesInSearch, SettingRow.FileIncludeFolders, SettingRow.FileIgnorePatterns, SettingRow.ClipInSearch, SettingRow.LabsHideRowTypes, SettingRow.LabsInlineGhost, SettingRow.Applications, SettingRow.Aliases, SettingRow.FallbackCommands,
-        SettingRow.Appearance, SettingRow.Glass, SettingRow.Accent, SettingRow.UiScale, SettingRow.LabsFocusedSearch, SettingRow.Widgets, SettingRow.AppIcon,
-        SettingRow.SummonHotkey, SettingRow.CmdTabSwitcher, SettingRow.Hyperkey, SettingRow.HotkeyToggleVisibility,
-        SettingRow.ClipboardHistory, SettingRow.ClipEnterAction, SettingRow.LinkPreviews, SettingRow.ClipRetention, SettingRow.ClipMaxItems, SettingRow.ClipMaxBytes, SettingRow.ClipIgnoredApps, SettingRow.ClipIgnoredPatterns, SettingRow.ClipIgnoreSecrets,
-        SettingRow.ExtensionsFolder,
-        SettingRow.AiEngine, SettingRow.AiCommandsModel, SettingRow.PiSetup, SettingRow.PiApiKeys, SettingRow.PiOAuth, SettingRow.PiLocalModels, SettingRow.PiMcpConsent, SettingRow.OpenCodeUrl, SettingRow.OpenCodePassword, SettingRow.OpenCodeCliHint,
-        SettingRow.Accessibility, SettingRow.Camera, SettingRow.Calendar, SettingRow.Contacts,
-        SettingRow.AutoUpdates, SettingRow.CheckUpdates, SettingRow.SendFeedback,
-        SettingRow.LabsExpandMotion, SettingRow.GlassKnobs,
-    ]
     let secs = settings_sections_for(Platform.MacOS)
-    assert secs.len() == 10
-    let want_titles: Vec<str> = ["General", "Search", "Appearance", "Hotkeys", "Clipboard", "Extensions", "AI", "Permissions", "Updates", "Labs"]
-    let want_counts: Vec<u64> = [12, 9, 7, 4, 9, 1, 10, 4, 3, 2]
-    let first_row: u64 = 0
+    assert secs.len() == 7
+    let want_titles: Vec<str> = ["General", "Search", "Appearance", "Hotkeys", "Clipboard", "Extensions", "AI"]
+    let want_counts: Vec<u64> = [9, 6, 8, 4, 7, 1, 9]
+    let top_total: u64 = 0
     for si: u64 in 0..secs.len() {
         let tab_rows = settings_active_rows(secs[si], "", Platform.MacOS)
         assert secs[si].title() == want_titles[si] && tab_rows.len() == want_counts[si]
-        assert tab_rows[0] == rows[first_row] && tab_rows[0].section() == secs[si]
-        first_row = first_row + tab_rows.len()
+        assert tab_rows[0].section() == secs[si]
+        top_total = top_total + tab_rows.len()
     }
-    assert first_row == SETTING_ROW_COUNT
+    assert top_total == 44
     let privacy = st_rows("privacy")
-    assert privacy.len() == 5 && privacy[0] == SettingRow.ScreenShare && privacy[3] == SettingRow.Calendar && privacy[4] == SettingRow.Contacts
-    let privacy_from_labs = settings_active_rows(SettingsSection.Labs, "privacy", Platform.MacOS)
-    assert privacy_from_labs.len() == 5 && privacy_from_labs[0] == SettingRow.ScreenShare
+    assert privacy.len() == 6 && privacy[0] == SettingRow.ScreenShare && privacy[3] == SettingRow.Calendar && privacy[4] == SettingRow.Contacts && privacy[5] == SettingRow.ClipEncrypt
+    let privacy_from_oc = settings_active_rows(SettingsSection.OpenCode, "privacy", Platform.MacOS)
+    assert privacy_from_oc.len() == 6 && privacy_from_oc[0] == SettingRow.ScreenShare
     assert st_rows("widgets").len() == 1 && st_rows("widgets")[0] == SettingRow.Widgets
     assert st_rows("meeting reminders") == [SettingRow.MeetingNotifications]
     assert settings_enter_label(SettingRow.MeetingNotifications) == "Toggle"
@@ -199,22 +187,22 @@ test "the Settings view draws each row's title, the glass preset, the permission
         for sec in settings_sections_for(Platform.MacOS) { assert st_has_run(vs, sec.title()) }
         let general = LauncherViewState.new()
         render_settings_view(mut general, st_snapshot_tab(SettingsSection.General, "", AccentPreset.Teal, false), "", 0.0, FrameOptions { mode: ViewMode.Settings }, 0, 0.0, GlassConfig {}, "", ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H })
-        assert st_has_run(general, "Launch at Login") && st_has_run(general, "Show Dock Icon") && st_has_run(general, "Show Menu Bar Icon") && !st_has_run(general, "Accent")
-        let labs_tab = LauncherViewState.new()
-        render_settings_view(mut labs_tab, st_snapshot_tab(SettingsSection.Labs, "", AccentPreset.Teal, false), "", 0.0, FrameOptions { mode: ViewMode.Settings }, 0, 0.0, GlassConfig {}, "", ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H })
-        assert st_has_run(labs_tab, "Glass Knobs") && st_has_run(labs_tab, "Expand Motion")
+        assert st_has_run(general, "Launch at Login") && st_has_run(general, "More") && st_has_run(general, "Show Menu Bar Icon") && !st_has_run(general, "Accent")
+        let gm_page = LauncherViewState.new()
+        render_settings_group_page(mut gm_page, st_snapshot_tab(SettingsSection.Appearance, "", AccentPreset.Teal, false), SettingsGroup.GlassMotion, 0, 0.0, "", ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H }, GlassConfig {})
+        assert st_has_run(gm_page, "Glass Knobs") && st_has_run(gm_page, "Expand Motion")
         let clip_tab = LauncherViewState.new()
         render_settings_view(mut clip_tab, st_snapshot_tab(SettingsSection.Clipboard, "", AccentPreset.Teal, false), "", 0.0, FrameOptions { mode: ViewMode.Settings }, 1, 0.0, GlassConfig {}, "", ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H })
         assert st_has_run(clip_tab, "Link Previews") && !st_has_run(clip_tab, "Show Clipboard Items in Search")
         let search_tab = LauncherViewState.new()
         render_settings_view(mut search_tab, st_snapshot_tab(SettingsSection.Search, "", AccentPreset.Teal, false), "", 0.0, FrameOptions { mode: ViewMode.Settings }, 0, 0.0, GlassConfig {}, "", ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H })
         assert st_has_run(search_tab, "Show Files in Search") && st_has_run(search_tab, "Show Clipboard Items in Search") && st_has_run(search_tab, "Aliases")
-        assert st_has_run(clip_tab, "Ignored Apps") && st_has_run(clip_tab, "Ignored Patterns")
+        assert st_has_run(clip_tab, "Ignored Apps") && st_has_run(clip_tab, "Limits & Ignore Rules")
         assert st_has_run(clip_tab, "Clipboard") && st_has_run(clip_tab, "Retention") && !st_has_run(clip_tab, "Keep Clips For") && st_has_run(clip_tab, "3 Months")
-        assert st_has_run(clip_tab, "Storage Limit") && st_has_run(clip_tab, "512 MB")
+        assert st_has_run(clip_tab, "2,000 items, 512 MB")
         let perms = LauncherViewState.new()
         render_settings_view(mut perms, st_snapshot("privacy", AccentPreset.Sapphire, false), "privacy", 49.0, FrameOptions { mode: ViewMode.Settings }, 0, 0.0, GlassConfig {}, "", ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H })
-        assert st_has_run(perms, "Required") && st_has_run(perms, "Allow") && !st_has_run(perms, "Granted") && st_has_run(perms, "5 matches")
+        assert st_has_run(perms, "Required") && st_has_run(perms, "Allow") && !st_has_run(perms, "Granted") && st_has_run(perms, "6 matches")
         assert perm_state_from_bits(1 | (0 << 2) | (2 << 4), 0) == PermState.Granted
         assert perm_state_from_bits(1 | (0 << 2) | (2 << 4), 2) == PermState.NotAsked
         assert perm_state_from_bits(1 | (0 << 2) | (2 << 4), 4) == PermState.Denied
@@ -519,18 +507,18 @@ test "Linux Settings keyboard navigation and clicks stay within the active tab's
             st.platform = Platform.Linux
             st.catalog.cmds = builtin_commands_for(Platform.Linux)
             let rows = settings_visible_rows_for("", Platform.Linux)
-            assert rows.len() == 44 && settings_state_rows(st).len() == 5
-            assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.DefaultCurrency)
+            assert rows.len() == 51 && settings_state_rows(st).len() == 3
+            assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.GroupWindowManagement)
 
             for _: u64 in 0..rows.len() {
                 app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 100)
             }
-            assert st.selected == 4
-            assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.WindowCycling)
+            assert st.selected == 2
+            assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.GroupMore)
 
             app_handle_key(mut st, mut vs, host, KEY_HOME, 0, 150)
             assert st.selected == 0
-            assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.DefaultCurrency)
+            assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.GroupWindowManagement)
 
             let _ = tabs_snapshot(mut vs, st)
             let clip_tab = vs.settings_tabs[4].hit
@@ -538,7 +526,7 @@ test "Linux Settings keyboard navigation and clicks stay within the active tab's
             app_settings_click(mut st, mut vs, host, clip_tab.x + clip_tab.w * 0.5, clip_tab.y + clip_tab.h * 0.5, 0, 180)
             assert st.panel.settings.tab == SettingsSection.Clipboard && st.selected == 0
             let lv = settings_state_viewport(st)
-            assert lv.count == 9
+            assert lv.count == 7
             ClipboardHistory.set_recording(mut st.clipboard, true)
             app_settings_click(mut st, mut vs, host, PANEL_W * 0.5, lv.row_y(0.0, 0) + ROW_H * 0.5, 0, 200)
             assert st.selected == 0
@@ -553,8 +541,7 @@ test "Storage Limit cycles through 512 MB, 2 GB, 5 GB and Unlimited and applies 
         let host = HostHandle { raw: 0 }
         let vs = LauncherViewState.new()
         let st = test_launcher(ViewMode.Settings, true)
-        app_settings_set_tab(mut st, mut vs, host, SettingsSection.Clipboard)
-        st.selected = 5
+        app_return_to_settings(mut st, mut vs, host, SettingRow.ClipMaxBytes)
         assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.ClipMaxBytes)
         assert settings_snapshot(st).clip_max_bytes == "512 MB"
 
@@ -568,7 +555,7 @@ test "Storage Limit cycles through 512 MB, 2 GB, 5 GB and Unlimited and applies 
         app_settings_step(mut st, host, true, 120)
         assert st.overrides.clip_max_bytes == ClipMaxBytes.Unlimited && settings_snapshot(st).clip_max_bytes == "Unlimited"
 
-        // Record >512 MB while Unlimited, then wrap forward to 512 MB and confirm eviction runs.
+        // Record >512 MB while Unlimited, then wrap forward to 512 MB: eviction waits until leaving Settings.
         let now_s = now_epoch_s()
         st.clipboard.items = []
         ClipboardHistory.set_recording(mut st.clipboard, true)
@@ -577,14 +564,22 @@ test "Storage Limit cycles through 512 MB, 2 GB, 5 GB and Unlimited and applies 
         assert st.clipboard.items.len() == 2
 
         app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 130)
-        assert st.overrides.clip_max_bytes == ClipMaxBytes.Mb512 && st.clipboard.max_bytes == ClipMaxBytes.Mb512
-        assert st.clipboard.items.len() == 1 && st.clipboard.items[0].image_path == "/fixture/s2.png"
+        assert st.overrides.clip_max_bytes == ClipMaxBytes.Mb512 && st.clipboard.items.len() == 2
+        assert st.overlay.toast == "Will remove 1 older clip when leaving Settings"
 
+        // Stepping back to Unlimited before leaving keeps both clips and clears the warning.
         app_settings_step(mut st, host, false, 140)
         assert st.overrides.clip_max_bytes == ClipMaxBytes.Unlimited && st.clipboard.max_bytes == ClipMaxBytes.Unlimited
+        assert st.clipboard.items.len() == 2 && st.overlay.toast == ""
         let snap = tabs_snapshot(mut vs, st)
         assert snap.audit_warnings.len() == 0
         assert snap.elements.any(|e: UiElement| -> bool { e.ref_id == "setting:clip_max_bytes" && e.label == "Storage Limit" && e.value == "Unlimited" })
+
+        // Settling on 512 MB and leaving Settings applies the limit and evicts the older image.
+        app_settings_step(mut st, host, true, 150)
+        app_enter_mode(mut st, mut vs, host, ViewMode.Root)
+        assert st.clipboard.max_bytes == ClipMaxBytes.Mb512
+        assert st.clipboard.items.len() == 1 && st.clipboard.items[0].image_path == "/fixture/s2.png"
     }
 }
 
@@ -598,7 +593,7 @@ test "Windows Glass Settings opens the Backdrop row and App Icon opens the 3D st
             st.catalog.cmds = builtin_commands_for(Platform.Windows)
             app_run_system_action(mut st, mut vs, host, SystemAction.OpenGlassSettings, 1000)
             assert st.mode is ViewMode.Settings
-            assert st.panel.settings.tab == SettingsSection.Labs
+            assert st.panel.settings.tab == SettingsSection.Appearance && st.panel.settings.page is SettingsPage.Group { group: SettingsGroup.GlassMotion, .. }
             assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.GlassKnobs)
             app_run_system_action(mut st, mut vs, host, SystemAction.OpenAppIconStudio, 2000)
             assert st.mode is ViewMode.AppIcon
@@ -615,7 +610,7 @@ test "Windows Backdrop row cycles DWM modes, persists the glass model, and repor
             st.platform = Platform.Windows
             st.panel.glass.backdrop = GlassBackdrop.Auto
             app_return_to_settings(mut st, mut vs, host, SettingRow.GlassKnobs)
-            assert st.panel.settings.tab == SettingsSection.Labs
+            assert st.panel.settings.tab == SettingsSection.Appearance && st.panel.settings.page is SettingsPage.Group { group: SettingsGroup.GlassMotion, .. }
             assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.GlassKnobs)
             let snap = settings_snapshot(st)
             assert snap.glass_backdrop == "Auto"
@@ -652,7 +647,7 @@ test "Launch at Login toggles locally in demo mode and feedback URL carries vers
 test "Settings Updates tab shows the installed version in every update state without layout warnings" {
     let st = tabs_state(Platform.MacOS)
     let vs = LauncherViewState.new()
-    st.panel.settings.tab = SettingsSection.Updates
+    app_open_settings_group_on_tab(mut st, SettingsGroup.Updates, 0)
     st.rt.updater.version = "0.1.8"
     let cases: Vec<(UpdateStatus, str)> = [
         (UpdateStatus.Off, "v0.1.8 · Can’t update"),
@@ -678,6 +673,22 @@ test "Settings Updates tab shows the installed version in every update state wit
     let dev_snap = tabs_snapshot(mut vs, st)
     assert dev_snap.audit_warnings.len() == 0
     assert vt_find_run(vs, "v0.1.8-dev.12 · Install 0.1.8-dev.13") is .Some
+
+    // Package-managed Linux release shows Package manager, Off (not an active switch), and the reason note.
+    let pkg_msg = "Managed by your system package manager; update through it"
+    let lin = tabs_state(Platform.Linux)
+    app_open_settings_group_on_tab(mut lin, SettingsGroup.Updates, 0)
+    let deb_env = parse_update_env("linux\t/usr/bin/switchblade\t0\t0\t0\t$pkg_msg\t")
+    lin.rt.updater = update_init_state_with_build(deb_env, "/home/alex", true, "stable", "stable", 1, 1000, .Live)
+    lin.rt.updater.version = "0.1.21"
+    let ls = settings_snapshot(lin)
+    assert !ls.auto_updates && ls.update_pill == "v0.1.21 · Package manager" && ls.update_off_reason == pkg_msg
+    assert ui_setting_row_state(ls, SettingRow.AutoUpdates) == (UiRole.Row, "Off", Option<bool>.None)
+    let lin_snap = tabs_snapshot(mut vs, lin)
+    assert lin_snap.audit_warnings.len() == 0
+    assert vt_find_run(vs, "v0.1.21 · Package manager") is .Some
+    assert vt_find_run(vs, "v0.1.21 · Local") is .None
+    assert vt_find_run(vs, pkg_msg) is .Some
 }
 
 test "Toggle App Visibility setting lives in macOS Hotkeys, defaults off, and flips cleanly" {
@@ -711,8 +722,7 @@ test "Almost Maximize Size and Half-Window Cycling step with Return and arrows i
         let host = HostHandle { raw: 0 }
         let vs = LauncherViewState.new()
         let st = test_launcher(ViewMode.Settings, true)
-        app_settings_set_tab(mut st, mut vs, host, SettingsSection.General)
-        st.selected = 8
+        app_return_to_settings(mut st, mut vs, host, SettingRow.AlmostMaximizeSize)
         assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.AlmostMaximizeSize)
         assert settings_snapshot(st).almost_maximize_size == "90%"
         app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 100)
@@ -722,7 +732,7 @@ test "Almost Maximize Size and Half-Window Cycling step with Return and arrows i
         app_settings_step(mut st, host, false, 120)
         assert st.overrides.almost_maximize_pct == 80 && settings_snapshot(st).almost_maximize_size == "80%"
 
-        st.selected = 9
+        app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 125)
         assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.WindowCycling)
         assert settings_snapshot(st).window_cycling == "Cycle ½, ⅔, ⅓"
         app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 130)

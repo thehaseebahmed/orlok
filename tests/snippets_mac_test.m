@@ -356,6 +356,38 @@ static void test_idle_pause_boundary_1004(void) {
     assert(flush_match(tpl, sizeof(tpl)) == 0u);
 }
 
+static bool run_pause_backspace_script(const char *rules, const char *script) {
+    reset_state(rules);
+    for (const char *p = script; *p; p++) {
+        if (*p == '<') send_key((CGKeyCode)kVK_Delete, 0, 0x7Fu);
+        else if (*p == '_') g_fake_now_ns += 6uLL * NSEC_PER_SEC;
+        else send_key(0, 0, (UniChar)(unsigned char)*p);
+    }
+    char tpl[64];
+    return flush_match(tpl, sizeof(tpl)) > 0u;
+}
+
+static void test_idle_pause_backspace_1278(void) {
+    const char *rules = "me\tMy Company Ltd\n;sig\tBest\n";
+    assert(run_pause_backspace_script(rules, " me"));
+    assert(!run_pause_backspace_script(rules, "sa_me"));
+    assert(!run_pause_backspace_script(rules, "sad<me"));
+    // Backspace after a pause must not invent a word boundary inside a word.
+    assert(!run_pause_backspace_script(rules, "sad_<me"));
+    assert(!run_pause_backspace_script(rules, "sa_n<me"));
+    assert(!run_pause_backspace_script(rules, "sa_ <me"));
+    assert(!run_pause_backspace_script(rules, "sa _<me"));
+    // Partial keyword before a pause stays cleared after Backspace.
+    assert(!run_pause_backspace_script(rules, "mx_<e"));
+    // Backspace leaving a space or start-of-field boundary still allows expansion.
+    assert(run_pause_backspace_script(rules, " x_<me"));
+    assert(run_pause_backspace_script(rules, "sa  _<me"));
+    assert(run_pause_backspace_script(rules, "sa _n<me"));
+    assert(run_pause_backspace_script(rules, "a_<me"));
+    // Symbol-prefixed keywords still expand without a word boundary.
+    assert(run_pause_backspace_script(rules, "sad_<;sig"));
+}
+
 int main(void) {
     @autoreleasepool {
         g_deferred_blocks = [NSMutableArray array];
@@ -446,6 +478,7 @@ int main(void) {
         test_apply_limits_1002();
         test_unicode_boundaries_1003();
         test_idle_pause_boundary_1004();
+        test_idle_pause_backspace_1278();
 
         printf("snippets_mac_test: ok\n");
     }

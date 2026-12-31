@@ -116,7 +116,7 @@ priv fn sched_classify_url(raw: str) -> (VideoProvider, str) {
         if tok.len() > sc.len() && sched_match_ci_at(tok, 0, sc) { return (prov, tok) }
     }
     let has_scheme = sched_match_ci_at(tok, 0, "https://") || sched_match_ci_at(tok, 0, "http://")
-    for (marker, prov) in [("meet.google.com/", VideoProvider.GoogleMeet), ("g.co/meet/", VideoProvider.GoogleMeet), ("zoom.us/j/", VideoProvider.Zoom), ("zoom.us/w/", VideoProvider.Zoom), ("zoom.us/my/", VideoProvider.Zoom), ("teams.microsoft.com/", VideoProvider.Teams), ("teams.live.com/", VideoProvider.Teams), ("facetime.apple.com/", VideoProvider.FaceTime)] {
+    for (marker, prov) in [("meet.google.com/", VideoProvider.GoogleMeet), ("g.co/meet/", VideoProvider.GoogleMeet), ("zoom.us/j/", VideoProvider.Zoom), ("zoom.us/w/", VideoProvider.Zoom), ("zoom.us/my/", VideoProvider.Zoom), ("teams.microsoft.com/l/meetup-join/", VideoProvider.Teams), ("teams.microsoft.com/meet/", VideoProvider.Teams), ("teams.live.com/l/meetup-join/", VideoProvider.Teams), ("teams.live.com/meet/", VideoProvider.Teams), ("facetime.apple.com/", VideoProvider.FaceTime)] {
         if sched_room_pos(tok, marker) is .Some(pos) {
             if has_scheme { return (prov, tok) }
             let hs = loop (k: u64 = pos) {

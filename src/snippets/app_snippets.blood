@@ -2,7 +2,7 @@
 /// view's actions, running scripts and reporting what they printed, and the Edit Quicklinks command.
 namespace switchblade
 
-priv const QUICKLINKS_TSV_SEED: str = "# Orlok quicklinks: keyword<TAB>name<TAB>url<TAB>optional SF Symbol<TAB>optional app, one per line.\n# {query} in a URL takes what you type after the keyword; a line \"-keyword\" removes a built-in.\n# The app (e.g. Safari, Firefox, Arc) opens the link instead of the default browser.\n# gh\tGitHub\thttps://github.com/search?q={query}\tchevron.left.forwardslash.chevron.right\n"
+priv const QUICKLINKS_TSV_SEED: str = "# Orlok quicklinks: keyword<TAB>name<TAB>url<TAB>optional SF Symbol<TAB>optional app<TAB>optional label, one per line.\n# {query} in a URL takes what you type after the keyword; a line \"-keyword\" removes a built-in.\n# The app (e.g. Safari, Firefox, Arc) opens the link instead of the default browser.\n# The label replaces \"Search <name> for\" when a quicklink takes {query} (e.g. New Thread).\n# gh\tGitHub\thttps://github.com/search?q={query}\tchevron.left.forwardslash.chevron.right\n"
 
 /// The newest non-image clip of the demo history, which demo and headless runs use as clipboard text.
 priv fn app_demo_clip_text(st: LauncherState) -> str {
@@ -173,9 +173,19 @@ priv fn snippets_records_eq(a: SnippetStore, b: SnippetStore) -> bool {
     true
 }
 
+/// A removed snippet releases its chord; restoring it reclaims the saved slot.
+priv fn active_snippet_hotkeys(st: LauncherState) -> Vec<str> {
+    let out: Vec<str> = []
+    for hk in st.overrides.hotkeys {
+        if hk.key.starts_with("snip:") && app_hotkey_enabled(st, hk.key) { out.push(hk.key.clone()) }
+    }
+    out
+}
+
 /// Re-read the hand-edited quicklinks and snippets on summon, including external changes.
 priv fn app_reload_user_config(mut st: LauncherState, host: HostHandle) needs { Input, std.sys.Fs } {
     app_reload_quicklinks(mut st, host)
+    let before_hk = active_snippet_hotkeys(st)
     match host_read_config(st.home, "snippets.tsv") {
         ConfigRead.Text { text } => {
             let next = SnippetStore.decode_tsv(text)
@@ -190,6 +200,9 @@ priv fn app_reload_user_config(mut st: LauncherState, host: HostHandle) needs { 
             st.catalog.snippets = SnippetStore.new()
             app_sync_snippet_expander(st, host)
         }
+    }
+    if !st.overlay.actions.recording() && before_hk != active_snippet_hotkeys(st) {
+        let _ = app_sync_custom_hotkeys(st, host)
     }
     app_reload_custom_theme(mut st)
     if st.mode is ViewMode.Snippets { app_refilter_snippets(mut st, Option<SnippetId>.None) }
@@ -236,8 +249,7 @@ priv fn app_paste_back_snippet(mut st: LauncherState, host: HostHandle, exp: Sni
             Notify.hud_toast(host, snippet_clip_toast("Pasted $label", true), SNIPPET_HUD_TOAST_MS)
         }
     } else {
-        host_write_clipboard(host, exp.text)
-        app_set_toast(mut st, snippet_clip_toast("Copied $label", clip_truncated), now_ns)
+        app_copy_to_clipboard(mut st, host, exp.text, snippet_clip_toast("Copied $label", clip_truncated), now_ns)
     }
 }
 
@@ -260,8 +272,7 @@ priv fn app_copy_snippet(mut st: LauncherState, host: HostHandle, id: SnippetId,
         if exp.text.len() == 0 {
             app_set_toast(mut st, "$name is empty", now_ns)
         } else {
-            host_write_clipboard(host, exp.text)
-            app_set_toast(mut st, snippet_clip_toast("Copied $name", clip_truncated), now_ns)
+            app_copy_to_clipboard(mut st, host, exp.text, snippet_clip_toast("Copied $name", clip_truncated), now_ns)
         }
     }
 }
@@ -281,12 +292,35 @@ priv fn app_snippet_new_from_clip(mut st: LauncherState, host: HostHandle, now_n
     }
 }
 
+/// Remove a deleted snippet's global hotkey and aliases so they do not linger as orphans.
+priv fn app_remove_snippet_bindings(mut st: LauncherState, host: HostHandle, key: str) needs { Store, Input } {
+    let cleared_hk = OverrideStore.clear_hotkey(mut st.overrides, key)
+    let cleared_al = OverrideStore.clear_aliases(mut st.overrides, key)
+    if !cleared_hk && !cleared_al { return () }
+    if st.is_live() { save_override_store(st.home, st.overrides) }
+    if cleared_hk && !st.overlay.actions.recording() { let _ = app_sync_custom_hotkeys(st, host) }
+}
+
+/// Offline counterpart of [[app_remove_snippet_bindings]] for `ctl snippets remove`.
+priv fn ctl_remove_snippet_bindings_offline(home: str, key: str) needs { Store, std.sys.Fs } {
+    if (try ctl_lock_offline_config(home, "overrides.tsv")) is .Ok(ov_fd) {
+        defer std.sys.Fs.close_quiet(move ov_fd)
+        if ctl_config_read_overrides(home) is .Ok((_, ov)) {
+            let cleared_hk = OverrideStore.clear_hotkey(mut ov, key)
+            let cleared_al = OverrideStore.clear_aliases(mut ov, key)
+            if cleared_hk || cleared_al { save_override_store(home, ov) }
+        }
+    }
+}
+
 priv fn app_delete_selected_snippet(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Fs } {
     if app_selected_snippet_id(st) is .Some(id) {
-        let name = st.catalog.snippets.items[st.catalog.snippet_indices[st.selected]].name.clone()
-        let next = st.catalog.snippets.clone()
         let index = st.catalog.snippet_indices[st.selected]
+        let name = st.catalog.snippets.items[index].name.clone()
+        let key = snippet_key(st.catalog.snippets.items[index])
+        let next = st.catalog.snippets.clone()
         if SnippetStore.delete(mut next, id) && app_commit_snippets(mut st, host, move next, .Remove { index }) {
+            if !snippet_has_key(st.catalog.snippets, key) { app_remove_snippet_bindings(mut st, host, key) }
             app_refilter_snippets(mut st, .None)
             app_set_toast(mut st, "Deleted $name", now_ns)
         } else {
@@ -601,6 +635,8 @@ priv fn app_run_item_hotkey(mut st: LauncherState, mut vs: LauncherViewState, ho
         if found is .Some(id) {
             if !st.visible && app_snippet_has_args(st, id) { app_summon(mut st, mut vs, host, now_ns) }
             app_paste_snippet(mut st, host, id, now_ns)
+        } else if !st.overlay.actions.recording() {
+            let _ = app_sync_custom_hotkeys(st, host)
         }
     } else if key.starts_with("script:") {
         let found = for sc in st.catalog.scripts.items { if script_key(sc) == key { break Option<ScriptId>.Some(sc.id) } } else { Option<ScriptId>.None }

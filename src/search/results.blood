@@ -107,6 +107,7 @@ pub struct RootQueryContext {
     pub now_s: i64 = 0
     pub tz_offset_s: i64 = 0
     pub dt_target_tz_offset_s: Option<i64> = .None
+    pub timer_target_tz_offset_s: Option<i64> = .None
     pub cal_end_dst_shift_min: i64 = 0
     pub locale: LocaleFormat = LocaleFormat {}
     pub platform: Platform = Platform.MacOS
@@ -289,10 +290,12 @@ priv fn res_collect_inline_answers(
         pinned_inline.push(dict_build_root_row(trig, ctx.dict_entry, ctx.dict_loading))
     }
     if stock_parse_query(query) is .Some(sym) {
-        pinned_inline.push(stock_build_root_row(ctx.stock_quote, sym))
+        pinned_inline.push(stock_build_root_row_in(ctx.stock_quote, sym, ctx.locale))
     }
-    if timer_parse_entry_query(query, ctx.now_s, ctx.tz_offset_s) is .Some(entry) {
-        pinned_inline.push(timer_entry_display_row(entry, ctx.now_s, ctx.tz_offset_s))
+    if timer_parse_entry_query(query, ctx.now_s, ctx.tz_offset_s) is .Some(raw_entry) {
+        if timer_entry_with_target_tz(raw_entry, ctx.now_s, ctx.tz_offset_s, ctx.timer_target_tz_offset_s) is .Some(entry) {
+            pinned_inline.push(timer_entry_display_row_in(entry, ctx.now_s, ctx.tz_offset_s, ctx.locale))
+        }
     }
     if PlatformSupport.MacAndWindows.supports(ctx.platform) && tabs_parse_root_trigger(query) is .Some(tq) {
         let title = if tq.len() > 0 { "Search browser tabs for '$tq'" } else { "Browse open browser tabs" }
@@ -316,7 +319,7 @@ priv fn res_collect_inline_answers(
             pinned_inline.push(row_inline(DisplayRowKind.CalendarCreate, "Edit Event Draft", "New Event", cal_strip_trigger(query), subtitle: "Check the title, date and time", uri_key: "calendar:create", sf_symbol: "calendar.badge.plus", prior_cb: 9825))
         }
     }
-    match eval_calc(query) {
+    match eval_calc_in(query, ctx.locale) {
         .Some(ans) => {
             let title = calc_display_in(ans.formatted, ctx.locale)
             pinned_inline.push(row_inline(DisplayRowKind.Calc, title, "Calculator", ans.formatted, answer_from: ans.expr, sf_symbol: "equal"))
@@ -338,7 +341,7 @@ priv fn res_collect_inline_answers(
     }
     if parse_kill_query(query) is .Some {
         let phits = filter_processes(procs, query)
-        for i: u64 in 0..std.num.min(phits.len(), 8) { pinned_inline.push(row_from_process(procs[phits[i]])) }
+        for i: u64 in 0..std.num.min(phits.len(), 8) { pinned_inline.push(row_from_process(procs[phits[i]], query)) }
         return true
     }
     false
@@ -377,7 +380,7 @@ priv fn build_root_rows_borrowed(
             let out: Vec<DisplayRow> = []
             if colon_port {
                 let phits = filter_processes(procs, query)
-                for i: u64 in 0..std.num.min(phits.len(), limit) { out.push(row_from_process(procs[phits[i]])) }
+                for i: u64 in 0..std.num.min(phits.len(), limit) { out.push(row_from_process(procs[phits[i]], query)) }
             }
             if emoji_sc && out.len() < limit {
                 for h in search_emojis(emojis, query, usage, ctx.now_s, limit - out.len()) {
@@ -443,7 +446,7 @@ priv fn build_root_rows_borrowed(
                 let health: i64 = (if a.is_running { 180 } else { 0 }) + (if a.has_icon { 120 } else { 0 }) + 150
                 let cand = RankCandidate {
                     mr,
-                    prior_cb: 1200,
+                    prior_cb: res_app_prior_cb(mr.class, single_term, alias_tier),
                     health_cb: health,
                     len_pen: std.num.min(a.title.len(), 40).to_i64(),
                     tie: 65535 - std.num.min(i, 65535),
@@ -480,7 +483,7 @@ priv fn build_root_rows_borrowed(
                 let tot: i64 = 0
                 let hl: u64 = 0
                 let ok: bool = true
-                let ws = compute_word_starts(ql.name)
+                let ws = if ql.name.len() == ql.name_lower.len() { compute_word_starts(ql.name) } else { compute_word_starts(ql.name_lower) }
                 for t in terms {
                     let m = match_sw_full(ql.name, ql.name_lower, ws, t, false)
                     if m.lexical_cb <= 0 { ok = false; break () }
@@ -680,7 +683,7 @@ priv fn build_actions_for_row(
         DisplayRowKind.Stock => build_stock_root_actions(row.copy_text.len() == 0)
         DisplayRowKind.Color => build_color_actions(row.color_contrast)
         DisplayRowKind.DateTime => build_copy_actions()
-        DisplayRowKind.Dictionary => build_dict_root_actions()
+        DisplayRowKind.Dictionary => build_dict_root_actions(row.copy_text.len() > 0)
         DisplayRowKind.Timer => build_timer_root_actions(row.answer_from)
         DisplayRowKind.BrowserTab => build_tab_root_actions()
         DisplayRowKind.Bookmark => build_bookmark_actions()

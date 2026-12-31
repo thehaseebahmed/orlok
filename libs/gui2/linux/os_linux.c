@@ -614,6 +614,43 @@ uint64_t switchblade_mac_stdin_readline(uint8_t *b, uint64_t c) {
 }
 
 // The locale the weather defaults to: LC_ALL, then LC_MEASUREMENT, then LANG (no temperature setting).
+static void os_lin_read_tz(char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    char raw[PATH_MAX];
+    const char *src = getenv("TZ");
+    if (src && src[0] == ':') src++;
+    if (!src || !src[0]) {
+        ssize_t rl = readlink("/etc/localtime", raw, sizeof(raw) - 1u);
+        if (rl > 0) {
+            raw[rl] = '\0';
+            const char *zi = strstr(raw, "zoneinfo/");
+            src = zi ? zi + 9 : NULL;
+        }
+    }
+    if (!src || !src[0]) {
+        FILE *fp = fopen("/etc/timezone", "r");
+        if (fp) {
+            if (fgets(raw, (int)sizeof(raw), fp)) {
+                size_t len = strlen(raw);
+                while (len > 0 && (raw[len - 1u] == '\n' || raw[len - 1u] == '\r' || raw[len - 1u] == ' ')) raw[--len] = '\0';
+                src = raw;
+            }
+            fclose(fp);
+        }
+    }
+    if (!src || !src[0]) return;
+    const char *zi = strstr(src, "zoneinfo/");
+    if (zi) src = zi + 9;
+    size_t i = 0;
+    for (; src[i] && i + 1u < cap; i++) {
+        unsigned char ch = (unsigned char)src[i];
+        if (ch < 0x20u || ch > 0x7eu) { out[0] = '\0'; return; }
+        out[i] = (char)ch;
+    }
+    out[i] = '\0';
+}
+
 uint64_t switchblade_mac_weather_locale(uint8_t *b, uint64_t c) {
     if (!b || c == 0) return 0;
     const char *names[3] = { "LC_ALL", "LC_MEASUREMENT", "LANG" };
@@ -622,7 +659,9 @@ uint64_t switchblade_mac_weather_locale(uint8_t *b, uint64_t c) {
         const char *v = getenv(names[i]);
         if (v && v[0] != 0) { loc = v; break; }
     }
-    int n = snprintf((char *)b, (size_t)c, "-\t%s", loc);
+    char tz[128];
+    os_lin_read_tz(tz, sizeof(tz));
+    int n = snprintf((char *)b, (size_t)c, "-\t%s\t\t\t%s", loc, tz);
     if (n <= 0) return 0;
     return (uint64_t)n < c ? (uint64_t)n : c - 1u;
 }
@@ -648,6 +687,7 @@ uint64_t switchblade_mac_spotlight_cmd_space_active(void) { return 0; }
 uint64_t switchblade_mac_set_spotlight_cmd_space(uint64_t enabled) { (void)enabled; return 0; }
 uint64_t switchblade_mac_open_keyboard_shortcuts(void) { return 0; }
 uint64_t switchblade_mac_set_panel_height(uint64_t host, uint64_t h_pt, uint64_t sync_tx) { return gui2_linux_shell_set_panel_height(host, h_pt, sync_tx != 0uLL); }
+uint64_t switchblade_mac_set_panel_resizable(uint64_t host, uint64_t enabled) { (void)host; (void)enabled; return 0uLL; }
 uint64_t switchblade_mac_set_app_icon(const uint8_t *slug, uint64_t len) { (void)slug; (void)len; return 0; }
 // Orlok's icon is drawn, not read (orlok_icon.h): the "path" names the drawing. Only macOS and Windows switch icons,
 // so Linux has no Thread variants, and the caller falls back to the plain ones.
@@ -678,7 +718,9 @@ uint64_t switchblade_mac_snippets_take(uint64_t h, uint8_t *b, uint64_t c) { (vo
 uint64_t switchblade_mac_snippets_apply(uint64_t h, const uint8_t *t, uint64_t tl, uint64_t cb) { (void)h;(void)t;(void)tl;(void)cb; return 0; }
 uint64_t switchblade_mac_set_hotkey_recorder(uint64_t host, uint64_t enabled);
 uint64_t switchblade_mac_read_summon_hotkey(uint64_t host, uint8_t *buf, uint64_t cap);
+uint64_t switchblade_mac_read_hotkey_trigger(uint64_t host, uint64_t id, uint8_t *buf, uint64_t cap);
 uint64_t switchblade_mac_set_summon_keys(uint64_t h, uint64_t k, uint64_t m) { (void)h;(void)k;(void)m; return 0; }
+uint64_t switchblade_mac_set_double_tap_hotkey(uint64_t h, uint64_t id, uint64_t m) { (void)h;(void)id;(void)m; return 0; }
 uint64_t switchblade_mac_set_cmd_tab_switcher(uint64_t h, uint64_t e) { (void)h;(void)e; return 0; }
 uint64_t switchblade_mac_windows_request(uint64_t h) { (void)h; return 0; }
 uint64_t switchblade_mac_windows_read(uint64_t h, uint8_t *b, uint64_t c) { (void)h;(void)b;(void)c; return 0; }
@@ -689,7 +731,7 @@ uint64_t switchblade_mac_tiling_bar(uint64_t h, const uint8_t *p, uint64_t l) { 
 uint64_t switchblade_mac_tiling_stop(uint64_t h, uint64_t w) { (void)h;(void)w; return 1; }
 uint64_t switchblade_mac_tiling_restore(const uint8_t *p, uint64_t l, uint64_t o) { (void)p;(void)l;(void)o; return 0; }
 uint64_t switchblade_mac_tiling_guard(uint64_t o, const uint8_t *p, uint64_t l) { (void)o;(void)p;(void)l; return 0; }
-uint64_t switchblade_mac_storage_scan(uint64_t h, const uint8_t *p, uint64_t l) { (void)h;(void)p;(void)l; return 0; }
+uint64_t switchblade_mac_storage_scan(uint64_t h, const uint8_t *p, uint64_t l, uint64_t r) { (void)h;(void)p;(void)l;(void)r; return 0; }
 uint64_t switchblade_mac_import_review(uint64_t h, const uint8_t *p, uint64_t n, uint64_t r, uint64_t s, uint64_t e) {
     (void)h; (void)p; (void)n; (void)r; (void)s; (void)e;
     return 0;
@@ -717,7 +759,7 @@ uint64_t switchblade_mac_screenshots_search(uint64_t h, uint64_t s, const uint8_
 uint64_t switchblade_mac_screenshots_read(uint64_t h, uint8_t *b, uint64_t c) { (void)h;(void)b;(void)c; return 0; }
 uint64_t switchblade_mac_open_dialog_status(uint64_t h) { (void)h; return 0; }
 uint64_t switchblade_mac_open_dialog_use(uint64_t h, uint64_t s, const uint8_t *p, uint64_t l) { (void)h;(void)s;(void)p;(void)l; return 0; }
-uint64_t switchblade_mac_clipboard_watch(uint64_t h, uint64_t e) { (void)h;(void)e; return 0; }
+uint64_t switchblade_mac_clipboard_watch(uint64_t host, uint64_t enabled);
 uint64_t switchblade_mac_present_diag(uint64_t h, uint8_t *b, uint64_t c) { (void)h;(void)b;(void)c; return 0; }
 
 // Sibling-module ABI prototypes checked against switchblade_abi.h (os_linux_{clip,apps,scripts,sysmon,wm}.c).

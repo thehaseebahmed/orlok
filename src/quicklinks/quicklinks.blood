@@ -20,6 +20,7 @@ pub struct Quicklink {
     pub url: str
     pub symbol: str
     pub app: str = ""
+    pub label: str = ""
 }
 
 pub struct QuicklinkMatch {
@@ -31,6 +32,7 @@ pub struct QuicklinkMatch {
     pub symbol: str
     pub arg: str
     pub is_fallback: bool
+    pub custom_label: bool = false
 }
 
 /// How to open a quicklink URL in a named app: `open -a` on macOS, the app's desktop file on Linux.
@@ -39,7 +41,7 @@ pub struct QuicklinkLaunchCmd {
     pub args: Vec<str>
 }
 
-pub struct QuicklinkInput { pub keyword: str, pub name: str, pub url: str, pub symbol: str = "", pub app: str = "" }
+pub struct QuicklinkInput { pub keyword: str, pub name: str, pub url: str, pub symbol: str = "", pub app: str = "", pub label: str = "" }
 
 priv fn quicklink_make(raw: u32, input: QuicklinkInput) -> Quicklink {
     Quicklink {
@@ -47,10 +49,11 @@ priv fn quicklink_make(raw: u32, input: QuicklinkInput) -> Quicklink {
         keyword: input.keyword.clone(),
         keyword_lower: std.text.lower(input.keyword),
         name: input.name.clone(),
-        name_lower: std.text.lower(input.name),
+        name_lower: idx_lower(input.name),
         url: input.url.clone(),
         symbol: input.symbol.clone(),
         app: input.app.clone(),
+        label: input.label.clone(),
     }
 }
 
@@ -87,10 +90,18 @@ priv fn quicklink_url_with_args(link: Quicklink, arg: str, fields: Vec<TemplateF
     tpl_expand_quicklink(link.url, arg, fields, values)
 }
 
-/// The row title for a search: `Search GitHub for "switchblade"`, or the bare name for a blank argument.
+/// The row title for a quicklink with input: uses `link.label` when set (replacing `{query}` if
+/// present, else `<label> "<arg>"`), otherwise `Search <name> for "<arg>"`. Blank input returns `name`.
 priv fn quicklink_search_title(link: Quicklink, arg: str) -> str {
     let trimmed: str = std.text.trim(arg)
-    if trimmed.len() == 0 { link.name.clone() } else { "Search ${link.name} for \"$trimmed\"" }
+    if trimmed.len() == 0 { return link.name.clone() }
+    let lbl: str = std.text.trim(link.label)
+    if lbl.len() == 0 { return "Search ${link.name} for \"$trimmed\"" }
+    if std.text.contains(lbl, QUICKLINK_QUERY_TOKEN) {
+        std.text.replace(lbl, QUICKLINK_QUERY_TOKEN, trimmed)
+    } else {
+        "$lbl \"$trimmed\""
+    }
 }
 
 priv fn quicklink_key(link: Quicklink) -> str {
@@ -148,6 +159,7 @@ priv fn quicklink_match_query(link: Quicklink, arg: str, is_fallback: bool) -> Q
         symbol: link.symbol.clone(),
         arg: arg.clone(),
         is_fallback,
+        custom_label: std.text.trim(link.label).len() > 0,
     }
 }
 
@@ -506,20 +518,23 @@ priv fn demo_quicklinks() -> Vec<Quicklink> {
 
 /// Filter `links` for the Quicklinks view: exact keyword match first, then keyword/name/url matches.
 priv fn quicklinks_filter(links: Vec<Quicklink>, query: str) -> Vec<u64> {
-    let q = std.text.lower(std.text.trim(query))
+    let q = idx_lower(std.text.trim(query))
     let exact: Vec<u64> = []
     let rest: Vec<u64> = []
     for i: u64 in 0..links.len() {
         let link = links[i]
         if q.len() == 0 {
             rest.push(i)
-        } else if link.keyword_lower == q {
-            exact.push(i)
-        } else if std.text.contains(link.keyword_lower, q)
-            || std.text.contains(link.name_lower, q)
-            || std.text.contains(std.text.lower(link.url), q)
-        {
-            rest.push(i)
+        } else {
+            let kw = idx_lower(link.keyword_lower)
+            if kw == q {
+                exact.push(i)
+            } else if std.text.contains(kw, q)
+                || std.text.contains(link.name_lower, q)
+                || std.text.contains(idx_lower(link.url), q)
+            {
+                rest.push(i)
+            }
         }
     }
     exact.append_move(move rest)
@@ -603,15 +618,20 @@ priv fn quicklink_strip_browser_suffix(title: str) -> str {
 priv fn quicklink_host(url: str) -> str {
     let trimmed = std.text.trim(url)
     if quicklink_is_path(trimmed) { return "" }
-    if !quicklink_is_http_url(trimmed) && (std.text.contains(trimmed, "://") || quicklink_has_uri_scheme(trimmed)) {
+    let is_http = quicklink_is_http_url(trimmed)
+    if !is_http && (quicklink_has_scheme_sep(trimmed) || quicklink_has_uri_scheme(trimmed)) {
         return ""
     }
-    let start: u64 = match find_sub_from(url, "://", 0) {
-        .Some(p) => p + 3
-        .None => 0
+    let start: u64 = if is_http {
+        match find_sub_from(trimmed, "://", 0) {
+            .Some(p) => p + 3
+            .None => 0
+        }
+    } else {
+        0
     }
-    let end = std.text.skip_bytes(url, start, |b: u8| -> bool { b != '/' && b != '?' && b != '#' && b != ':' })
-    let host = std.text.lower(url[start..end])
+    let end = std.text.skip_bytes(trimmed, start, |b: u8| -> bool { b != '/' && b != '?' && b != '#' })
+    let host = std.text.lower(url_strip_port(trimmed[start..end]))
     if std.text.starts_with(host, "www.") && host.len() > 4 { host[4..host.len()].clone() } else { host }
 }
 

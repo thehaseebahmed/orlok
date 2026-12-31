@@ -43,9 +43,12 @@ priv fn app_summon(mut st: LauncherState, mut vs: LauncherViewState, host: HostH
         if resume is ViewMode.Tabs && st.is_live() {
             app_tabs_resume(mut st, host, now_epoch_s())
         }
+        app_clear_toast(mut st)
+        if resume is ViewMode.Scratchpad && !was_visible {
+            app_scratchpad_on_enter(mut st, now_ns)
+        }
         st.input.query_sel_all = !(resume is ViewMode.Scratchpad) && st.query.len() > 0
         app_sync_query_metrics(mut st, host)
-        app_clear_toast(mut st)
         if resume is ViewMode.Plugin { app_plugin_resume(mut st, host, now_ns) }
         st.dirty = true
     }
@@ -86,6 +89,7 @@ priv fn summon_quicklinks_hash(links: Vec<Quicklink>) -> u64 {
         h = summon_hash_str(h, links[i].url)
         h = summon_hash_str(h, links[i].symbol)
         h = summon_hash_str(h, links[i].app)
+        h = summon_hash_str(h, links[i].label)
     }
     h
 }
@@ -133,7 +137,7 @@ pub fn SummonFingerprint.capture(st: LauncherState) -> SummonFingerprint {
     let running_apps: Vec<bool> = Vec.with_capacity(st.catalog.cat.apps.len())
     for a in st.catalog.cat.apps { running_apps.push(a.is_running) }
     let abuf = std.bytes.Bytes.with_capacity(256)
-    abuf.push_str("${st.live.audio.volume_pct}:${st.live.audio.muted}:${st.live.audio.has_volume}")
+    abuf.push_str("${st.live.audio.volume_pct}:${st.live.audio.muted}:${st.live.audio.has_volume}:${st.live.audio.error}")
     for d in st.live.audio.devices {
         abuf.push_str("|${d.id.raw}:${d.direction is AudioDirection.Output}:${d.is_default}:${d.dup_ordinal}:")
         summon_push_lp(mut abuf, d.name)
@@ -192,7 +196,7 @@ priv fn app_post_summon_refresh(mut st: LauncherState, mut vs: LauncherViewState
     app_reload_user_config(mut st, host)
     let theme_changed = st.panel.custom_theme != prev_theme
     if theme_changed {
-        host_sync_glass(host, st.panel.custom_theme.apply_glass(st.panel.glass), st.panel.glass_slots)
+        app_sync_glass(mut st, host)
     }
     app_reload_extensions(mut st, host)
     settings_restore_hotkey_selection(mut st, selected_key)

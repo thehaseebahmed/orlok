@@ -350,3 +350,184 @@ test "GIF summary reports the saved GIF header width instead of the ladder cap" 
     assert GifJob.advance(mut retry, 0, "", "", GIF_DEFAULT_MAX_BYTES * 2, Platform.Linux) is .Some
     assert retry.width == 0
 }
+
+test "GIF time ranges past the end of the video report a clear range error" {
+    let trailer = "[out#0/gif @ 0x13e617c10] Error writing trailer: Invalid argument\n"
+    assert gif_tool_error(GifTool.Ffmpeg, 234, trailer, Platform.MacOS) == GIF_NO_FRAMES_ERROR
+    assert gif_tool_error(GifTool.Ffmpeg, 1, "Output file is empty, nothing was encoded", Platform.Linux) == GIF_NO_FRAMES_ERROR
+    assert gif_tool_error(GifTool.Ffmpeg, 1, "Nothing was written into output file", Platform.Windows) == GIF_NO_FRAMES_ERROR
+
+    let past = GifJob {}
+    let .Some(req) = gif_parse_request("/m/a.mp4 20-22") else { assert false; return () }
+    let _ = GifJob.begin(mut past, req, "/w", GIF_DEFAULT_MAX_BYTES, "", "")
+    assert GifJob.advance(mut past, 234, trailer, "", 0, Platform.MacOS) is .None
+    assert past.stage is GifStage.Failed && past.error == GIF_EMPTY_RANGE_ERROR
+    assert !past.error.contains("0x") && !past.error.contains("trailer")
+
+    // Older ffmpeg builds can exit 0 with an empty file when -ss is past EOF.
+    let zero = GifJob {}
+    let _ = GifJob.begin(mut zero, req, "/w", GIF_DEFAULT_MAX_BYTES, "", "")
+    assert GifJob.advance(mut zero, 0, "", "", 0, Platform.Linux) is .None
+    assert zero.stage is GifStage.Failed && zero.error == GIF_EMPTY_RANGE_ERROR
+
+    // A range inside the video still completes normally.
+    let ok = GifJob {}
+    let .Some(ok_req) = gif_parse_request("/m/a.mp4 0-2") else { assert false; return () }
+    let _ = GifJob.begin(mut ok, ok_req, "/w", GIF_DEFAULT_MAX_BYTES, "", "")
+    assert GifJob.advance(mut ok, 0, "", "", 4096, Platform.MacOS) is .None
+    assert ok.stage is GifStage.Done
+}
+
+priv fn gif_test_push_u16(mut out: Vec<u8>, v: u64) {
+    out.push(((v >> 8) & 0xff).to_u8())
+    out.push((v & 0xff).to_u8())
+}
+
+priv fn gif_test_push_u32(mut out: Vec<u8>, v: u64) {
+    out.push(((v >> 24) & 0xff).to_u8())
+    out.push(((v >> 16) & 0xff).to_u8())
+    out.push(((v >> 8) & 0xff).to_u8())
+    out.push((v & 0xff).to_u8())
+}
+
+priv fn gif_test_push_tag(mut out: Vec<u8>, a: u8, b: u8, c: u8, d: u8) {
+    out.push(a); out.push(b); out.push(c); out.push(d)
+}
+
+/// Build a minimal `cmap` table with one Windows-Unicode format 12 subtable of `(start, end)` ranges.
+priv fn gif_test_cmap_fmt12(ranges: Vec<(u32, u32)>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    gif_test_push_u16(mut out, 0)
+    gif_test_push_u16(mut out, 1)
+    gif_test_push_u16(mut out, 3)
+    gif_test_push_u16(mut out, 10)
+    gif_test_push_u32(mut out, 12)
+    gif_test_push_u16(mut out, 12)
+    gif_test_push_u16(mut out, 0)
+    gif_test_push_u32(mut out, 16 + ranges.len() * 12)
+    gif_test_push_u32(mut out, 0)
+    gif_test_push_u32(mut out, ranges.len())
+    let gid: u64 = 1
+    for (s, e) in ranges {
+        gif_test_push_u32(mut out, s.to_u64())
+        gif_test_push_u32(mut out, e.to_u64())
+        gif_test_push_u32(mut out, gid)
+        gid += (e - s).to_u64() + 1
+    }
+    out
+}
+
+/// Build a minimal `cmap` table with one format 4 subtable covering ASCII (delta) and one
+/// single-codepoint range mapped via `idRangeOffset` (plus the 0xffff sentinel).
+priv fn gif_test_cmap_fmt4(extra_cp: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    gif_test_push_u16(mut out, 0)
+    gif_test_push_u16(mut out, 1)
+    gif_test_push_u16(mut out, 3)
+    gif_test_push_u16(mut out, 1)
+    gif_test_push_u32(mut out, 12)
+    let segs: u64 = 3
+    let sub_len: u64 = 14 + segs * 8 + 2 + 2
+    gif_test_push_u16(mut out, 4)
+    gif_test_push_u16(mut out, sub_len)
+    gif_test_push_u16(mut out, 0)
+    gif_test_push_u16(mut out, segs * 2)
+    gif_test_push_u16(mut out, 4)
+    gif_test_push_u16(mut out, 1)
+    gif_test_push_u16(mut out, 2)
+    // endCode
+    gif_test_push_u16(mut out, 0x007e)
+    gif_test_push_u16(mut out, extra_cp.to_u64())
+    gif_test_push_u16(mut out, 0xffff)
+    gif_test_push_u16(mut out, 0) // reservedPad
+    // startCode
+    gif_test_push_u16(mut out, 0x0020)
+    gif_test_push_u16(mut out, extra_cp.to_u64())
+    gif_test_push_u16(mut out, 0xffff)
+    // idDelta
+    gif_test_push_u16(mut out, 1)
+    gif_test_push_u16(mut out, 0)
+    gif_test_push_u16(mut out, 1)
+    // idRangeOffset: segment 1 jumps 4 bytes (past seg 1 and seg 2) to glyphIdArray[0].
+    gif_test_push_u16(mut out, 0)
+    gif_test_push_u16(mut out, 4)
+    gif_test_push_u16(mut out, 0)
+    // glyphIdArray[0]
+    gif_test_push_u16(mut out, 42)
+    out
+}
+
+/// Wrap a `cmap` in a minimal SFNT (or `ttcf` collection) with `glyf`/`CFF ` and optional `sbix`.
+priv fn gif_test_make_font(cmap: Vec<u8>, ttc: bool, cff: bool, sbix: bool) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let sfnt_off: u64 = if ttc { 16 } else { 0 }
+    if ttc {
+        gif_test_push_tag(mut out, 't', 't', 'c', 'f')
+        gif_test_push_u32(mut out, 0x0001_0000)
+        gif_test_push_u32(mut out, 1)
+        gif_test_push_u32(mut out, sfnt_off)
+    }
+    let num_tables: u64 = if sbix { 3 } else { 2 }
+    if cff { gif_test_push_tag(mut out, 'O', 'T', 'T', 'O') } else { gif_test_push_u32(mut out, 0x0001_0000) }
+    gif_test_push_u16(mut out, num_tables)
+    gif_test_push_u16(mut out, 16)
+    gif_test_push_u16(mut out, 0)
+    gif_test_push_u16(mut out, 0)
+    let cmap_off = sfnt_off + 12 + num_tables * 16
+    let body_off = cmap_off + cmap.len()
+    gif_test_push_tag(mut out, 'c', 'm', 'a', 'p')
+    gif_test_push_u32(mut out, 0)
+    gif_test_push_u32(mut out, cmap_off)
+    gif_test_push_u32(mut out, cmap.len())
+    if cff { gif_test_push_tag(mut out, 'C', 'F', 'F', ' ') } else { gif_test_push_tag(mut out, 'g', 'l', 'y', 'f') }
+    gif_test_push_u32(mut out, 0)
+    gif_test_push_u32(mut out, body_off)
+    gif_test_push_u32(mut out, 4)
+    if sbix {
+        gif_test_push_tag(mut out, 's', 'b', 'i', 'x')
+        gif_test_push_u32(mut out, 0)
+        gif_test_push_u32(mut out, body_off)
+        gif_test_push_u32(mut out, 4)
+    }
+    for b in cmap { out.push(b) }
+    gif_test_push_u32(mut out, 0)
+    out
+}
+
+test "GIF caption font candidates, width units and cmap coverage handle CJK and emoji" {
+    assert gif_caption_fonts_for(Platform.MacOS, "ship it") == gif_caption_fonts(Platform.MacOS)
+    let mac_jp = std.text.join(gif_caption_fonts_for(Platform.MacOS, "今日はリリースの日です"), "\n")
+    let mac_zh = std.text.join(gif_caption_fonts_for(Platform.MacOS, "今天是发布的日子"), "\n")
+    assert gif_test_before(mac_jp, "Impact.ttf", "ヒラギノ角ゴシック W6.ttc")
+    assert gif_test_before(mac_jp, "ヒラギノ角ゴシック W6.ttc", "Hiragino Sans GB.ttc")
+    assert gif_test_before(mac_zh, "Hiragino Sans GB.ttc", "ヒラギノ角ゴシック W6.ttc")
+    assert !mac_jp.contains("Apple Color Emoji")
+    let win_jp = std.text.join(gif_caption_fonts_for(Platform.Windows, "今日は"), "\n")
+    let win_zh = std.text.join(gif_caption_fonts_for(Platform.Windows, "今天"), "\n")
+    assert gif_test_before(win_jp, "YuGothB.ttc", "msyhbd.ttc")
+    assert gif_test_before(win_zh, "msyhbd.ttc", "YuGothB.ttc")
+    let lin = std.text.join(gif_caption_fonts_for(Platform.Linux, "ship it 🚀"), "\n")
+    assert !lin.contains("NotoColorEmoji")
+
+    // Full-width glyphs count as 2 units; ASCII stays 1 and variation selectors count as 0.
+    assert gif_caption_fit_units("ship it") == 7
+    assert gif_caption_fit_units("今日は") == 6
+    assert gif_caption_fit_units("hi 今日") == 7
+    assert gif_caption_fit_units("hi ❤\u{fe0f}") == 4
+
+    // Format 4 (delta + idRangeOffset) and format 12 (BMP + SMP) coverage checks.
+    let c4 = gif_test_cmap_fmt4(0x2764)
+    assert gif_cmap_missing(c4.view_of(), "hi ❤\u{fe0f}") == (0, 0)
+    assert gif_cmap_missing(c4.view_of(), "hi 今") == (1, 0x4eca)
+    assert gif_cmap_missing(c4.view_of(), "ship it 🚀") == (1, 0x1f680)
+    let c12 = gif_test_cmap_fmt12([(0x0020, 0x007e), (0x3040, 0x30ff), (0x4e00, 0x9fff), (0x1f680, 0x1f680)])
+    assert gif_cmap_missing(c12.view_of(), "今日はリリースの日です 🚀") == (0, 0)
+    assert gif_cmap_missing(c12.view_of(), "ship it 🎉") == (1, 0x1f389)
+
+    // Truncated and malformed SFNT/cmap data fail closed.
+    let bad: Vec<u8> = [0, 1, 2]
+    assert gif_sfnt_face0_offset(bad.view_of()) is .None
+    assert gif_cmap_missing(bad.view_of(), "a") == (1, 'a')
+    let err = gif_caption_missing_error(0x1f680)
+    assert err.contains("“🚀”") && err.contains("no installed caption font")
+}

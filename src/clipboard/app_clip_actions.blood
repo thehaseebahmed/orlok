@@ -42,11 +42,10 @@ priv fn app_paste_clip(mut st: LauncherState, host: HostHandle, ci: u64, style: 
 }
 
 /// Copy text clip `ci` with its rich flavors when it has them.
-priv fn app_copy_clip_text(st: LauncherState, host: HostHandle, ci: u64) needs { Clipboard } {
+priv fn app_copy_clip_text(st: LauncherState, host: HostHandle, ci: u64) -> bool needs { Clipboard } {
     let e = st.clipboard.items[ci].clone()
-    if !(clip_has_rich(e) && host_write_clipboard_rich(host, e.text, e.rtf, e.html)) {
-        host_write_clipboard(host, e.text)
-    }
+    (clip_has_rich(e) && host_write_clipboard_rich(host, e.text, e.rtf, e.html))
+        || host_write_clipboard(host, e.text)
 }
 
 /// Save as Snippet: open the snippet editor over Clipboard, prefilled from text clip `ci`.

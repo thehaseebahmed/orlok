@@ -103,8 +103,16 @@ static void test_uninstall_safety_gates(NSString *tmp_root) {
     SEC_CHECK([payload writeToFile:[dir stringByAppendingPathComponent:@"a.bin"] atomically:YES]);
     // Symlink pointing outside should NOT follow target size.
     SEC_CHECK([fm createSymbolicLinkAtPath:[dir stringByAppendingPathComponent:@"link"] withDestinationPath:@"/System" error:nil]);
-    uint64_t sz = uninstall_path_size_bytes(dir);
-    SEC_CHECK(sz >= 1234 && sz < 2000);
+    bool sz_partial = true;
+    uint64_t sz = uninstall_path_size_bytes_limited(dir, UNINSTALL_SIZE_MAX_ENT, UNINSTALL_SIZE_MAX_NS, &sz_partial);
+    SEC_CHECK(sz >= 1234 && sz < 2000 && !sz_partial);
+    // Hitting the entry or time budget marks the reported size as partial.
+    bool ent_partial = false;
+    (void)uninstall_path_size_bytes_limited(dir, 1u, UNINSTALL_SIZE_MAX_NS, &ent_partial);
+    SEC_CHECK(ent_partial);
+    bool time_partial = false;
+    (void)uninstall_path_size_bytes_limited(dir, UNINSTALL_SIZE_MAX_ENT, 0uLL, &time_partial);
+    SEC_CHECK(time_partial);
 
     char canonical[PATH_MAX];
     SEC_CHECK(realpath(tmp_root.fileSystemRepresentation, canonical) != NULL);

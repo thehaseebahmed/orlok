@@ -7,7 +7,9 @@ priv layer Store.FailAllWrites: Store {
     fn write_config(home: str, name: str, text: str) -> bool { let _ = home; let _ = name; let _ = text; false }
     fn read_private(path: str) -> str { let _ = path; "" }
     fn read_private_checked(path: str) -> ConfigRead { let _ = path; ConfigRead.Missing }
+    fn read_private_bytes(_path: str) -> BytesRead { BytesRead.Missing }
     fn write_private(path: str, text: str) -> bool { let _ = path; let _ = text; false }
+    fn write_private_bytes(_path: str, _data: [u8]) -> bool { false }
     fn unlink(path: str) { let _ = path }
 }
 
@@ -26,10 +28,12 @@ priv layer Store.FailGlassWrite: Store needs { std.sys.Fs, switchblade_host.Desk
         }
     }
     fn read_private_checked(path: str) -> ConfigRead { store_read_private_checked(path) }
+    fn read_private_bytes(path: str) -> BytesRead { store_read_private_bytes_checked(path) }
     fn write_private(path: str, text: str) -> bool {
         if path.ends_with("/glass.tsv") || path.ends_with("\\glass.tsv") { return false }
         store_write_private_live(path, text)
     }
+    fn write_private_bytes(path: str, data: [u8]) -> bool { store_write_private_bytes_live(path, data) }
     fn unlink(path: str) {
         if path.len() > 0 {
             let pb = std.bytes.of_str(path)
@@ -53,10 +57,12 @@ priv layer Store.FailGifWrite: Store needs { std.sys.Fs, switchblade_host.Deskto
         }
     }
     fn read_private_checked(path: str) -> ConfigRead { store_read_private_checked(path) }
+    fn read_private_bytes(path: str) -> BytesRead { store_read_private_bytes_checked(path) }
     fn write_private(path: str, text: str) -> bool {
         if path.ends_with("/gif.tsv") || path.ends_with("\\gif.tsv") { return false }
         store_write_private_live(path, text)
     }
+    fn write_private_bytes(path: str, data: [u8]) -> bool { store_write_private_bytes_live(path, data) }
     fn unlink(path: str) {
         if path.len() > 0 {
             let pb = std.bytes.of_str(path)
@@ -102,13 +108,13 @@ test "private data stores fail closed on unreadable files and preserve bytes unt
             let tm = timers_load_from_disk(home, 100)
             assert tm.read_failed
             let _ = TimersState.start(mut tm, 60, "tea", 100)
-            timers_save_to_disk(home, tm)
+            assert !timers_save_to_disk(home, tm)
             assert std.sys.Fs.read(timers_path)? == bad
             std.sys.Fs.remove_tree(timers_path)?
             std.sys.Fs.make_dir_all(timers_path)?
             let tm_dir = timers_load_from_disk(home, 100)
             assert tm_dir.read_failed
-            timers_save_to_disk(home, tm_dir)
+            assert !timers_save_to_disk(home, tm_dir)
             assert std.sys.Fs.stat(timers_path)?.kind is std.sys.FileKind.Dir
             std.sys.Fs.remove_tree(timers_path)?
             assert !timers_load_from_disk(home, 100).read_failed

@@ -162,6 +162,16 @@ static inline void snip_clear_buffer_locked(void) {
     snip_cancel_candidates_locked();
 }
 
+static inline void snip_reset_if_idle_locked(uint64_t now_ns) {
+    if (g_snip_last_key_ns == 0uLL || now_ns <= g_snip_last_key_ns ||
+        (now_ns - g_snip_last_key_ns) <= SNIP_IDLE_RESET_NS) return;
+    bool boundary = (g_snip_buf_len > 0u)
+        ? !snip_utf16_ends_word(g_snip_buf, g_snip_buf_len)
+        : g_snip_boundary_before;
+    snip_clear_buffer_locked();
+    g_snip_boundary_before = boundary;
+}
+
 static void snip_clear_buffer(void) {
     pthread_mutex_lock(&g_snip_mu);
     snip_clear_buffer_locked();
@@ -340,8 +350,7 @@ static CGEventRef snip_event_tap_cb(CGEventTapProxy proxy, CGEventType type, CGE
                                         kCGEventFlagMaskShift |
                                         kCGEventFlagMaskSecondaryFn;
         pthread_mutex_lock(&g_snip_mu);
-        if ((flags & mod_delete) != 0 ||
-            (g_snip_last_key_ns > 0uLL && now_ns > g_snip_last_key_ns && (now_ns - g_snip_last_key_ns) > SNIP_IDLE_RESET_NS)) {
+        if ((flags & mod_delete) != 0) {
             snip_clear_buffer_locked();
         } else {
             if (g_snip_buf_len > 0u) {
@@ -351,8 +360,8 @@ static CGEventRef snip_event_tap_cb(CGEventTapProxy proxy, CGEventType type, CGE
                     g_snip_buf[g_snip_buf_len - 1u] >= 0xD800u && g_snip_buf[g_snip_buf_len - 1u] <= 0xDBFFu) {
                     g_snip_buf_len--;
                 }
-                if (g_snip_buf_len == 0u) g_snip_boundary_before = true;
             }
+            snip_reset_if_idle_locked(now_ns);
             snip_cancel_candidates_locked();
         }
         g_snip_last_key_ns = now_ns;
@@ -386,13 +395,7 @@ static CGEventRef snip_event_tap_cb(CGEventTapProxy proxy, CGEventType type, CGE
     uint64_t matched_epoch = 0uLL;
 
     pthread_mutex_lock(&g_snip_mu);
-    if (g_snip_last_key_ns > 0uLL && now_ns > g_snip_last_key_ns && (now_ns - g_snip_last_key_ns) > SNIP_IDLE_RESET_NS) {
-        bool boundary = (g_snip_buf_len > 0u)
-            ? !snip_utf16_ends_word(g_snip_buf, g_snip_buf_len)
-            : g_snip_boundary_before;
-        snip_clear_buffer_locked();
-        g_snip_boundary_before = boundary;
-    }
+    snip_reset_if_idle_locked(now_ns);
     g_snip_last_key_ns = now_ns;
 
     uint32_t add_n = (uint32_t)typed_len;

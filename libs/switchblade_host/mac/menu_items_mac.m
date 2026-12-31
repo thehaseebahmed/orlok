@@ -82,7 +82,8 @@ static NSString *menu_items_glyph_label(uint32_t g) {
         case kMenuReturnGlyph: case kMenuReturnR2LGlyph: case kMenuNonmarkingReturnGlyph:
         case kMenuEnterGlyph: return @"↩";
         case kMenuTabRightGlyph: case kMenuTabLeftGlyph: return @"⇥";
-        case kMenuDeleteLeftGlyph: case kMenuDeleteRightGlyph: return @"⌫";
+        case kMenuDeleteLeftGlyph: return @"⌫";
+        case kMenuDeleteRightGlyph: return @"⌦";
         case kMenuEscapeGlyph: return @"⎋";
         case kMenuSpaceGlyph: return @"Space";
         case kMenuUpArrowGlyph: return @"↑";
@@ -165,7 +166,7 @@ static NSString *menu_items_vk_label(uint32_t vk) {
         case kVK_Tab: return @"⇥";
         case kVK_Space: return @"Space";
         case kVK_Delete: return @"⌫";
-        case kVK_ForwardDelete: return @"⌫";
+        case kVK_ForwardDelete: return @"⌦";
         case kVK_Escape: return @"⎋";
         case kVK_Home: return @"↖";
         case kVK_End: return @"↘";

@@ -358,7 +358,7 @@ priv fn idx_prepare_include_root(mut idx: SearchIndex, dir: str, home: str, max_
             let joined = path_join_child(parent, name)
             if idx.paths.lookup_str(joined) is .None {
                 let disp = format_dir_display(parent, home)
-                let dir_lower = std.text.lower(disp)
+                let dir_lower = idx_dir_lower(parent, disp)
                 let (dm, dbi) = ascii_masks(dir_lower)
                 let last_b: u8 = if dir_lower.len() > 0 { dir_lower.byte(dir_lower.len() - 1) } else { 0 }
                 let info = IndexDir { path: parent, lower: dir_lower, disp }

@@ -1,0 +1,235 @@
+/// Regression tests for the nested 7-tab Settings layout: platform tab/row counts, 9-row fold cap,
+/// reachability of all 55 macOS leaf rows, drill-in/Escape selection restoration (including two-level
+/// leaf editors), paging keys, Server URL's CLI row, legacy deep links, IME caret, and deferred
+/// clipboard-limit pruning inside `Limits & Ignore Rules`.
+namespace switchblade
+
+priv fn sn_has(rows: Vec<SettingRow>, want: SettingRow) -> bool {
+    for r in rows { if r == want { return true } }
+    false
+}
+
+test "nested Settings keeps 7 tabs, every tab at or below the 9-row fold, and every leaf row reachable" {
+    let cases: Vec<(Platform, Vec<u64>, u64, u64, u64, u64)> = [
+        (Platform.MacOS, [9, 6, 8, 4, 7, 1, 9], 44, 25, 62, 69),
+        (Platform.Windows, [9, 6, 8, 3, 7, 1, 9], 43, 21, 57, 64),
+        (Platform.Linux, [3, 6, 6, 1, 7, 1, 9], 33, 18, 45, 51),
+    ]
+    for (p, want_counts, want_top, want_nested, want_leaf, want_total) in cases {
+        let tabs = settings_sections_for(p)
+        assert tabs.len() == 7
+        let top_n: u64 = 0
+        let nested_n: u64 = 0
+        let seen_leaf: Vec<SettingRow> = []
+        for ti: u64 in 0..tabs.len() {
+            let rows = settings_active_rows(tabs[ti], "", p)
+            assert rows.len() == want_counts[ti] && rows.len() <= 9
+            top_n = top_n + rows.len()
+            for r in rows {
+                if r.as_group() is .Some(g) {
+                    let grows = settings_group_rows(g, p)
+                    assert grows.len() > 0
+                    for gr in grows {
+                        assert gr.as_group() is .None && !sn_has(seen_leaf, gr)
+                        seen_leaf.push(gr)
+                        nested_n = nested_n + 1
+                    }
+                } else {
+                    assert !sn_has(seen_leaf, r)
+                    seen_leaf.push(r)
+                    if r is SettingRow.OpenCodeUrl {
+                        assert !sn_has(seen_leaf, SettingRow.OpenCodeCliHint)
+                        seen_leaf.push(SettingRow.OpenCodeCliHint)
+                        nested_n = nested_n + 1
+                    }
+                }
+            }
+        }
+        assert top_n == want_top
+        assert nested_n == want_nested
+        assert seen_leaf.len() == want_leaf
+        assert settings_visible_rows_for("", p).len() == want_total
+        for i: u64 in 0..SETTING_ROW_COUNT {
+            let r = SettingRow.from_ix(i)
+            if r.as_group() is .None && r.support().supports(p) {
+                assert sn_has(seen_leaf, r)
+            }
+        }
+    }
+    assert !SettingsGroup.Permissions.support().supports(Platform.Linux)
+    assert settings_group_rows(SettingsGroup.Permissions, Platform.MacOS).len() == 4
+    assert settings_group_rows(SettingsGroup.Permissions, Platform.Windows).len() == 2
+    assert settings_group_rows(SettingsGroup.More, Platform.MacOS).len() == 4
+    assert settings_group_rows(SettingsGroup.More, Platform.Windows).len() == 2
+    assert settings_group_rows(SettingsGroup.More, Platform.Linux).len() == 2
+    assert settings_group_rows(SettingsGroup.GlassMotion, Platform.MacOS) == [SettingRow.GlassKnobs, SettingRow.LabsExpandMotion]
+    assert settings_group_rows(SettingsGroup.GlassMotion, Platform.Linux) == [SettingRow.LabsExpandMotion]
+}
+
+test "every nested group sub-page opens on Return or click, audits clean, steps with paging keys, and restores parent selection" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        for p in [Platform.MacOS, Platform.Windows, Platform.Linux] {
+            let vs = LauncherViewState.new()
+            vs.linux_keys = !p.is_macos()
+            let st = tabs_state(p)
+            for g in [SettingsGroup.WindowManagement, SettingsGroup.Permissions, SettingsGroup.Updates, SettingsGroup.More, SettingsGroup.Indexing, SettingsGroup.Limits, SettingsGroup.GlassMotion] {
+                if !g.support().supports(p) { continue }
+                app_settings_set_tab(mut st, mut vs, host, g.section())
+                let rows = settings_state_rows(st)
+                let at: u64 = for i: u64 in 0..rows.len() { if rows[i] == g.row() { break i } } else { 99 }
+                assert at < rows.len()
+                st.selected = at
+                app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 100)
+                assert st.panel.settings.page is SettingsPage.Group { group: open_g, sel: 0, .. } && open_g == g
+                let snap = tabs_snapshot(mut vs, st)
+                assert snap.audit_warnings.len() == 0
+                assert tabs_has_ref(snap, "chrome:back") && !tabs_has_ref(snap, "chrome:search")
+                let grows = settings_group_rows(g, p)
+                for gr in grows { assert tabs_has_ref(snap, "setting:${gr.slug()}") }
+                if !p.is_macos() {
+                    let txt = bytes_into_str(vs.text)
+                    for run in vs.buffers.runs {
+                        let s = txt[run.byte_off.to_u64()..(run.byte_off.to_u64() + run.byte_len.to_u64())]
+                        assert !has_macos_leak(s)
+                    }
+                }
+                let ime = provide { TextMeasure.Fixed } { app_ime_cursor_for(st) }
+                assert ime.active == 0
+
+                // Paging keys route through settings_page_step.
+                let last = grows.len() - 1
+                app_handle_key(mut st, mut vs, host, KEY_END, 0, 110)
+                assert settings_selected_row(st) == Option<SettingRow>.Some(grows[last])
+                app_handle_key(mut st, mut vs, host, KEY_HOME, 0, 120)
+                assert settings_selected_row(st) == Option<SettingRow>.Some(grows[0])
+                app_handle_key(mut st, mut vs, host, KEY_PAGEDOWN, 0, 130)
+                assert settings_selected_row(st) == Option<SettingRow>.Some(grows[last])
+                app_handle_key(mut st, mut vs, host, KEY_PAGEUP, 0, 140)
+                assert settings_selected_row(st) == Option<SettingRow>.Some(grows[0])
+                if p.is_macos() {
+                    app_handle_key(mut st, mut vs, host, KEY_DOWN, MOD_CMD, 145)
+                    assert settings_selected_row(st) == Option<SettingRow>.Some(grows[last])
+                    app_handle_key(mut st, mut vs, host, KEY_UP, MOD_CMD, 146)
+                    assert settings_selected_row(st) == Option<SettingRow>.Some(grows[0])
+                }
+
+                // Escape restores the parent tab and group row selection.
+                app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 150)
+                assert st.panel.settings.page is SettingsPage.None
+                assert st.panel.settings.tab == g.section() && st.selected == at
+
+                // Clicking the group row opens it; clicking the Back footer hint closes it.
+                let lv = settings_state_viewport(st)
+                tabs_click(mut st, mut vs, host, ui.Rect { x: ROW_PILL_X, y: lv.row_y(0.0, at), w: 240.0, h: ROW_H }, 160)
+                assert st.panel.settings.page is SettingsPage.Group { .. }
+                let _ = tabs_snapshot(mut vs, st)
+                assert app_handle_footer_hint_click(mut st, mut vs, host, "Back", 170)
+                assert st.panel.settings.page is SettingsPage.None && st.selected == at
+            }
+        }
+    }
+}
+
+test "two-level leaf editors return to their parent group row on Esc and clear cleanly on hide" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = tabs_state(Platform.MacOS)
+        let pairs: Vec<(SettingsGroup, SettingRow)> = [
+            (SettingsGroup.More, SettingRow.DefaultCurrency),
+            (SettingsGroup.Indexing, SettingRow.FileIncludeFolders),
+            (SettingsGroup.Indexing, SettingRow.FileIgnorePatterns),
+            (SettingsGroup.Limits, SettingRow.ClipIgnoredPatterns),
+        ]
+        for (group, leaf) in pairs {
+            app_return_to_settings(mut st, mut vs, host, leaf)
+            let parent_sel = st.selected
+            assert settings_selected_row(st) == Option<SettingRow>.Some(leaf)
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 10)
+            assert settings_has_page(st) && !(st.panel.settings.page is SettingsPage.Group { .. })
+            let ime = provide { TextMeasure.Fixed } { app_ime_cursor_for(st) }
+            assert ime.active != 0
+            app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 20)
+            assert st.panel.settings.page is SettingsPage.Group { group: back_g, .. } && back_g == group
+            assert settings_selected_row(st) == Option<SettingRow>.Some(leaf)
+            app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 30)
+            assert st.panel.settings.page is SettingsPage.None && st.selected == parent_sel
+            assert settings_selected_row(st) == Option<SettingRow>.Some(group.row())
+        }
+
+        // Hiding from a two-level editor resets both the leaf page and the remembered parent group.
+        app_return_to_settings(mut st, mut vs, host, SettingRow.DefaultCurrency)
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 40)
+        assert st.panel.settings.parent_group is .Some(SettingsGroup.More)
+        app_hide(mut st, host)
+        assert st.panel.settings.page is SettingsPage.None && st.panel.settings.parent_group is .None
+    }
+}
+
+test "nested clipboard-limit stepping defers pruning across row moves, sub-editors, and Back until leaving Settings" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = tabs_state(Platform.MacOS)
+        st.clipboard = ssn_history(now_epoch_s(), 2000, 1)
+        app_return_to_settings(mut st, mut vs, host, SettingRow.ClipMaxItems)
+        assert st.panel.settings.page is SettingsPage.Group { group: SettingsGroup.Limits, sel: 0, .. }
+
+        // Step History Size 2,000 -> 500: deferred.
+        app_handle_key(mut st, mut vs, host, KEY_LEFT, 0, 10)
+        assert st.overrides.clip_max_items == ClipMaxItems.FiveHundred
+        assert st.clipboard.items.len() == 2000 && st.panel.settings.pending_clip_prune
+
+        // Move across rows inside Limits & Ignore Rules: still deferred.
+        app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 20)
+        assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.ClipMaxBytes)
+        assert st.clipboard.items.len() == 2000 && st.panel.settings.pending_clip_prune
+
+        // Open and close Ignored Patterns: still deferred.
+        app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 30)
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 40)
+        assert st.panel.settings.page is SettingsPage.IgnoredPatterns { .. }
+        app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 50)
+        assert st.panel.settings.page is SettingsPage.Group { group: SettingsGroup.Limits, .. }
+        assert st.clipboard.items.len() == 2000 && st.panel.settings.pending_clip_prune
+
+        // Return to the Clipboard tab: still deferred until leaving Settings.
+        app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 60)
+        assert st.panel.settings.page is SettingsPage.None && st.panel.settings.tab == SettingsSection.Clipboard
+        assert st.clipboard.items.len() == 2000 && st.panel.settings.pending_clip_prune
+
+        // Leaving Settings flushes the staged limit.
+        app_enter_mode(mut st, mut vs, host, ViewMode.Root)
+        assert !st.panel.settings.pending_clip_prune
+        assert st.clipboard.max_items == ClipMaxItems.FiveHundred && st.clipboard.items.len() == 500
+    }
+}
+
+test "Server URL hosts clickable Configure via CLI and legacy settings deep links open their nested groups" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = tabs_state(Platform.MacOS)
+
+        st.overrides.ai_engine = AiEngine.OpenCode
+        app_return_to_settings(mut st, mut vs, host, SettingRow.OpenCodeCliHint)
+        assert st.panel.settings.tab == SettingsSection.OpenCode && st.selected == 2
+        assert st.panel.settings.page is SettingsPage.OpenCodeUrl { .. }
+        let snap = tabs_snapshot(mut vs, st)
+        assert snap.audit_warnings.len() == 0 && tabs_has_ref(snap, "setting:opencode_cli")
+        tabs_click(mut st, mut vs, host, settings_oc_url_cli_rect(), 10)
+        assert st.overlay.toast == "Copied CLI command"
+
+        assert app_handle_deep_link_url(mut st, mut vs, host, "switchblade://mode/settings?tab=updates", 20) is .Ok
+        assert st.panel.settings.tab == SettingsSection.General && st.panel.settings.page is SettingsPage.Group { group: SettingsGroup.Updates, sel: 0, .. }
+        app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 25)
+        assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.GroupUpdates)
+
+        assert app_handle_deep_link_url(mut st, mut vs, host, "switchblade://mode/settings?tab=permissions", 30) is .Ok
+        assert st.panel.settings.tab == SettingsSection.General && st.panel.settings.page is SettingsPage.Group { group: SettingsGroup.Permissions, sel: 0, .. }
+
+        assert app_handle_deep_link_url(mut st, mut vs, host, "switchblade://mode/settings?tab=labs", 40) is .Ok
+        assert st.panel.settings.tab == SettingsSection.Appearance && st.panel.settings.page is SettingsPage.Group { group: SettingsGroup.GlassMotion, sel: 0, .. }
+    }
+}

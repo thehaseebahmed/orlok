@@ -32,6 +32,9 @@ static _Atomic bool g_has_mute_ctrl = true;
 static _Atomic bool g_mute_settable = true;
 static _Atomic bool g_has_vol_ctrl = true;
 static _Atomic int g_set_calls = 0;
+static _Atomic bool g_88_can_be_default = true;
+static _Atomic bool g_94_can_be_default = true;
+static _Atomic uint32_t g_88_transport = kAudioDeviceTransportTypeBluetooth;
 
 static dispatch_semaphore_t g_probe_entered = NULL;
 static dispatch_semaphore_t g_probe_release = NULL;
@@ -51,10 +54,12 @@ static Boolean fake_has_property(AudioObjectID obj, const AudioObjectPropertyAdd
         if (addr->mSelector == kAudioDevicePropertyDeviceUID) return true;
         if (addr->mSelector == kAudioHardwareServiceDeviceProperty_VirtualMainVolume) return atomic_load(&g_has_vol_ctrl);
         if (addr->mSelector == kAudioDevicePropertyMute) return atomic_load(&g_has_mute_ctrl);
+        if (addr->mSelector == kAudioDevicePropertyDeviceCanBeDefaultDevice) return true;
         return false;
     }
     if (obj == 94u) {
-        return addr->mSelector == kAudioDevicePropertyDeviceUID;
+        return addr->mSelector == kAudioDevicePropertyDeviceUID ||
+            addr->mSelector == kAudioDevicePropertyDeviceCanBeDefaultDevice;
     }
     return false;
 }
@@ -139,7 +144,15 @@ static OSStatus fake_get_data(
         return noErr;
     }
     if (addr->mSelector == kAudioDevicePropertyTransportType) {
-        *(UInt32 *)out_data = (obj == 88u) ? kAudioDeviceTransportTypeBluetooth : kAudioDeviceTransportTypeUSB;
+        *(UInt32 *)out_data = (obj == 88u) ? atomic_load(&g_88_transport) : kAudioDeviceTransportTypeUSB;
+        *io_size = sizeof(UInt32);
+        return noErr;
+    }
+    if (addr->mSelector == kAudioDevicePropertyDeviceCanBeDefaultDevice) {
+        bool can = true;
+        if (obj == 88u && addr->mScope == kAudioObjectPropertyScopeOutput) can = atomic_load(&g_88_can_be_default);
+        if (obj == 94u && addr->mScope == kAudioObjectPropertyScopeInput) can = atomic_load(&g_94_can_be_default);
+        *(UInt32 *)out_data = can ? 1u : 0u;
         *io_size = sizeof(UInt32);
         return noErr;
     }
@@ -364,6 +377,49 @@ int main(void) {
         (void)read_snapshot();
         drain_audio_queue();
         assert([read_snapshot() hasPrefix:@"VOL\t0\t0\t0\n"]);
+
+        // 7. Past cooldown on a healthy queue, a single read observes external volume, mute and
+        //    default-device changes immediately without returning the stale cached snapshot.
+        atomic_store(&g_has_vol_ctrl, true);
+        atomic_store(&g_has_mute_ctrl, true);
+        atomic_store(&g_mute_settable, true);
+        atomic_store(&g_def_out_id, 71u);
+        atomic_store(&g_vol_pct, 65);
+        atomic_store(&g_muted, false);
+        atomic_fetch_add(&g_fake_now_ns, AUDIO_REFRESH_COOLDOWN_NS + NSEC_PER_MSEC);
+        assert([read_snapshot() hasPrefix:@"VOL\t65\t0\t1\n"]);
+        drain_audio_queue();
+
+        atomic_fetch_add(&g_fake_now_ns, 3600uLL * NSEC_PER_SEC);
+        atomic_store(&g_vol_pct, 10);
+        atomic_store(&g_muted, true);
+        atomic_store(&g_def_out_id, 88u);
+        NSString *fresh = read_snapshot();
+        assert([fresh hasPrefix:@"VOL\t10\t1\t1\n"]);
+        assert([fresh containsString:@"DEV\t88\tout\t1\tbluetooth\tHeadphones"]);
+        drain_audio_queue();
+
+        // 8. Devices reporting DeviceCanBeDefaultDevice == 0 are omitted and refused by set_default;
+        //    virtual devices reporting 1 remain listed.
+        atomic_store(&g_has_def_in, true);
+        atomic_store(&g_def_out_id, 71u);
+        atomic_store(&g_88_transport, kAudioDeviceTransportTypeVirtual);
+        atomic_store(&g_88_can_be_default, false);
+        atomic_store(&g_94_can_be_default, false);
+        atomic_fetch_add(&g_fake_now_ns, AUDIO_REFRESH_COOLDOWN_NS + NSEC_PER_MSEC);
+        NSString *filtered = read_snapshot();
+        assert([filtered containsString:@"DEV\t71\tout\t1\tusb\tDesk Speakers"]);
+        assert(![filtered containsString:@"DEV\t88\t"]);
+        assert(![filtered containsString:@"DEV\t94\t"]);
+        assert(switchblade_mac_audio_set_default(88, 0) == 0);
+        assert(switchblade_mac_audio_set_default(94, 1) == 0);
+
+        atomic_store(&g_88_can_be_default, true);
+        atomic_fetch_add(&g_fake_now_ns, AUDIO_REFRESH_COOLDOWN_NS + NSEC_PER_MSEC);
+        NSString *with_virt = read_snapshot();
+        assert([with_virt containsString:@"DEV\t88\tout\t0\tvirtual\tHeadphones"]);
+        assert(switchblade_mac_audio_set_default(88, 0) == 1);
+        drain_audio_queue();
 
         printf("audio_mac_test: OK\n");
     }

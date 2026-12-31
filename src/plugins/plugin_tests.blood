@@ -577,10 +577,12 @@ test "Action.confirm prompts for explicit confirm and destructive actions, cance
         st.query = ""
         app_plugin_on_query(mut st, host, 4_600_000)
 
-        // 3. Re-trigger destructive action and press Return -> fires Event.Action (hits unreachable in plugin_update).
+        // 3. Re-trigger destructive action; held Return is ignored, fresh Return fires Event.Action.
         app_plugin_dispatch_action(mut st, mut vs, host, RowActionKind.PluginAction { index: 1 }, 5_000_000)
         assert st.live.plugin.pending_confirm is .Some
-        app_plugin_handle_key(mut st, mut vs, host, KEY_RETURN, KeyMods {}, 6_000_000)
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, MOD_REPEAT, 5_500_000)
+        assert st.live.plugin.pending_confirm is .Some && st.live.plugin.last_trap is .None
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 6_000_000)
         assert st.live.plugin.pending_confirm is .None
         assert st.live.plugin.last_trap is .Some
     }

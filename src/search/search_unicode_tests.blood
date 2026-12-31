@@ -218,3 +218,250 @@ test "staged quicklink argument does not change Root learned app order (#1008)" 
         assert after_mail.len() == 2 && after_mail[0] == "Mail"
     }
 }
+
+priv fn su_assert_all_sources_match(name: str, query: str) {
+    let h = ClipboardHistory.new()
+    h.recording = true
+    assert ClipboardHistory.record(mut h, name, 100)
+    let clips: Vec<DisplayRow> = []
+    inject_root_clipboard_hits(mut clips, h, true, query, 100, 10)
+    assert clips.len() == 1
+    assert ClipboardHistory.filter_by(h, query, ClipFilter.All).len() == 1
+
+    let marks: Vec<BookmarkEntry> = []
+    let seen: Map<str, bool> = Map.new()
+    assert firefox_parse_bookmarks_tsv("BM_V1\n$name\thttps://example.com/d\tF\n", mut marks, mut seen)
+    let marked: Vec<DisplayRow> = []
+    inject_root_bookmark_hits(mut marked, BookmarksState { items: marks, sig: "", checked: true }, UsageStore.new(), query, 100, 10)
+    assert marked.len() == 1
+
+    let store = SnippetStore.new()
+    let _ = SnippetStore.add(mut store, SnippetInput { keyword: ";zz", name: name.clone(), content: "body", symbol: "" })
+    assert SnippetStore.filter(store, query).len() == 1
+
+    let link = quicklink_make(0, QuicklinkInput { keyword: "zz", name: name.clone(), url: "https://example.com/", symbol: "link", app: "" })
+    assert quicklinks_filter([link.clone()], query).len() == 1
+
+    let rows = build_root_rows(
+        CatalogIndex.new(), SearchIndex.from_entries([]), [], [], [link], store.items, [], [],
+        UsageStore.new(), OverrideStore.new(), query, SearchScope.Root, RootQueryContext { now_s: 100 },
+    )
+    let snips: u64 = 0
+    let links: u64 = 0
+    for r in rows {
+        if r.title == name && r.kind is DisplayRowKind.Snippet { snips += 1 }
+        if r.title == name && r.kind is DisplayRowKind.Quicklink { links += 1 }
+    }
+    assert snips == 1
+    assert links == 1
+
+    assert contacts_filter([ContactEntry { id: "1", given: name.clone() }], query).len() == 1
+
+    let sc = ScheduleState {
+        events: [ScheduleEvent {
+            start_s: 1000,
+            end_s: 2000,
+            all_day: false,
+            cal_name: "Work",
+            title: name.clone(),
+            location: "",
+            url: "",
+            notes: "",
+            video_provider: VideoProvider.None,
+            video_url: "",
+        }],
+    }
+    ScheduleState.rebuild_rows(mut sc, query, 500, 0)
+    assert sc.rows.len() == 1
+
+    let ss = ScreenshotsState {
+        loaded_recent: true,
+        recent: [screenshot_make_item("/tmp/$name.png", "$name.png", 100, 800, 600, 1024, "")],
+    }
+    assert screenshots_build_rows(ss, query, "/tmp", 200, 10, false).len() == 1
+
+    let proj = project_make_entry(ProjectEditorRef { id: "code", name: "VS Code" }, "/work/$name", "~/work/$name", false)
+    let projs: Vec<DisplayRow> = []
+    inject_root_project_hits(mut projs, RecentProjectsState { items: [proj], sig: "", checked: true }, UsageStore.new(), query, 100, 10)
+    assert projs.len() == 1
+}
+
+test "search matches Greek final sigma, micro sign, and decomposed accents across sources (#1225)" {
+    su_assert_all_sources_match("Νίκος Παππάς", "Νίκος")
+    su_assert_all_sources_match("Order 10 \u{b5}F capacitors", "10 \u{b5}F")
+    su_assert_all_sources_match("Re\u{301}sume\u{301} draft", "R\u{e9}sum\u{e9}")
+    su_assert_all_sources_match("R\u{e9}sum\u{e9} draft", "Re\u{301}sume\u{301}")
+
+    // Snippet body, snippet keyword, and link-clip preview text also fold consistently.
+    let store = SnippetStore.new()
+    let _ = SnippetStore.add(mut store, SnippetInput { keyword: ";\u{b5}f", name: "Cap", content: "Order 10 \u{b5}F for Νίκος", symbol: "" })
+    assert SnippetStore.filter(store, "10 \u{b5}F").len() == 1
+    assert SnippetStore.filter(store, "Νίκος").len() == 1
+    assert SnippetStore.filter(store, ";\u{b5}f").len() == 1
+    assert clip_link_lower("https://example.com", LinkPreview { title: "Νίκος 10 \u{b5}F" }).contains(idx_lower("Νίκος"))
+    assert clip_image_lower(100, 100, "Re\u{301}sume\u{301}").contains(idx_lower("R\u{e9}sum\u{e9}"))
+}
+
+test "Clipboard History and Quicklinks match decomposed and composed accented text (#1226)" {
+    let h = ClipboardHistory.new()
+    h.recording = true
+    assert ClipboardHistory.record(mut h, "Re\u{301}sume\u{301}.pdf", 100)
+    h.items[0].src_name = "Cafe\u{301}"
+    assert ClipboardHistory.filter_by(h, "R\u{e9}sum\u{e9}", ClipFilter.All).len() == 1
+    assert ClipboardHistory.filter_by(h, "Re\u{301}sume\u{301}", ClipFilter.All).len() == 1
+    assert ClipboardHistory.filter_by(h, "from:Caf\u{e9}", ClipFilter.All).len() == 1
+
+    let link = quicklink_make(0, QuicklinkInput { keyword: "zz", name: "Re\u{301}sume\u{301}", url: "https://example.com/", symbol: "link", app: "" })
+    assert quicklinks_filter([link.clone()], "R\u{e9}sum\u{e9}").len() == 1
+    assert quicklinks_filter([link], "Re\u{301}sume\u{301}").len() == 1
+}
+
+test "aliases with final sigma, micro sign, or decomposed accents match in Root and keep display text (#1302)" {
+    let ctx = RootQueryContext { now_s: 1795608000, tz_offset_s: 0, limit: 12 }
+    for (saved, typed) in [
+        ("maps", "maps"),
+        ("χάρτη", "χάρτη"),
+        ("χάρτης", "χάρτης"),
+        ("χάρτης", "ΧΆΡΤΗΣ"),
+        ("\u{b5}t", "\u{b5}t"),
+        ("\u{b5}t", "\u{3bc}t"),
+        ("caf\u{e9}", "caf\u{e9}"),
+        ("cafe\u{301}", "cafe\u{301}"),
+        ("cafe\u{301}", "caf\u{e9}"),
+        ("caf\u{e9}", "cafe\u{301}"),
+    ] {
+        let ov = OverrideStore.new()
+        OverrideStore.add_alias(mut ov, saved, "ql:gh")
+        assert OverrideStore.get_alias(ov, "ql:gh") == saved
+        let rows = build_root_rows(
+            CatalogIndex.demo(), SearchIndex.from_entries([]), builtin_commands(), [], builtin_quicklinks(),
+            [], [], [], UsageStore.new(), ov, typed, SearchScope.Root, ctx,
+        )
+        assert rows.len() > 0 && rows[0].uri_key == "ql:gh"
+    }
+
+    // Previously saved overrides.tsv rows work on reload without re-entering or rewriting final sigma.
+    let loaded = OverrideStore.decode_tsv("# switchblade-overrides v2\nA\tχάρτης\tql:gh\nA\t\u{b5}t\tcmd:clipboard\n")
+    assert OverrideStore.get_alias(loaded, "ql:gh") == "χάρτης"
+    assert OverrideStore.alias_owner(loaded, idx_lower("χάρτης")) == "ql:gh"
+    assert OverrideStore.alias_owner(loaded, idx_lower("\u{b5}t")) == "cmd:clipboard"
+    assert OverrideStore.alias_match_tier(loaded, "ql:gh", idx_lower("χάρτης")) == 2
+    assert OverrideStore.alias_match_tier(loaded, "ql:gh", idx_lower("χάρτ")) == 1
+    assert alias_verdict(loaded, "cmd:clipboard", "χάρτησ") is AliasVerdict.Taken { .. }
+    assert alias_parse_list("caf\u{e9}, cafe\u{301}").len() == 1
+    assert OverrideStore.remove_alias(mut loaded, "χάρτησ", "ql:gh")
+    assert OverrideStore.get_alias(loaded, "ql:gh") == ""
+}
+
+priv fn su_walked(home: str, dir: str, name: str, is_dir: bool, depth: u32) -> FileEntry {
+    let disp = format_dir_display(dir, home)
+    new_entry_prelowered(name, idx_lower(name), IndexDir { path: dir.clone(), lower: idx_lower(disp), disp }, is_dir, depth)
+}
+
+priv fn su_sample_index(home: str) -> SearchIndex {
+    let docs = path_join_child(home, "Documents")
+    let work = path_join_child(docs, "Work")
+    let idx = SearchIndex.from_entries([
+        su_walked(home, home, "Documents", true, 1),
+        su_walked(home, docs, "roadmap.md", false, 2),
+        su_walked(home, docs, "Work", true, 2),
+        su_walked(home, work, "budget.xlsx", false, 3),
+    ])
+    idx.home_lower = idx_lower(home)
+    idx
+}
+
+priv fn su_found_names(idx: SearchIndex, q: str, platform: Platform) -> Vec<str> {
+    let r = search_files_two_phase_visible(idx, split_query_terms(q), true, 0, 10, [], [], platform)
+    let out: Vec<str> = []
+    for h in r.hits { out.push(idx.entries[h.id.raw.to_u64()].name.clone()) }
+    out
+}
+
+test "Windows Search Files matches backslash, forward-slash, and Tab-completed paths (#1303)" {
+    let mac = su_sample_index("/Users/alex")
+    for (q, want) in [
+        ("~/Documents/roadmap.md", "roadmap.md"),
+        ("/Users/alex/Documents/roadmap.md", "roadmap.md"),
+        ("Documents/Work/budget", "budget.xlsx"),
+    ] {
+        assert su_found_names(mac, q, Platform.MacOS).contains(want)
+    }
+
+    let home = "C:\\Users\\alex"
+    let win = su_sample_index(home)
+    assert win.entries[1].dir_display == "~\\Documents"
+    for (q, want) in [
+        ("roadmap.md", "roadmap.md"),
+        ("C:\\Users\\alex\\Documents\\roadmap.md", "roadmap.md"),
+        ("C:/Users/alex/Documents/roadmap.md", "roadmap.md"),
+        ("~\\Documents\\roadmap.md", "roadmap.md"),
+        ("~/Documents/roadmap.md", "roadmap.md"),
+        ("Documents\\roadmap.md", "roadmap.md"),
+        ("Documents\\Work\\budget", "budget.xlsx"),
+        ("Documents/Work/budget", "budget.xlsx"),
+    ] {
+        assert su_found_names(win, q, Platform.Windows).contains(want)
+    }
+
+    for q in ["~\\Doc", "~/Doc", "C:\\Users\\alex\\Doc"] {
+        let done = file_path_completion(q, win.entries[0], home) ?? ""
+        let got = su_found_names(win, done, Platform.Windows)
+        assert got.contains("roadmap.md")
+        assert got.contains("Work")
+    }
+
+    // Incremental walk masks built from idx_dir_lower match ascii_masks(entry.path_lower) on Windows roots and folders.
+    for (dir, name) in [("C:\\", "a.pdf"), ("C:\\Users\\alex/Documents", "roadmap.md"), ("D:\\Work", "notes.txt")] {
+        let disp = format_dir_display(dir, home)
+        let dir_low = idx_dir_lower(dir, disp)
+        let (dm, dbi) = ascii_masks(dir_low)
+        let last_b: u8 = if dir_low.len() > 0 { dir_low.byte(dir_low.len() - 1) } else { 0 }
+        let raw_low = idx_lower(name)
+        let e = new_entry_prelowered(name, raw_low, IndexDir { path: dir.clone(), lower: dir_low, disp }, false, 1)
+        let m = idx_masks_for(e, raw_low, dm, dbi, last_b)
+        let (want_pm, want_pb) = ascii_masks(e.path_lower)
+        assert m.pm == want_pm && m.pb == want_pb
+    }
+
+    // Non-home drive paths match even when home_lower is empty.
+    let other = SearchIndex.from_entries([su_walked("", "D:\\Work", "notes.txt", false, 1)])
+    assert su_found_names(other, "D:\\Work\\notes.txt", Platform.Windows).contains("notes.txt")
+}
+
+test "Turkish capital dotted I folds to i across search views (#1439)" {
+    assert idx_lower("İstanbul.pdf") == "istanbul.pdf"
+    assert idx_lower("I\u{0307}stanbul.pdf") == "istanbul.pdf"
+    assert idx_lower("i\u{0307}stanbul.pdf") == "istanbul.pdf"
+    assert idx_lower("İzmir") == "izmir"
+    assert idx_lower("Élan") == "élan"
+
+    for (name, query) in [
+        ("Élan", "élan"),
+        ("Élan", "Élan"),
+        ("İstanbul", "istanbul"),
+        ("İstanbul", "İstanbul"),
+        ("I\u{0307}stanbul", "istanbul"),
+        ("İstanbul", "i\u{0307}stanbul"),
+    ] {
+        let terms = split_query_terms(query)
+        let fidx = SearchIndex.from_entries([su_walked("/home/alex", "/home/alex/Docs", "$name.pdf", false, 1)])
+        assert search_files_two_phase(fidx, terms, false, 0, 5).hits.len() > 0
+
+        assert contacts_filter([ContactEntry { id: "1", full_name: name.clone() }], query).len() > 0
+
+        let sc = ScheduleState.new()
+        sc.events = [ScheduleEvent { start_s: 1000, end_s: 2000, all_day: false, cal_name: "Work", title: name.clone(), location: "", url: "", notes: "", video_provider: VideoProvider.None, video_url: "" }]
+        ScheduleState.rebuild_rows(mut sc, query, 900, 0)
+        assert sc.rows.len() > 0
+
+        let links = merge_quicklinks_tsv("zz\t$name\thttps://example.com/x\n")
+        let ctx = RootQueryContext { now_s: 1795608000, tz_offset_s: 0, limit: 12 }
+        let rows = build_root_rows(CatalogIndex.demo(), SearchIndex.from_entries([]), builtin_commands(), [], links, [], [], [], UsageStore.new(), OverrideStore.new(), query, SearchScope.Root, ctx)
+        let found_ql = for r in rows { if r.title == name { break true } } else { false }
+        assert found_ql
+
+        let p = project_make_entry(ProjectEditorRef { id: "vscode", name: "VS Code" }, "/work/$name", "/work/$name", false)
+        assert project_score(p, terms).lexical_cb > 0
+    }
+}

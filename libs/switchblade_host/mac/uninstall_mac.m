@@ -157,17 +157,25 @@ static bool uninstall_path_is_allowed_for_trash(NSString *path, NSString *homeDi
 }
 
 // Bounded, symlink-safe recursive byte size calculation using lstat (never follows symlinks).
-static uint64_t uninstall_calc_size_rec(const char *path, uint32_t *entries, uint64_t deadline_ns, int depth) {
-    if (!path || depth > 24 || *entries >= UNINSTALL_SIZE_MAX_ENT) return 0uLL;
-    if (((*entries) & 255u) == 0u && uninstall_now_ns() >= deadline_ns) return 0uLL;
+// Sets *partial whenever any entry is skipped and *stopped once the entry or time budget runs out.
+static uint64_t uninstall_calc_size_rec(const char *path, uint32_t *entries, uint32_t max_entries,
+                                        uint64_t deadline_ns, int depth, bool *partial, bool *stopped) {
+    if (!path || *stopped) return 0uLL;
+    if (depth > 24) { *partial = true; return 0uLL; }
+    if (*entries >= max_entries || (((*entries) & 255u) == 0u && uninstall_now_ns() >= deadline_ns)) {
+        *partial = true;
+        *stopped = true;
+        return 0uLL;
+    }
     struct stat st;
-    if (lstat(path, &st) != 0) return 0uLL;
+    if (lstat(path, &st) != 0) { *partial = true; return 0uLL; }
     (*entries)++;
     if (S_ISLNK(st.st_mode)) return (uint64_t)(st.st_size > 0 ? st.st_size : 0);
     if (!S_ISDIR(st.st_mode)) return (uint64_t)(st.st_size > 0 ? st.st_size : 0);
+    if (g2_flags_dataless(st.st_flags)) { *partial = true; return 0uLL; }
 
     DIR *dir = opendir(path);
-    if (!dir) return 0uLL;
+    if (!dir) { *partial = true; return 0uLL; }
     uint64_t total = 0uLL;
     struct dirent *de;
     char child[PATH_MAX];
@@ -176,25 +184,34 @@ static uint64_t uninstall_calc_size_rec(const char *path, uint32_t *entries, uin
         if (de->d_name[0] == '.' && (de->d_name[1] == '\0' || (de->d_name[1] == '.' && de->d_name[2] == '\0'))) {
             continue;
         }
-        if (*entries >= UNINSTALL_SIZE_MAX_ENT) break;
+        if (*stopped || *entries >= max_entries) { *partial = true; *stopped = true; break; }
         int n = snprintf(child, sizeof(child), "%s/%s", plen > 1 && path[plen - 1] == '/' ? "" : path, de->d_name);
         if (plen > 1 && path[plen - 1] == '/') {
             n = snprintf(child, sizeof(child), "%s%s", path, de->d_name);
         }
-        if (n <= 0 || (size_t)n >= sizeof(child)) continue;
-        total += uninstall_calc_size_rec(child, entries, deadline_ns, depth + 1);
+        if (n <= 0 || (size_t)n >= sizeof(child)) { *partial = true; continue; }
+        total += uninstall_calc_size_rec(child, entries, max_entries, deadline_ns, depth + 1, partial, stopped);
     }
     closedir(dir);
     return total;
 }
 
-static uint64_t uninstall_path_size_bytes(NSString *path) {
+static uint64_t uninstall_path_size_bytes_limited(NSString *path, uint32_t max_entries, uint64_t max_ns, bool *out_partial) {
+    bool partial = false;
+    bool stopped = false;
     const char *cpath = path.fileSystemRepresentation;
-    if (!cpath) return 0uLL;
-    uint32_t entries = 0u;
-    uint64_t deadline = uninstall_now_ns() + UNINSTALL_SIZE_MAX_NS;
-    return uninstall_calc_size_rec(cpath, &entries, deadline, 0);
+    uint64_t total = 0uLL;
+    if (cpath) {
+        uint32_t entries = 0u;
+        uint64_t deadline = uninstall_now_ns() + max_ns;
+        G2DatalessGuard dl = g2_dataless_enter();
+        total = uninstall_calc_size_rec(cpath, &entries, max_entries, deadline, 0, &partial, &stopped);
+        g2_dataless_leave(dl);
+    }
+    if (out_partial) *out_partial = partial;
+    return total;
 }
+
 
 static NSString *uninstall_display_path(NSString *fullPath, NSString *homeDir) {
     NSString *h = [homeDir stringByStandardizingPath];
@@ -381,8 +398,10 @@ static void uninstall_add_in(SBUninstallPlan *plan, NSString *home, NSString *ki
     if (plan.rows.count >= UNINSTALL_MAX_ITEMS || !uninstall_path_is_allowed_for_trash(path, home)) return;
     NSString *identity = uninstall_identity(path);
     if (!identity) return;
+    bool partial = false;
+    uint64_t bytes = uninstall_path_size_bytes_limited(path, UNINSTALL_SIZE_MAX_ENT, UNINSTALL_SIZE_MAX_NS, &partial);
     [plan.rows addObject:@{@"kind":kind, @"path":path, @"identity":identity, @"agent":agent ?: @{},
-                           @"bytes":@(uninstall_path_size_bytes(path))}];
+                           @"bytes":@(bytes), @"partial":@(partial)}];
 }
 
 static void uninstall_scan_folder_in(SBUninstallPlan *plan, NSString *home, NSString *folder, NSString *kind) {
@@ -494,8 +513,8 @@ static NSString *uninstall_scan_in(NSString *app, uint64_t scan, NSString *home)
     NSMutableString *out = [NSMutableString stringWithFormat:@"UNINSTALL_SCAN_V2\t%llu\nMETA\t%@\t%d\t%@\t%d\t%d\n",
         scan, bid, p.running.count > 0, brew[@"full_token"] ?: @"-", [brew[@"zap"] boolValue], shared];
     for (NSDictionary *row in p.rows) {
-        [out appendFormat:@"ITEM\t%@\t%@\t%@\t%d\n", row[@"kind"], row[@"bytes"],
-            uninstall_display_path(row[@"path"], home), [row[@"agent"] count] != 0];
+        [out appendFormat:@"ITEM\t%@\t%@\t%@\t%d\t%d\n", row[@"kind"], row[@"bytes"],
+            uninstall_display_path(row[@"path"], home), [row[@"agent"] count] != 0, [row[@"partial"] boolValue]];
     }
     if ([out lengthOfBytesUsingEncoding:NSUTF8StringEncoding] >= UNINSTALL_MAX_BYTES) return err;
     uninstall_plan = p;
@@ -578,7 +597,7 @@ static NSString *uninstall_execute(SBUninstallPlan *p, NSString *payload, uint64
     NSString *error = uninstall_preflight(p, selected, strategy);
     NSUInteger trashed = 0;
     uint64_t bytes = 0;
-    bool brewed = false, removed = false;
+    bool brewed = false, removed = false, bytes_partial = false;
     if (!error.length) {
         error = uninstall_quit(p, uninstall_running(p.bid), 30.0);
         // Quitting can save preferences, replace files or change the install.
@@ -620,11 +639,12 @@ static NSString *uninstall_execute(SBUninstallPlan *p, NSString *payload, uint64
         }
         trashed++;
         bytes += [row[@"bytes"] unsignedLongLongValue];
+        if ([row[@"partial"] boolValue]) bytes_partial = true;
         if (i == 0) removed = true;
     }
     NSUInteger failed = selected ? selected.count - trashed - brewed : 1;
-    return [NSString stringWithFormat:@"UNINSTALL_DONE_V2\t%llu\nDONE\t%lu\t%lu\t%llu\t%d\t%d\t%@\n",
-            seq, trashed, failed, bytes, removed, brewed, g2_tsv_field_ns(error, 160)];
+    return [NSString stringWithFormat:@"UNINSTALL_DONE_V2\t%llu\nDONE\t%lu\t%lu\t%llu\t%d\t%d\t%@\t%d\n",
+            seq, trashed, failed, bytes, removed, brewed, g2_tsv_field_ns(error, 160), bytes_partial];
 }
 
 uint64_t switchblade_mac_uninstall_exec(uint64_t host, const uint8_t *paths_tsv, uint64_t paths_len) {

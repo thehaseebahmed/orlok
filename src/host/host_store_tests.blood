@@ -127,3 +127,32 @@ test "config writes refuse dangling symlinks, symlink loops, directory targets, 
         }
     }
 }
+
+test "store_read_private_checked refuses symlinks, dangling symlinks, and directories" {
+    if std.os.windows() { return () }
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            let tmp = "${std.sys.temp_dir()}/sb-priv-lstat-${std.sys.Process.pid()}"
+            let _ = std.sys.Fs.remove_tree(tmp) ?? ()
+            defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }
+            std.sys.Fs.make_dir_all("$tmp/dir")?
+            let real = "$tmp/real.tsv"
+            std.sys.Fs.write(real, std.bytes.of_str("ok\n"))?
+            std.sys.Fs.symlink(real, "$tmp/link.tsv")?
+            std.sys.Fs.symlink("$tmp/missing.tsv", "$tmp/dangling.tsv")?
+
+            assert Store.read_private_checked("$tmp/missing.tsv") is ConfigRead.Missing
+            assert Store.read_private_checked(real) == ConfigRead.Text { text: "ok\n" }
+            assert Store.read_private_checked("$tmp/link.tsv") is ConfigRead.Failed
+            assert Store.read_private_checked("$tmp/dangling.tsv") is ConfigRead.Failed
+            assert Store.read_private_checked("$tmp/dir") is ConfigRead.Failed
+            assert Store.read_private("$tmp/link.tsv") == ""
+
+            assert Store.read_private_bytes("$tmp/missing.tsv") is BytesRead.Missing
+            assert Store.read_private_bytes(real) == BytesRead.Data { bytes: ['o', 'k', '\n'] }
+            assert Store.read_private_bytes("$tmp/link.tsv") is BytesRead.Failed
+            assert Store.read_private_bytes("$tmp/dangling.tsv") is BytesRead.Failed
+            assert Store.read_private_bytes("$tmp/dir") is BytesRead.Failed
+        }
+    }
+}

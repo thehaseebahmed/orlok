@@ -289,8 +289,11 @@ priv fn oc_open_session(sid: str) -> bool needs { Shell } {
 
 priv fn app_oc_report_open_failed(mut st: LauncherState, host: HostHandle, sid: str, now_ns: u64) needs { Clipboard } {
     let cmd = "opencode --session $sid"
-    host_write_clipboard(host, cmd)
-    app_set_toast(mut st, "No opencode:// handler found; copied '$cmd'", now_ns)
+    if host_write_clipboard(host, cmd) {
+        app_set_toast(mut st, "No opencode:// handler found; copied '$cmd'", now_ns)
+    } else {
+        app_set_toast(mut st, "No opencode:// handler found; run '$cmd'", now_ns)
+    }
 }
 
 /// Drain queued `LaunchOpenCode` requests now, copying the CLI command and showing a toast on failure.
@@ -394,6 +397,10 @@ priv fn app_oc_run_effects(mut http: HttpRouter, host: HostHandle, move effs: Ve
 }
 
 priv fn app_oc_flush(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if st.live.http.oc.quick_sids_dirty {
+        st.live.http.oc.quick_sids_dirty = false
+        if st.is_live() && !st.live.http.oc.quick_sids_read_failed { save_quick_sids(st.home, occ_persisted_quick_sids(st.live.http.oc)) }
+    }
     let failed_launches: Vec<str> = []
     if st.live.http.oc_pending_launches.len() > 0 {
         let launches = std.mem.take(mut st.live.http.oc_pending_launches)
@@ -510,6 +517,7 @@ priv fn app_oc_init(mut st: LauncherState, host: HostHandle) needs { Http, std.o
     }
     st.live.http.oc_env = env.clone()
     oc_load_auth(mut st.live.http.oc.auth, env, true)
+    if st.is_live() { oc_net_seed_quick_sids(mut st.live.http.oc, load_quick_sids(st.home)) }
     let now_ns = std.sys.Clock.now()
     st.chat.engine = st.overrides.ai_engine
     let url = st.overrides.opencode_url.clone()
@@ -626,7 +634,7 @@ priv fn app_oc_ask(mut st: LauncherState, host: HostHandle, req: OcPrompt) -> bo
     let effs = oc_net_ask(mut st.live.http.oc, req, env)
     let had_eff = effs.len() > 0
     let ok = app_oc_run_effects(mut st.live.http, host, move effs)
-    let waiting = st.live.http.oc.waiting_ask is .Some(wa) && wa.sid == req.sid
+    let waiting = st.live.http.oc.waiting_ask is .Some(wa) && wa.sid == occ_resolve_sid(st.live.http.oc, req.sid)
     ok && (had_eff || waiting)
 }
 
@@ -655,7 +663,7 @@ priv fn app_oc_prompt(mut st: LauncherState, host: HostHandle, req: OcPrompt) ->
     let effs = oc_net_prompt(mut st.live.http.oc, req, env)
     let had_eff = effs.len() > 0
     let ok = app_oc_run_effects(mut st.live.http, host, move effs)
-    let waiting = st.live.http.oc.waiting_ask is .Some(wa) && wa.sid == req.sid
+    let waiting = st.live.http.oc.waiting_ask is .Some(wa) && wa.sid == occ_resolve_sid(st.live.http.oc, req.sid)
     ok && (had_eff || waiting)
 }
 
@@ -683,116 +691,13 @@ priv fn app_oc_graduate(mut st: LauncherState, host: HostHandle, sid: str, title
     effs.len() > 0 && app_oc_run_effects(mut st.live.http, host, move effs)
 }
 
-priv fn app_oc_reply_permission(mut st: LauncherState, host: HostHandle, sid: str, req_id: str, decision: str) -> bool needs { Http } {
+priv fn app_oc_reply_permission(mut st: LauncherState, host: HostHandle, req: OcPermReply) -> bool needs { Http } {
     if st.overrides.ai_engine is AiEngine.Pi {
-        let _ = pi_net_reply_ui_confirm(mut st.live.http.pi, decision == "once" || decision == "always")
+        let _ = pi_net_reply_ui_confirm(mut st.live.http.pi, req.decision == "once" || req.decision == "always")
         return true
     }
-    if host.raw == 0 || sid.len() == 0 || decision.len() == 0 { return false }
+    if host.raw == 0 || req.sid.len() == 0 || req.decision.len() == 0 { return false }
     let env = app_oc_env_for(st)
-    let effs = oc_net_reply_permission(mut st.live.http.oc, sid, req_id, decision, env)
+    let effs = oc_net_reply_permission(mut st.live.http.oc, req, env)
     effs.len() > 0 && app_oc_run_effects(mut st.live.http, host, move effs)
-}
-
-/// Apply queued link-preview wire records (e.g. eviction `ERR\t...`) without `LauncherViewState`.
-priv fn app_apply_lp_errs_at(mut st: LauncherState, recs: Vec<str>, now_s: i64) needs { Store, std.sys.Clock } {
-    let any_updated = false
-    for rec in recs {
-        if link_parse_wire_record(rec, now_s) is .Some((url, meta)) {
-            if st.live.link_in_flight_url == url { st.live.link_in_flight_url = "" }
-            if ClipboardHistory.set_link_preview(mut st.clipboard, url, meta) {
-                any_updated = true
-            }
-        }
-    }
-    if any_updated {
-        let _ = app_save_clipboard(st)
-        if st.mode is ViewMode.Clipboard { app_refresh_clip_keep_local(mut st, app_selected_clip_id(st), now_s) }
-        if widget_tick_visible(st) && st.live.widgets_cfg.is_enabled(WidgetKind.Clipboard) {
-            app_sync_live_widgets(mut st, now_s)
-        }
-        st.dirty = true
-    }
-}
-
-/// Drain the shared HTTP queue on `MENU_HTTP_READY` and dispatch each frame to its owning subsystem.
-priv fn app_http_on_ready(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    let events = host_http_drain(host)
-    let lp_recs = lp_net_drain_pending_errs(mut st.live.http)
-    if events.len() == 0 && lp_recs.len() == 0 { return () }
-    let now_s = now_epoch_s()
-    let tz_s = st.rt.tz_offset_s
-    let rate_recs: Vec<str> = []
-    for i in 0..events.len() {
-        let is_stream_mid = events[i].kind is HttpEventKind.Headers || events[i].kind is HttpEventKind.Chunk
-        let owner = if is_stream_mid {
-            HttpRouter.find(st.live.http, events[i].req_id)
-        } else {
-            HttpRouter.take(mut st.live.http, events[i].req_id)
-        }
-        if owner is .Some(ow) {
-            match ow {
-                HttpOwner.RatesFiatPrimary | HttpOwner.RatesFiatFallback
-                | HttpOwner.RatesCryptoPrimary | HttpOwner.RatesCryptoFallback => {
-                    if rates_net_on_event(mut st.live.http, st.live.rates, host, ow, events[i]) is .Some(rec) {
-                        rate_recs.push(rec)
-                    }
-                }
-                HttpOwner.LinkPreview { job_id } => {
-                    if lp_net_on_event(mut st.live.http, host, job_id, events[i], now_ns, now_s) is .Some(rec) {
-                        lp_recs.push(rec)
-                    }
-                }
-                HttpOwner.OpenCode { op_id } => {
-                    let env = app_oc_env_for(st)
-                    let effs = oc_net_on_http(mut st.live.http.oc, op_id, events[i], env, now_ns)
-                    let _ = app_oc_run_effects(mut st.live.http, host, move effs)
-                    app_oc_flush(mut st, host, now_ns)
-                }
-                HttpOwner.Weather { seq } => {
-                    if weather_net_on_event(mut st.live.http, host, seq, events[i], now_s, tz_s) is .Some(rec) {
-                        app_weather_apply_record(mut st, rec, now_s, now_ns)
-                    }
-                }
-                HttpOwner.WeatherSuggest { seq } => {
-                    if weather_suggest_net_on_event(mut st.live.http, seq, events[i]) is .Some(rep) {
-                        app_weather_suggest_apply(mut st, move rep)
-                    }
-                }
-                HttpOwner.Stock { seq } => {
-                    if stock_net_on_event(mut st.live.http, host, seq, events[i]) is .Some(rec) {
-                        app_stock_apply_record(mut st, mut vs, host, rec, now_s)
-                    }
-                }
-                HttpOwner.Translate { seq } => {
-                    if translate_net_on_event(mut st.live.http, seq, events[i]) is .Some(rec) {
-                        app_tr_apply_google(mut st, rec)
-                    }
-                }
-                HttpOwner.GifSearch { seq } => app_gif_on_search_http(mut st, host, seq, events[i], now_ns)
-                HttpOwner.GifMedia { seq } => app_gif_on_media_http(mut st, host, seq, events[i], now_ns)
-                HttpOwner.Plugin { instance_id, plugin_req_id } => {
-                    app_plugin_on_http(mut st, host, instance_id, plugin_req_id, events[i], now_ns)
-                }
-                HttpOwner.PiOllama { seq } => {
-                    let effs = pi_net_on_local_http(mut st.live.http.pi, PiLocalBackend.Ollama, seq, events[i])
-                    app_pi_run_effects(mut st, host, effs)
-                }
-                HttpOwner.PiLmStudio { seq } => {
-                    let effs = pi_net_on_local_http(mut st.live.http.pi, PiLocalBackend.LmStudio, seq, events[i])
-                    app_pi_run_effects(mut st, host, effs)
-                }
-                HttpOwner.PluginImage { seq } => app_plugin_image_on_http(mut st, host, seq, events[i], now_ns)
-            }
-        }
-    }
-    if rate_recs.len() > 0 {
-        app_rates_apply_records(mut st, host, rate_recs, now_s)
-    }
-    let extra_lp = lp_net_drain_pending_errs(mut st.live.http)
-    if extra_lp.len() > 0 { lp_recs.append_move(move extra_lp) }
-    if lp_recs.len() > 0 {
-        app_apply_link_preview_records(mut st, mut vs, lp_recs, now_s)
-    }
-    app_oc_flush(mut st, host, now_ns)
 }

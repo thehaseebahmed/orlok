@@ -334,6 +334,7 @@ static void test_spawn_env_terminal_and_url(const char *root) {
     char pwn[256];
     snprintf(pwn, sizeof(pwn), "%s/pwned", root);
     write_script(bin, "foot", script);
+    setenv("WAYLAND_DISPLAY", "wayland-0", 1);
     char bad_term[384];
     snprintf(bad_term, sizeof(bad_term), "/nonexistent/term; /bin/touch %s", pwn);
     setenv("TERMINAL", bad_term, 1);
@@ -396,6 +397,23 @@ static void test_spawn_env_terminal_and_url(const char *root) {
     CHECK(read_file_str(outp, buf, sizeof(buf)) > 0);
     CHECK(strcmp(buf, "[--new-window][--][tool][--tree]") == 0);
     unsetenv("TERMINAL");
+
+    // #1271: xfce4-terminal, mate-terminal, terminator, and x-terminal-emulator are discovered when alone on PATH.
+    const char *solo_terms[4] = { "xfce4-terminal", "mate-terminal", "terminator", "x-terminal-emulator" };
+    const char *solo_want[4] = { "[-x][tool][--tree]", "[-x][tool][--tree]", "[-x][tool][--tree]", "[-e][tool][--tree]" };
+    for (int i = 0; i < 4; i++) {
+        char sbin[256];
+        snprintf(sbin, sizeof(sbin), "%s/sbin%d", root, i);
+        CHECK(mkdir(sbin, 0700) == 0);
+        write_script(sbin, solo_terms[i], script);
+        setenv("PATH", sbin, 1);
+        CHECK(os_lin_has_terminal());
+        unlink(outp);
+        CHECK(os_lin_spawn_detached_exec(NULL, xargv, NULL, true, 2u));
+        CHECK(wait_for_file(outp, 2000));
+        CHECK(read_file_str(outp, buf, sizeof(buf)) > 0);
+        CHECK(strcmp(buf, solo_want[i]) == 0);
+    }
     setenv("PATH", bin, 1);
 
     // #144: switchblade_mac_open_url passes URLs up to 4095 bytes intact and rejects >=4096 / NUL.

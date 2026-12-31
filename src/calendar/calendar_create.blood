@@ -283,42 +283,59 @@ priv fn cal_unit_min(u: str) -> Option<u64> {
     }
 }
 
-/// Attached duration runs in one word ("1h", "45m", "1h30m", "90min") as minutes. A bare number
-/// carries no unit and is None, so "dinner for 2" keeps its party size in the title.
+/// Whole or decimal duration count at `at` (up to 4 digits per side of `.`) as
+/// `(whole, frac, den, end)`. Rejects trailing dots ("1.") and repeated dots ("1.5.2").
+priv fn cal_dur_num(w: str, at: u64) -> Option<(u64, u64, u64, u64)> {
+    let int_part = dt_parse_digits(w, at) ?? return .None
+    if int_part.digits > 4 { return .None }
+    let end = int_part.end
+    let frac: u64 = 0
+    let den: u64 = 1
+    if end < w.len() && w.byte(end) == '.' {
+        let f = dt_parse_digits(w, end + 1) ?? return .None
+        if f.digits > 4 { return .None }
+        frac = f.value.to_u64()
+        for _ in 0..f.digits { den = den * 10 }
+        end = f.end
+        if end < w.len() && w.byte(end) == '.' { return .None }
+    }
+    .Some((int_part.value.to_u64(), frac, den, end))
+}
+
+priv fn cal_dur_mins(whole: u64, frac: u64, den: u64, unit: u64) -> u64 {
+    whole * unit + (frac * unit + den / 2) / den
+}
+
+/// Attached duration runs in one word ("1h", "1.5h", "45m", "1h30m", "90min") as minutes. A bare
+/// number carries no unit and is None, so "dinner for 2" keeps its party size in the title.
 priv fn cal_dur_word(w: str) -> Option<u64> {
     loop (i: u64 = 0, total: u64 = 0) {
         if i >= w.len() { break if total > 0 { Option<u64>.Some(total) } else { Option<u64>.None } }
-        match dt_parse_digits(w, i) {
-            .Some(num) => {
-                let j = loop (k: u64 = num.end) {
-                    if k < w.len() && std.text.is_ascii_alpha(w.byte(k)) { continue(k + 1) } else { break k }
-                }
-                match cal_unit_min(w[num.end..j]) {
-                    .Some(unit) => if num.digits > 4 { break Option<u64>.None } else { continue(j, total + num.value.to_u64() * unit) },
-                    .None => break Option<u64>.None,
-                }
-            }
-            .None => break Option<u64>.None,
+        let (whole, frac, den, end) = cal_dur_num(w, i) ?? return .None
+        let j = loop (k: u64 = end) {
+            if k < w.len() && std.text.is_ascii_alpha(w.byte(k)) { continue(k + 1) } else { break k }
         }
+        let unit = cal_unit_min(w[end..j]) ?? return .None
+        continue(j, total + cal_dur_mins(whole, frac, den, unit))
     }
 }
 
-/// One duration run at word `q` as (minutes, words consumed): attached ("1h30m") or a count and a
-/// unit word ("2 hours", "45 mins", "an hour"). (0, 0) when a word is taken or no unit is named.
+/// One duration run at word `q` as (minutes, words consumed): attached ("1h30m", "1.5h") or a
+/// count and a unit word ("2 hours", "1.5 hours", "45 mins", "an hour"). (0, 0) when taken or unitless.
 priv fn cal_dur_run(lows: Vec<str>, taken: Vec<bool>, q: u64) -> (u64, u64) {
     if q >= lows.len() || taken[q] { return (0, 0) }
     if cal_dur_word(lows[q]) is .Some(m) { return (m, 1) }
     if q + 1 >= lows.len() || taken[q + 1] { return (0, 0) }
     let unit = cal_unit_min(lows[q + 1]) ?? return (0, 0)
-    let count: u64 = if lows[q] == "a" || lows[q] == "an" {
-        1
+    let mins: u64 = if lows[q] == "a" || lows[q] == "an" {
+        unit
     } else {
-        match dt_whole_number(lows[q]) {
-            .Some(num) => if num.digits <= 4 { num.value.to_u64() } else { 0 },
+        match cal_dur_num(lows[q], 0) {
+            .Some((whole, frac, den, end)) => if end == lows[q].len() { cal_dur_mins(whole, frac, den, unit) } else { 0 },
             .None => 0,
         }
     }
-    if count == 0 { (0, 0) } else { (count * unit, 2) }
+    if mins == 0 { (0, 0) } else { (mins, 2) }
 }
 
 /// The "for <duration>" clause at word `i` (the word "for") as (minutes, words consumed including
@@ -364,27 +381,49 @@ priv fn cal_absolute_date(m: u64, d: u64, year: Option<i64>, earliest: i64, n: u
     }
 }
 
+/// True for a bare `digits/digits` word with no year (e.g. "24/7", "1/1", "31/12", "50/50").
+priv fn cal_is_slash_pair(w: str) -> bool {
+    let first = dt_parse_digits(w, 0) ?? return false
+    if first.end >= w.len() || w.byte(first.end) != '/' { return false }
+    let second = dt_parse_digits(w, first.end + 1) ?? return false
+    second.end == w.len()
+}
+
 /// Numeric pairs use day/month when ambiguous. A second component over 12
 /// disambiguates month/day. Keep the resolved month spelled out in the preview.
 priv fn cal_numeric_date(w: str, earliest: i64) -> CalDate {
     let first = dt_parse_digits(w, 0) ?? return .Miss
     if first.end == w.len() { return .Miss }
     if first.digits == 4 && w.byte(first.end) == '-' {
+        // Require a YYYY-M[M]-D[D] shape so labels like "2027-Q1" and "2026-27" stay in the title.
+        let mo = dt_parse_digits(w, 5) ?? return .Miss
+        if mo.digits > 2 || mo.end >= w.len() || w.byte(mo.end) != '-' { return .Miss }
+        let dy = dt_whole_number(w[(mo.end + 1)..w.len()]) ?? return .Miss
+        if dy.digits > 2 { return .Miss }
         let date = dt_parse_iso_date(w) ?? return .Bad
         return .Hit { z: days_from_civil(date.year, date.month, date.day), n: 1 }
     }
-    if w.byte(first.end) != '/' { return .Miss }
-    let second = dt_parse_digits(w, first.end + 1) ?? return .Bad
-    if first.digits > 2 || second.digits > 2 { return .Bad }
+    let sep = w.byte(first.end)
+    if sep != '/' && sep != '.' && sep != '-' { return .Miss }
+    let second = dt_parse_digits(w, first.end + 1) ?? return .Miss
+    if first.digits > 2 || second.digits > 2 { return .Miss }
     let year = Option<i64>.None
     if second.end < w.len() {
-        if w.byte(second.end) != '/' { return .Bad }
-        let y = dt_whole_number(w[(second.end + 1)..w.len()]) ?? return .Bad
-        if y.digits != 4 { return .Bad }
-        year = .Some(y.value)
+        if w.byte(second.end) != sep { return .Miss }
+        // Dotted dates allow a trailing dot with no year ("19.3."); otherwise require a 4-digit
+        // year so version numbers like "2.1.3" and dash ranges stay in the title.
+        if !(sep == '.' && second.end + 1 == w.len()) {
+            let y = dt_whole_number(w[(second.end + 1)..w.len()]) ?? return .Miss
+            if y.digits != 4 { return .Miss }
+            year = .Some(y.value)
+        }
+    } else if sep != '/' {
+        return .Miss
     }
     let a = first.value.to_u64()
     let b = second.value.to_u64()
+    // Without a year, pairs outside day/month bounds (e.g. "50/50", "80/20") are ratios, not dates.
+    if year is .None && (a == 0 || b == 0 || a > 31 || b > 31 || (a > 12 && b > 12)) { return .Miss }
     if b > 12 { cal_absolute_date(a, b, year, earliest, 1) } else { cal_absolute_date(b, a, year, earliest, 1) }
 }
 
@@ -556,12 +595,15 @@ priv fn cal_parse_input(raw: str, now_s: i64, tz_offset_s: i64, mut spans: CalSp
         }
     }
 
-    // 4. date, with an optional "on" lead-in; the first one wins
+    // 4. date, with an optional "on" lead-in; the first unambiguous one wins. Bare yearless
+    // slash pairs ("24/7", "1/1") run only when no other date appears, so they stay in titles.
     let earliest = if has_time && start_min <= now_min { today_z + 1 } else { today_z }
     let explicit_day = Option<i64>.None
     let di: u64 = 0
     while di < words.len() {
         if taken[di] { di = di + 1; continue }
+        let after_on = di > 0 && lows[di - 1] == "on"
+        if !after_on && cal_is_slash_pair(lows[di]) { di = di + 1; continue }
         match cal_date_at(lows, taken, di, today_z, earliest) {
             CalDate.Bad => {
                 spans.invalid_date = true
@@ -569,7 +611,7 @@ priv fn cal_parse_input(raw: str, now_s: i64, tz_offset_s: i64, mut spans: CalSp
             }
             CalDate.Miss => {
                 // Don't offer a default date while editing "on 31 Dec…" or "on April".
-                if di > 0 && lows[di - 1] == "on" {
+                if after_on {
                     let day_after = di + 1 < lows.len() && !taken[di + 1] && dt_parse_ordinal_day(lows[di + 1]) is .Some
                     if day_after || std.text.is_ascii_digit(lows[di].byte(0)) || dt_month_from_name(lows[di]) is .Some {
                         spans.invalid_date = true
@@ -580,12 +622,31 @@ priv fn cal_parse_input(raw: str, now_s: i64, tz_offset_s: i64, mut spans: CalSp
             }
             CalDate.Hit { z, n } => {
                 for x: u64 in 0..n { taken[di + x] = true }
-                if di > 0 && !taken[di - 1] && lows[di - 1] == "on" { taken[di - 1] = true }
+                if after_on && !taken[di - 1] { taken[di - 1] = true }
                 if explicit_day is .None {
                     spans.date = cal_span(words, offset, di, n)
                     explicit_day = .Some(z)
                 }
                 di = di + n
+            }
+        }
+    }
+    if explicit_day is .None {
+        for si: u64 in 0..words.len() {
+            if taken[si] || !cal_is_slash_pair(lows[si]) { continue }
+            match cal_numeric_date(lows[si], earliest) {
+                CalDate.Bad => {
+                    spans.invalid_date = true
+                    return .None
+                }
+                CalDate.Miss => (),
+                CalDate.Hit { z, n } => {
+                    if explicit_day is .None {
+                        for x: u64 in 0..n { taken[si + x] = true }
+                        spans.date = cal_span(words, offset, si, n)
+                        explicit_day = .Some(z)
+                    }
+                }
             }
         }
     }

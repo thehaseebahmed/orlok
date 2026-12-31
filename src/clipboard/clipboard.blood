@@ -58,6 +58,8 @@ pub struct ClipEntry {
     pub rtf: str = ""
     /// HTML copied with the text, "" when there was none or it was over `CLIP_RICH_MAX_BYTES`.
     pub html: str = ""
+    /// Session-only resolved local image path for a plain-text clip; never persisted or evicted.
+    pub preview_image_path: str = ""
 }
 
 /// Opt-in clipboard ring kept newest first; display filters float pinned entries to the top.
@@ -77,6 +79,12 @@ pub struct ClipboardHistory {
     pub skipped_rows: u64 = 0
     /// True when an existing `clipboard.tsv` could not be read (blocks saves and orphan cache sweep).
     pub read_failed: bool = false
+    /// Non-empty when `clipboard.tsv` is encrypted and could not be unlocked (also sets `read_failed`).
+    pub locked_reason: str = ""
+    /// True when `clipboard.tsv` on disk uses the `SBCE1\0` encrypted envelope.
+    pub encrypted_on_disk: bool = false
+    /// True when `clipboard.tsv` was absent on disk at load (keeps encrypted orphan images intact).
+    pub index_missing: bool = false
 }
 
 priv fn clip_kind_label(k: ClipKind) -> str {
@@ -236,7 +244,7 @@ priv fn clip_make_entry(id: ClipId, text: str, now_s: i64) -> ClipEntry {
     let (char_count, line_count) = clip_char_and_line_count(text)
     let kind = classify_clip_text(text)
     let link_meta = if kind is ClipKind.Link { link_parse_tier0(text) } else { LinkPreview {} }
-    let lower = if kind is ClipKind.Link { clip_link_lower(text, link_meta) } else { std.text.lower(text) }
+    let lower = if kind is ClipKind.Link { clip_link_lower(text, link_meta) } else { idx_lower(text) }
     ClipEntry {
         id,
         text: text.clone(),
@@ -252,7 +260,7 @@ priv fn clip_make_entry(id: ClipId, text: str, now_s: i64) -> ClipEntry {
 
 priv fn clip_image_lower(img_w: u32, img_h: u32, ocr_text: str) -> str {
     if ocr_text.len() > 0 {
-        std.text.lower("image ${img_w}x${img_h} $ocr_text")
+        idx_lower("image ${img_w}x${img_h} $ocr_text")
     } else {
         std.text.lower("image ${img_w}x${img_h}")
     }
@@ -565,6 +573,11 @@ pub fn ClipboardHistory.set_link_preview(mut h: ClipboardHistory, url: str, meta
     let updated = false
     for i: u64 in 0..h.items.len() {
         if (h.items[i].kind is ClipKind.Link) && lp_normalize_fetch_url(h.items[i].text) == target {
+            if (meta.status is LinkPreviewStatus.Failed) && (h.items[i].link_meta.status is LinkPreviewStatus.Ready) {
+                // Preserve the saved title, picture, search blob, and fetch time when a refresh fails.
+                h.items[i].link_meta.refresh_failed_at_s = meta.fetched_at_s
+                continue
+            }
             h.items[i].link_meta = meta.clone()
             h.items[i].lower = clip_link_lower(h.items[i].text, h.items[i].link_meta)
             updated = true

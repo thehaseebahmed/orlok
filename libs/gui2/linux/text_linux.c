@@ -646,11 +646,39 @@ static uint32_t emit_shaped(
         else if (align == 2u) pen_x = box_x_px + (box_w_px - total_w_px);
     }
 
+    bool rtl_trunc = need_trunc && run.dir == HB_DIRECTION_RTL;
+    uint32_t start_i = 0u;
+    if (rtl_trunc) {
+        // Visual order is left-to-right, so an RTL line begins on the right: keep whole trailing
+        // visual clusters that fit and place the ellipsis on the left where the end was cut.
+        float avail_w = fmaxf(0.0f, box_w_px - ell_w);
+        float kept_w = 0.0f;
+        start_i = run.count;
+        while (start_i > 0u) {
+            uint32_t cl = sb_shaped_at(&run, fs, start_i - 1u).cluster;
+            uint32_t j = start_i;
+            float cw = 0.0f;
+            while (j > 0u && sb_shaped_at(&run, fs, j - 1u).cluster == cl) {
+                j--;
+                cw += sb_shaped_at(&run, fs, j).x_adv;
+            }
+            if (kept_w + cw > avail_w) break;
+            kept_w += cw;
+            start_i = j;
+        }
+        if (align == 2u) pen_x = box_x_px + fmaxf(0.0f, box_w_px - (ell_w + kept_w));
+        else if (align == 1u) pen_x = box_x_px + fmaxf(0.0f, (box_w_px - (ell_w + kept_w)) * 0.5f);
+        if (ell_gid && gn < glyph_cap) {
+            gn = push_glyph_inst(t, fs, ell_gid, pen_x, baseline_px, col, clip_ix, out_glyphs, glyph_start, gn);
+            pen_x += ell_w;
+        }
+    }
+
     float limit_x = box_x_px + box_w_px - ell_w;
 
-    for (uint32_t i = 0u; i < run.count && gn < glyph_cap; i++) {
+    for (uint32_t i = start_i; i < run.count && gn < glyph_cap; i++) {
         SbShapedGlyph sg = sb_shaped_at(&run, fs, i);
-        if (need_trunc && pen_x + sg.x_adv > limit_x) {
+        if (need_trunc && !rtl_trunc && pen_x + sg.x_adv > limit_x) {
             if (ell_gid && gn < glyph_cap) {
                 gn = push_glyph_inst(t, fs, ell_gid, pen_x, baseline_px, col, clip_ix, out_glyphs, glyph_start, gn);
             }

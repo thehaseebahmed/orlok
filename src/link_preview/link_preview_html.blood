@@ -40,7 +40,8 @@ priv fn lp_decode_num_entity(src: str, start: u64, lim: u64) -> Option<(u32, u64
         }
     }
     if digits > 0 && q < lim && src.byte(q) == ';' && cp >= 0x20 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff) {
-        .Some((cp, q + 1))
+        let mapped = if cp >= 0x80 && cp <= 0x9f { LP_CP1252_C1[(cp - 0x80).to_u64()].to_u32() } else { cp }
+        .Some((mapped, q + 1))
     } else {
         .None
     }
@@ -386,33 +387,52 @@ priv fn lp_ascii_find_ci(s: str, lower_lit: str, from: u64) -> Option<u64> {
     .None
 }
 
+/// Scan attributes in `html[start..end]` sequentially so quoted values are skipped and missing
+/// whitespace after a closing quote (e.g. `property="og:title"content="..."`) is still accepted.
 priv fn lp_html_attr(html: str, start: u64, end: u64, attr_lower: str) -> Option<str> {
-    let alen = attr_lower.len()
-    for p in start..end {
-        let boundary = p == start || std.text.is_ascii_space(html.byte(p - 1))
-        if !boundary || end - p <= alen + 1 || !lp_ascii_eq_ci_at(html, p, attr_lower) { continue }
-        let q = p + alen
-        while q < end && std.text.is_ascii_space(html.byte(q)) { q = q + 1 }
-        if q >= end || html.byte(q) != '=' { continue }
-        q = q + 1
-        while q < end && std.text.is_ascii_space(html.byte(q)) { q = q + 1 }
-        if q >= end { return .None }
-        let qb = html.byte(q)
-        let quote: u8 = if qb == '"' || qb == '\'' {
-            q = q + 1
-            qb
-        } else {
-            0
+    let p = start
+    while p < end {
+        while p < end && (std.text.is_ascii_space(html.byte(p)) || html.byte(p) == '/') { p = p + 1 }
+        if p >= end { break () }
+        let ns = p
+        while p < end {
+            let b = html.byte(p)
+            if std.text.is_ascii_space(b) || b == '=' || b == '/' || b == '>' { break () }
+            p = p + 1
         }
-        let vs = q
-        while q < end {
-            let cb = html.byte(q)
+        let ne = p
+        if ne == ns { p = p + 1; continue }
+        while p < end && std.text.is_ascii_space(html.byte(p)) { p = p + 1 }
+        if p >= end || html.byte(p) != '=' { continue }
+        p = p + 1
+        while p < end && std.text.is_ascii_space(html.byte(p)) { p = p + 1 }
+        if p >= end { return .None }
+        let qb = html.byte(p)
+        let quote: u8 = if qb == '"' || qb == '\'' { p = p + 1; qb } else { 0 }
+        let vs = p
+        while p < end {
+            let cb = html.byte(p)
             if (quote != 0 && cb == quote) || (quote == 0 && (std.text.is_ascii_space(cb) || cb == '>')) { break () }
-            q = q + 1
+            p = p + 1
         }
-        return .Some(html[vs..q].clone())
+        let ve = p
+        if quote != 0 && p < end && html.byte(p) == quote { p = p + 1 }
+        if ne - ns == attr_lower.len() && lp_ascii_eq_ci_at(html, ns, attr_lower) {
+            return .Some(html[vs..ve].clone())
+        }
     }
     .None
+}
+
+/// Accept only `https://` or single-slash root-relative image URLs; return `""` for `http://` and `//`.
+priv fn lp_resolve_og_img(raw: str, base_host: str) -> str {
+    if std.text.starts_with(raw, "https://") {
+        lp_clip(raw, 511)
+    } else if raw.len() >= 1 && raw.byte(0) == '/' && !(raw.len() >= 2 && raw.byte(1) == '/') && base_host.len() > 0 {
+        lp_clip("https://$base_host$raw", 511)
+    } else {
+        ""
+    }
 }
 
 /// Find the closing `>` of a tag starting at `lt`, ignoring `>` inside quoted attribute values.
@@ -441,6 +461,7 @@ priv fn lp_parse_og_html(html: str, base_host: str) -> Option<LpMeta> {
     let tw_desc = ""
     let meta_desc = ""
     let og_site = ""
+    let og_img_sec = ""
     let og_img = ""
     let tw_img = ""
     let author = ""
@@ -481,8 +502,9 @@ priv fn lp_parse_og_html(html: str, base_host: str) -> Option<LpMeta> {
                 else if k == "twitter:description" && tw_desc.len() == 0 { tw_desc = dec }
                 else if k == "description" && meta_desc.len() == 0 { meta_desc = dec }
                 else if k == "og:site_name" && og_site.len() == 0 { og_site = lp_clip(dec, 95) }
-                else if (k == "og:image:secure_url" || k == "og:image") && og_img.len() == 0 { og_img = dec }
-                else if (k == "twitter:image" || k == "twitter:image:src") && tw_img.len() == 0 { tw_img = dec }
+                else if k == "og:image:secure_url" && og_img_sec.len() == 0 { og_img_sec = lp_resolve_og_img(dec, base_host) }
+                else if k == "og:image" && og_img.len() == 0 { og_img = lp_resolve_og_img(dec, base_host) }
+                else if (k == "twitter:image" || k == "twitter:image:src") && tw_img.len() == 0 { tw_img = lp_resolve_og_img(dec, base_host) }
                 else if (k == "author" || k == "article:author") && author.len() == 0 { author = lp_clip(dec, 95) }
             }
         }
@@ -492,12 +514,7 @@ priv fn lp_parse_og_html(html: str, base_host: str) -> Option<LpMeta> {
     let best_t = if og_title.len() > 0 { og_title } else if tw_title.len() > 0 { tw_title } else { doc_title }
     if best_t.len() == 0 { return .None }
     let best_d = if og_desc.len() > 0 { og_desc } else if tw_desc.len() > 0 { tw_desc } else { meta_desc }
-    let best_img = if og_img.len() > 0 { og_img } else { tw_img }
-    let thumb_url = if std.text.starts_with(best_img, "https://") {
-        lp_clip(best_img, 511)
-    } else if best_img.len() >= 1 && best_img.byte(0) == '/' && !(best_img.len() >= 2 && best_img.byte(1) == '/') && base_host.len() > 0 {
-        lp_clip("https://$base_host$best_img", 511)
-    } else { "" }
+    let thumb_url = if og_img_sec.len() > 0 { og_img_sec } else if og_img.len() > 0 { og_img } else { tw_img }
     .Some(LpMeta {
             card: LP_CARD_ARTICLE,
             site_name: if og_site.len() > 0 { og_site } else { lp_clip(lp_strip_www(base_host), 95) },

@@ -18,6 +18,8 @@ pub struct TimerItem {
     pub kind: TimerKind = TimerKind.Countdown
     /// Cumulative elapsed seconds recorded at each lap (Stopwatch only).
     pub laps: Vec<i64> = []
+    /// Cached local UTC offset at `ends_s` for DST-accurate display (not persisted).
+    pub due_tz_s: Option<i64> = .None
 }
 
 pub struct TimersState {
@@ -91,9 +93,14 @@ priv fn timer_format_duration(secs: i64) -> str {
     }
 }
 
+/// Local wall clock ("4:43 PM" or "16:43") honoring `fmt.hour24`.
+priv fn timer_format_wall_clock_in(epoch_s: i64, tz_offset_s: i64, fmt: LocaleFormat) -> str {
+    dt_clock_in(dt_floor_div(epoch_s + tz_offset_s, 60), fmt)
+}
+
 /// Local 12-hour wall clock with AM/PM ("4:43 PM") from epoch seconds and tz offset.
 priv fn timer_format_wall_clock(epoch_s: i64, tz_offset_s: i64) -> str {
-    dt_clock12(dt_floor_div(epoch_s + tz_offset_s, 60))
+    timer_format_wall_clock_in(epoch_s, tz_offset_s, LocaleFormat {})
 }
 
 /// The unit a run ends with, in seconds; a number with no unit reads as minutes.
@@ -105,6 +112,15 @@ priv fn timer_unit_secs(s: str, at: u64, end: u64) -> Option<i64> {
         "m" | "min" | "mins" | "minute" | "minutes" => Option<i64>.Some(60),
         "h" | "hr" | "hrs" | "hour" | "hours" => Option<i64>.Some(3600),
         _ => Option<i64>.None,
+    }
+}
+
+/// Calendar-scale duration units that a countdown must reject instead of reading as bare minutes.
+priv fn timer_is_long_unit(s: str, at: u64, end: u64) -> bool {
+    match std.text.lower(s[at..end]) {
+        "d" | "day" | "days" | "w" | "wk" | "wks" | "week" | "weeks"
+            | "mo" | "mos" | "month" | "months" | "y" | "yr" | "yrs" | "year" | "years" => true
+        _ => false
     }
 }
 
@@ -163,13 +179,15 @@ priv fn timer_scan_run(s: str, at: u64) -> Option<(i64, u64, i64, bool)> {
     let num_end: u64 = int_end
     let frac_num: i64 = 0
     let frac_den: i64 = 1
-    if num_end < s.len() && s.byte(num_end) == '.' {
+    let dec_comma = num_end + 1 < s.len() && s.byte(num_end) == ',' && std.text.is_ascii_digit(s.byte(num_end + 1))
+    if num_end < s.len() && (s.byte(num_end) == '.' || dec_comma) {
         let (fn_val, f_end) = timer_read_digits(s, num_end + 1) ?? return .None
         frac_num = fn_val
         for _ in 0..(f_end - (num_end + 1)) { frac_den = frac_den * 10 }
         num_end = f_end
     }
-    if num_end < s.len() && (s.byte(num_end) == '.' || s.byte(num_end) == ':') {
+    let more_comma = num_end + 1 < s.len() && s.byte(num_end) == ',' && std.text.is_ascii_digit(s.byte(num_end + 1))
+    if num_end < s.len() && (s.byte(num_end) == '.' || s.byte(num_end) == ':' || more_comma) {
         return .None
     }
     let u_start: u64 = skip_spaces(s, num_end)
@@ -184,7 +202,7 @@ priv fn timer_scan_run(s: str, at: u64) -> Option<(i64, u64, i64, bool)> {
     } else if u_end > u_start && (u_end == s.len() || std.text.is_ascii_space(s.byte(u_end)) || timer_is_sep_at(s, u_end)) {
         match timer_unit_secs(s, u_start, u_end) {
             .Some(m) => (m, u_end, true)
-            .None => (60, num_end, false)
+            .None => if timer_is_long_unit(s, u_start, u_end) { return .None } else { (60, num_end, false) }
         }
     } else {
         (60, num_end, false)

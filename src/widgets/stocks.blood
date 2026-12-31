@@ -63,9 +63,9 @@ priv fn stock_range_caption(r: StockRange) -> str {
     }
 }
 
-priv fn stock_range_axis_labels(r: StockRange) -> [str; 4] {
+priv fn stock_range_axis_labels(r: StockRange, fmt: LocaleFormat) -> [str; 4] {
     match r {
-        StockRange.D1 => ["9:30a", "11:30a", "1:30p", "4:00p"]
+        StockRange.D1 => if fmt.hour24 { ["09:30", "11:30", "13:30", "16:00"] } else { ["9:30a", "11:30a", "1:30p", "4:00p"] }
         StockRange.W1 => ["5d ago", "3d ago", "Yesterday", "Now"]
         StockRange.M1 => ["4w ago", "3w ago", "1w ago", "Now"]
         StockRange.M3 => ["3m ago", "2m ago", "1m ago", "Now"]
@@ -82,10 +82,17 @@ priv fn stock_has_intraday_times(q: StockQuote) -> bool {
 
 /// Format a Unix timestamp shifted by the exchange's UTC offset as compact 12-hour time (`9:30a`, `4:00p`).
 priv fn stock_fmt_axis_time(epoch_s: i64, gmt_offset_s: i64) -> str {
+    stock_fmt_axis_time_in(epoch_s, gmt_offset_s, LocaleFormat {})
+}
+
+/// Format a Unix timestamp shifted by the exchange's UTC offset using `fmt.hour24`
+/// (`15:30` for 24-hour regions, `3:30p` for 12-hour regions).
+priv fn stock_fmt_axis_time_in(epoch_s: i64, gmt_offset_s: i64, fmt: LocaleFormat) -> str {
     let rem = (epoch_s % 86_400 + gmt_offset_s % 86_400) % 86_400
     let sod = if rem < 0 { rem + 86_400 } else { rem }
     let h24 = sod / 3_600
     let min = (sod % 3_600) / 60
+    if fmt.hour24 { return "${fmt_pad2(h24.to_u64())}:${fmt_pad2(min.to_u64())}" }
     let suffix = if h24 >= 12 { "p" } else { "a" }
     let h12 = if h24 % 12 == 0 { 12 } else { h24 % 12 }
     let ms = if min < 10 { "0${min}" } else { "${min}" }
@@ -94,18 +101,23 @@ priv fn stock_fmt_axis_time(epoch_s: i64, gmt_offset_s: i64) -> str {
 
 /// Four evenly spaced X-axis labels for `q`, using Yahoo's exchange-local timestamps for 1D when present.
 priv fn stock_axis_labels(q: StockQuote, r: StockRange) -> [str; 4] {
+    stock_axis_labels_in(q, r, LocaleFormat {})
+}
+
+/// Locale-aware form of `stock_axis_labels`.
+priv fn stock_axis_labels_in(q: StockQuote, r: StockRange, fmt: LocaleFormat) -> [str; 4] {
     if r is StockRange.D1 && stock_has_intraday_times(q) {
         let t0 = q.timestamps[0]
         let t1 = q.timestamps[q.timestamps.len() - 1]
         let step = (t1 - t0) / 3
         return [
-            stock_fmt_axis_time(t0, q.gmt_offset_s),
-            stock_fmt_axis_time(t0 + step, q.gmt_offset_s),
-            stock_fmt_axis_time(t1 - step, q.gmt_offset_s),
-            stock_fmt_axis_time(t1, q.gmt_offset_s),
+            stock_fmt_axis_time_in(t0, q.gmt_offset_s, fmt),
+            stock_fmt_axis_time_in(t0 + step, q.gmt_offset_s, fmt),
+            stock_fmt_axis_time_in(t1 - step, q.gmt_offset_s, fmt),
+            stock_fmt_axis_time_in(t1, q.gmt_offset_s, fmt),
         ]
     }
-    stock_range_axis_labels(r)
+    stock_range_axis_labels(r, fmt)
 }
 
 /// Normalized horizontal position (`0..=1`) for point `i`, respecting 1D timestamp spacing (e.g. lunch breaks).
@@ -226,49 +238,56 @@ priv fn stock_pow10_i64(decimals: u8) -> i64 {
 /// Pence-quoted London listings (`GBp`/`GBX`) keep sub-penny precision with a `p` suffix
 /// (`12595, 2` -> `"125.95p"`) instead of a pound sign.
 priv fn stock_fmt_price(val: i64, decimals: u8, ccy: str) -> str {
+    stock_fmt_price_in(val, decimals, ccy, LocaleFormat {})
+}
+
+/// Locale-aware form of `stock_fmt_price`, grouping digits and decimals with `fmt.numbers`.
+priv fn stock_fmt_price_in(val: i64, decimals: u8, ccy: str, fmt: LocaleFormat) -> str {
     let sign = if val < 0 { "-" } else { "" }
+    let amt = stock_fmt_amount_in(val, decimals, fmt.numbers)
     if stock_is_pence(ccy) {
-        return "${sign}${stock_fmt_amount(val, decimals)}p"
+        return "${sign}${amt}p"
     }
-    "${sign}${stock_currency_prefix(ccy)}${stock_fmt_amount(val, decimals)}"
+    "${sign}${stock_currency_prefix(ccy)}${amt}"
 }
 
 priv fn stock_fmt_amount(val: i64, decimals: u8) -> str {
+    stock_fmt_amount_in(val, decimals, NumberStyle.CommaDot)
+}
+
+priv fn stock_fmt_amount_in(val: i64, decimals: u8, style: NumberStyle) -> str {
     let d: u8 = std.num.clamp(decimals, 2, STOCK_MAX_DECIMALS)
     let scale = stock_pow10_i64(d)
     let abs_v: i64 = if val < 0 { 0 - val } else { val }
     let whole: i64 = abs_v / scale
     let frac: i64 = abs_v % scale
-    let raw_w: str = "${whole}"
-    let grouped: str = ""
-    let wn = raw_w.len()
-    for i: u64 in 0..wn {
-        if i > 0 && ((wn - i) % 3) == 0 { grouped = "${grouped}," }
-        grouped = "${grouped}${raw_w[i..(i + 1)]}"
-    }
     let raw_f: str = "${frac}"
     let pad_n = d.to_u64() - raw_f.len()
     let fbuf = if pad_n > 0 { "${std.text.repeat("0", pad_n)}${raw_f}" } else { raw_f }
     let fend = fbuf.len()
     while fend > 2 && fbuf.byte(fend - 1) == '0' { fend = fend - 1 }
-    "${grouped}.${fbuf[0..fend]}"
+    locale_group_number("${whole}.${fbuf[0..fend]}", style)
 }
 
 /// Format share/coin trading volume cleanly (`42840000` -> `"42.8M"`, `1250000000` -> `"1.25B"`).
 priv fn stock_fmt_volume(vol: i64) -> str {
+    stock_fmt_volume_in(vol, LocaleFormat {})
+}
+
+priv fn stock_fmt_volume_in(vol: i64, fmt: LocaleFormat) -> str {
     if vol <= 0 { return "—" }
     if vol >= 1000000000 {
         let t = (vol / 10000000)
         let w = t / 100
         let f = t % 100
         let fs = if f < 10 { "0${f}" } else { "${f}" }
-        "${w}.${fs}B"
+        "${locale_group_number("${w}.${fs}", fmt.numbers)}B"
     } else if vol >= 1000000 {
         let t = (vol / 100000)
-        "${t / 10}.${t % 10}M"
+        "${locale_group_number("${t / 10}.${t % 10}", fmt.numbers)}M"
     } else if vol >= 1000 {
         let t = (vol / 100)
-        "${t / 10}.${t % 10}K"
+        "${locale_group_number("${t / 10}.${t % 10}", fmt.numbers)}K"
     } else {
         "${vol}"
     }
@@ -276,6 +295,10 @@ priv fn stock_fmt_volume(vol: i64) -> str {
 
 /// Format daily/range change (`"▲ +$4.12 (+1.59%)"` / `"▼ -$1.05 (-0.40%)"`) plus `(is_up, is_down)`.
 priv fn stock_fmt_delta(price_c: i64, prev_c: i64, decimals: u8, ccy: str) -> (str, bool, bool) {
+    stock_fmt_delta_in(price_c, prev_c, decimals, ccy, LocaleFormat {})
+}
+
+priv fn stock_fmt_delta_in(price_c: i64, prev_c: i64, decimals: u8, ccy: str, fmt: LocaleFormat) -> (str, bool, bool) {
     let diff = price_c - prev_c
     let is_up = diff > 0
     let is_down = diff < 0
@@ -290,9 +313,10 @@ priv fn stock_fmt_delta(price_c: i64, prev_c: i64, decimals: u8, ccy: str) -> (s
     let pf = pct_x100 % 100
     let pfx_sign = if is_up { "+" } else if is_down { "-" } else { "" }
     let pf_s = if pf < 10 { "0${pf}" } else { "${pf}" }
-    let amt = stock_fmt_price(abs_diff, decimals, ccy)
+    let amt = stock_fmt_price_in(abs_diff, decimals, ccy, fmt)
+    let pct = locale_group_number("${pw}.${pf_s}", fmt.numbers)
     let arrow = if is_up { "▲ " } else if is_down { "▼ " } else { "" }
-    ("${arrow}${pfx_sign}${amt} (${pfx_sign}${pw}.${pf_s}%)", is_up, is_down)
+    ("${arrow}${pfx_sign}${amt} (${pfx_sign}${pct}%)", is_up, is_down)
 }
 
 /// Map US share-class tickers (`BRK.B`, `BF.B`) to Yahoo Finance's hyphenated spelling (`BRK-B`,
@@ -454,8 +478,8 @@ priv fn stock_demo_quote(sym: str, range: StockRange, now_s: i64) -> StockQuote 
 }
 
 /// Contextual ⌘K actions for an inline `$TICKER` stock quote row.
-priv fn build_stock_root_actions(idle: bool) -> Vec<RowAction> {
-    let primary = if idle {
+priv fn build_stock_root_actions(no_price: bool) -> Vec<RowAction> {
+    let primary = if no_price {
         act_make(RowActionKind.RefreshQuote, "Fetch Quote", "arrow.clockwise", "↵")
     } else {
         act_make(RowActionKind.CopyResult, "Copy Price", "doc.on.doc", "↵")
@@ -468,11 +492,15 @@ priv fn build_stock_root_actions(idle: bool) -> Vec<RowAction> {
 
 /// Build the leading `DisplayRow` for a `$TICKER` stock lookup in Root search.
 priv fn stock_build_root_row(q: StockQuote, sym: str) -> DisplayRow {
+    stock_build_root_row_in(q, sym, LocaleFormat {})
+}
+
+priv fn stock_build_root_row_in(q: StockQuote, sym: str, fmt: LocaleFormat) -> DisplayRow {
     let url = stock_yahoo_url(sym)
     match q.status {
         StockStatus.Ready => {
-            let price = stock_fmt_price(q.price_cents, q.decimals, q.currency)
-            let (delta, _, _) = stock_fmt_delta(q.price_cents, q.prev_close_cents, q.decimals, q.currency)
+            let price = stock_fmt_price_in(q.price_cents, q.decimals, q.currency, fmt)
+            let (delta, _, _) = stock_fmt_delta_in(q.price_cents, q.prev_close_cents, q.decimals, q.currency, fmt)
             DisplayRow {
                 kind: DisplayRowKind.Stock,
                 title: price.clone(),
@@ -490,7 +518,7 @@ priv fn stock_build_root_row(q: StockQuote, sym: str) -> DisplayRow {
             subtitle: "Fetching live quote…",
             answer_from: sym.clone(),
             kind_label: sym.clone(),
-            copy_text: sym.clone(),
+            copy_text: "",
             url,
             sf_symbol: "chart.line.uptrend.xyaxis",
         }
@@ -500,7 +528,7 @@ priv fn stock_build_root_row(q: StockQuote, sym: str) -> DisplayRow {
             subtitle: if q.error_msg.len() > 0 { q.error_msg.clone() } else { "Quote unavailable" },
             answer_from: sym.clone(),
             kind_label: sym.clone(),
-            copy_text: sym.clone(),
+            copy_text: "",
             url,
             sf_symbol: "chart.line.uptrend.xyaxis",
         }

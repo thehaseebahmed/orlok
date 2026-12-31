@@ -229,14 +229,28 @@ priv fn app_template_form_key(mut st: LauncherState, mut vs: LauncherViewState, 
         st.dirty = true
     } else if key == KEY_BACKSPACE {
         let _ = app_clear_system_confirm(mut st)
-        TemplateFormState.backspace(mut st.overlay.tpl_form, m)
+        TemplateFormState.backspace(mut st.overlay.tpl_form, m, st.platform)
+        st.dirty = true
+    } else if key == KEY_DELETE {
+        let _ = app_clear_system_confirm(mut st)
+        TemplateFormState.delete_forward(mut st.overlay.tpl_form, m, st.platform)
+        st.dirty = true
+    } else if (key == KEY_HOME || key == KEY_END) && !m.cmd && !m.alt && !m.ctrl {
+        TemplateFormState.move_line_edge(mut st.overlay.tpl_form, key == KEY_END, m)
         st.dirty = true
     } else if key == KEY_LEFT || key == KEY_RIGHT {
-        TemplateFormState.move_cursor(mut st.overlay.tpl_form, key == KEY_RIGHT, m)
+        TemplateFormState.move_cursor(mut st.overlay.tpl_form, key == KEY_RIGHT, m, st.platform)
         st.dirty = true
     } else if m.cmd && key == 'a' {
         TemplateFormState.select_all(mut st.overlay.tpl_form)
         st.dirty = true
+    } else if m.only_cmd() && key == 'x' {
+        let txt = TemplateFormState.cut_selection(mut st.overlay.tpl_form)
+        if txt.len() > 0 {
+            let _ = app_clear_system_confirm(mut st)
+            app_copy_to_clipboard(mut st, host, txt, "Cut", now_ns)
+            st.dirty = true
+        }
     } else if m.cmd && key == 'c' {
         let txt = TemplateFormState.selected_text(st.overlay.tpl_form)
         if txt.len() > 0 { app_copy_to_clipboard(mut st, host, txt, "Copied", now_ns) }

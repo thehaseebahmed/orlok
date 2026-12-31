@@ -93,3 +93,23 @@ ensure_std_store() {
   fi
   export BLOOD_STD_STORE="$store"
 }
+
+# Blood 0.0.28 invokes bare `tar` to inspect and unpack .zip FFI archives on
+# Windows, expecting System32's bsdtar. Under Git Bash, /usr/bin/tar (GNU tar)
+# comes first on PATH and rejects .zip files. Prepend System32 only for the
+# compiler invocation so caller shell scripts keep GNU find and sort.
+run_blood() {
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+      local sys32="/c/Windows/System32"
+      if [ -n "${SYSTEMROOT:-}" ] && command -v cygpath >/dev/null 2>&1; then
+        sys32="$(cygpath -u "$SYSTEMROOT")/System32"
+      fi
+      if [ -f "$sys32/tar.exe" ]; then
+        PATH="$sys32:$PATH" "$BLOOD" "$@"
+        return
+      fi
+      ;;
+  esac
+  "$BLOOD" "$@"
+}

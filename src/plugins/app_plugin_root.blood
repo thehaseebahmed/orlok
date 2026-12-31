@@ -58,11 +58,7 @@ priv fn plugin_root_spawn(
         trigger: trigger.clone(),
         plugin: plugin.Info { slug: slug.clone(), version: version.clone() },
         selection: .None,
-        env: plugin.Env {
-            platform: plugin_abi_platform(st.platform),
-            theme: plugin_abi_theme(st),
-            reduced_motion: st.panel.reduced_motion,
-        },
+        env: plugin_abi_env(st),
         now_ms: turn.now_ms,
         mono_ms: turn.mono_ms,
         last_trap: .None,
@@ -95,6 +91,7 @@ priv fn plugin_root_drain_outcome(
 ) -> (bool, bool, bool) needs { AppServices, std.sys.Clock } {
     let follow_ups: Vec<plugin.Event> = []
     let want_hide = false
+    let open_failed = false
     let want_yield = false
     for eff in outcome.effects {
         match eff {
@@ -142,7 +139,12 @@ priv fn plugin_root_drain_outcome(
                 if done is .Some(ev) { follow_ups.push(ev) }
             }
             .Toast { message } => plugin_root_toast(mut st, host, ctx.title, ctx.slug, message, now_ns)
-            .OpenUrl { url } => { let _ = Extensions.open_url(url) }
+            .OpenUrl { url } => {
+                if !Extensions.open_url(url) {
+                    open_failed = true
+                    plugin_root_toast(mut st, host, ctx.title, ctx.slug, "Couldn't open link", now_ns)
+                }
+            }
             .ClosePanel => {
                 if st.visible { want_hide = true }
             }
@@ -162,13 +164,13 @@ priv fn plugin_root_drain_outcome(
                     let (ok, sub_hide, sub_yield) = plugin_root_drain_outcome(mut st, host, ctx, mut inst, mut req_map, next_out, now_ns, depth + 1)
                     if sub_hide { want_hide = true }
                     if sub_yield { want_yield = true }
-                    if !ok { return (false, want_hide, want_yield) }
+                    if !ok { return (false, want_hide && !open_failed, want_yield) }
                 }
-                .Err(_) => return (false, want_hide, want_yield)
+                .Err(_) => return (false, want_hide && !open_failed, want_yield)
             }
         }
     }
-    (true, want_hide, want_yield)
+    (true, want_hide && !open_failed, want_yield)
 }
 
 priv fn plugin_root_close_inline_entry(mut st: LauncherState, host: HostHandle, mut p: InlineProvider) needs { Http, Store } {
@@ -528,7 +530,24 @@ priv fn app_plugin_inline_send_action(
     }
 }
 
-/// Activate the first non-destructive action on a `PluginInline` Root row (`Return` / click).
+/// Trigger an inline Root plugin action, arming Root's two-step confirmation when `confirm` is set or `destructive` is true.
+priv fn app_plugin_inline_trigger_action(
+    mut st: LauncherState,
+    host: HostHandle,
+    uri_key: str,
+    action_id: str,
+    item_id: str,
+    now_ns: u64,
+) needs { AppServices, std.sys.Clock } {
+    let .Some(act) = plugin_inline_find_action(st.live.plugin_root, uri_key, item_id, action_id) else {
+        let _ = app_clear_system_confirm(mut st)
+        return ()
+    }
+    if app_try_arm_plugin_inline_confirm(mut st, uri_key, item_id, act, now_ns) { return () }
+    app_plugin_inline_send_action(mut st, host, uri_key, action_id, item_id, now_ns)
+}
+
+/// Activate an armed confirmation or the first non-destructive action on a `PluginInline` Root row (`Return` / click).
 priv fn app_plugin_inline_activate(
     mut st: LauncherState,
     host: HostHandle,
@@ -536,10 +555,18 @@ priv fn app_plugin_inline_activate(
     item_id: str,
     now_ns: u64,
 ) needs { AppServices, std.sys.Clock } {
+    if st.overlay.confirm_plugin is .Some(armed) && armed.uri_key == uri_key && armed.item_id == item_id {
+        if st.overlay.confirm_until_ns > 0 && now_ns <= st.overlay.confirm_until_ns {
+            let action_id = armed.action_id.clone()
+            app_plugin_inline_trigger_action(mut st, host, uri_key, action_id, item_id, now_ns)
+            return ()
+        }
+        let _ = app_clear_system_confirm(mut st)
+    }
     let .Some((action_id, target_id, _)) = plugin_inline_primary_action(st.live.plugin_root, uri_key, item_id) else {
         return ()
     }
-    app_plugin_inline_send_action(mut st, host, uri_key, action_id, target_id, now_ns)
+    app_plugin_inline_trigger_action(mut st, host, uri_key, action_id, target_id, now_ns)
 }
 
 /// Dispatch a `⌘K` `RowActionKind.PluginAction { index }` chosen on a `PluginInline` Root row.
@@ -552,7 +579,28 @@ priv fn app_plugin_inline_action(
     let i = index.to_u64()
     if i >= st.live.plugin_root.inline_menu_actions.len() { return () }
     let (uri_key, action_id, item_id) = st.live.plugin_root.inline_menu_actions[i].clone()
-    app_plugin_inline_send_action(mut st, host, uri_key, action_id, item_id, now_ns)
+    app_plugin_inline_trigger_action(mut st, host, uri_key, action_id, item_id, now_ns)
+}
+
+/// Run the first inline plugin action whose shortcut matches `(key, mods)` on the selected Root row.
+priv fn app_plugin_inline_try_shortcut(
+    mut st: LauncherState,
+    host: HostHandle,
+    key: u32,
+    mods: KeyMods,
+    is_repeat: bool,
+    now_ns: u64,
+) -> bool needs { AppServices, std.sys.Clock } {
+    if !(root_selected_kind(st) is .Some(DisplayRowKind.PluginInline)) { return false }
+    let uri_key = st.rows[st.selected].plugin_uri.clone()
+    let item_id = st.rows[st.selected].plugin_item_id.clone()
+    if plugin_inline_shortcut_action(st.live.plugin_root, uri_key, item_id, key, mods) is .Some((action_id, target_id, _)) {
+        if !is_repeat {
+            app_plugin_inline_trigger_action(mut st, host, uri_key, action_id, target_id, now_ns)
+        }
+        return true
+    }
+    false
 }
 
 /// Route an `HttpEvent` for a non-view plugin `instance_id` (inline provider or widget refresh).

@@ -20,6 +20,7 @@
 #include <string.h>
 #include <wchar.h>
 #include "switchblade_abi.h"
+#include "clip_blob_mem.h"
 
 // ============================================================================
 // Limits (mirroring os_linux_clip.c / desktop_clip_mac.m)
@@ -1672,8 +1673,10 @@ uint64_t switchblade_mac_clipboard_poll_image(uint64_t host, const uint8_t *dir,
         free(png);
         return 0u;
     }
-    bool wrote = switchblade_mac_write_private_file((const uint8_t *)path, (uint64_t)pwrote,
-                                                   png, (uint64_t)png_len) != 0u;
+    bool wrote = (sb_clip_blob_capture_enabled() && sb_clip_blob_is_clip_image_path(path, (size_t)pwrote))
+        ? sb_clip_blob_put(path, (size_t)pwrote, png, png_len)
+        : (switchblade_mac_write_private_file((const uint8_t *)path, (uint64_t)pwrote,
+                                              png, (uint64_t)png_len) != 0u);
     uint64_t result = 0u;
     if (wrote) {
         int out_wrote = snprintf((char *)out_buf, (size_t)out_cap, "%s\t%u\t%u\t%zu", path, pw, ph, png_len);
@@ -1689,12 +1692,15 @@ uint64_t switchblade_mac_write_clipboard_image(uint64_t host, const uint8_t *p, 
     if (!p || pl == 0u || pl >= CLIP_PATH_CAP) return 0u;
     char path[CLIP_PATH_CAP];
     if (!clip_slice_to_cstr(path, sizeof(path), p, pl)) return 0u;
-    wchar_t *wpath = clip_wide_from_utf8((const uint8_t *)path, strlen(path));
-    if (!wpath) return 0u;
     size_t file_len = 0u;
-    uint8_t *file = clip_read_file_bytes(wpath, CLIP_IMAGE_CAP, &file_len);
-    free(wpath);
-    if (!file) return 0u;
+    uint8_t *file = sb_clip_blob_copy(path, strlen(path), &file_len);
+    if (!file) {
+        wchar_t *wpath = clip_wide_from_utf8((const uint8_t *)path, strlen(path));
+        if (!wpath) return 0u;
+        file = clip_read_file_bytes(wpath, CLIP_IMAGE_CAP, &file_len);
+        free(wpath);
+        if (!file) return 0u;
+    }
 
     ClipDecoded img;
     bool decoded = clip_decode_image(file, file_len, &img);

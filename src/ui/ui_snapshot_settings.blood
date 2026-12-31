@@ -39,6 +39,7 @@ priv fn ui_setting_row_state(snap: SettingsSnapshot, row: SettingRow) -> (UiRole
         SettingRow.ClipIgnoredApps => (UiRole.Row, settings_ignored_label(snap.clip_ignored_n), Option<bool>.None),
         SettingRow.ClipIgnoredPatterns => (UiRole.Row, settings_ignored_patterns_label(snap.clip_ignored_patterns_n), Option<bool>.None),
         SettingRow.ClipIgnoreSecrets => (UiRole.Switch, "", Option<bool>.Some(snap.ignore_secrets)),
+        SettingRow.ClipEncrypt => (UiRole.Switch, "", Option<bool>.Some(snap.clip_encrypt)),
         SettingRow.LinkPreviews => (UiRole.Switch, "", Option<bool>.Some(snap.link_previews)),
         SettingRow.ClipInSearch => (UiRole.Switch, "", Option<bool>.Some(snap.clip_in_search)),
         SettingRow.FilesInSearch => (UiRole.Switch, "", Option<bool>.Some(snap.files_in_search)),
@@ -55,10 +56,14 @@ priv fn ui_setting_row_state(snap: SettingsSnapshot, row: SettingRow) -> (UiRole
         SettingRow.PiMcpConsent => (UiRole.Row, snap.pi_mcp_label.clone(), Option<bool>.None),
         SettingRow.OpenCodeUrl => (UiRole.Row, snap.opencode_url_label.clone(), Option<bool>.None),
         SettingRow.OpenCodePassword => (UiRole.Row, oc_password_state_label(snap.opencode_password_set), Option<bool>.None),
-        SettingRow.OpenCodeCliHint => (UiRole.Row, "$BRAND_CLI ctl opencode-url <url>", Option<bool>.None),
+        SettingRow.OpenCodeCliHint => (UiRole.Row, "$BRAND_CLI opencode-url <url>", Option<bool>.None),
         SettingRow.AiCommandsModel => (UiRole.Row, snap.ai_model_label.clone(), Option<bool>.None),
         SettingRow.ScreenShare => (UiRole.Switch, "", Option<bool>.Some(snap.screen_share_private)),
-        SettingRow.AutoUpdates => (UiRole.Switch, "", Option<bool>.Some(snap.auto_updates)),
+        SettingRow.AutoUpdates => if snap.update_off_reason.len() > 0 {
+            (UiRole.Row, "Off", Option<bool>.None)
+        } else {
+            (UiRole.Switch, "", Option<bool>.Some(snap.auto_updates))
+        },
         SettingRow.CheckUpdates => (UiRole.Row, snap.update_pill.clone(), Option<bool>.None),
         SettingRow.SendFeedback => (UiRole.Row, "GitHub", Option<bool>.None),
         SettingRow.Accessibility => (UiRole.Row, if snap.ax_trusted { "Granted" } else { "Required" }, Option<bool>.Some(snap.ax_trusted)),
@@ -68,6 +73,10 @@ priv fn ui_setting_row_state(snap: SettingsSnapshot, row: SettingRow) -> (UiRole
         SettingRow.LabsExpandMotion => (UiRole.Row, if snap.labs_expand_spring { "Spring" } else { "Instant" }, Option<bool>.None),
         SettingRow.LabsHideRowTypes => (UiRole.Switch, "", Option<bool>.Some(snap.labs_hide_row_types)),
         SettingRow.LabsInlineGhost => (UiRole.Switch, "", Option<bool>.Some(snap.labs_inline_ghost)),
+        SettingRow.GroupWindowManagement | SettingRow.GroupPermissions | SettingRow.GroupUpdates | SettingRow.GroupMore | SettingRow.GroupIndexing | SettingRow.GroupLimits | SettingRow.GroupGlassMotion => {
+            let lbl = if row.as_group() is .Some(group) { settings_group_summary(group, snap) } else { "" }
+            (UiRole.Row, lbl, Option<bool>.None)
+        },
     }
 }
 
@@ -75,7 +84,7 @@ priv fn ui_setting_row_state(snap: SettingsSnapshot, row: SettingRow) -> (UiRole
 /// recorder's listening pill. A password draft is reported only as bullets.
 priv fn ui_emit_settings_page(page: SettingsPage, mod_p: str, redact_clip: bool, hover: Option<u64>, mut els: Vec<UiElement>) {
     match page {
-        SettingsPage.None => ()
+        SettingsPage.None | SettingsPage.Group { .. } => ()
         SettingsPage.IgnoredApps { draft, note, items, scroll, .. } | SettingsPage.IgnoredPatterns { draft, note, items, scroll, .. } | SettingsPage.FileIncludeFolders { draft, note, items, scroll, .. } | SettingsPage.FileIgnorePatterns { draft, note, items, scroll, .. } => {
             let (start, shown) = slot_list_window(ignored_list_viewport(items.len()), scroll)
             let input_label = if page is SettingsPage.IgnoredApps { .. } { "Bundle ID" } else if page is SettingsPage.FileIncludeFolders { .. } { "Folder path" } else { "Pattern" }
@@ -86,6 +95,7 @@ priv fn ui_emit_settings_page(page: SettingsPage, mod_p: str, redact_clip: bool,
         }
         SettingsPage.OpenCodeUrl { editor } => {
             els.push(UiElement { ref_id: "settings:opencode-url:input", role: UiRole.SearchBox, label: "Server URL", subtitle: editor.note.clone(), value: editor.draft.clone(), rect: settings_page_input_rect() })
+            els.push(UiElement { ref_id: "setting:opencode_cli", role: UiRole.Button, label: SettingRow.OpenCodeCliHint.title(), value: "switchblade opencode-url <url>", rect: settings_oc_url_cli_rect() })
         }
         SettingsPage.AiModel { editor } => {
             els.push(UiElement { ref_id: "settings:ai-model:input", role: UiRole.SearchBox, label: SettingRow.AiCommandsModel.title(), subtitle: editor.note.clone(), value: editor.draft.clone(), rect: settings_page_input_rect() })
@@ -156,6 +166,10 @@ priv fn ui_emit_settings(
     mut els: Vec<UiElement>,
 ) {
     if settings_has_page(st) {
+        if st.panel.settings.page is SettingsPage.Group { group, sel, scroll, .. } {
+            ui_emit_settings_group_page(settings_snapshot(st), group, sel, scroll, crisp_vp, if st.overlay.actions.open { Option<u64>.None } else { vs.hover_row }, mut els)
+            return ()
+        }
         if st.panel.settings.page is SettingsPage.AiModel { .. } && !st.overlay.actions.open {
             for h in vs.footer_hits {
                 let shortcut = if h.label == "Reset" { "${mod_p}R" } else { h.key.clone() }

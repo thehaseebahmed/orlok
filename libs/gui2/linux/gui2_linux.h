@@ -15,6 +15,11 @@ extern "C" {
 #define UI_MOD_REPEAT 16u
 #endif
 
+// HostEvent.mods bit set on secondary (right-button) EV_DOWN (matches macOS and Windows).
+#ifndef UI_MOD_RIGHT_BUTTON
+#define UI_MOD_RIGHT_BUTTON 32u
+#endif
+
 #define GUI2_LINUX_GLYPH_ATLAS_DIM 2048u
 #define GUI2_LINUX_ICON_ATLAS_DIM  2048u
 #define GUI2_QUAD_FROST            16u

@@ -72,7 +72,7 @@ priv fn app_sync_update_cmds(mut st: LauncherState) {
         }
     }
     if check_ix is .Some(ix) {
-        st.catalog.cmds[ix] = cmd_make(SystemAction.CheckUpdates, CmdText { title: "Check for Updates", subtitle: st.rt.updater.status.summary(), keywords: "update updates upgrade version release new version", symbol: "arrow.down.circle.fill" })
+        st.catalog.cmds[ix] = cmd_make(SystemAction.CheckUpdates, CmdText { title: "Check for Updates", subtitle: st.rt.updater.summary(), keywords: "update updates upgrade version release new version", symbol: "arrow.down.circle.fill" })
     }
     if st.rt.updater.status is UpdateStatus.Elsewhere { version } {
         st.catalog.cmds.push(cmd_make(SystemAction.InstallUpdate, CmdText { title: "Get $BRAND_NAME $version", subtitle: "Open its download page", keywords: "update upgrade install version", symbol: "arrow.down.circle.fill" }))
@@ -139,7 +139,7 @@ priv fn app_update_drain(mut st: LauncherState, mut vs: LauncherViewState, host:
 
 priv fn app_check_updates(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock, std.sys.Fs } {
     if !st.rt.updater.enabled {
-        app_set_toast(mut st, UPDATE_OFF_MESSAGE, now_ns)
+        app_set_toast(mut st, st.rt.updater.off_message(), now_ns)
         return ()
     }
     if st.rt.updater.status is UpdateStatus.Elsewhere { version } {
@@ -151,7 +151,7 @@ priv fn app_check_updates(mut st: LauncherState, host: HostHandle, now_ns: u64) 
         return ()
     }
     if st.rt.updater.status.is_busy() {
-        app_set_toast(mut st, st.rt.updater.status.summary(), now_ns)
+        app_set_toast(mut st, st.rt.updater.summary(), now_ns)
         return ()
     }
     let now_s = now_epoch_s()
@@ -163,7 +163,7 @@ priv fn app_check_updates(mut st: LauncherState, host: HostHandle, now_ns: u64) 
 
 priv fn app_install_update(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock, std.sys.Fs } {
     if !st.rt.updater.enabled {
-        app_set_toast(mut st, UPDATE_OFF_MESSAGE, now_ns)
+        app_set_toast(mut st, st.rt.updater.off_message(), now_ns)
         return ()
     }
     match st.rt.updater.status.installable() {
@@ -180,6 +180,10 @@ priv fn app_install_update(mut st: LauncherState, host: HostHandle, now_ns: u64)
 }
 
 priv fn app_toggle_auto_updates(mut st: LauncherState, now_ns: u64) needs { Store } {
+    if !st.rt.updater.enabled && st.rt.updater.off_reason.len() > 0 {
+        app_set_toast(mut st, st.rt.updater.off_message(), now_ns)
+        return ()
+    }
     st.overrides.auto_updates = !st.overrides.auto_updates
     st.overrides.auto_updates_set = true
     st.rt.updater.automatic = st.overrides.auto_updates

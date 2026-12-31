@@ -200,6 +200,12 @@ priv fn render_settings_ignored_page(mut vs: LauncherViewState, draft: str, care
     view_emit_footer(mut vs, FooterLeft { symbol: c.symbol.clone(), label: c.title.clone() }, toast, hints, clip)
 }
 
+/// The clickable `Configure via CLI` row inside the OpenCode Server URL editor.
+@budget(max_heap_allocs: 0)
+priv fn settings_oc_url_cli_rect() -> ui.Rect {
+    ui.Rect { x: SETTINGS_PAGE_X, y: 224.0, w: SETTINGS_PAGE_W, h: ROW_H }
+}
+
 /// The OpenCode server URL editor: edits a local draft without ever reading the clipboard on open or Return.
 priv fn render_settings_oc_url_page(mut vs: LauncherViewState, ed: OcUrlEditor, toast: str, clip: ui.Rect) needs { TextMeasure } {
     let configured = ed.saved.len() > 0
@@ -215,7 +221,14 @@ priv fn render_settings_oc_url_page(mut vs: LauncherViewState, ed: OcUrlEditor, 
     let line = ui.Rect { x: SETTINGS_PAGE_X, y: 164.0, w: SETTINGS_PAGE_W, h: 20.0 }
     view_text(mut vs, line, clip, "Remote servers", size: TYPE_LABEL, weight: 1, ink: Ink.Title)
     view_text(mut vs, line.offset(0.0, 26.0), clip, "Enter an http:// or https:// base URL. Put credentials in Server Password.", size: TYPE_LABEL)
-    view_text(mut vs, line.offset(0.0, 64.0), clip, "CLI: $BRAND_CLI ctl opencode-url <url>", size: TYPE_UI, ink: Ink.Faint)
+    let cli_r = settings_oc_url_cli_rect()
+    let cli_hov = view_track_hover(mut vs, cli_r)
+    view_box(mut vs, cli_r, clip, RADIUS_CONTROL, RULE_W, view_glass_themed(vs.th, if cli_hov { GlassTone.ControlLit } else { GlassTone.ChipActive }), view_glass_themed(vs.th, if cli_hov { GlassTone.ControlLitRim } else { GlassTone.ChipRim }))
+    let cli_cy = cli_r.y + cli_r.h * 0.5
+    let icon_r = ui.Rect { x: cli_r.x + 8.0, y: cli_cy - ROW_ICON_SIZE * 0.5, w: ROW_ICON_SIZE, h: ROW_ICON_SIZE }
+    view_emit_row_symbol_tile(mut vs, icon_r, RowSymbolTile { symbol: SettingRow.OpenCodeCliHint.symbol(), selected: cli_hov }, clip, LAYER_BASE)
+    view_ink_text(mut vs, ui.Rect { x: icon_r.right() + 10.0, y: cli_cy - 10.5, w: 200.0, h: 21.0 }, clip, SettingRow.OpenCodeCliHint.title(), TYPE_ROW, 0, 0, if cli_hov { Ink.Title } else { Ink.Text }, if cli_hov { State.Selected } else { State.Rest })
+    view_ink_text(mut vs, ui.Rect { x: cli_r.right() - 12.0 - 290.0, y: cli_cy - 10.0, w: 290.0, h: 20.0 }, clip, "$BRAND_CLI opencode-url <url>", TYPE_LABEL, 0, 2, if cli_hov { Ink.Title } else { Ink.Quiet }, if cli_hov { State.Selected } else { State.Rest })
     let hints: Vec<FooterHint> = []
     if configured { hints.push(FooterHint { label: "Reset", keys: ["⌘", "R"] }) }
     hints.push(FooterHint { label: "Cancel", keys: ["⎋"] })
@@ -364,5 +377,6 @@ priv fn render_settings_page_view(mut vs: LauncherViewState, page: SettingsPage,
         SettingsPage.Fallbacks { items, sel, scroll } => render_settings_fallbacks_page(mut vs, glass, items, sel, scroll, toast, full_clip)
         SettingsPage.Applications { query, items, sel, scroll, hidden_n, caret, anchor } => render_settings_apps_page(mut vs, glass, query, caret, anchor, items, sel, scroll, hidden_n, toast, full_clip)
         SettingsPage.Currency { query, sel, scroll, saved, extra, caret, anchor } => render_settings_currency_page(mut vs, glass, query, caret, anchor, sel, scroll, saved, extra, toast, full_clip)
+        SettingsPage.Group { .. } => ()
     }
 }

@@ -452,7 +452,10 @@ priv fn build_plugin_actions(mut ps: PluginState, selected: u64) -> Vec<RowActio
         }
     }
     if ps.slug.len() > 0 || ps.last_trap is .Some || ps.error_msg.len() > 0 {
-        let reload = act_make(RowActionKind.PluginReload, "Reload Plugin", "arrow.clockwise", "⌘R")
+        // While a plugin is running, ⌘R sends Refresh (or triggers its own ⌘R action), not reload.
+        let has_cmd_r = for a in out { if a.shortcut == "⌘R" { break true } } else { false }
+        let reload_sc = if !has_cmd_r && (ps.inst is .None || ps.last_trap is .Some || ps.error_msg.len() > 0) { "⌘R" } else { "" }
+        let reload = act_make(RowActionKind.PluginReload, "Reload Plugin", "arrow.clockwise", reload_sc)
         if out.len() > 0 { reload.divider_before = true }
         out.push(reload)
         out.push(act_make(RowActionKind.PluginResetData, "Reset Plugin Data", "trash", ""))
@@ -690,4 +693,32 @@ priv fn plugin_demo_state() -> PluginState {
     }
     plugin_rebuild_flat(mut ps, "")
     ps
+}
+
+/// Build the `plugin.Env` snapshot shared by plugin views, inline providers, widgets, and hooks.
+priv fn plugin_abi_env(st: LauncherState) -> plugin.Env {
+    let locale = if st.rt.locale_tag.len() > 0 { st.rt.locale_tag.clone() } else { "en-US" }
+    let tz = if st.rt.tz_name.len() > 0 {
+        st.rt.tz_name.clone()
+    } else if st.rt.tz_offset_s == 0 {
+        "UTC"
+    } else {
+        dt_utc_label(st.rt.tz_offset_s)
+    }
+    plugin.Env {
+        platform: plugin_abi_platform(st.platform),
+        theme: plugin_abi_theme(st),
+        locale,
+        tz,
+        reduced_motion: st.panel.reduced_motion,
+    }
+}
+
+/// Map a host HTTP error code from `HttpEvent.meta` onto the `abi = 1` `plugin.ErrorKind`.
+priv fn plugin_http_error(code: str) -> plugin.Error {
+    match code {
+        "timeout" => plugin.Error { kind: .Timeout, detail: "HTTP request timed out" }
+        "tls_error" => plugin.Error { kind: .Tls, detail: "TLS certificate or connection error" }
+        _ => plugin.Error { kind: .Network, detail: "HTTP request failed" }
+    }
 }

@@ -182,9 +182,64 @@ priv fn gif_request_for(query: str, user_home: str) -> Option<GifRequest> needs 
     gif_parse_request(t)
 }
 
+/// Read only face 0's `cmap` table from a scalable outline font file (skipping color bitmap fonts).
+priv fn gif_read_font_cmap(path: str) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
+    let fd = try { std.sys.Fs.open(path, std.sys.OpenHow.Read)? } catch { std.sys.IoError { .. } => return .None }
+    defer std.sys.Fs.close_quiet(move fd)
+    let head = std.bytes.Bytes.with_capacity(16)
+    let _: u64 = std.sys.Fs.read_at(fd, 0, 16, mut head) ?? return .None
+    let sfnt_off = gif_sfnt_face0_offset(head.view_of()) ?? return .None
+    let hdr = std.bytes.Bytes.with_capacity(12)
+    let _: u64 = std.sys.Fs.read_at(fd, sfnt_off, 12, mut hdr) ?? return .None
+    let num_tables = gif_sfnt_table_count(hdr.view_of()) ?? return .None
+    let rec_len = num_tables * 16
+    let recs = std.bytes.Bytes.with_capacity(rec_len)
+    let _: u64 = std.sys.Fs.read_at(fd, sfnt_off + 12, rec_len, mut recs) ?? return .None
+    let (cmap_off, cmap_len) = gif_sfnt_cmap_span(recs.view_of(), num_tables) ?? return .None
+    let cmap = std.bytes.Bytes.with_capacity(cmap_len)
+    let done: u64 = 0
+    while done < cmap_len {
+        let want = std.num.min(65_536, cmap_len - done)
+        let got: u64 = std.sys.Fs.read_at(fd, cmap_off + done, want, mut cmap) ?? return .None
+        if got == 0 { return .None }
+        done += got
+    }
+    .Some(cmap)
+}
+
+/// Pick the first candidate font covering every visible character of `caption`, or `( "", error )`.
+priv fn gif_select_caption_font_from(candidates: Vec<str>, caption: str) -> (str, str) needs { std.sys.Fs } {
+    if caption.len() == 0 { return ("", "") }
+    if gif_caption_is_ascii(caption) {
+        let font = for f in candidates { if gif_file_size(f) > 0 { break f.clone() } } else { "" }
+        return (font, "")
+    }
+    let saw_font = false
+    let checked: u64 = 0
+    let best_count: u64 = 0
+    let best_cp: u32 = 0
+    for f in candidates {
+        if gif_file_size(f) == 0 { continue }
+        saw_font = true
+        let .Some(cmap) = gif_read_font_cmap(f) else { continue }
+        let (miss, cp) = gif_cmap_missing(cmap.view_of(), caption)
+        if miss == 0 { return (f.clone(), "") }
+        if checked == 0 || miss < best_count { best_count = miss; best_cp = cp }
+        checked += 1
+    }
+    if checked > 0 { return ("", gif_caption_missing_error(best_cp)) }
+    if saw_font { return ("", gif_caption_missing_error(gif_first_non_ascii_cp(caption))) }
+    ("", "")
+}
+
+priv fn gif_select_caption_font(platform: Platform, caption: str) -> (str, str) needs { std.sys.Fs } {
+    if caption.len() == 0 { return ("", "") }
+    gif_select_caption_font_from(gif_caption_fonts_for(platform, caption), caption)
+}
+
 /// Fresh private scratch space for one conversion, with the caption written out for drawtext.
 /// Returns the work folder, the caption file (empty without a caption) and the font to use.
-priv fn gif_prepare_work(home: str, platform: Platform, req: GifRequest, stamp: u64) -> (str, str, str) needs { std.sys.Fs } {
+priv fn gif_prepare_work(home: str, req: GifRequest, stamp: u64, font: str) -> (str, str, str) needs { std.sys.Fs } {
     let root = host_cache_dir(home, "gif-work")
     if !gif_cache_ensure_dir(root) { return ("", "", "") }
     let work = "$root/job-$stamp"
@@ -205,8 +260,7 @@ priv fn gif_prepare_work(home: str, platform: Platform, req: GifRequest, stamp: 
         let _ = (try std.sys.Fs.remove(cap)).ok()
         return (work, "", "")
     }
-    let font = for f in gif_caption_fonts(platform) { if gif_file_size(f) > 0 { break f.clone() } } else { "" }
-    (work, cap, font)
+    (work, cap, font.clone())
 }
 
 /// The inputs `GifJob.advance` reads from disk after the running step: the fxtwitter answer and the GIF's size.
@@ -319,6 +373,7 @@ priv fn app_gif_set_filter(mut st: LauncherState, host: HostHandle, next: GifFil
     if st.live.gif.filter == next { return () }
     let _ = app_gif_cancel_pending_action(mut st, host)
     st.live.gif.filter = next
+    gif_online_clear_error(mut st.live.gif.online)
     app_gif_rebuild_hits(mut st.live.gif, st.query)
     st.selected = 0
     st.scroll_y = 0.0
@@ -376,8 +431,15 @@ priv fn app_gif_convert(mut st: LauncherState, host: HostHandle, now_ns: u64) ne
             return ()
         }
     }
+    let (picked_font, cap_err) = gif_select_caption_font(st.platform, full.caption)
+    if cap_err.len() > 0 {
+        st.live.gif.job = GifJob { stage: GifStage.Failed, req: full, error: cap_err }
+        app_clear_toast(mut st)
+        st.dirty = true
+        return ()
+    }
     st.live.gif.gen = st.live.gif.gen + 1
-    let (work, cap, font) = gif_prepare_work(st.home, st.platform, full, now_ns)
+    let (work, cap, font) = gif_prepare_work(st.home, full, now_ns, picked_font)
     if work.len() == 0 { app_set_toast(mut st, "Couldn’t create a scratch folder", now_ns); return () }
     let step = GifJob.begin(mut st.live.gif.job, full, work, st.live.gif.config.max_bytes, cap, font) ?? return ()
     app_gif_run(mut st, host, step)
@@ -510,7 +572,8 @@ priv fn app_gif_action(mut st: LauncherState, host: HostHandle, kind: RowActionK
             app_gif_rebuild(mut st)
             app_gif_tick(mut st)
             st.selected = gif_restore_selection(st.live.gif, st.selected, prev_path)
-            app_set_toast(mut st, "${st.live.gif.items.len()} GIFs", now_ns)
+            let n = st.live.gif.items.len()
+            app_set_toast(mut st, if n == 1 { "1 GIF" } else { "$n GIFs" }, now_ns)
             return ()
         }
         RowActionKind.OpenInEditor => {
@@ -669,7 +732,9 @@ priv fn cli_try_gif_subcommand(args: Vec<str>, home: str) -> Option<u8> needs { 
         if gif_file_size(path) == 0 { let _ = std.os.eprint("$BRAND_CLI gif: no file at $path\n") ?? (); return .Some(1) }
     }
     let platform = Platform.detect()
-    let (work, cap, font) = gif_prepare_work(home, platform, req, std.sys.Clock.now())
+    let (picked_font, cap_err) = gif_select_caption_font(platform, req.caption)
+    if cap_err.len() > 0 { let _ = std.os.eprint("$BRAND_CLI gif: $cap_err\n") ?? (); return .Some(1) }
+    let (work, cap, font) = gif_prepare_work(home, req, std.sys.Clock.now(), picked_font)
     if work.len() == 0 { let _ = std.os.eprint("$BRAND_CLI gif: couldn’t create a scratch folder\n") ?? (); return .Some(1) }
     let job = GifJob {}
     let next = GifJob.begin(mut job, req, work, g.config.max_bytes, cap, font)

@@ -87,6 +87,7 @@ pub layer AxInputSim: Input needs { AxInputSimControl } {
     fn register_summon_hotkey(host: HostHandle, keycode: u64, mods: u32) -> bool { let _ = host; let _ = keycode; let _ = mods; true }
     fn unregister_summon_hotkey(host: HostHandle) { let _ = host }
     fn read_summon_hotkey(host: HostHandle) -> str { let _ = host; "" }
+    fn read_hotkey_trigger(host: HostHandle, hotkey_id: u64) -> str { let _ = host; let _ = hotkey_id; "" }
     fn hotkey_recorder(host: HostHandle, enabled: bool) { let _ = host; let _ = enabled }
     fn hyperkey_read_mapping(host: HostHandle) -> str { let _ = host; "" }
     fn hyperkey_set(host: HostHandle, c: HyperkeyConfig, remap: HyperkeyRemap, marker: str, poll: bool) -> HyperkeyStatus {
@@ -145,8 +146,10 @@ test "AX watch caps wait_ms only on visible live macOS views showing or awaiting
     let set = ax_live_mac(ViewMode.Settings)
     set.panel.settings.tab = SettingsSection.Appearance
     assert !app_wants_ax_watch(set)
-    set.panel.settings.tab = SettingsSection.Permissions
+    app_open_settings_group_on_tab(mut set, SettingsGroup.Permissions, 0)
     assert app_wants_ax_watch(set) && app_wait_ms_for(set, WaitActivity {}, 1000, 1_000_000) == AX_WATCH_WAIT_MS
+    app_reset_settings_page(mut set)
+    assert app_wants_ax_watch(set)
     set.panel.settings.tab = SettingsSection.Hotkeys
     assert !app_wants_ax_watch(set)
     set.overrides.hyperkey = HyperkeyConfig { enabled: true }
@@ -214,7 +217,7 @@ test "Settings and AxPrimer refresh from cached AX on Tick, Focus, and request w
             let host = HostHandle { raw: 1 }
             let vs = LauncherViewState.new()
             let st = ax_live_mac(ViewMode.Settings)
-            st.panel.settings.tab = SettingsSection.Permissions
+            app_open_settings_group_on_tab(mut st, SettingsGroup.Permissions, 0)
             st.panel.perm_bits = 2 | (1 << 2) | (2 << 4) | (3 << 6)
             st.catalog.snippets = SnippetStore.decode_tsv("SWITCHBLADE_SNIPPETS_V1\n;hi\tHi\tdoc\thello\n")
 

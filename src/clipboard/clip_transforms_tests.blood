@@ -52,6 +52,14 @@ test "clip_title_case keeps accented letters, combining marks, and curly apostro
     assert clip_title_case("hello big world") == "Hello Big World"
 }
 
+test "clip_title_case keeps letters after digits lowercase (#1363)" {
+    assert clip_title_case("the second quarter") == "The Second Quarter"
+    assert clip_title_case("3rd quarter results") == "3rd Quarter Results"
+    assert clip_title_case("meeting on the 21st at 10am") == "Meeting On The 21st At 10am"
+    assert clip_title_case("a 1920s house") == "A 1920s House"
+    assert clip_title_case("3RD FLOOR 1920'S JAZZ") == "3rd Floor 1920's Jazz"
+}
+
 test "clip_strip_tracking_url decodes percent-encoded query parameter keys" {
     assert clip_strip_tracking_url("https://example.org/?q=tea&utm%5Fsource=news&fbclid=abc#menu")
         is .Some("https://example.org/?q=tea#menu")

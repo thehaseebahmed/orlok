@@ -9,6 +9,7 @@
 #include "orlok_icon.h"
 #include "image_linux_pixbuf.h"
 #include "switchblade_abi.h"
+#include "clip_blob_mem.h"
 
 #include <cairo/cairo.h>
 #include <errno.h>
@@ -49,6 +50,8 @@ static uint64_t thumb_cache_key(uint64_t kind, uint16_t pw, uint16_t ph, uint16_
 static uint8_t *read_regular_file_capped(const uint8_t *spec, size_t spec_len, size_t *out_len) {
     if (!spec || spec_len == 0u || spec_len > SB_IMAGE_MAX_SPEC || !out_len) return NULL;
     if (memchr(spec, '\0', spec_len) != NULL) return NULL;
+    uint8_t *mem = sb_clip_blob_copy((const char *)spec, spec_len, out_len);
+    if (mem) return mem;
     char path[SB_IMAGE_MAX_SPEC + 1u];
     memcpy(path, spec, spec_len);
     path[spec_len] = '\0';

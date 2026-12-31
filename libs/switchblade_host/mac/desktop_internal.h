@@ -43,6 +43,7 @@ typedef struct SwitchbladeDesktop {
     bool               headless;
     bool               headless_daemon;
     _Atomic bool       visible;
+    _Atomic bool       file_drag_active;
     float              corner_radius;
     uint32_t           w_pt;
     uint32_t           h_pt;
@@ -215,6 +216,10 @@ DESKTOP_INTERNAL void switchblade_clip_watch_shutdown(SwitchbladeDesktop *d);
 DESKTOP_INTERNAL void     desktop_cancel_summon_motion(NSWindow *win, bool reset_alpha);
 DESKTOP_INTERNAL void     desktop_begin_summon_lift(SwitchbladeDesktop *d, NSWindow *win);
 DESKTOP_INTERNAL uint64_t desktop_open_pref_pane(NSString *spec);
+
+// desktop_drag_mac.m
+DESKTOP_INTERNAL void     desktop_drag_attach(uint64_t host);
+DESKTOP_INTERNAL void     desktop_drag_detach(uint64_t host);
 
 // desktop_dispatch_mac.m
 DESKTOP_INTERNAL void     parse_headless_argv(SwitchbladeDesktop *d);

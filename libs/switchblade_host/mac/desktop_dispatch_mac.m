@@ -63,6 +63,7 @@ static void on_watch_wipe_icons(void *ctx) {
     SwitchbladeDesktop *d = (SwitchbladeDesktop *)ctx;
     if (!d || desktop_current() != d || d->host == 0) return;
     (void)blood_ui_evict_icon(d->host, NULL, 0);
+    if (d->thumbs) (void)switchblade_thumbs_evict(d->thumbs, NULL, 0);
 }
 
 uint64_t switchblade_mac_watch_start(

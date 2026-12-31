@@ -121,7 +121,8 @@ static bool sb_sched_token_is_meeting_url(const uint8_t *s, size_t n) {
     static const char *const kMarkers[] = {
         "meet.google.com/", "g.co/meet/",
         "zoom.us/j/", "zoom.us/w/", "zoom.us/my/",
-        "teams.microsoft.com/", "teams.live.com/",
+        "teams.microsoft.com/l/meetup-join/", "teams.microsoft.com/meet/",
+        "teams.live.com/l/meetup-join/", "teams.live.com/meet/",
         "facetime.apple.com/"
     };
     for (size_t i = 0; i < sizeof(kMarkers) / sizeof(kMarkers[0]); i++) {
@@ -205,6 +206,15 @@ static bool switchblade_schedule_append_row(NSMutableString *out, size_t *out_by
     return true;
 }
 
+static bool switchblade_event_declined_by_user(EKEvent *ev) {
+    for (EKParticipant *p in ev.attendees) {
+        if (p.isCurrentUser && p.participantStatus == EKParticipantStatusDeclined) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void fetch_eventkit_events(EKEventStore *store, uint64_t days, uint64_t mySeq, uint64_t host) {
     NSDate *start = nil;
     NSDate *end = nil;
@@ -224,6 +234,7 @@ static void fetch_eventkit_events(EKEventStore *store, uint64_t days, uint64_t m
     for (EKEvent *ev in events) {
         if (count >= SB_SCHED_MAX_EVENTS) break;
         if (ev.status == EKEventStatusCanceled) continue;
+        if (switchblade_event_declined_by_user(ev)) continue;
         long long s_ep = llround(ev.startDate.timeIntervalSince1970);
         long long e_ep = llround(ev.endDate.timeIntervalSince1970);
         // Columns 4-6 keep the decimal RGB row shape; column 12 is the calendar's real sRGB color as

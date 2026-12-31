@@ -76,6 +76,10 @@ priv fn OverrideStore.decode_flag(mut o: OverrideStore, tag: str, raw: str) -> b
             o.ignore_secrets = v
             true
         }
+        "CE" => {
+            o.clip_encrypt = v
+            true
+        }
         "LP" => {
             o.link_previews = v
             o.link_previews_set = true
@@ -197,6 +201,7 @@ pub fn OverrideStore.encode_tsv(o: OverrideStore) -> str {
     ov_put_flag(mut buf, "CS", o.clip_in_search, o.clip_in_search_set, true)
     ov_put_flag(mut buf, "FS", o.files_in_search, false, true)
     ov_put_flag(mut buf, "IS", o.ignore_secrets, false, true)
+    ov_put_flag(mut buf, "CE", o.clip_encrypt, false, false)
     if o.default_currency_set { buf.push_str("DC\t${o.default_currency}\n") }
     if o.emoji_skin_tone != EmojiSkinTone.Default { buf.push_str("ET\t${o.emoji_skin_tone.slug()}\n") }
     ov_put_flag(mut buf, "LP", o.link_previews, o.link_previews_set, true)
@@ -274,7 +279,9 @@ pub fn OverrideStore.decode_tsv(raw: str) -> OverrideStore {
                 let k = ov_field(c1, escaped)
                 let mods = (std.num.parse_u64(cols[2]) ?? 0).to_u32()
                 let kc = std.num.parse_u64(cols[3]) ?? 999
-                if k.len() > 0 && kc < 128 && (mods != 0 || hotkey_keycode_allows_bare(kc.to_u32())) {
+                let valid_kc = (kc < 128 && (mods != 0 || hotkey_keycode_allows_bare(kc.to_u32())))
+                    || (kc == SUMMON_KEY_DOUBLE_TAP && hotkey_is_single_mod(mods))
+                if k.len() > 0 && valid_kc {
                     OverrideStore.set_hotkey(mut o, k, kc.to_u32(), mods, ov_field(cols[4], escaped))
                 }
             }

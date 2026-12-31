@@ -167,3 +167,90 @@ test "Rp currency symbol converts back to other currencies without matching insi
     let demo = RateTable.demo()
     assert eval_convert_with("(1 + 2) xrp to usd", demo, DEFAULT_CURRENCY) is .Some
 }
+
+test "displayed unit results use the regional decimal separator and round-trip (#1476)" {
+    let demo = RateTable.demo()
+    for lang in ["en_US.UTF-8", "fr_FR.UTF-8", "de_DE.UTF-8", "id_ID.UTF-8", "de_CH.UTF-8", "en_IN.UTF-8"] {
+        let (fmt, currency) = locale_resolve("", LocaleEnv { lang: lang.clone() })
+        for (q, back_unit, want) in [
+            ("1235 m to km", "m", "1235"),
+            ("2.5 lb to kg", "lb", "2.5"),
+            ("1125 mb to gb", "mb", "1125"),
+            ("5 ft 10 in to m", "in", "70"),
+        ] {
+            let shown = eval_convert_in(q, demo, currency, fmt) ?? { assert false; return }
+            let back = eval_convert_in("${shown.title} to $back_unit", demo, currency, fmt) ?? { assert false; return }
+            assert std.text.starts_with(back.copy_text, want)
+        }
+    }
+    let (de, de_ccy) = locale_resolve("", LocaleEnv { lang: "de_DE.UTF-8" })
+    let lb = eval_convert_in("2.5 lb to kg", demo, de_ccy, de) ?? { assert false; return }
+    assert lb.title == "1,134 kg" && lb.subtitle == "2,5 lb" && lb.copy_text == "1.134"
+    let fi = eval_convert_in("5 ft 10 in to m", demo, de_ccy, de) ?? { assert false; return }
+    assert fi.title == "1,778 m" && fi.copy_text == "1.778"
+    let b = eval_convert_in("1500 b", demo, de_ccy, de) ?? { assert false; return }
+    assert b.title == "1,5 KB" && b.note == "1,46 KiB" && b.copy_text == "1.5"
+    let sci = eval_convert_in("1 b to tb", demo, de_ccy, de) ?? { assert false; return }
+    assert sci.title == "1e-12 TB" && sci.copy_text == "1e-12"
+
+    // Dot-grouped Indonesian currency still reads as thousands, not a decimal.
+    let (id, id_ccy) = locale_resolve("", LocaleEnv { lang: "id_ID.UTF-8" })
+    let rp = eval_convert_in("Rp18.519 to usd", demo, id_ccy, id) ?? { assert false; return }
+    assert rp.copy_text == "1"
+}
+
+test "conversion sums and expressions honor the regional number format (#1477)" {
+    let demo = RateTable.demo()
+    for (lang, q, want_title, want_copy) in [
+        ("de_DE.UTF-8", "€1.500 + €200 to eur", "€1.700,00", "1700"),
+        ("de_DE.UTF-8", "€1.500,00 + €200 to eur", "€1.700,00", "1700"),
+        ("de_DE.UTF-8", "1,500 kg + 200 g to g", "1700 g", "1700"),
+        ("de_DE.UTF-8", "1.500 m + 200 m to km", "1,7 km", "1.7"),
+        ("de_DE.UTF-8", "(1.000 + 500) m to km", "1,5 km", "1.5"),
+        ("id_ID.UTF-8", "Rp50.000 + Rp25.000 to idr", "Rp75.000", "75000"),
+        ("id_ID.UTF-8", "Rp50.000 + 10% to idr", "Rp55.000", "55000"),
+        ("fr_FR.UTF-8", "2 500 m + 1 km to km", "3,5 km", "3.5"),
+        ("en_US.UTF-8", "€1,500 + €200 to eur", "€1,700.00", "1700"),
+    ] {
+        let (fmt, currency) = locale_resolve("", LocaleEnv { lang: lang.clone() })
+        let ans = eval_convert_in(q, demo, currency, fmt) ?? { assert false; return }
+        assert ans.title == want_title && ans.copy_text == want_copy
+    }
+}
+
+test "lowercase non-unit ISO currency codes convert while unit collisions stay guarded (#1501)" {
+    let rates = fx_test_table()
+    rates.extra_fiat.push(ExtraFiatRate { code: "GEL", usd_per: 0.37 })
+    rates.extra_fiat.push(ExtraFiatRate { code: "ILS", usd_per: 0.27 })
+    rates.extra_fiat.push(ExtraFiatRate { code: "RON", usd_per: 0.22 })
+    rates.extra_fiat.push(ExtraFiatRate { code: "BAR", usd_per: 2.0 })
+    rates.extra_fiat.push(ExtraFiatRate { code: "TON", usd_per: 3.0 })
+
+    assert fx_title("20 ils", rates, "USD") == "$5.40"
+    assert fx_title("20 gel", rates, "USD") == "$7.40"
+    assert fx_title("20 GEL", rates, "USD") == "$7.40"
+    assert fx_title("20 gel to usd", rates, "USD") == "$7.40"
+    assert fx_title("350 try", rates, "USD") == "$10.00"
+    assert fx_title("350 Try", rates, "USD") == "$10.00"
+    assert fx_title("350 TRY", rates, "USD") == "$10.00"
+    assert fx_title("350 try to usd", rates, "USD") == "$10.00"
+    assert fx_title("350 try", rates, "TRY") == "$10.00"
+    assert fx_title("100 ron", rates, "USD") == "$22.00"
+    assert fx_title("100 mad", rates, "USD") == "$10.00"
+    assert fx_title("900 all", rates, "USD") == "$10.00"
+
+    // Longer phrases and plurals do not trigger a conversion.
+    assert fx_title("20 gel pens", rates, "USD") == "none"
+    assert fx_title("100 top songs", rates, "USD") == "none"
+    assert fx_title("100 pens", rates, "USD") == "none"
+
+    // Physical/data units win and unit-colliding codes stay guarded in lowercase.
+    assert fx_title("2 cup", rates, "USD") == "none"
+    assert fx_title("2 cup to ml", rates, "USD") == "473.1765 mL"
+    assert fx_title("8 bit", rates, "USD") == "1 B"
+    assert fx_title("100 bar", rates, "USD") == "none"
+    assert fx_title("100 BAR", rates, "USD") == "$200.00"
+    assert fx_title("100 bar to usd", rates, "USD") == "$200.00"
+    assert fx_title("100 ton", rates, "USD") == "none"
+    assert fx_title("100 TON", rates, "USD") == "$300.00"
+}

@@ -54,11 +54,13 @@ priv fn chat_ascii_adv(b: u8) -> f32 {
 
 /// Deterministic advance estimate with zero FFI: 7.42 pt per SF Mono 12 pt cell for weight 4, the
 /// measured SF Pro 13.5 pt ASCII table otherwise (Medium +2.7%, Semibold +4.7%); 2-byte scalars
-/// 7.6 pt, 3-byte (CJK) 13.4 pt, 4-byte (emoji) 19 pt.
+/// 7.6 pt, 3-byte scalars 13.4 pt (in monospace: 0 pt for zero-width, 7.42 pt for narrow scalars
+/// such as box-drawing and arrows, 13.4 pt for wide CJK/fullwidth), 4-byte (emoji) 19 pt.
 @budget(max_heap_allocs: 0)
 priv fn chat_approx_width(s: str, weight: u8) -> f32 {
     let w: f32 = 0.0
-    for i: u64 in 0..s.len() {
+    let n: u64 = s.len()
+    for i: u64 in 0..n {
         let b: u8 = s.byte(i)
         let adv: f32 = if b < 0x80 {
             if weight == 4 { CHAT_MONO_ADV } else { chat_ascii_adv(b) }
@@ -67,7 +69,16 @@ priv fn chat_approx_width(s: str, weight: u8) -> f32 {
         } else if b < 0xE0 {
             if weight == 4 { CHAT_MONO_ADV } else { 7.6 }
         } else if b < 0xF0 {
-            13.4
+            if weight == 4 {
+                let dec = std.text.decode_char_bounded(s, i, n)
+                match std.text.char_width(dec.c) {
+                    0 => 0.0
+                    1 => CHAT_MONO_ADV
+                    _ => 13.4
+                }
+            } else {
+                13.4
+            }
         } else {
             19.0
         }
@@ -286,12 +297,41 @@ priv fn cx_put_word(mut cx: ChatLayoutCx, word: str, style: ChatRunStyle) {
     }
 }
 
+/// True when the scalar at `text[i]` is a CJK ideograph, kana, or CJK/fullwidth punctuation
+/// character that may break a line without surrounding spaces (UAX #14). Hangul is excluded so
+/// Korean keeps wrapping on spaces.
+@budget(max_heap_allocs: 0)
+priv fn chat_is_cjk_break(text: str, i: u64, n: u64) -> bool {
+    if text.byte(i) < 0xE0 { return false }
+    let cp: u32 = std.text.decode_char_bounded(text, i, n).c
+    (cp >= 0x2E80 && cp <= 0x312F)
+        || (cp >= 0x31A0 && cp <= 0x31BF)
+        || (cp >= 0x31F0 && cp <= 0x31FF)
+        || (cp >= 0x3400 && cp <= 0x4DBF)
+        || (cp >= 0x4E00 && cp <= 0x9FFF)
+        || (cp >= 0xF900 && cp <= 0xFAFF)
+        || (cp >= 0xFF01 && cp <= 0xFF9F)
+        || (cp >= 0x20000 && cp <= 0x3FFFF)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn chat_next_scalar(s: str, at: u64) -> u64 {
+    let step: u64 = std.text.scalar_len(s.byte(at))
+    if step == 0 || at + step > s.len() { at + 1 } else { at + step }
+}
+
 priv fn cx_put_text(mut cx: ChatLayoutCx, text: str, style: ChatRunStyle) {
     let n: u64 = text.len()
     let i: u64 = 0
     while i < n {
         let start: u64 = i
-        while i < n && text.byte(i) != ' ' { i = i + 1 }
+        if !style.chip && chat_is_cjk_break(text, i, n) {
+            i = chat_next_scalar(text, i)
+        } else {
+            while i < n && text.byte(i) != ' ' && (style.chip || !chat_is_cjk_break(text, i, n)) {
+                i = chat_next_scalar(text, i)
+            }
+        }
         while i < n && text.byte(i) == ' ' { i = i + 1 }
         cx_put_word(mut cx, text[start..i].clone(), style)
     }

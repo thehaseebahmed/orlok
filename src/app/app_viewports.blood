@@ -586,7 +586,9 @@ priv fn app_apply_context_ready(mut st: LauncherState, mut vs: LauncherViewState
 /// target when unchanged and closing it if a session/widget disappeared or changed status/permission.
 priv fn app_apply_opencode_ready(mut st: LauncherState, host: HostHandle, evs: Vec<OcEvent>, now_ns: u64) needs { AppServices, std.sys.Clock } {
     if evs.len() == 0 { return () }
+    let keep = if st.mode is ViewMode.Root { app_capture_root_action_target(st) } else { RootActionTarget.Inactive }
     let status_changed = false
+    let action_sess_changed = false
     for ev in evs {
         match ev {
             OcEvent.ServerStatus { status } => {
@@ -606,6 +608,31 @@ priv fn app_apply_opencode_ready(mut st: LauncherState, host: HostHandle, evs: V
                 app_set_toast(mut st, "Couldn't open in OpenCode: $msg", now_ns)
                 status_changed = true
             }
+            OcEvent.PermReplied { sid, perm_id, approve, label } => {
+                app_finish_oc_permission(mut st, sid, perm_id, label, approve, now_ns)
+                action_sess_changed = true
+                status_changed = true
+            }
+            OcEvent.PermReplyFailed { msg, .. } => {
+                app_set_toast(mut st, "Couldn't reply to permission: $msg", now_ns)
+                status_changed = true
+            }
+            OcEvent.Interrupted { sid, label } => {
+                app_finish_oc_interrupt(mut st, sid, label, now_ns)
+                action_sess_changed = true
+                status_changed = true
+            }
+            OcEvent.InterruptFailed { msg, .. } => {
+                app_set_toast(mut st, "Couldn't interrupt session: $msg", now_ns)
+                status_changed = true
+            }
+            OcEvent.SessionLifecycle { .. } => {
+                if app_ai_owns_wire(st) { let _ = ChatState.apply_event(mut st.chat, ev, now_ns) }
+                if st.live.ai.stash is .Some(sc) {
+                    let next_sc = sc.clone()
+                    if ChatState.apply_event(mut next_sc, ev, now_ns) { st.live.ai.stash = .Some(next_sc) }
+                }
+            }
             OcEvent.GenerateResult { seq, outcome } => {
                 app_tr_apply_generate(mut st, host, seq, outcome, now_ns)
             }
@@ -613,21 +640,22 @@ priv fn app_apply_opencode_ready(mut st: LauncherState, host: HostHandle, evs: V
         }
     }
     if app_ai_owns_wire(st) {
-        let keep = if st.mode is ViewMode.Root { app_capture_root_action_target(st) } else { RootActionTarget.Inactive }
-        if oc_sessions_apply_batch(mut st.live.oc_sessions, evs) && (st.mode is ViewMode.Root) {
+        if (oc_sessions_apply_batch(mut st.live.oc_sessions, evs) || action_sess_changed) && (st.mode is ViewMode.Root) {
             app_restore_root_action_target(mut st, host, keep, false)
         }
         app_ai_apply_wire(mut st, host, evs, now_ns)
         if status_changed { st.dirty = true }
         return ()
     }
-    let keep = if st.mode is ViewMode.Root { app_capture_root_action_target(st) } else { RootActionTarget.Inactive }
     let chat_changed = ChatState.apply_batch(mut st.chat, evs, now_ns)
-    let sess_changed = oc_sessions_apply_batch(mut st.live.oc_sessions, evs)
+    let sess_changed = oc_sessions_apply_batch(mut st.live.oc_sessions, evs) || action_sess_changed
     if ChatState.is_adopted(st.chat) && !ChatState.is_live(st.chat) {
         if oc_sessions_status_for(st.live.oc_sessions, st.chat.adopted_sid) is .Some(sst) {
             if st.chat.adopted_status != sst {
                 st.chat.adopted_status = sst
+                if sst is OcStatus.Idle {
+                    let _ = oc_perm_clear(mut st.chat.pending_perm_id, mut st.chat.pending_perm_action, mut st.chat.queued_perms)
+                }
                 chat_changed = true
             }
         }

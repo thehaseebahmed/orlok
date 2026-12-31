@@ -132,7 +132,9 @@ test "Windows formats shortcut modifier order as Win+Ctrl+Alt+Shift and strips .
     assert shortcut_text(Platform.Windows, "✦⇧K") == "Win+Ctrl+Alt+Shift+K"
     assert shortcut_text(Platform.Windows, "Ctrl+⇧C") == "Ctrl+Shift+C"
     assert shortcut_text(Platform.MacOS, "⌥⌘K") == "⌥⌘K"
-    assert shortcut_text(Platform.Linux, "⌥⌘K") == "⌥⌘K"
+    assert shortcut_text(Platform.Linux, "⌥⌘K") == "Ctrl+Alt+K"
+    assert shortcut_text(Platform.Linux, "⌃⌥Space") == "Super+Alt+Space"
+    assert shortcut_text(Platform.Linux, "✦⇧K") == "Super+Ctrl+Alt+Shift+K"
 
     let cmds: Vec<SystemCmd> = []
     assert hotkey_item_title(cmds, "app:C:\\Program Files\\Google\\Chrome\\chrome.exe") == "chrome"
@@ -508,7 +510,7 @@ test "Windows detects and replaces conflicts between main Enter and keypad Enter
 test "Windows Copilot key summon hotkey preset, parsing, persistence, and registration (#905)" {
     assert SUMMON_KEY_COPILOT == 0xFFFE && SUMMON_KEY_COPILOT != SUMMON_KEYS_OFF && SUMMON_KEY_COPILOT >= 128
     assert summon_hotkey_chord(SummonHotkey.Copilot) == (SUMMON_KEY_COPILOT.to_u32(), MOD_CTRL | MOD_SHIFT)
-    assert SETTING_ROW_COUNT == 61
+    assert SETTING_ROW_COUNT == 69
     let win_kws = SettingRow.SummonHotkey.meta().keywords_on(Platform.Windows)
     assert win_kws.contains("copilot") && win_kws.contains("f23")
 

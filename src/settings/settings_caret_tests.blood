@@ -334,8 +334,7 @@ test "Settings search Cmd+Left and Cmd+Right move the caret without changing cyc
 
         // Empty query on a cycling row: modified Left/Right do not step it; plain Right still does.
         sc_clear(mut st, mut vs, host, 230)
-        st.panel.settings.tab = SettingsSection.Labs
-        st.selected = 0
+        app_open_settings_group_on_tab(mut st, SettingsGroup.GlassMotion, 1)
         assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.LabsExpandMotion)
         app_handle_key(mut st, mut vs, host, KEY_LEFT, MOD_CMD, 240)
         app_handle_key(mut st, mut vs, host, KEY_RIGHT, MOD_CMD, 241)

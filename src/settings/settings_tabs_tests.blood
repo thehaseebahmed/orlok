@@ -36,12 +36,12 @@ priv fn tabs_click(mut st: LauncherState, mut vs: LauncherViewState, host: HostH
     app_handle_mouse_down(mut st, mut vs, host, r.x + r.w * 0.5, r.y + r.h * 0.5, 0, now_ns)
 }
 
-test "the section table lists ten tabs on macOS and nine on Linux, each with a unique slug and title" {
-    assert SETTINGS_SECTION_COUNT == 10
+test "the section table lists seven tabs on every platform, each with a unique slug and title" {
+    assert SETTINGS_SECTION_COUNT == 7
     let mac = settings_sections_for(Platform.MacOS)
-    assert mac.len() == 10
+    assert mac.len() == 7
     assert mac[0] == SettingsSection.General && mac[1] == SettingsSection.Search && mac[2] == SettingsSection.Appearance && mac[3] == SettingsSection.Hotkeys && mac[4] == SettingsSection.Clipboard
-    assert mac[5] == SettingsSection.Extensions && mac[6] == SettingsSection.OpenCode && mac[7] == SettingsSection.Permissions && mac[8] == SettingsSection.Updates && mac[9] == SettingsSection.Labs
+    assert mac[5] == SettingsSection.Extensions && mac[6] == SettingsSection.OpenCode
     for i: u64 in 0..mac.len() {
         assert mac[i].slug().len() > 0 && mac[i].title().len() > 0
         assert settings_section_from_slug(mac[i].slug()) == Option<SettingsSection>.Some(mac[i])
@@ -49,20 +49,17 @@ test "the section table lists ten tabs on macOS and nine on Linux, each with a u
             assert mac[i].slug() != mac[j].slug() && mac[i].title() != mac[j].title()
         }
     }
-    assert settings_section_from_slug(" Labs ") == Option<SettingsSection>.Some(SettingsSection.Labs)
+    assert settings_section_from_slug(" OpenCode ") == Option<SettingsSection>.Some(SettingsSection.OpenCode)
+    assert settings_group_from_slug(" Labs ") == Option<SettingsGroup>.Some(SettingsGroup.GlassMotion)
     assert settings_section_from_slug("nope") is .None && settings_section_from_slug("") is .None
 
     let linux = settings_sections_for(Platform.Linux)
-    assert linux.len() == 9
-    assert linux[0] == SettingsSection.General && linux[1] == SettingsSection.Search && linux[2] == SettingsSection.Appearance && linux[3] == SettingsSection.Hotkeys && linux[4] == SettingsSection.Clipboard
-    assert linux[5] == SettingsSection.Extensions && linux[6] == SettingsSection.OpenCode && linux[7] == SettingsSection.Updates && linux[8] == SettingsSection.Labs
-    assert settings_effective_tab(SettingsSection.Permissions, Platform.Linux) == SettingsSection.General
+    assert linux.len() == 7 && linux == mac
     assert settings_effective_tab(SettingsSection.Hotkeys, Platform.Linux) == SettingsSection.Hotkeys
     assert settings_effective_tab(SettingsSection.General, Platform.Linux) == SettingsSection.General
-    assert settings_effective_tab(SettingsSection.Permissions, Platform.MacOS) == SettingsSection.Permissions
     assert settings_step_tab_for(SettingsSection.General, true, Platform.Linux) == SettingsSection.Search
-    assert settings_step_tab_for(SettingsSection.General, false, Platform.Linux) == SettingsSection.Labs
-    assert settings_step_tab_for(SettingsSection.Labs, true, Platform.MacOS) == SettingsSection.General
+    assert settings_step_tab_for(SettingsSection.General, false, Platform.Linux) == SettingsSection.OpenCode
+    assert settings_step_tab_for(SettingsSection.OpenCode, true, Platform.MacOS) == SettingsSection.General
 
     for p in [Platform.MacOS, Platform.Linux] {
         for sec in settings_sections_for(p) {
@@ -123,7 +120,7 @@ test "Settings tabs keep their measured widths, text centres, hover and hit boun
 
 test "a strip with more tabs than fit scrolls to the active one, and shows and hit-tests only what is inside it" {
     let tabs = settings_sections_for(Platform.MacOS)
-    for _ in 0..4 { tabs.insert(1, SettingsSection.Permissions)? }
+    for _ in 0..6 { tabs.insert(1, SettingsSection.Extensions)? }
     let last = tabs.len() - 1
     let strip = settings_tab_strip_rect()
     assert strip.x == SPINE_X && strip.right() == PANEL_W - SPINE_X
@@ -135,7 +132,7 @@ test "a strip with more tabs than fit scrolls to the active one, and shows and h
         layout_settings_tabs(mut layout, tabs, SettingsSection.Appearance, strip)
         assert layout[0].rect.x == SPINE_X && layout[last].hit.w == 0.0
         layout.clear()
-        layout_settings_tabs(mut layout, tabs, SettingsSection.Labs, strip)
+        layout_settings_tabs(mut layout, tabs, SettingsSection.OpenCode, strip)
     }
     assert layout[last].hit == layout[last].rect && layout[last].hit.right() == strip.right()
     assert layout[0].hit.w == 0.0
@@ -153,7 +150,7 @@ test "a strip with more tabs than fit scrolls to the active one, and shows and h
         if mid < strip.x || mid > strip.right() { assert hit_test_settings_tab(layout, mid, cy) is .None }
     }
     assert shown > 0 && shown < tabs.len()
-    assert hit_test_settings_tab(layout, strip.right() - 4.0, cy) == Option<SettingsSection>.Some(SettingsSection.Labs)
+    assert hit_test_settings_tab(layout, strip.right() - 4.0, cy) == Option<SettingsSection>.Some(SettingsSection.OpenCode)
 }
 
 test "built-in command titles, Settings tabs and platform-specific row labels leave ellipses to actions" {
@@ -171,7 +168,7 @@ test "built-in command titles, Settings tabs and platform-specific row labels le
     }
 }
 
-test "every setting row sits under exactly one tab on each platform and is found by its title from any tab" {
+test "every setting row sits under exactly one tab or sub-page on each platform and is found by its title from any tab" {
     for p in [Platform.MacOS, Platform.Linux] {
         let tabs = settings_sections_for(p)
         let reachable: u64 = 0
@@ -179,9 +176,20 @@ test "every setting row sits under exactly one tab on each platform and is found
             let r = SettingRow.from_ix(i)
             let homes: u64 = 0
             for sec in tabs {
-                if tabs_has_row(settings_active_rows(sec, "", p), r) {
+                let top = settings_active_rows(sec, "", p)
+                if tabs_has_row(top, r) {
                     homes = homes + 1
                     assert r.section() == sec
+                }
+                for tr in top {
+                    if tr.as_group() is .Some(g) && tabs_has_row(settings_group_rows(g, p), r) {
+                        homes = homes + 1
+                        assert r.section() == sec
+                    }
+                    if tr is SettingRow.OpenCodeUrl && r is SettingRow.OpenCodeCliHint {
+                        homes = homes + 1
+                        assert r.section() == sec
+                    }
                 }
             }
             if r.support().supports(p) {
@@ -194,7 +202,7 @@ test "every setting row sits under exactly one tab on each platform and is found
                 assert homes == 0
             }
         }
-        assert reachable == (if p.is_linux() { 44 } else { 61 })
+        assert reachable == (if p.is_linux() { 51 } else { 69 })
         assert reachable == settings_visible_rows_for("", p).len()
     }
 }
@@ -328,9 +336,8 @@ test "Ignored Apps, Ignored Patterns and Server Password open as full-panel sub-
             let host = HostHandle { raw: 0 }
             let vs = LauncherViewState.new()
             let st = tabs_state(Platform.MacOS)
-            app_settings_set_tab(mut st, mut vs, host, SettingsSection.Clipboard)
-            st.selected = 7
-            assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.ClipIgnoredPatterns)
+            app_return_to_settings(mut st, mut vs, host, SettingRow.ClipIgnoredPatterns)
+            assert st.selected == 6 && settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.ClipIgnoredPatterns)
             app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 100)
             assert st.panel.settings.page is SettingsPage.IgnoredPatterns { draft: "", .. } && st.overlay.card is PanelCard.None && settings_has_page(st)
             let snap = tabs_snapshot(mut vs, st)
@@ -349,7 +356,7 @@ test "Ignored Apps, Ignored Patterns and Server Password open as full-panel sub-
             app_dispatch_event(mut st, mut vs, host, ui.HostEvent { kind: 8, mods: MOD_SHIFT, a: 28, b: star, t_ns: 130 }, 130)
             assert st.panel.settings.page is SettingsPage.IgnoredPatterns { draft: "Bearer *", .. }
             app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 140)
-            assert st.selected == 7 && st.query == ""
+            assert st.selected == 6 && st.query == ""
             app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 150)
             assert st.overrides.ignored_patterns.len() == 1 && st.overrides.ignored_patterns[0] == "Bearer *"
             assert st.panel.settings.page is SettingsPage.IgnoredPatterns { draft: "", note: "", .. }
@@ -360,10 +367,11 @@ test "Ignored Apps, Ignored Patterns and Server Password open as full-panel sub-
             tabs_click(mut st, mut vs, host, settings_ignored_remove_rect(0), 170)
             assert st.overrides.ignored_patterns.len() == 0 && settings_has_page(st)
             app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 180)
-            assert st.panel.settings.page is SettingsPage.None && st.mode is ViewMode.Settings
-            assert st.panel.settings.tab == SettingsSection.Clipboard && st.selected == 7
+            assert st.panel.settings.page is SettingsPage.Group { group: SettingsGroup.Limits, sel: 2, .. } && st.mode is ViewMode.Settings
+            app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 185)
+            assert st.panel.settings.page is SettingsPage.None && st.panel.settings.tab == SettingsSection.Clipboard && st.selected == 6
 
-            st.selected = 6
+            st.selected = 4
             app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 200)
             assert st.panel.settings.page is SettingsPage.IgnoredApps { .. } && st.overlay.card is PanelCard.None
             let before = st.overrides.clip_ignore.len()
@@ -374,7 +382,7 @@ test "Ignored Apps, Ignored Patterns and Server Password open as full-panel sub-
             assert st.overrides.clip_ignore.len() == before - 1
             tabs_click(mut st, mut vs, host, BACK_BTN_RECT, 220)
             assert st.panel.settings.page is SettingsPage.None && st.mode is ViewMode.Settings
-            assert st.panel.settings.tab == SettingsSection.Clipboard && st.selected == 6
+            assert st.panel.settings.tab == SettingsSection.Clipboard && st.selected == 4
             assert settings_snapshot(st).clip_ignored_n == before - 1
 
             st.overrides.ai_engine = AiEngine.OpenCode
@@ -460,7 +468,7 @@ test "the Widgets row opens the Widgets view and Esc or the back chevron returns
             let st = tabs_state(Platform.MacOS)
             st.panel.settings.tab = SettingsSection.Appearance
             let rows = settings_state_rows(st)
-            assert rows.len() == 7 && rows[5] == SettingRow.Widgets && settings_enter_label(SettingRow.Widgets) == "Open"
+            assert rows.len() == 8 && rows[5] == SettingRow.Widgets && settings_enter_label(SettingRow.Widgets) == "Open"
             assert !SettingRow.Widgets.cycles() && SettingRow.Widgets.support().supports(Platform.Linux)
             assert settings_snapshot(st).widgets == "3 enabled"
             assert settings_widgets_label(WidgetConfig { slots: [] }, [], OverrideStore.new()) == "Off"
@@ -478,7 +486,7 @@ test "the Widgets row opens the Widgets view and Esc or the back chevron returns
             assert st.mode is ViewMode.Settings && st.panel.settings.tab == SettingsSection.Appearance && st.selected == 5
             assert settings_return_row(st) is .None && settings_snapshot(st).widgets == "2 enabled"
 
-            app_settings_set_tab(mut st, mut vs, host, SettingsSection.Labs)
+            app_settings_set_tab(mut st, mut vs, host, SettingsSection.OpenCode)
             app_set_query_plain(mut st, "widgets")
             st.selected = 0
             assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.Widgets)
@@ -505,7 +513,7 @@ test "the Widgets row opens the Widgets view and Esc or the back chevron returns
             let lst = tabs_state(Platform.Linux)
             lst.panel.settings.tab = SettingsSection.Appearance
             let lrows = settings_state_rows(lst)
-            assert lrows.len() == 5 && lrows[4] == SettingRow.Widgets
+            assert lrows.len() == 6 && lrows[4] == SettingRow.Widgets
             lst.selected = 4
             app_handle_key(mut lst, mut vs, host, KEY_RETURN, 0, 500)
             assert lst.mode is ViewMode.Widgets

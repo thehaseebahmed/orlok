@@ -107,6 +107,18 @@ priv fn chat_apply_tool(mut st: ChatState, state: ToolState, name: str) -> bool 
         }
     } else if !(state == ToolState.Running) {
         let is_perm_reply = std.text.starts_with(name, "Needs approval")
+        if is_perm_reply && st.pending_perm_id.len() > 0 {
+            let lbl = oc_perm_pill_label(st.pending_perm_action)
+            let k: u64 = st.tools.len()
+            while k > 0 {
+                k = k - 1
+                if st.tools[k].state == ToolState.NeedsApproval {
+                    if st.tools[k].name != lbl { st.tools[k].name = lbl; return true }
+                    return false
+                }
+            }
+            return false
+        }
         let k: u64 = st.tools.len()
         while k > 0 {
             k = k - 1
@@ -120,16 +132,13 @@ priv fn chat_apply_tool(mut st: ChatState, state: ToolState, name: str) -> bool 
 }
 
 priv fn chat_sync_perm_fields(mut st: ChatState, status: OcStatus, perm_id: str, perm_action: str) -> bool {
-    let changed = false
     if status is OcStatus.Permission {
-        if perm_id.len() > 0 && st.pending_perm_id != perm_id { st.pending_perm_id = perm_id.clone(); changed = true }
-        if perm_action.len() > 0 && st.pending_perm_action != perm_action { st.pending_perm_action = perm_action.clone(); changed = true }
-    } else if st.pending_perm_id.len() > 0 || st.pending_perm_action.len() > 0 {
-        st.pending_perm_id = ""
-        st.pending_perm_action = ""
-        changed = true
+        oc_perm_push(mut st.pending_perm_id, mut st.pending_perm_action, mut st.queued_perms, perm_id, perm_action)
+    } else if status is OcStatus.Busy && perm_id.len() > 0 {
+        oc_perm_remove(mut st.pending_perm_id, mut st.pending_perm_action, mut st.queued_perms, perm_id)
+    } else {
+        oc_perm_clear(mut st.pending_perm_id, mut st.pending_perm_action, mut st.queued_perms)
     }
-    changed
 }
 
 priv fn chat_sync_adopted_snapshot(mut st: ChatState, rows: Vec<OpenCodeSession>) -> bool {
@@ -141,7 +150,19 @@ priv fn chat_sync_adopted_snapshot(mut st: ChatState, rows: Vec<OpenCodeSession>
                 st.adopted_status = parsed.status
                 changed = true
             }
-            if chat_sync_perm_fields(mut st, parsed.status, parsed.perm_id, parsed.perm_action) { changed = true }
+            if parsed.model.len() > 0 && st.model is .None {
+                st.model = .Some(parsed.model.clone())
+                changed = true
+            }
+            if parsed.status is OcStatus.Permission {
+                for qp in parsed.queued_perms {
+                    if oc_perm_id_is_valid(qp.id) && chat_sync_perm_fields(mut st, OcStatus.Permission, qp.id, qp.action) {
+                        changed = true
+                    }
+                }
+            }
+            let valid_pid = if oc_perm_id_is_valid(parsed.perm_id) { parsed.perm_id.clone() } else { "" }
+            if chat_sync_perm_fields(mut st, parsed.status, valid_pid, parsed.perm_action) { changed = true }
         }
     }
     changed
@@ -151,18 +172,34 @@ priv fn chat_sync_adopted_snapshot(mut st: ChatState, rows: Vec<OpenCodeSession>
 /// Only text-part changes request a full `chat_relayout`, so reasoning tokens never relayout.
 priv fn chat_apply_event_ex(mut st: ChatState, ev: OcEvent, now_ns: u64) -> (bool, bool) {
     match ev {
-        OcEvent.SessionLifecycle { sid, created } => {
-            if sid == ChatState.session_id(st) { st.session_created = created; (true, false) } else { (false, false) }
+        OcEvent.SessionLifecycle { sid, created, local_sid } => {
+            let cur = ChatState.session_id(st)
+            if created && local_sid.len() > 0 && local_sid == cur && st.adopted_sid.len() == 0 {
+                st.server_sid = sid.clone()
+                st.session_created = true
+                (true, false)
+            } else if sid == cur {
+                st.session_created = created
+                if !created && st.server_sid == sid { st.server_sid = "" }
+                (true, false)
+            } else {
+                (false, false)
+            }
         }
         OcEvent.SessionSnapshot { rows, .. } => (chat_sync_adopted_snapshot(mut st, rows), false)
         OcEvent.LiveStatus { live } => {
             if live.id != ChatState.session_id(st) { return (false, false) }
-            let changed = false
-            if st.adopted_sid.len() > 0 && st.adopted_status != live.status {
-                st.adopted_status = live.status
+            let valid_pid = if oc_perm_id_is_valid(live.perm_id) { live.perm_id.clone() } else { "" }
+            let changed = chat_sync_perm_fields(mut st, live.status, valid_pid, live.perm_action)
+            let next_status = if live.status is OcStatus.Busy && valid_pid.len() > 0 && st.pending_perm_id.len() > 0 {
+                OcStatus.Permission
+            } else {
+                live.status
+            }
+            if st.adopted_sid.len() > 0 && st.adopted_status != next_status {
+                st.adopted_status = next_status
                 changed = true
             }
-            if chat_sync_perm_fields(mut st, live.status, live.perm_id, live.perm_action) { changed = true }
             (changed, false)
         }
         OcEvent.ServerStatus { status } => {
@@ -222,9 +259,14 @@ priv fn chat_apply_event_ex(mut st: ChatState, ev: OcEvent, now_ns: u64) -> (boo
             st.last_activity_ns = now_ns
             (was_wait, false)
         }
-        OcEvent.Tool { state, name, .. } => {
-            if st.turns.len() == 0 || (!(state is ToolState.NeedsApproval) && st.await_fresh_turn) {
+        OcEvent.Tool { state, name, msg_id, .. } => {
+            if st.turns.len() == 0 || chat_msg_is_stale(st, msg_id) { return (false, false) }
+            if !(state is ToolState.NeedsApproval) && st.await_fresh_turn && (msg_id.len() == 0 || !chat_is_live(st)) {
                 return (false, false)
+            }
+            if msg_id.len() > 0 && chat_is_live(st) {
+                st.active_msg_id = msg_id.clone()
+                st.await_fresh_turn = false
             }
             st.last_activity_ns = now_ns
             let tools_before = st.tools.len()
@@ -234,8 +276,7 @@ priv fn chat_apply_event_ex(mut st: ChatState, ev: OcEvent, now_ns: u64) -> (boo
         }
         OcEvent.Idle => {
             if st.turns.len() == 0 || st.await_fresh_turn { return (false, false) }
-            st.pending_perm_id = ""
-            st.pending_perm_action = ""
+            let _ = oc_perm_clear(mut st.pending_perm_id, mut st.pending_perm_action, mut st.queued_perms)
             st.retry_note = ""
             if chat_is_live(st) { st.motion.done_ns = now_ns }
             if !(st.phase is ChatPhase.Failed) { st.phase = ChatPhase.Complete }
@@ -243,7 +284,9 @@ priv fn chat_apply_event_ex(mut st: ChatState, ev: OcEvent, now_ns: u64) -> (boo
             st.last_activity_ns = now_ns
             (true, false)
         }
-        OcEvent.Graduated { .. } | OcEvent.GraduateFailed { .. } | OcEvent.GenerateResult { .. } => (false, false)
+        OcEvent.Graduated { .. } | OcEvent.GraduateFailed { .. } | OcEvent.PermReplied { .. }
+        | OcEvent.PermReplyFailed { .. } | OcEvent.Interrupted { .. } | OcEvent.InterruptFailed { .. }
+        | OcEvent.GenerateResult { .. } => (false, false)
     }
 }
 

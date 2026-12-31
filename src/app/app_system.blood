@@ -55,10 +55,11 @@ priv fn app_system_shutdown(mut st: LauncherState) needs { System } {
 /// Drop a pending two-step confirmation and its toast; Esc, typing, moving the selection and hiding
 /// the panel all go through here so a stale "Press ↵ again to …" never outlives its arming.
 priv fn app_clear_system_confirm(mut st: LauncherState) -> bool {
-    if (st.overlay.confirm_action is .Some) || (st.overlay.confirm_kill is .Some) || (st.overlay.confirm_script is .Some) {
+    if (st.overlay.confirm_action is .Some) || (st.overlay.confirm_kill is .Some) || (st.overlay.confirm_script is .Some) || (st.overlay.confirm_plugin is .Some) {
         st.overlay.confirm_action = Option<SystemAction>.None
         st.overlay.confirm_kill = Option<PendingPortKill>.None
         st.overlay.confirm_script = Option<str>.None
+        st.overlay.confirm_plugin = Option<PendingInlinePluginConfirm>.None
         st.overlay.confirm_until_ns = 0
         app_clear_toast(mut st)
         st.dirty = true
@@ -143,6 +144,7 @@ priv fn app_is_confirm_armed(st: LauncherState, act: SystemAction, now_ns: u64) 
 priv fn app_try_arm_system_confirm(mut st: LauncherState, act: SystemAction, now_ns: u64) -> bool {
     st.overlay.confirm_kill = Option<PendingPortKill>.None
     st.overlay.confirm_script = Option<str>.None
+    st.overlay.confirm_plugin = Option<PendingInlinePluginConfirm>.None
     if !cmd_requires_confirm(act) {
         st.overlay.confirm_action = Option<SystemAction>.None
         st.overlay.confirm_until_ns = 0
@@ -172,6 +174,7 @@ priv fn app_try_arm_port_kill_confirm(mut st: LauncherState, pid: u32, port: u16
     let target = PendingPortKill { pid, port, force }
     st.overlay.confirm_action = Option<SystemAction>.None
     st.overlay.confirm_script = Option<str>.None
+    st.overlay.confirm_plugin = Option<PendingInlinePluginConfirm>.None
     if app_is_port_kill_armed(st, target, now_ns) {
         st.overlay.confirm_kill = Option<PendingPortKill>.None
         st.overlay.confirm_until_ns = 0
@@ -197,6 +200,7 @@ priv fn app_is_script_confirm_armed(st: LauncherState, path: str, now_ns: u64) -
 priv fn app_try_arm_script_confirm(mut st: LauncherState, sc: ScriptCmd, now_ns: u64) -> bool {
     st.overlay.confirm_action = Option<SystemAction>.None
     st.overlay.confirm_kill = Option<PendingPortKill>.None
+    st.overlay.confirm_plugin = Option<PendingInlinePluginConfirm>.None
     if !sc.needs_confirmation {
         st.overlay.confirm_script = Option<str>.None
         st.overlay.confirm_until_ns = 0
@@ -210,6 +214,42 @@ priv fn app_try_arm_script_confirm(mut st: LauncherState, sc: ScriptCmd, now_ns:
     st.overlay.confirm_script = Option<str>.Some(sc.path.clone())
     st.overlay.confirm_until_ns = now_ns + CONFIRM_ARM_TTL_NS
     app_set_toast(mut st, "Press ↵ again to run ${sc.title}", now_ns)
+    st.overlay.toast_until_ns = st.overlay.confirm_until_ns
+    true
+}
+
+priv fn app_is_plugin_inline_confirm_armed(st: LauncherState, target: PendingInlinePluginConfirm, now_ns: u64) -> bool {
+    if st.overlay.confirm_plugin is .Some(armed) && armed == target {
+        st.overlay.confirm_until_ns > 0 && now_ns <= st.overlay.confirm_until_ns
+    } else {
+        false
+    }
+}
+
+/// Arm a `confirm` or `destructive` inline Root plugin action, or consume a matching arm. True means the press only armed it.
+priv fn app_try_arm_plugin_inline_confirm(mut st: LauncherState, uri_key: str, item_id: str, act: plugin.Action, now_ns: u64) -> bool {
+    st.overlay.confirm_action = Option<SystemAction>.None
+    st.overlay.confirm_kill = Option<PendingPortKill>.None
+    st.overlay.confirm_script = Option<str>.None
+    if act.confirm.len() == 0 && !act.destructive {
+        if st.overlay.confirm_plugin is .Some { let _ = app_clear_system_confirm(mut st) }
+        else { st.overlay.confirm_until_ns = 0 }
+        return false
+    }
+    let target = PendingInlinePluginConfirm {
+        uri_key: uri_key.clone(),
+        action_id: act.id.clone(),
+        item_id: item_id.clone(),
+    }
+    if app_is_plugin_inline_confirm_armed(st, target, now_ns) {
+        let _ = app_clear_system_confirm(mut st)
+        return false
+    }
+    let title = if act.title.len() > 0 { act.title.clone() } else { act.id.clone() }
+    let msg = if act.confirm.len() > 0 { "${act.confirm} Press ↵ again to confirm" } else { "Press ↵ again to run $title" }
+    st.overlay.confirm_plugin = Option<PendingInlinePluginConfirm>.Some(target)
+    st.overlay.confirm_until_ns = now_ns + CONFIRM_ARM_TTL_NS
+    app_set_toast(mut st, msg, now_ns)
     st.overlay.toast_until_ns = st.overlay.confirm_until_ns
     true
 }

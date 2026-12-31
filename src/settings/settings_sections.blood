@@ -4,9 +4,9 @@
 namespace switchblade
 
 @derive(Eq, Copy)
-pub enum SettingsSection { General, Search, Appearance, Hotkeys, Clipboard, Extensions, OpenCode, Permissions, Updates, Labs }
+pub enum SettingsSection { General, Search, Appearance, Hotkeys, Clipboard, Extensions, OpenCode }
 
-priv const SETTINGS_SECTION_COUNT: u64 = 10
+priv const SETTINGS_SECTION_COUNT: u64 = 7
 
 priv struct SettingSectionMeta {
     section: SettingsSection
@@ -19,7 +19,7 @@ priv struct SettingSectionMeta {
 pub fn SettingsSection.from_ix(i: u64) -> SettingsSection {
     match i {
         0 => .General, 1 => .Search, 2 => .Appearance, 3 => .Hotkeys, 4 => .Clipboard,
-        5 => .Extensions, 6 => .OpenCode, 7 => .Permissions, 8 => .Updates, _ => .Labs
+        5 => .Extensions, _ => .OpenCode
     }
 }
 
@@ -32,9 +32,6 @@ priv fn SettingsSection.meta(s: SettingsSection) -> SettingSectionMeta {
         .Clipboard => SettingSectionMeta { section: .Clipboard, support: .All, slug: "clipboard", title: "Clipboard" }
         .Extensions => SettingSectionMeta { section: .Extensions, support: .All, slug: "extensions", title: "Extensions" }
         .OpenCode => SettingSectionMeta { section: .OpenCode, support: .All, slug: "ai", title: "AI" }
-        .Permissions => SettingSectionMeta { section: .Permissions, support: .MacAndWindows, slug: "permissions", title: "Permissions" }
-        .Updates => SettingSectionMeta { section: .Updates, support: .All, slug: "updates", title: "Updates" }
-        .Labs => SettingSectionMeta { section: .Labs, support: .All, slug: "labs", title: "Labs" }
     }
 }
 
@@ -52,9 +49,6 @@ priv fn settings_section_from_slug(raw: str) -> Option<SettingsSection> {
         "clipboard" => .Some(.Clipboard)
         "extensions" => .Some(.Extensions)
         "ai" | "pi" | "opencode" => .Some(.OpenCode)
-        "permissions" => .Some(.Permissions)
-        "updates" => .Some(.Updates)
-        "labs" => .Some(.Labs)
         _ => .None
     }
 }
@@ -131,14 +125,20 @@ pub enum SettingsPage {
     /// Settings › Default Currency: the search text, the selected match, the list's scroll, the saved code,
     /// and a snapshot of sorted, deduplicated extra ISO fiat codes from the live FX feed.
     Currency { query: str, sel: u64, scroll: f32, saved: str, extra: Vec<str> = [], caret: u64 = 0, anchor: u64 = 0 },
+    /// A nested Settings group sub-page (Window Management, Permissions, Updates & Feedback, More,
+    /// Indexing & Results, Limits & Ignore Rules, or Glass & Motion).
+    Group { group: SettingsGroup, sel: u64, scroll: f32, platform: Platform = Platform.MacOS },
 }
 
-/// Where Settings is: the active tab, the open sub-view, and the row a drill-in (Widgets, App Icon)
-/// returns to.
+/// Where Settings is: the active tab, the open sub-view, any parent group a leaf editor was opened
+/// from, and the row a drill-in (Widgets, App Icon) returns to.
 pub struct SettingsNavState {
     pub tab: SettingsSection = SettingsSection.General
     pub page: SettingsPage = SettingsPage.None
+    pub parent_group: Option<SettingsGroup> = Option<SettingsGroup>.None
+    pub parent_group_sel: u64 = 0
     pub return_row: Option<SettingRow> = Option<SettingRow>.None
+    pub pending_clip_prune: bool = false
 }
 
 /// True while a full-panel Settings sub-view replaces the list.

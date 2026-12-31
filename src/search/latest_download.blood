@@ -62,9 +62,17 @@ priv fn xdg_unescape_quoted(raw: str) -> Option<str> {
     .None
 }
 
-/// Parse the last valid `XDG_DOWNLOAD_DIR="..."` entry from a freedesktop `user-dirs.dirs` file.
+/// Captured XDG user-directory environment variables for Linux indexing and download lookup.
+pub struct XdgDirsEnv {
+    pub config_home: str = ""
+    pub desktop_dir: str = ""
+    pub download_dir: str = ""
+    pub documents_dir: str = ""
+}
+
+/// Parse the last valid `key="..."` entry from a freedesktop `user-dirs.dirs` file.
 /// Entries pointing at `/` or `$HOME` (how `xdg-user-dirs` disables a folder) return `.None`.
-priv fn xdg_parse_download_dir(text: str, user_home: str) -> Option<str> {
+priv fn xdg_parse_user_dir(text: str, key: str, user_home: str) -> Option<str> {
     let home = trim_trailing_slash(user_home)
     let home_slash = "\u{24}HOME/"
     let braced_slash = "\u{24}{HOME}/"
@@ -75,7 +83,7 @@ priv fn xdg_parse_download_dir(text: str, user_home: str) -> Option<str> {
         let trimmed = std.text.trim(line)
         if trimmed.is_empty() || trimmed.byte(0) == '#' { continue }
         let eq = (try trimmed.find("=")).ok() ?? continue
-        if std.text.trim(trimmed[0..eq]) != "XDG_DOWNLOAD_DIR" { continue }
+        if std.text.trim(trimmed[0..eq]) != key { continue }
         let rhs = std.text.trim(trimmed[(eq + 1)..trimmed.len()])
         if rhs.is_empty() || rhs.byte(0) != '"' { continue }
         let after = rhs[1..rhs.len()]
@@ -108,33 +116,75 @@ priv fn xdg_parse_download_dir(text: str, user_home: str) -> Option<str> {
     found
 }
 
-/// Resolve the user's Downloads directory on Linux via `$XDG_DOWNLOAD_DIR`,
-/// `${XDG_CONFIG_HOME:-~/.config}/user-dirs.dirs`, and finally `~/Downloads`.
-priv fn linux_downloads_dir(user_home: str, xdg_config_home: str, xdg_download_dir: str) -> str needs { std.sys.Fs } {
-    let home = trim_trailing_slash(user_home)
-    let env_dir = trim_trailing_slash(xdg_download_dir)
-    if env_dir.len() > 0 && env_dir.byte(0) == '/' && env_dir != "/" && !xdg_has_control_byte(env_dir) && (home.is_empty() || env_dir != home) {
-        return env_dir
+priv fn xdg_parse_download_dir(text: str, user_home: str) -> Option<str> {
+    xdg_parse_user_dir(text, "XDG_DOWNLOAD_DIR", user_home)
+}
+
+priv fn xdg_valid_env_dir(raw: str, home: str) -> Option<str> {
+    let dir = trim_trailing_slash(raw)
+    if dir.len() > 0 && dir.byte(0) == '/' && dir != "/" && !xdg_has_control_byte(dir) && (home.is_empty() || dir != home) {
+        .Some(dir)
+    } else {
+        .None
     }
+}
+
+priv fn xdg_read_user_dirs(home: str, xdg_config_home: str) -> Option<str> needs { std.sys.Fs } {
     let cfg = trim_trailing_slash(xdg_config_home)
     let cfg_base = if cfg.len() > 0 && cfg.byte(0) == '/' && !xdg_has_control_byte(cfg) {
         cfg
     } else if home.len() > 0 {
         path_join_child(home, ".config")
     } else {
-        ""
+        return .None
     }
-    if cfg_base.len() > 0 {
-        let dirs_path = path_join_child(cfg_base, "user-dirs.dirs")
-        if (try std.sys.Fs.stat(dirs_path)).ok() is .Some(meta) {
-            if meta.kind is std.sys.FileKind.File && meta.len <= XDG_USER_DIRS_MAX_BYTES {
-                if (try std.sys.Fs.read_text(dirs_path)).ok() is .Some(text) {
-                    if xdg_parse_download_dir(text, home) is .Some(dir) {
-                        return dir
-                    }
+    let dirs_path = path_join_child(cfg_base, "user-dirs.dirs")
+    let meta = (try std.sys.Fs.stat(dirs_path)).ok() ?? return .None
+    if !(meta.kind is std.sys.FileKind.File) || meta.len > XDG_USER_DIRS_MAX_BYTES { return .None }
+    (try std.sys.Fs.read_text(dirs_path)).ok()
+}
+
+/// Resolve configured Linux Desktop, Downloads, and Documents directories from `XDG_*_DIR`
+/// environment overrides and `${XDG_CONFIG_HOME:-~/.config}/user-dirs.dirs`, deduplicated in order.
+priv fn xdg_priority_dirs(user_home: str, env: XdgDirsEnv) -> Vec<str> needs { std.sys.Fs } {
+    let home = trim_trailing_slash(user_home)
+    let out: Vec<str> = []
+    let specs: [(str, str); 3] = [
+        ("XDG_DESKTOP_DIR", env.desktop_dir.clone()),
+        ("XDG_DOWNLOAD_DIR", env.download_dir.clone()),
+        ("XDG_DOCUMENTS_DIR", env.documents_dir.clone()),
+    ]
+    let loaded = false
+    let file_text: Option<str> = .None
+    for spec in specs {
+        let resolved = match xdg_valid_env_dir(spec.1, home) {
+            .Some(d) => Option<str>.Some(d)
+            .None => {
+                if !loaded {
+                    file_text = xdg_read_user_dirs(home, env.config_home)
+                    loaded = true
+                }
+                match file_text {
+                    .Some(text) => xdg_parse_user_dir(text, spec.0, home)
+                    .None => Option<str>.None
                 }
             }
         }
+        if resolved is .Some(dir) {
+            let dup = for cur in out { if cur == dir { break true } } else { false }
+            if !dup { out.push(dir) }
+        }
+    }
+    out
+}
+
+/// Resolve the user's Downloads directory on Linux via `$XDG_DOWNLOAD_DIR`,
+/// `${XDG_CONFIG_HOME:-~/.config}/user-dirs.dirs`, and finally `~/Downloads`.
+priv fn linux_downloads_dir(user_home: str, xdg_config_home: str, xdg_download_dir: str) -> str needs { std.sys.Fs } {
+    let home = trim_trailing_slash(user_home)
+    if xdg_valid_env_dir(xdg_download_dir, home) is .Some(env_dir) { return env_dir }
+    if xdg_read_user_dirs(home, xdg_config_home) is .Some(text) {
+        if xdg_parse_download_dir(text, home) is .Some(dir) { return dir }
     }
     if home.len() > 0 { path_join_child(home, "Downloads") } else { "" }
 }

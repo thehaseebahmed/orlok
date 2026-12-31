@@ -245,15 +245,24 @@ priv struct MdDelim {
 
 priv fn md_is_hspace(b: u8) -> bool { b == ' ' || b == '\t' }
 
+/// True when `line[i]` starts a CommonMark backslash escape (`\` followed by ASCII punctuation).
+priv fn md_is_escape(line: str, i: u64) -> bool {
+    if line.byte(i) != '\\' || i + 1 >= line.len() { return false }
+    let next = line.byte(i + 1)
+    next >= '!' && next <= '~' && !std.text.is_ascii_alnum(next)
+}
+
 /// Collect `*` delimiter runs that can open or close emphasis (no space or tab on the inner side),
-/// skipping code spans and, when `links` is set, links.
+/// skipping backslash escapes, code spans and, when `links` is set, links.
 priv fn md_collect_delims(line: str, links: bool) -> Vec<MdDelim> {
     let out: Vec<MdDelim> = []
     let n = line.len()
     let i: u64 = 0
     while i < n {
         let b = line.byte(i)
-        if b == '`' {
+        if md_is_escape(line, i) {
+            i += 2
+        } else if b == '`' {
             i = md_skip_backticks(line, i)
         } else if links && md_link_at(line, i) is .Some(lk) {
             i = lk.end
@@ -430,6 +439,12 @@ priv fn md_inline_runs(line: str, links: bool) -> Vec<MdRun> {
             strong += d.open_strong
             i = d.start + d.orig
             run = i
+            continue
+        }
+        if md_is_escape(line, i) {
+            md_push_run(mut out, line, run, i, md_style_of(strong, em))
+            run = i + 1
+            i += 2
             continue
         }
         if line.byte(i) == '`' {

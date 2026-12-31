@@ -72,8 +72,11 @@ priv fn app_gif_online_cancel_all(mut st: LauncherState, host: HostHandle) needs
     let _ = app_gif_cancel_pending_action(mut st, host)
 }
 
-/// Drop a failed online fetch so the next visit retries instead of caching the error.
+/// Drop a failed online search or preview fetch so the next visit retries instead of caching the error.
 priv fn gif_online_clear_error(mut o: GifOnlineState) {
+    for i in 0..o.items.len() {
+        o.items[i].preview_failed = false
+    }
     if o.error.len() == 0 { return () }
     o.error = ""
     o.has_fetched = false

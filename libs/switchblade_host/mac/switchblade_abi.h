@@ -166,8 +166,10 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 #define SWITCHBLADE_MENU_TILING_CHANGED     341
 // A click on workspace b (from 0) in the menu bar.
 #define SWITCHBLADE_MENU_TILING_GO          342
-// Async summon-hotkey bind result (e.g. Wayland GlobalShortcuts portal): b is 1 if bound, 0 if refused.
+// Async hotkey bind result (e.g. Wayland GlobalShortcuts portal): b is 1/0 for summon (id 1), or +id/-id for id >= 2.
 #define SWITCHBLADE_MENU_HOTKEY_STATUS      336
+// Async Eject All Disks finished with failures: b is the count of disks that could not be ejected.
+#define SWITCHBLADE_MENU_EJECT_FAILED       337
 #define SWITCHBLADE_MENU_CONTEXT_READY      401
 #define SWITCHBLADE_MENU_EMOJI_SEMANTIC_READY 411
 // A scheduled paste returns a ticket (>1). Event b is +ticket for dispatch or -ticket for cancellation.
@@ -231,6 +233,17 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 #define SWITCHBLADE_BT_OP_CONNECT      1u
 #define SWITCHBLADE_BT_OP_DISCONNECT   2u
 
+// OS secret store operations for switchblade_mac_secret_op.
+#define SWITCHBLADE_SECRET_OP_GET      1u
+#define SWITCHBLADE_SECRET_OP_SET      2u
+
+// In-memory encrypted clipboard image cache operations for switchblade_mac_clip_blob_op.
+#define SWITCHBLADE_BLOB_OP_SET_CAPTURE 1u
+#define SWITCHBLADE_BLOB_OP_PUT         2u
+#define SWITCHBLADE_BLOB_OP_GET         3u
+#define SWITCHBLADE_BLOB_OP_REMOVE      4u
+#define SWITCHBLADE_BLOB_OP_CLEAR       5u
+
 // Hyperkey config bits for switchblade_mac_hyperkey_set; bits 2-3 are the quick press (SkQuick).
 #define SWITCHBLADE_HYPERKEY_ON           1u
 #define SWITCHBLADE_HYPERKEY_SHIFT        2u
@@ -262,11 +275,13 @@ extern "C" {
 uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_q4, uint64_t start_hidden);
 uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible);
 uint64_t switchblade_mac_set_panel_height(uint64_t host, uint64_t h_pt, uint64_t sync_tx);
+uint64_t switchblade_mac_set_panel_resizable(uint64_t host, uint64_t enabled);
 uint64_t switchblade_mac_detach_panel(uint64_t host);
 uint64_t switchblade_mac_should_suppress_blur(uint64_t host);
 // Orders a shown panel front and key again without activating the app; 1 when it is the key window after.
 uint64_t switchblade_mac_reassert_panel_key(uint64_t host);
 uint64_t switchblade_mac_start_drag(uint64_t host);
+uint64_t switchblade_mac_start_file_drag(uint64_t host, const uint8_t *path, uint64_t path_len);
 uint64_t switchblade_mac_reset_panel_position(uint64_t host);
 uint64_t switchblade_mac_headless_step(uint64_t host);
 uint64_t switchblade_mac_sync_frame(uint64_t host);
@@ -341,6 +356,8 @@ uint64_t switchblade_mac_media_command(uint64_t host, uint64_t cmd);
 // Filesystem, timezone, Quick Look, color picker.
 uint64_t switchblade_mac_write_private_file(const uint8_t *path, uint64_t path_len, const uint8_t *data, uint64_t data_len);
 uint64_t switchblade_mac_unlink_file(const uint8_t *path, uint64_t path_len);
+int64_t  switchblade_mac_secret_op(uint64_t op, const uint8_t *service, uint64_t service_len, const uint8_t *account, uint64_t account_len, const uint8_t *val, uint64_t val_len, uint8_t *out, uint64_t out_cap);
+int64_t  switchblade_mac_clip_blob_op(uint64_t op, const uint8_t *path, uint64_t path_len, const uint8_t *data, uint64_t data_len, uint8_t *out, uint64_t out_cap);
 int64_t  switchblade_mac_tz_offset_s(void);
 uint64_t switchblade_mac_quicklook(uint64_t host, const uint8_t *path, uint64_t path_len);
 uint64_t switchblade_mac_pick_color(uint64_t host);
@@ -454,9 +471,13 @@ uint64_t switchblade_mac_snippets_apply(uint64_t host, const uint8_t *text, uint
 // Holds keys typed right after the summon hotkey (`key_code` + exactly `mods`, UI_MOD_* bits) until
 // the panel takes them; key_code >= 128 disarms. 1 while the event tap is live.
 uint64_t switchblade_mac_set_summon_keys(uint64_t host, uint64_t key_code, uint64_t mods);
+// Bind `hotkey_id` to a single double-tap modifier bit (`mods`), or unbind when `mods == 0`.
+uint64_t switchblade_mac_set_double_tap_hotkey(uint64_t host, uint64_t hotkey_id, uint64_t mods);
 uint64_t switchblade_mac_set_hotkey_recorder(uint64_t host, uint64_t enabled);
 // Desktop-assigned summon hotkey label (e.g. Wayland GlobalShortcuts trigger_description); bytes written, 0 when none.
 uint64_t switchblade_mac_read_summon_hotkey(uint64_t host, uint8_t *buf, uint64_t cap);
+// Desktop-assigned hotkey label for `id` (1 = summon, >= 100 = custom); bytes written, 0 when none.
+uint64_t switchblade_mac_read_hotkey_trigger(uint64_t host, uint64_t id, uint8_t *buf, uint64_t cap);
 // Opt-in Cmd+Tab / Cmd+` window switcher interception on the same HID tap; 0 disables, 1 enables.
 uint64_t switchblade_mac_set_cmd_tab_switcher(uint64_t host, uint64_t enabled);
 // Submit a macOS remap asynchronously. Empty documents request a baseline or
@@ -485,7 +506,7 @@ uint64_t switchblade_mac_tiling_guard(uint64_t pid, const uint8_t *ledger, uint6
 // Storage: a scan supersedes its predecessor, and an empty path cancels it.
 uint64_t switchblade_mac_import_review(uint64_t host, const uint8_t *text, uint64_t len, uint64_t ready, uint64_t skipped, uint64_t expanding);
 int64_t  switchblade_mac_import_password(uint64_t host, uint64_t retry, uint8_t *buf, uint64_t cap);
-uint64_t switchblade_mac_storage_scan(uint64_t host, const uint8_t *path, uint64_t len);
+uint64_t switchblade_mac_storage_scan(uint64_t host, const uint8_t *path, uint64_t len, uint64_t refresh);
 uint64_t switchblade_mac_storage_trash(uint64_t host, const uint8_t *bytes, uint64_t len);
 uint64_t switchblade_mac_storage_read(uint64_t host, uint8_t *buf, uint64_t cap);
 // Clean App Uninstaller: scan removable .app + allowlisted ~/Library data and move checked items to Trash.
