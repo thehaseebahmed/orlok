@@ -1,0 +1,34 @@
+/// The border around the window with the focus: which window has it, and where it goes. Pure Blood;
+/// `tiling_border_mac.m` draws it.
+namespace switchblade
+
+priv const TILE_BORDER_DEFAULT: f32 = 3.0
+
+@derive(Eq, Copy)
+pub struct TileBorder {
+    pub wid: u64 = 0
+    /// The outer edge.
+    pub rect: ui.Rect = ui.Rect.zero()
+    pub width: f32 = 0.0
+}
+
+/// The border as it should be now, or none when no window that the user can see has the focus.
+pub fn tile_border(m: TileModel) -> Option<TileBorder> {
+    if !m.on || m.focus_elsewhere { return .None }
+    let w = m.wins[tile_find(m, m.focus) ?? return .None]
+    if w.out { return .None }
+    let d = tile_display_of(m, w.space) ?? return .None
+    let at = if w.moving { w.asked } else { w.frame }
+    .Some(TileBorder { wid: w.wid, rect: tile_border_rect(at, m.displays[d].visible, TILE_BORDER_DEFAULT), width: TILE_BORDER_DEFAULT })
+}
+
+/// Around the window, in the gap beside it. Where the window reaches the edge of the display there is
+/// no room, so there the border lies over the window's own edge.
+@budget(max_heap_allocs: 0)
+priv fn tile_border_rect(win: ui.Rect, visible: ui.Rect, width: f32) -> ui.Rect {
+    let left = std.num.max(win.x - width, std.num.min(visible.x, win.x))
+    let top = std.num.max(win.y - width, std.num.min(visible.y, win.y))
+    let right = std.num.min(win.right() + width, std.num.max(visible.right(), win.right()))
+    let bottom = std.num.min(win.bottom() + width, std.num.max(visible.bottom(), win.bottom()))
+    ui.Rect.new(left, top, right - left, bottom - top)
+}

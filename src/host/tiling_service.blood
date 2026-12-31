@@ -9,6 +9,8 @@ pub service Tiling {
     fn apply(host: HostHandle, moves: str) -> bool
     /// Show the workspaces in the menu bar (see `tile_bar`); "" takes them away.
     fn bar(host: HostHandle, states: str)
+    /// Draw the border around the window with the focus (see `tiling_border_text`); "" takes it away.
+    fn border(host: HostHandle, border: str)
     /// Stop watching, after the moves asked for or `wait_ms`. True when they were all carried out.
     fn stop(host: HostHandle, wait_ms: u64) -> bool
     /// Put windows back that an earlier Orlok left behind.
@@ -39,6 +41,12 @@ pub layer Tiling.Live: Tiling needs { switchblade_host.DesktopHost } {
         let _ = switchblade_host.DesktopHost.tiling_bar(host.raw, b.view_of())
     }
 
+    fn border(host: HostHandle, border: str) {
+        if host.raw == 0 { return () }
+        let b = std.bytes.of_str(border)
+        let _ = switchblade_host.DesktopHost.tiling_border(host.raw, b.view_of())
+    }
+
     fn stop(host: HostHandle, wait_ms: u64) -> bool {
         if host.raw == 0 { return true }
         switchblade_host.DesktopHost.tiling_stop(host.raw, wait_ms) != 0
@@ -56,6 +64,7 @@ pub layer Tiling.Demo: Tiling {
     fn read(host: HostHandle) -> str { let _ = host; "" }
     fn apply(host: HostHandle, moves: str) -> bool { let _ = host; let _ = moves; true }
     fn bar(host: HostHandle, states: str) { let _ = host; let _ = states }
+    fn border(host: HostHandle, border: str) { let _ = host; let _ = border }
     fn stop(host: HostHandle, wait_ms: u64) -> bool { let _ = host; let _ = wait_ms; true }
     fn restore(ledger: str) -> u64 { let _ = ledger; 0 }
 }

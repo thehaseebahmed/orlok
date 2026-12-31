@@ -303,6 +303,7 @@ static void tile_publish(void) {
     for (NSArray *row in rows) [out appendString:row[1]];
     g_dropped = 0;
     g_first = false;
+    switchblade_tiling_border_raise();
     if ([out isEqualToString:g_last]) return;
     g_last = [out copy];
     (void)g2_tsv_slot_store(&g_tile_slot, g2_tsv_slot_next_seq(&g_tile_slot), out);
@@ -769,6 +770,7 @@ uint64_t switchblade_mac_tiling_stop(uint64_t host, uint64_t wait_ms) {
     g_tokens = nil;
     g_life++;
     g_apps = nil;
+    switchblade_tiling_border_hide();
     long late = dispatch_group_wait(g_writes, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait_ms * NSEC_PER_MSEC)));
     return late == 0 && atomic_load(&g_late) == 0 ? 1uLL : 0uLL;
 }

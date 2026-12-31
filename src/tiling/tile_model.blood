@@ -80,6 +80,8 @@ pub struct TileWin {
     pub to_float_at: bool = false
     pub asked: ui.Rect = ui.Rect.zero()
     pub has_asked: bool = false
+    /// It is on its way to `asked`.
+    pub moving: bool = false
     pub parked: bool = false
     pub tries: u64 = 0
     pub min_w: f32 = 0.0
@@ -109,6 +111,8 @@ pub struct TileModel {
     pub shown: Vec<u64> = []
     pub active: u64 = 0
     pub focus: u64 = 0
+    /// The system gave the focus to something that isn't tiled, such as another macOS Space.
+    pub focus_elsewhere: bool = false
     /// Focus to hand to the system with the next moves: a window, or 0 for no window at all.
     pub want_focus: Option<u64> = .None
     pub quiet_until_ms: u64 = 0
@@ -348,6 +352,7 @@ priv fn tile_start(mut m: TileModel, rep: TileReport) {
     m.count = m.rules.count
     m.active = 0
     m.focus = rep.focus
+    m.focus_elsewhere = false
     m.settled = true
     m.mouse_down = rep.mouse_down
     m.want_focus = .None
@@ -441,6 +446,7 @@ priv fn tile_report(mut m: TileModel, rep: TileReport, now_ms: u64) {
     }
     if rep.dropped != 0 { tile_drop(mut m, rep.dropped) }
     tile_take_focus(mut m, rep, lost_focus, now_ms)
+    m.focus_elsewhere = if tile_find(m, rep.focus) is .Some(at) { m.wins[at].out } else { true }
     tile_remember(mut m)
 }
 
@@ -507,6 +513,7 @@ priv fn tile_set_floats(mut m: TileModel, i: u64, floats: bool) {
 priv fn tile_take_frame(mut m: TileModel, i: u64, row: TileRow) {
     let now = row.frame
     m.wins[i].frame = now
+    if m.settled { m.wins[i].moving = false }
     let w = m.wins[i].clone()
     if !m.settled || m.mouse_down || w.parked || !w.has_asked || (row.flags & TILE_FLAG_STUCK) != 0 { return () }
     if w.floats {

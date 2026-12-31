@@ -20,6 +20,22 @@ test "moves are written as the Mac side reads them" {
     assert lines[2].starts_with("F\t0\t0\t")
 }
 
+test "the border is written as the Mac side reads it, in the accent colour of the settings" {
+    let b = TileBorder { wid: 12, rect: ui.Rect.new(5.0, 35.0, 794.0, 890.0), width: 3.0 }
+    let st = test_launcher(ViewMode.Root, false)
+    let seen: Vec<str> = []
+    for accent in [AccentPreset.Sapphire, AccentPreset.Copper, AccentPreset.Teal] {
+        st.overrides.accent = accent
+        let f = std.text.split(tiling_border_text(b, app_effective_palette(st)), "\t")
+        assert f.len() == 7 && f[0] == "12"
+        let edges: [f64; 5] = [5.0, 35.0, 794.0, 890.0, 3.0]
+        for i: u64 in 0..5 { assert (std.num.parse_f64(f[i + 1]) ?? 0.0) == edges[i] }
+        assert f[6] == "${app_effective_palette(st).mode.accent_surface_row(accent, Surface.AccentSolid, State.Rest).srgb}"
+        assert !seen.contains(f[6])
+        seen.push(f[6].clone())
+    }
+}
+
 test "no two tiling shortcuts share a chord, and every workspace has its two" {
     let keys = tiling_keys(5, 12)
     assert keys.len() == 16 + 10 + 5

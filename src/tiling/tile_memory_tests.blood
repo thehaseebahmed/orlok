@@ -359,6 +359,7 @@ priv layer Tiling.Stub(report: str): Tiling {
     fn read(host: HostHandle) -> str { let _ = host; report.clone() }
     fn apply(host: HostHandle, moves: str) -> bool { let _ = host; let _ = moves; true }
     fn bar(host: HostHandle, states: str) { let _ = host; let _ = states }
+    fn border(host: HostHandle, border: str) { let _ = host; let _ = border }
     fn stop(host: HostHandle, wait_ms: u64) -> bool { let _ = host; let _ = wait_ms; true }
     fn restore(ledger: str) -> u64 { let _ = ledger; 0 }
 }

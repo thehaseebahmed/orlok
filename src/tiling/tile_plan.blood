@@ -57,6 +57,7 @@ priv fn tile_plan(mut m: TileModel) -> Vec<TileMove> {
             m.wins[i].asked = want
             m.wins[i].has_asked = true
             if fresh && !w.parked && tile_near(w.frame, want) { continue }
+            m.wins[i].moving = true
             out.push(TileMove { kind: TileMoveKind.Place, wid: w.wid, pid: w.pid, rect: want })
         }
     }
@@ -65,6 +66,7 @@ priv fn tile_plan(mut m: TileModel) -> Vec<TileMove> {
         let pid = if tile_find(m, wid) is .Some(i) { m.wins[i].pid } else { 0 }
         out.push(TileMove { kind: TileMoveKind.Focus, wid, pid })
         m.focus = wid
+        m.focus_elsewhere = false
         m.raise_sticky = true
     }
     if m.raise_sticky {
