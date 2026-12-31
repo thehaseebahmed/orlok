@@ -16,11 +16,12 @@ To keep `git merge` conflicts minimal and preserve ABI/data compatibility, these
 - **Native ABI & FFI:** `libs/switchblade_host/host.blood`, `libs/switchblade_host/mac/switchblade_abi.h`, `switchblade_mac_*`, `switchblade_win_*`, `SWITCHBLADE_MENU_*`, `SWITCHBLADE_TICK_*`, `SWITCHBLADE_EV_*`, `SWITCHBLADE_KNOWN_*`, `switchblade-runas:`.
 - **CLI arg parser & MCP tool table:** `src/cli_args.blood` and the raw `MCP_TOOLS` table in `src/control/mcp.blood` (rewritten at the output boundary via `brand_cli_text`, `brand_mcp_tool_name`, and `brand_mcp_desc`).
 - **On-disk formats & internal identifiers:** TSV/cache headers (`SWITCHBLADE_CLIP_V2`, `SWITCHBLADE_SNIPPETS_V1`, `SWITCHBLADE_TIMERS_V1`, etc.), `ses_switchblade_*` / `"Switchblade Chat"`, `SWITCHBLADE_VERSION` / `SWITCHBLADE_BUILD_CHANNEL` build identifiers, `switchblade.mark`, `src/switchblade.ico`, `assets/Switchblade.entitlements`, `switchblade.bench.v1` / `switchblade.screens.v1`, `libs/switchblade_host/mac/hot_mac.m`, and internal `LogRing` messages.
-- **Website deploy workflow:** `.github/workflows/deploy.yml` and the `.github/release/` scripts it uses.
 
 ## Replaced by Orlok
 
 `.github/workflows/release.yml` is Orlok's own ([RELEASING.md](RELEASING.md)): upstream's needs Anomaly's Mac runners, signing accounts and release service. When a merge conflicts there, keep Orlok's file and leave the upstream-only `.github/release/` scripts deleted. Keep `push-aur.sh` and `push-homebrew.sh`, which are [for later](RELEASING.md#later-homebrew-and-aur). Check whether upstream's build steps gained a new dependency.
+
+Upstream's website deploy is deleted, because it can only publish to Anomaly's addresses: `.github/workflows/deploy.yml`, `site-deploy/` and everything in `.github/release/` except `lib.sh`, `push-aur.sh` and `push-homebrew.sh`. When a merge brings any of it back, delete it again.
 
 ## Updates
 
@@ -49,7 +50,7 @@ git rm --ignore-unmatch assets/AppIcon.icon/Assets/Dusk.png assets/AppIcon.icon/
 - `assets/hicolor/` is Orlok's own: `scripts/package-linux.sh` installs it.
 - `assets/Assets.car` is compiled from `assets/AppIcon.icon`. After changing that, run on a Mac with Xcode 26 or newer:
   `xcrun actool assets/AppIcon.icon --compile assets --app-icon AppIcon --platform macosx --minimum-deployment-target 15.0 --output-partial-info-plist /tmp/icon.plist`, then restore `assets/AppIcon.icns`, which `actool` also writes.
-- `site/` is Switchblade's own website and keeps its artwork: `deploy.yml` publishes it to Anomaly's addresses only. Orlok's site is `website/`.
+- `site/` is Switchblade's own website and keeps its artwork. Nothing here publishes it, but a test reads `site/skill.md`. Orlok's site is `website/`.
 - Switchblade's alternate app icons (Comb, Spork, Bubble Wand, Tulip) are left out of Orlok's App Icon picker: `src/settings/app_icon.blood` lists only Vamp and Velvet, and `ctl config set app_icon` accepts only those. The PNGs stay in `assets/icons/` so merges stay small. When upstream adds another finish, leave it out the same way.
 - A sync can bring new pictures. List them with `git diff --name-status ORIG_HEAD -- '*.png' '*.svg' '*.ico' '*.icns' '*.webp' '*.car'` and look at each one.
 
