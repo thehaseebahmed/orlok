@@ -115,6 +115,7 @@ BUNDLE_BUILD="${ORLOK_BUILD_NUMBER:-${SWITCHBLADE_BUILD_NUMBER:-1}}"
 "$ROOT/scripts/write-build-info.sh" "$BUNDLE_VER" "$BUNDLE_CHANNEL" "$URL_SCHEME"
 
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
+bash "$ROOT/scripts/build-translate-mac.sh"
 # The pinned Blood toolchain synchronizes changed sources during build and test.
 
 if [ "$FAST_MODE" != "1" ] && [ "$RUN_TESTS" = "1" ]; then
@@ -151,7 +152,7 @@ fi
 # Evict cached FFI C/ObjC objects when native host sources or headers change.
 C_STAMP="$DB/objs/.c-stamp"
 if [ -d "$DB/objs" ]; then
-  if [ ! -f "$C_STAMP" ] || [ -n "$(find "$ROOT/libs/ui" "$ROOT/libs/switchblade_host/mac" -type f \( -name '*.m' -o -name '*.c' -o -name '*.h' -o -name '*.inc' -o -name '*.metallib' \) -newer "$C_STAMP" -print -quit 2>/dev/null)" ]; then
+  if [ ! -f "$C_STAMP" ] || [ -n "$(find "$ROOT/libs/ui" "$ROOT/libs/switchblade_host/mac" -type f \( -name '*.m' -o -name '*.c' -o -name '*.h' -o -name '*.inc' -o -name '*.swift' -o -name '*.metallib' \) -newer "$C_STAMP" -print -quit 2>/dev/null)" ]; then
     rm -f "$DB/objs/"c*.o
   fi
 fi

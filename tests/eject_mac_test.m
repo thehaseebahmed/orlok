@@ -96,6 +96,9 @@ static int fake_statfs(const char *path, struct statfs *buf) {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wnullability-completeness"
 #include "system_mac.m"
+
+// Standalone fixture: do not query macOS Accessibility permissions.
+bool ax_allowed_everywhere(void) { return false; }
 #pragma clang diagnostic pop
 #undef statfs
 #undef NSFileManager

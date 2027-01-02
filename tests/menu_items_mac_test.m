@@ -7,6 +7,9 @@
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wnullability-completeness"
 #include "menu_items_mac.m"
+
+// Standalone fixture: do not query macOS Accessibility permissions.
+bool ax_allowed_everywhere(void) { return false; }
 #pragma clang diagnostic pop
 #include <assert.h>
 #include <stdio.h>

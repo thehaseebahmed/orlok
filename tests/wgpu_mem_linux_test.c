@@ -2,6 +2,7 @@
 // in-place image re-uploads, and draw buffers released while hidden.
 // Link with -Wl,--wrap= for each __wrap_ function below; see tools/test_host.blood.
 #define _GNU_SOURCE
+#include "brand.h"
 #include "wgpu_linux_internal.h"
 
 #include <stdio.h>
@@ -148,7 +149,7 @@ static void test_backends(Gui2LinuxGpu *g) {
     CHECK(fb->instance == spy.last_instance);
     gui2_linux_gpu_destroy(fb);
 
-    const char *msg = "switchblade: no Vulkan or OpenGL adapter found; install a Vulkan driver (e.g. mesa-vulkan-drivers)";
+    const char *msg = BRAND_CLI ": no Vulkan or OpenGL adapter found; install a Vulkan driver (e.g. mesa-vulkan-drivers)";
     reset_spy(DENY_ALL, false);
     CHECK(create_logged(NULL, log, sizeof(log)) == NULL);
     CHECK(strstr(log, msg) != NULL);

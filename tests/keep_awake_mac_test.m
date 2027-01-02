@@ -134,10 +134,14 @@ static void *fake_dlsym(void *handle, const char *symbol) {
 #define dlopen fake_dlopen
 #define dlsym fake_dlsym
 
+#include "brand.h"
 #include "desktop_internal.h"
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wnullability-completeness"
 #include "system_mac.m"
+
+// Standalone fixture: do not query macOS Accessibility permissions.
+bool ax_allowed_everywhere(void) { return false; }
 #undef dlsym
 #undef dlopen
 #include "desktop_chrome_mac.m"
@@ -207,8 +211,8 @@ static void test_template_image_2x(void) {
     NSImage *on_img = switchblade_status_bar_image(true);
     assert(off_img.isTemplate == YES);
     assert(on_img.isTemplate == YES);
-    assert([off_img.accessibilityDescription isEqualToString:@"Switchblade"]);
-    assert([on_img.accessibilityDescription isEqualToString:@"Switchblade · Keep Awake On"]);
+    assert([off_img.accessibilityDescription isEqualToString:@"" BRAND_NAME]);
+    assert([on_img.accessibilityDescription isEqualToString:@"" BRAND_NAME " · Keep Awake On"]);
 
     uint8_t off_px[40 * 40 * 4];
     uint8_t on_px[40 * 40 * 4];
@@ -248,8 +252,8 @@ static void test_indicator_menu_and_sync(void) {
     assert(switchblade_mac_set_menu_bar_visible(d.host, 1uLL) == 1uLL);
     assert(g_status_items_created == 1);
     FakeStatusButton *btn = d.status_item.button;
-    assert([btn.toolTip isEqualToString:@"Switchblade · Keep Awake On"]);
-    assert([btn.accessibilityLabel isEqualToString:@"Switchblade · Keep Awake On"]);
+    assert([btn.toolTip isEqualToString:@"" BRAND_NAME " · Keep Awake On"]);
+    assert([btn.accessibilityLabel isEqualToString:@"" BRAND_NAME " · Keep Awake On"]);
 
     uint8_t base_px[40 * 40 * 4];
     uint8_t cur_px[40 * 40 * 4];
@@ -263,7 +267,7 @@ static void test_indicator_menu_and_sync(void) {
     assert([btn.title isEqualToString:@" 01:30"]);
     assert(btn.imagePosition == NSImageLeading);
     assert(d.status_item.length == NSVariableStatusItemLength);
-    assert([btn.toolTip isEqualToString:@"Switchblade · Keep Awake On"]);
+    assert([btn.toolTip isEqualToString:@"" BRAND_NAME " · Keep Awake On"]);
 
     // Context menu shows Turn Off Keep Awake while active (and shares one top separator with meeting).
     SwitchbladeStatusItemTarget *target = (SwitchbladeStatusItemTarget *)d.status_target;
@@ -292,8 +296,8 @@ static void test_indicator_menu_and_sync(void) {
     assert(g_post_count == 1);
     assert(g_last_ev_kind == SWITCHBLADE_EV_MENU);
     assert(g_last_ev_a == SWITCHBLADE_MENU_STATUS_KEEP_AWAKE_OFF);
-    assert([btn.toolTip isEqualToString:@"Switchblade"]);
-    assert([btn.accessibilityLabel isEqualToString:@"Switchblade"]);
+    assert([btn.toolTip isEqualToString:@"" BRAND_NAME]);
+    assert([btn.accessibilityLabel isEqualToString:@"" BRAND_NAME]);
     render_2x_rgba(btn.image, cur_px);
     assert(memcmp(base_px, cur_px, sizeof(base_px)) == 0);
     // Timer title remains untouched.
@@ -304,13 +308,13 @@ static void test_indicator_menu_and_sync(void) {
     // Inactive menu omits Turn Off Keep Awake.
     NSMenu *idle_menu = switchblade_build_status_bar_menu(target, "", desktop_keep_awake_status(), actions);
     assert(find_item(idle_menu, @"Turn Off Keep Awake") == nil);
-    assert([idle_menu.itemArray[0].title isEqualToString:@"Open Switchblade"]);
+    assert([idle_menu.itemArray[0].title isEqualToString:@"Open " BRAND_NAME]);
 
     // Subsequent toggle from Root search turns Keep Awake ON (not a stale no-op) and keeps title.
     assert(switchblade_mac_system_command(SWITCHBLADE_SYS_OP_KEEP_AWAKE_TOGGLE) == 2uLL);
     assert(desktop_keep_awake_status());
     assert(g_iopm_creates == 2);
-    assert([btn.toolTip isEqualToString:@"Switchblade · Keep Awake On"]);
+    assert([btn.toolTip isEqualToString:@"" BRAND_NAME " · Keep Awake On"]);
     assert([btn.title isEqualToString:@" 01:30"]);
     render_2x_rgba(btn.image, cur_px);
     assert(alpha_at_bottom_up(cur_px, 32, 8) == 255);
@@ -361,8 +365,8 @@ static void test_menu_bar_meeting_and_coexistence(void) {
     assert(btn.imagePosition == NSImageLeading);
     assert(d.status_item.length == NSVariableStatusItemLength);
     // Tooltip and accessibility label never expose event titles.
-    assert([btn.toolTip isEqualToString:@"Switchblade"]);
-    assert([btn.accessibilityLabel isEqualToString:@"Switchblade"]);
+    assert([btn.toolTip isEqualToString:@"" BRAND_NAME]);
+    assert([btn.accessibilityLabel isEqualToString:@"" BRAND_NAME]);
 
     // Multi-byte UTF-8 meeting titles (beyond the old 64-byte buffer) fit cleanly.
     const char *cjk = "一二三四五六七八九十一二三四五六七八九十一二… · in 15m";
@@ -376,7 +380,7 @@ static void test_menu_bar_meeting_and_coexistence(void) {
     const char *timer = "04:59";
     assert(switchblade_mac_set_menu_bar_title(d.host, (const uint8_t *)timer, strlen(timer)) == 1uLL);
     assert([btn.title isEqualToString:@" 04:59"]);
-    assert([btn.toolTip isEqualToString:@"Switchblade · Keep Awake On"]);
+    assert([btn.toolTip isEqualToString:@"" BRAND_NAME " · Keep Awake On"]);
     assert(switchblade_mac_set_menu_bar_title(d.host, (const uint8_t *)meeting_title, strlen(meeting_title)) == 1uLL);
     assert([btn.title isEqualToString:@" Team Meeting · in 2m"]);
     assert(g_status_items_created == created_start + 1);
@@ -396,7 +400,7 @@ static void test_menu_bar_meeting_and_coexistence(void) {
         .quit_app = @selector(onQuitSwitchblade:),
     };
 
-    // Displayed joinable meeting + Keep Awake: Join, Dismiss This Event, Turn Off Keep Awake, separator, Open Switchblade, Open Schedule.
+    // Displayed joinable meeting + Keep Awake: Join, Dismiss This Event, Turn Off Keep Awake, separator, Open app, Open Schedule.
     NSMenu *menu = switchblade_build_status_bar_menu(target, d.status_meeting, desktop_keep_awake_status(), actions);
     assert(find_item(menu, @"Team Meeting · 10:00 AM") != nil);
     NSMenuItem *dismiss = find_item(menu, @"Dismiss This Event");
@@ -410,7 +414,7 @@ static void test_menu_bar_meeting_and_coexistence(void) {
     NSMenu *linkless = switchblade_build_status_bar_menu(target, "\tD", false, actions);
     assert([linkless.itemArray[0].title isEqualToString:@"Dismiss This Event"]);
     assert(linkless.itemArray[1].isSeparatorItem);
-    assert([linkless.itemArray[2].title isEqualToString:@"Open Switchblade"]);
+    assert([linkless.itemArray[2].title isEqualToString:@"Open " BRAND_NAME]);
     assert([linkless.itemArray[3].title isEqualToString:@"Open Schedule"]);
 
     // Hide Event Titles payload: neutral title/menu item, tooltip/a11y stay neutral.
