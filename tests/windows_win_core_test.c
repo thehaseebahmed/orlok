@@ -624,12 +624,102 @@ static void test_http_exif_orientation_and_target(void) {
     assert(!sbp_should_apply_dpi_rect(true, false));
 }
 
+static void test_app_frame_cache_and_pid_match(void) {
+    WmAppFrameCache cache = { 0 };
+    // Ignore zero IDs and frames whose core_pid equals frame_pid.
+    wm_app_frame_cache_put(&cache, 0u, 200u, 300u);
+    wm_app_frame_cache_put(&cache, 10u, 0u, 300u);
+    wm_app_frame_cache_put(&cache, 10u, 200u, 0u);
+    wm_app_frame_cache_put(&cache, 10u, 200u, 200u);
+    assert(wm_app_frame_cache_get(&cache, 10u, 200u) == 0u);
+
+    // Store, recall, require matching frame_pid, update in place, and remove.
+    wm_app_frame_cache_put(&cache, 10u, 200u, 300u);
+    wm_app_frame_cache_put(&cache, 20u, 200u, 301u);
+    assert(wm_app_frame_cache_get(&cache, 10u, 200u) == 300u);
+    assert(wm_app_frame_cache_get(&cache, 20u, 200u) == 301u);
+    assert(wm_app_frame_cache_get(&cache, 10u, 299u) == 0u);
+    wm_app_frame_cache_put(&cache, 10u, 200u, 305u);
+    assert(wm_app_frame_cache_get(&cache, 10u, 200u) == 305u);
+    wm_app_frame_cache_remove(&cache, 10u);
+    assert(wm_app_frame_cache_get(&cache, 10u, 200u) == 0u);
+
+    // Ring eviction stays bounded at WM_APP_FRAME_CACHE_CAP.
+    WmAppFrameCache ring = { 0 };
+    for (uint32_t i = 0u; i < WM_APP_FRAME_CACHE_CAP + 4u; i++) {
+        wm_app_frame_cache_put(&ring, 1000u + i, 200u, 5000u + i);
+    }
+    assert(wm_app_frame_cache_get(&ring, 1000u, 200u) == 0u);
+    assert(wm_app_frame_cache_get(&ring, 1000u + WM_APP_FRAME_CACHE_CAP + 3u, 200u) ==
+           5000u + WM_APP_FRAME_CACHE_CAP + 3u);
+
+    // #1863: PID matching across Store-app minimize/restore transitions.
+    // Open frame with attached CoreWindow (300) matches 300 or shared frame_pid 200 (restored).
+    assert(wm_app_frame_matches_pid(300u, 200u, 300u, 0, 0u));
+    assert(wm_app_frame_matches_pid(200u, 200u, 300u, 0, 0u));
+    assert(!wm_app_frame_matches_pid(301u, 200u, 300u, 0, 301u));
+    // Minimized frame with detached CoreWindow matches frame_pid (200) or remembered core (300),
+    // never an unrelated Store app (301).
+    assert(wm_app_frame_matches_pid(200u, 200u, 0u, 1, 300u));
+    assert(wm_app_frame_matches_pid(300u, 200u, 0u, 1, 300u));
+    assert(!wm_app_frame_matches_pid(301u, 200u, 0u, 1, 300u));
+    assert(!wm_app_frame_matches_pid(300u, 200u, 0u, 1, 0u));
+    // Non-minimized frame without a CoreWindow (ghost) never matches a remembered core PID.
+    assert(!wm_app_frame_matches_pid(300u, 200u, 0u, 0, 300u));
+    assert(!wm_app_frame_matches_pid(0u, 200u, 300u, 0, 300u));
+    assert(!wm_app_frame_matches_pid(300u, 0u, 300u, 0, 300u));
+}
+
+static void test_foreground_resolution_and_matching(void) {
+    const uint32_t self_pid = 900u;
+    // Request-time foreign snapshot wins when the worker later sees NULL (mid-activation) or self.
+    assert(wm_pick_foreground_hwnd(0x100u, 10u, 10u, 0u, 0u, 0x300u, self_pid) == 0x100u);
+    assert(wm_pick_foreground_hwnd(0x100u, 10u, 10u, 0x999u, self_pid, 0x300u, self_pid) == 0x100u);
+    // Destroyed, recycled, zero-PID, or self-owned snapshots fall through to live foreign fg.
+    assert(wm_pick_foreground_hwnd(0x100u, 10u, 0u, 0x200u, 20u, 0x300u, self_pid) == 0x200u);
+    assert(wm_pick_foreground_hwnd(0x100u, 10u, 11u, 0x200u, 20u, 0x300u, self_pid) == 0x200u);
+    assert(wm_pick_foreground_hwnd(0x100u, 0u, 0u, 0x200u, 20u, 0x300u, self_pid) == 0x200u);
+    assert(wm_pick_foreground_hwnd(0x999u, self_pid, self_pid, 0x200u, 20u, 0x300u, self_pid) == 0x200u);
+    // Both snapshot and live NULL or self-owned fall back to the captured previous window.
+    assert(wm_pick_foreground_hwnd(0u, 0u, 0u, 0u, 0u, 0x300u, self_pid) == 0x300u);
+    assert(wm_pick_foreground_hwnd(0u, 0u, 0u, 0x999u, self_pid, 0x300u, self_pid) == 0x300u);
+    assert(wm_pick_foreground_hwnd(0x999u, self_pid, self_pid, 0u, 0u, 0x300u, self_pid) == 0x300u);
+    assert(wm_pick_foreground_hwnd(0u, 0u, 0u, 0u, 0u, 0u, self_pid) == 0u);
+
+    // wm_resolve_target falls back to prev on NULL fg only while the panel is visible.
+    assert(wm_should_use_previous_target(0u, 0u, 0x999u, 1, self_pid) == 1);
+    assert(wm_should_use_previous_target(0u, 0u, 0x999u, 0, self_pid) == 0);
+    assert(wm_should_use_previous_target(0u, 0u, 0u, 1, self_pid) == 0);
+    assert(wm_should_use_previous_target(0x999u, self_pid, 0x999u, 0, self_pid) == 1);
+    assert(wm_should_use_previous_target(0x998u, self_pid, 0x999u, 1, self_pid) == 1);
+    assert(wm_should_use_previous_target(0x100u, 10u, 0x999u, 1, self_pid) == 0);
+
+    // Row matching prefers GA_ROOT, then Alt+Tab owner-walk root, then GA_ROOTOWNER.
+    const uint64_t rows[3] = { 0x10u, 0x20u, 0x30u };
+    assert(wm_match_foreground_row(rows, 3u, 0x30u, 0x20u, 0x10u) == 2u);
+    assert(wm_match_foreground_row(rows, 3u, 0x40u, 0x20u, 0x10u) == 1u);
+    assert(wm_match_foreground_row(rows, 3u, 0x40u, 0x50u, 0x10u) == 0u);
+    // Unlisted foreign window (e.g. desktop Progman or taskbar) leaves no row marked frontmost.
+    assert(wm_match_foreground_row(rows, 3u, 0x40u, 0x40u, 0x40u) == 3u);
+    assert(wm_match_foreground_row(rows, 3u, 0u, 0u, 0u) == 3u);
+    assert(wm_match_foreground_row(rows, 0u, 0x10u, 0x10u, 0x10u) == 0u);
+    assert(wm_match_foreground_row(NULL, 3u, 0x10u, 0x10u, 0x10u) == 3u);
+
+    // Active non-minimized row is pinned ahead of other on-screen rows (e.g. WS_EX_TOPMOST);
+    // minimized rows stay last even when flagged frontmost.
+    assert(wm_win_encode_pass(1, 0) == 0);
+    assert(wm_win_encode_pass(0, 0) == 1);
+    assert(wm_win_encode_pass(0, 1) == 2);
+    assert(wm_win_encode_pass(1, 1) == 2);
+}
+
 int main(void) {
     test_right_and_bottom_overflow();
     test_negative_origin_and_oversized();
     test_oversized_cross_monitor_anchor();
     test_action_target_resolution();
     test_resolve_app_frame_pid();
+    test_app_frame_cache_and_pid_match();
     test_clip_maximized_frame();
     test_menu_items_uia_depth();
     test_ocr_empty_hstring();
@@ -638,6 +728,7 @@ int main(void) {
     test_http_exif_orientation_and_target();
     test_monitor_overlay_bounds();
     test_cross_dpi_move_and_reapply();
+    test_foreground_resolution_and_matching();
     printf("windows_win_core_test: ok\n");
     return 0;
 }

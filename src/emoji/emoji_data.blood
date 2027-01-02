@@ -1,29 +1,89 @@
 /// The built-in emoji catalog: every glyph with its name, search keywords and category.
 namespace switchblade
 
-priv fn emoji_make_entry(raw_id: u32, glyph: str, name: str, keywords: str, category: EmojiCategory) -> EmojiEntry {
-    let name_lower: str = std.text.lower(name)
-    let kw_lower: str = std.text.lower(keywords)
+@inline
+priv fn emoji_is_lower_ascii(s: str) -> bool {
+    let b: [u8] = s
+    for i: u64 in 0..b.len {
+        let c = b[i]
+        if c >= 0x80 || (c >= 'A' && c <= 'Z') { break false }
+    } else {
+        true
+    }
+}
+
+/// Lowercase `s`, avoiding `std.text.lower`'s buffer allocation when `s` is already pure
+/// lowercase ASCII (static-literal and SSO inputs then clone with zero heap allocations).
+priv fn emoji_lower_owned(s: str) -> str {
+    if emoji_is_lower_ascii(s) { s.clone() } else { std.text.lower(s) }
+}
+
+priv fn emoji_compact(s: str) -> str {
+    let src: [u8] = s
+    let n = src.len
+    let first = std.bytes.find_byte3(src, 0, n, ' ', '-', '_')
+    if first == n { return s.clone() }
+    let out_len = first
+    for i: u64 in (first + 1)..n {
+        let b = src[i]
+        if b != ' ' && b != '-' && b != '_' { out_len = out_len + 1 }
+    }
+    if out_len <= 23 {
+        let tmp: [u8; 24] = [0; 24]
+        let w: u64 = 0
+        for i: u64 in 0..n {
+            let b = src[i]
+            if b != ' ' && b != '-' && b != '_' { tmp[w] = b; w = w + 1 }
+        }
+        return std.bytes.to_str(tmp[0..w]) ?? ""
+    }
+    let buf = std.text.Builder.with_capacity(out_len)
+    let run: u64 = 0
+    let sep = first
+    while sep < n {
+        if sep > run { buf.push_str_range(s, run, sep - run) }
+        run = sep + 1
+        sep = std.bytes.find_byte3(src, run, n, ' ', '-', '_')
+    }
+    if n > run { buf.push_str_range(s, run, n - run) }
+    buf.finish()
+}
+
+priv fn emoji_make_entry_owned_kw(
+    raw_id: u32,
+    move glyph: str,
+    move name: str,
+    move kw_lower: str,
+    category: EmojiCategory,
+    curated: bool,
+) -> EmojiEntry {
+    let name_lower: str = emoji_lower_owned(name)
     let name_compact: str = emoji_compact(name_lower)
+    let usage_key: str = emoji_usage_key(glyph)
     let search_mask: u64 = ascii_char_mask(name_lower) | ascii_char_mask(kw_lower)
     let (a0, a1, a2, a3) = emoji_bigram256_add(name_lower, 0, 0, 0, 0)
     let (b0, b1, b2, b3) = emoji_bigram256_add(name_compact, a0, a1, a2, a3)
     let (bi0, bi1, bi2, bi3) = emoji_bigram256_add(kw_lower, b0, b1, b2, b3)
     EmojiEntry {
         id: EmojiId { raw: raw_id },
-        glyph: glyph.clone(),
-        name: name.clone(),
+        glyph,
+        name,
         name_lower,
         name_compact,
         keywords: kw_lower,
-        usage_key: emoji_usage_key(glyph),
+        usage_key,
         search_mask,
         bi0,
         bi1,
         bi2,
         bi3,
         category,
+        curated,
     }
+}
+
+priv fn emoji_make_entry(raw_id: u32, glyph: str, name: str, keywords: str, category: EmojiCategory) -> EmojiEntry {
+    emoji_make_entry_owned_kw(raw_id, glyph.clone(), name.clone(), emoji_lower_owned(keywords), category, true)
 }
 
 priv fn emoji_push(

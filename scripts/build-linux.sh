@@ -78,11 +78,11 @@ if [ "$RUN_TESTS" = "1" ]; then
      command -v apt-get >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
     sudo -n apt-get install -y --no-install-recommends mesa-vulkan-drivers
   fi
-  # The picture decoder's own tests need Cairo only (tests/image_linux_test.c).
+  # The picture decoder tests use Cairo and generate PNG fixtures with libpng.
   IMAGE_TEST="$(mktemp)"
   "${BLOOD_CC:-clang}" -std=c11 -O2 -Wall -Wextra -Werror -Ilibs/gui2/linux -Ilibs/ui/mac -Ilibs/switchblade_host/mac \
-    $(pkg-config --cflags cairo) tests/image_linux_test.c libs/gui2/linux/image_linux.c libs/switchblade_host/mac/clip_blob_mem.c \
-    $(pkg-config --libs cairo) -lpthread -ldl -lm -o "$IMAGE_TEST"
+    $(pkg-config --cflags cairo libpng) tests/image_linux_test.c libs/gui2/linux/image_linux.c libs/switchblade_host/mac/clip_blob_mem.c \
+    $(pkg-config --libs cairo libpng) -lpthread -ldl -lm -o "$IMAGE_TEST"
   "$IMAGE_TEST"
   rm -f "$IMAGE_TEST"
   TESTS=()

@@ -16,6 +16,7 @@
 #include "switchblade_color.h"
 #include "switchblade_internal.h"
 #include "switchblade_mac_util.h"
+#include "panel_placement_store_mac.h"
 
 #define DESKTOP_INTERNAL __attribute__((visibility("hidden")))
 #define SWITCHBLADE_AX_SEL_CAP 16384u
@@ -49,6 +50,9 @@ typedef struct SwitchbladeDesktop {
     uint32_t           h_pt;
     float              scale;
     NSRect             automatic_frame;
+    SBPanelSavedPlacement saved_placement;
+    bool               placement_loaded;
+    char               placement_path[PATH_MAX];
     _Atomic uint64_t   last_show_ns;
     DesktopPermGuard   perm_guard;
     uint64_t           summon_gen;
@@ -69,10 +73,12 @@ typedef struct SwitchbladeDesktop {
     void              *knobs_ctrl;
     bool               knobs_want_open;
     SwitchbladeGlassKnobs    knobs;
+    uint8_t           *knobs_presets_tsv;
+    size_t             knobs_presets_len;
 
     NSStatusItem      *status_item;
     id                 status_target;
-    char               status_title[64];
+    char               status_title[160];
     char               status_meeting[160];
 
     void              *camera_ctrl;
@@ -177,6 +183,36 @@ static inline NSRect launcher_card_screen_rect(const SwitchbladeDesktop *d) {
     return win.frame;
 }
 
+static inline NSRect desktop_resolve_panel_frame(
+    SwitchbladeDesktop *d, NSRect screen_frame, NSRect work, CGFloat scale, NSRect current
+) {
+    return panel_placement_store_apply(
+        screen_frame, work, NSMakeSize(d->w_pt, d->h_pt), scale, current,
+        &d->automatic_frame, &d->saved_placement, &d->placement_loaded, d->placement_path
+    );
+}
+
+static inline void desktop_save_panel_placement(
+    SwitchbladeDesktop *d, NSRect frame, NSRect work,
+    bool snap_x, uint8_t snap_y, CGFloat anchor_h
+) {
+    if (!d) return;
+    SBPanelSavedPlacement next = panel_placement_capture(frame, work, snap_x, snap_y, anchor_h);
+    if (!next.valid) return;
+    d->saved_placement = next;
+    d->placement_loaded = true;
+    if (d->placement_path[0] != '\0') {
+        (void)panel_placement_store_save(d->placement_path, &next);
+    }
+}
+
+static inline void desktop_reset_panel_placement(SwitchbladeDesktop *d) {
+    if (!d) return;
+    panel_placement_store_reset(
+        &d->automatic_frame, &d->saved_placement, &d->placement_loaded, d->placement_path
+    );
+}
+
 // ax_access_mac.m
 DESKTOP_INTERNAL void ax_access_watch(SwitchbladeDesktop *d);
 DESKTOP_INTERNAL void ax_access_unwatch(SwitchbladeDesktop *d);
@@ -210,12 +246,19 @@ DESKTOP_INTERNAL bool             desktop_post_left_arrows(CGEventSourceRef src,
 // desktop_clip_mac.m
 DESKTOP_INTERNAL bool pasteboard_items_have_lazy_promises(NSArray<NSPasteboardItem *> *items);
 DESKTOP_INTERNAL bool pasteboard_has_lazy_promises(NSPasteboard *pb);
+DESKTOP_INTERNAL void switchblade_clip_mark_seen(SwitchbladeDesktop *d, NSInteger cc);
 DESKTOP_INTERNAL void switchblade_clip_watch_shutdown(SwitchbladeDesktop *d);
 
 // desktop_chrome_mac.m
 DESKTOP_INTERNAL void     desktop_cancel_summon_motion(NSWindow *win, bool reset_alpha);
 DESKTOP_INTERNAL void     desktop_begin_summon_lift(SwitchbladeDesktop *d, NSWindow *win);
 DESKTOP_INTERNAL uint64_t desktop_open_pref_pane(NSString *spec);
+DESKTOP_INTERNAL void     desktop_sync_keep_awake_status(bool active);
+DESKTOP_INTERNAL void     desktop_drag_snap_cancel(void);
+
+// system_mac.m
+DESKTOP_INTERNAL bool     desktop_keep_awake_status(void);
+DESKTOP_INTERNAL bool     desktop_keep_awake_disable(void);
 
 // desktop_drag_mac.m
 DESKTOP_INTERNAL void     desktop_drag_attach(uint64_t host);

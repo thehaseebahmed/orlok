@@ -46,12 +46,14 @@ pub struct DisplayRow {
     pub copy_text: str
     /// What an inline answer came from (`180 °C`, `20% off 150`); Root draws the row as `from → title`.
     pub answer_from: str = ""
+    pub dt_card: Option<DateTimeCard> = .None
     pub uri_key: str = ""
     pub hl_mask64: u64 = 0
     pub rank_key: u64 = 0
     pub receipt: RankReceipt = RankReceipt {}
     pub app_idx: u32 = 0
     pub is_running: bool = false
+    pub can_run_as_admin: bool = false
     pub app_lifecycle: Option<AppLifecycleVerb> = .None
     /// Target Switchblade Settings row for `DisplayRowKind.Pane` deep links; `None` for OS panes.
     pub setting_row: Option<SettingRow> = .None
@@ -101,6 +103,8 @@ pub struct DisplayRow {
     pub ask_prompt: str = ""
     /// Query a Root Search Files fallback row opens with; "" for every other row.
     pub files_query: str = ""
+    pub cal_card: Option<CalendarCard> = .None
+    pub dict_card: Option<DictCard> = .None
 }
 
 pub struct RootQueryContext {
@@ -118,6 +122,7 @@ pub struct RootQueryContext {
     pub stock_quote: StockQuote = StockQuote {}
     pub dt_memo: DevToolMemo = DevToolMemo {}
     pub crypto_in_flight: bool = false
+    pub has_calc_history: bool = false
     pub context_sel: str = ""
     pub oc_sessions: Vec<OpenCodeSession> = []
     pub exts: Vec<ExtCmd> = []
@@ -163,13 +168,12 @@ priv fn res_build_empty_suggestions(
         for i: u64 in 0..n {
             if out.len() >= ctx.limit { break () }
             if (idx.name_masks[i] & APP_MASK_BIT) != 0 { continue }
-            let e = idx.entries[i]
-            let uk = "file:${e.path}"
-            if seen.contains_str(uk) || OverrideStore.is_file_excluded(overrides, e.path, e.kind is EntryKind.Dir, ctx.platform) { continue }
+            let uk = idx_usage_key(idx, i)
+            if seen.contains_str(uk) || OverrideStore.is_file_excluded(overrides, uk[5..uk.len()], idx.entries[i].kind is EntryKind.Dir, ctx.platform) { continue }
             seen.insert(uk.clone(), true)
             let post: i64 = 5000 - std.num.min(i, 5000).to_i64()
             let rk = pack_rank_key(3, post, 0, 0, 0)
-            res_insert_ranked(mut out, row_from_entry_rc(e, EntryId { raw: i.to_u32() }, move uk, false, RankReceipt { rank_key: rk, stratum: 3 }), ctx.limit)
+            res_insert_ranked(mut out, row_from_slot_rc(idx, EntryId { raw: i.to_u32() }, move uk, false, RankReceipt { rank_key: rk, stratum: 3 }), ctx.limit)
         }
         return out
     }
@@ -193,6 +197,7 @@ priv fn res_build_empty_suggestions(
     let has_sug_state = usage.stats.len() > 0 || overrides.pins.len() > 0
     if has_sug_state {
         for i: u64 in 0..cmds.len() {
+            if res_cmd_omitted(cmds[i].action, overrides, ctx) { continue }
             if res_suggestion_receipt(out, usage, overrides, cmds[i].slug, ctx) is .Some(rc) {
                 res_insert_ranked(mut out, row_from_cmd_rc(cmds, CmdId { raw: i.to_u32() }, rc.stratum == 6, rc), ctx.limit)
             }
@@ -207,19 +212,8 @@ priv fn res_build_empty_suggestions(
         suggest_root_extensions(mut out, exts, usage, overrides, ctx)
         suggest_root_panes(mut out, panes, usage, overrides, ctx)
         suggest_root_settings(mut out, usage, overrides, ctx)
-        let has_scripts = scripts.len() > 0
-        let groups = usage.stat_keys.values_view()
-        for gi: u64 in 0..groups.len() {
-            let id0 = groups[gi][0]
-            let uk = usage.stats[id0].key
-            if overrides.files_in_search && std.text.starts_with(uk, "file:") && (!has_scripts || !res_scripts_has_path(scripts, uk[5..uk.len()])) {
-                res_add_file_suggestion(mut out, idx, overrides, uk, UsageStore.suggestion_group(usage, groups[gi], ctx.now_s), 0, ctx)
-            }
-        }
-        for uk in overrides.pins {
-            if overrides.files_in_search && std.text.starts_with(uk, "file:") && !usage.stat_keys.contains_str(uk) && (!has_scripts || !res_scripts_has_path(scripts, uk[5..uk.len()])) {
-                res_add_file_suggestion(mut out, idx, overrides, uk, 0, 0, ctx)
-            }
+        if overrides.files_in_search {
+            res_suggest_root_files(mut out, idx, scripts, usage, overrides, ctx)
         }
     }
     inject_empty_selection_transforms(mut out, ctx.context_sel, ctx.limit)
@@ -306,10 +300,7 @@ priv fn res_collect_inline_answers(
         .None => ()
     }
     match eval_datetime_in(query, ctx.now_s, ctx.tz_offset_s, ctx.dt_target_tz_offset_s, ctx.locale) {
-        .Some(dt) => {
-            let sym = if dt.category == "Date" { "calendar" } else { "clock" }
-            pinned_inline.push(row_inline(DisplayRowKind.DateTime, dt.title, dt.category, dt.copy_text, subtitle: dt.subtitle, sf_symbol: sym))
-        }
+        .Some(dt) => pinned_inline.push(row_from_datetime(dt)),
         .None => ()
     }
     if ctx.platform is Platform.MacOS {
@@ -321,7 +312,7 @@ priv fn res_collect_inline_answers(
     }
     match eval_calc_in(query, ctx.locale) {
         .Some(ans) => {
-            let title = calc_display_in(ans.formatted, ctx.locale)
+            let title = calc_display_answer_in(ans, ctx.locale)
             pinned_inline.push(row_inline(DisplayRowKind.Calc, title, "Calculator", ans.formatted, answer_from: ans.expr, sf_symbol: "equal"))
         }
         .None => ()
@@ -375,7 +366,9 @@ priv fn build_root_rows_borrowed(
         let port_only = parse_port_query(query) is .Some
         let colon_port = port_only || (parse_any_colon_port(query) is .Some)
         let emoji_sc = !port_only && is_emoji_shortcode_query(query)
-        let has_ql_kw = (colon_port || emoji_sc) && quicklink_find_idx(quicklinks, q_low) is .Some && !OverrideStore.is_hidden(overrides, "ql:$q_low")
+        let has_ql_kw = if colon_port || emoji_sc {
+            if quicklink_find_folded_idx(quicklinks, q_trim) is .Some(qi) { !OverrideStore.is_hidden(overrides, "ql:${quicklinks[qi].keyword_lower}") } else { false }
+        } else { false }
         if (colon_port || emoji_sc) && !has_alias && !has_ql_kw {
             let out: Vec<DisplayRow> = []
             if colon_port {
@@ -391,7 +384,7 @@ priv fn build_root_rows_borrowed(
         }
     }
 
-    let terms = split_query_terms(q_low)
+    let terms = std.text.split_whitespace(q_low)
     if terms.len() == 0 { return [] }
     let sum_len: u64 = 0
     for t in terms { sum_len = sum_len + t.len() }
@@ -411,18 +404,24 @@ priv fn build_root_rows_borrowed(
     let non_pin_inline: bool = sel_hits > 0
     let catalog_hits: u64 = sel_hits
 
+    let typed_url: Option<TypedUrl> = if scope is SearchScope.Root { typed_url_parse_for_root(query, cat, overrides) } else { .None }
     if scope is SearchScope.Root {
+        if typed_url is .Some(tu) {
+            if tu.explicit_scheme { pinned_inline.push(typed_url_row(tu)) }
+        }
         if rates_cashtag(q_trim) is .Some(coin) {
             let cv = crypto_quote_in(coin, rates, ctx.now_s, ctx.crypto_in_flight, ctx.locale)
             pinned_inline.push(row_inline(DisplayRowKind.Convert, cv.title, cv.category, cv.copy_text,
                 subtitle: cv.note, answer_from: cv.subtitle, uri_key: "crypto:${rates_crypto_code(coin)}", sf_symbol: "chart.line.uptrend.xyaxis"))
         }
         if match_quicklink_prefix(quicklinks, query) is .Some(qm) {
-            emitted_qls.push(qm.id.raw)
-            let qr = row_from_quicklink_match(qm, 7)
-            if qr.uri_key.len() > 0 { qr.is_pinned = OverrideStore.is_pinned(overrides, qr.uri_key) }
-            pinned_inline.push(qr)
-            ql_pin_n = 1
+            if !(has_alias && alias_owner == qm.key && qm.arg.len() > 0) {
+                emitted_qls.push(qm.id.raw)
+                let qr = row_from_quicklink_match(qm, 7)
+                if qr.uri_key.len() > 0 { qr.is_pinned = OverrideStore.is_pinned(overrides, qr.uri_key) }
+                pinned_inline.push(qr)
+                ql_pin_n = 1
+            }
         }
         if res_collect_inline_answers(mut pinned_inline, query, q_low, procs, sel_hits, rates, overrides.default_currency, ctx) {
             non_pin_inline = true
@@ -460,7 +459,7 @@ priv fn build_root_rows_borrowed(
         }
         for i: u64 in 0..cmds.len() {
             let c = cmds[i]
-            if OverrideStore.is_hidden(overrides, c.slug) { continue }
+            if OverrideStore.is_hidden(overrides, c.slug) || res_cmd_omitted(c.action, overrides, ctx) { continue }
             let alias_tier = OverrideStore.alias_match_tier(overrides, c.slug, q_low)
             let mr = res_score_titled_keywords(c.title, c.title_lower, c.ws_mask, c.kws_lower, c.kws_ws, terms)
             if alias_tier > 0 || mr.lexical_cb >= min_lex {
@@ -474,9 +473,11 @@ priv fn build_root_rows_borrowed(
                 catalog_hits = catalog_hits + 1
             }
         }
-        for ql in quicklinks {
+        let exact_ql_idx: Option<u64> = if single_term { quicklink_find_folded_idx(quicklinks, q_trim) } else { .None }
+        for i: u64 in 0..quicklinks.len() {
+            let ql = quicklinks[i]
             if res_has_u32(emitted_qls, ql.id.raw) { continue }
-            let is_exact_kw = single_term && q_low == ql.keyword_lower
+            let is_exact_kw = if exact_ql_idx is .Some(qi) { qi == i } else { false }
             let mr = if is_exact_kw {
                 MatchReceipt { class: MatchClass.Exact, lexical_cb: 2500, hl_mask64: 0 }
             } else {
@@ -508,8 +509,8 @@ priv fn build_root_rows_borrowed(
                 }
             }
         }
-        catalog_hits = catalog_hits + rank_root_oc_sessions(mut pinned_inline, mut ranked, oc_sessions, usage, query, q_low, terms, min_lex, ctx)
-        catalog_hits = catalog_hits + rank_root_snippets(mut ranked, snippets, usage, overrides, q_low, terms, min_lex, ctx)
+        if overrides.opencode_enabled { catalog_hits = catalog_hits + rank_root_oc_sessions(mut pinned_inline, mut ranked, oc_sessions, usage, query, q_low, terms, min_lex, ctx) }
+        catalog_hits = catalog_hits + rank_root_snippets(mut ranked, snippets, usage, overrides, q_trim, q_low, terms, min_lex, ctx)
         catalog_hits = catalog_hits + rank_root_scripts(mut ranked, scripts, usage, overrides, q_low, terms, min_lex, ctx)
         catalog_hits = catalog_hits + rank_root_extensions(mut ranked, exts, usage, overrides, q_low, terms, min_lex, ctx)
         catalog_hits = catalog_hits + rank_root_panes_with(mut ranked, panes, usage, overrides, q_low, terms, min_lex, ctx)
@@ -538,7 +539,7 @@ priv fn build_root_rows_borrowed(
         }
         for i: u64 in 0..cmds.len() {
             let c = cmds[i]
-            if OverrideStore.is_hidden(overrides, c.slug) { continue }
+            if OverrideStore.is_hidden(overrides, c.slug) || res_cmd_omitted(c.action, overrides, ctx) { continue }
             let already = for r in typo_rows { if r.uri_key == c.slug { break true } } else { false }
             if already { continue }
             let tm = match_typo_osa1(c.title_lower, q_low)
@@ -563,14 +564,13 @@ priv fn build_root_rows_borrowed(
         if cold_file_state {
             for fh in fres.hits {
                 let slot = fh.id.raw.to_u64()
-                if has_scripts && res_scripts_has_path(scripts, idx.entries[slot].path) { continue }
-                let lpen = std.num.min(idx.entries[slot].name.len(), 40).to_i64()
+                if has_scripts && res_scripts_has_slot(scripts, idx, slot) { continue }
+                let lpen = std.num.min(idx_name_len(idx, slot), 40).to_i64()
                 let lex = if fh.lexical_cb > 0 { fh.lexical_cb } else { 2000 }
                 let post = fh.prior_cb + lex - lpen
                 let rk = pack_rank_key(3, post, lex, 0, 0)
                 if !res_would_enter_entry(ranked, rk, fh.id, ctx.limit) { continue }
-                let e = idx.entries[slot]
-                let uk = "file:${e.path}"
+                let uk = idx_usage_key(idx, slot)
                 let is_pin = OverrideStore.is_pinned(overrides, uk)
                 let rc = RankReceipt {
                     rank_key: rk,
@@ -580,7 +580,7 @@ priv fn build_root_rows_borrowed(
                     hl_mask64: fh.hl_mask64,
                     class: fh.class,
                 }
-                res_insert_ranked(mut ranked, row_from_entry_rc(e, fh.id, move uk, is_pin, rc), limit)
+                res_insert_ranked(mut ranked, row_from_slot_rc(idx, fh.id, move uk, is_pin, rc), limit)
             }
         } else {
             res_rank_file_hits(mut ranked, idx, fres, terms, in_files, file_cap, scripts, has_scripts, usage, overrides, q_low, ctx)
@@ -614,14 +614,8 @@ priv fn build_root_rows_borrowed(
     }
     pinned_inline.truncate(limit - out.len())
     out.append_move(move pinned_inline)
-    ranked.truncate(limit - out.len())
-    out.append_move(move ranked)
-    if scope is SearchScope.Root && !has_inline_answer && q_trim.len() >= 2 && out.len() < limit {
-        for fb in fallback_rows(quicklinks, cmds, OverrideStore.fallback_keys(overrides), query) {
-            let dup = fb.kind is DisplayRowKind.Quicklink && res_has_u32(emitted_qls, fb.quicklink_id.raw)
-            if !dup && out.len() < limit { out.push(fb.clone()) }
-        }
-    }
+    let want_fallbacks = scope is SearchScope.Root && !has_inline_answer && q_trim.len() >= 2
+    res_append_root_tail(mut out, move ranked, limit, want_fallbacks, typed_url, quicklinks, cmds, overrides, emitted_qls, query)
     out
 }
 
@@ -636,7 +630,21 @@ pub fn DisplayRow.is_quote_status(row: DisplayRow) -> bool {
 /// True when `row` is a plain Windows application row eligible for `Run as Administrator`.
 @budget(max_heap_allocs: 0)
 priv fn row_can_run_as_admin(row: DisplayRow, platform: Platform) -> bool {
-    platform.is_windows() && row.kind is DisplayRowKind.App && row.app_lifecycle is .None && is_win_runas_target(row.copy_text)
+    platform.is_windows() && row.kind is DisplayRowKind.App && row.app_lifecycle is .None
+        && (is_win_runas_target(row.copy_text) || (row.can_run_as_admin && is_win_appsfolder_runas_spec(row.copy_text)))
+}
+
+/// Whether ⌘K and ⌃⌫ can hide `row` from Root search (apps, files, settings, and non-protected built-in commands).
+@budget(max_heap_allocs: 0)
+priv fn row_can_hide(row: DisplayRow) -> bool {
+    if row.uri_key.len() == 0 { return false }
+    match row.kind {
+        DisplayRowKind.App => row.app_lifecycle is .None
+        DisplayRowKind.Entry => true
+        DisplayRowKind.Command => cmd_key_is_builtin_manageable(row.uri_key) && !cmd_key_is_protected_from_hide(row.uri_key)
+        DisplayRowKind.Pane => pane_key_is_manageable(row.uri_key) && !cmd_key_is_protected_from_hide(row.uri_key)
+        _ => false
+    }
 }
 
 /// Whether ⌘P can pin `row`: an app, file or command Root can find again, not an answer or a live result.
@@ -645,7 +653,7 @@ priv fn row_can_pin(row: DisplayRow) -> bool {
     if row.uri_key.len() == 0 { return false }
     match row.kind {
         DisplayRowKind.App => row.app_lifecycle is .None
-        DisplayRowKind.Command => row.uri_key != DIRECT_PATH_URI_KEY && row.uri_key != WHATS_NEW_NOTICE_URI_KEY
+        DisplayRowKind.Command => row.uri_key != DIRECT_PATH_URI_KEY && row.uri_key != WHATS_NEW_NOTICE_URI_KEY && !row_is_typed_url(row)
         DisplayRowKind.Entry | DisplayRowKind.Quicklink | DisplayRowKind.Snippet | DisplayRowKind.Script | DisplayRowKind.Extension | DisplayRowKind.Pane => true
         DisplayRowKind.Calc | DisplayRowKind.Convert | DisplayRowKind.Stock | DisplayRowKind.Color | DisplayRowKind.DateTime | DisplayRowKind.Dictionary | DisplayRowKind.Timer | DisplayRowKind.BrowserTab | DisplayRowKind.Bookmark | DisplayRowKind.SshHost | DisplayRowKind.RecentProject | DisplayRowKind.Process | DisplayRowKind.Emoji | DisplayRowKind.Clipboard | DisplayRowKind.Transform | DisplayRowKind.OpenCodeSession | DisplayRowKind.CalendarCreate | DisplayRowKind.Contact | DisplayRowKind.PluginInline => false
     }
@@ -692,13 +700,13 @@ priv fn build_actions_for_row(
         DisplayRowKind.Quicklink => build_quicklink_actions(row.quicklink_takes_arg)
         DisplayRowKind.Process => build_process_port_actions(row.proc_port)
         DisplayRowKind.Emoji => build_emoji_actions()
-        DisplayRowKind.Command => if row.ask_prompt.len() > 0 { build_ask_ai_fallback_actions() } else if row.files_query.len() > 0 { build_search_files_fallback_actions() } else if row.uri_key == DIRECT_PATH_URI_KEY { build_direct_path_actions() } else if row.uri_key == WHATS_NEW_NOTICE_URI_KEY { build_whats_new_notice_actions(platform) } else { build_command_actions(row.run_label) }
+        DisplayRowKind.Command => if row.ask_prompt.len() > 0 { build_ask_ai_fallback_actions() } else if row.files_query.len() > 0 { build_search_files_fallback_actions() } else if row_is_typed_url(row) { build_typed_url_actions() } else if row.uri_key == DIRECT_PATH_URI_KEY { build_direct_path_actions() } else if row.uri_key == WHATS_NEW_NOTICE_URI_KEY { build_whats_new_notice_actions(platform) } else { build_command_actions(row.run_label) }
         DisplayRowKind.Snippet => build_snippet_row_actions()
         DisplayRowKind.Script => build_script_row_actions(ScriptRowSpec { takes_arg: row.script_takes_arg, has_selection: row.script_has_sel })
         DisplayRowKind.Extension => build_ext_row_actions(row.ext_arg_mode())
         DisplayRowKind.PluginInline => []
         DisplayRowKind.Pane => if row.setting_row is .Some { build_switchblade_setting_actions() } else { build_pane_actions() }
-        DisplayRowKind.Clipboard => build_root_clip_actions()
+        DisplayRowKind.Clipboard => build_root_clip_actions(overrides.clip_enter_action)
         DisplayRowKind.Transform => build_transform_actions(row_transform_pastes(row))
         DisplayRowKind.OpenCodeSession => build_oc_session_row_actions(row.oc_status)
         DisplayRowKind.CalendarCreate => build_calendar_create_root_actions()
@@ -718,9 +726,9 @@ priv fn build_actions_for_row(
         base.push(act_make(RowActionKind.ToggleFavorite, if is_pin { "Unpin Favorite" } else { "Pin to Favorites" }, if is_pin { "pin.slash" } else { "pin" }, "⌘P"))
         push_root_bindings(mut base, row, overrides)
         act_mark_group(mut base, g_org)
-        if row.kind is DisplayRowKind.App || row.kind is DisplayRowKind.Entry {
+        if row_can_hide(row) {
             let g_hide = base.len()
-            let hide_lbl = if row.kind is DisplayRowKind.App { "Hide Application" } else { "Exclude from Search" }
+            let hide_lbl = if row.kind is DisplayRowKind.App { "Hide Application" } else if row.kind is DisplayRowKind.Command { "Hide Command" } else if row.kind is DisplayRowKind.Pane { "Hide Setting" } else { "Exclude from Search" }
             base.push(act_make(RowActionKind.HideItem, hide_lbl, "eye.slash", "⌃⌫"))
             if platform.is_macos() && (row.kind is DisplayRowKind.App) && !app_path_is_protected_for_uninstall(row.copy_text, row.title) {
                 base.push(act_app_lifecycle_item(AppLifecycleVerb.Uninstall, false))
@@ -739,7 +747,11 @@ priv fn build_actions_for_row(
 /// Applications, built-in commands, quicklinks, snippets, scripts and extensions can be bound to a global keyboard shortcut.
 @budget(max_heap_allocs: 0)
 priv fn row_takes_hotkey(row: DisplayRow) -> bool {
-    ((row.kind is DisplayRowKind.App && (row.app_lifecycle is .None)) || (row.kind is DisplayRowKind.Command && row.uri_key != DIRECT_PATH_URI_KEY && row.uri_key != WHATS_NEW_NOTICE_URI_KEY) || row.kind is DisplayRowKind.Snippet || row.kind is DisplayRowKind.Script || row.kind is DisplayRowKind.Extension || row.kind is DisplayRowKind.Quicklink) && row.uri_key.len() > 0
+    ((row.kind is DisplayRowKind.App && (row.app_lifecycle is .None)) || (row.kind is DisplayRowKind.Command && row.uri_key != DIRECT_PATH_URI_KEY && row.uri_key != WHATS_NEW_NOTICE_URI_KEY && !row_is_typed_url(row)) || row.kind is DisplayRowKind.Snippet || row.kind is DisplayRowKind.Script || row.kind is DisplayRowKind.Extension || row.kind is DisplayRowKind.Quicklink) && row.uri_key.len() > 0
+}
+
+priv fn row_primary_label_for(row: DisplayRow, clip_enter: ClipEnterAction) -> str {
+    if row.kind is DisplayRowKind.Clipboard && clip_enter is ClipEnterAction.Copy { "Copy" } else { row_primary_label(row) }
 }
 
 priv fn row_primary_label(row: DisplayRow) -> str {

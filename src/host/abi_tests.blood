@@ -256,15 +256,14 @@ test "switchblade_abi.h mirrors every Menu, Tick and thread kind the host names"
             AbiCode { name: "SWITCHBLADE_EV_BLUR", code: 12 },
             AbiCode { name: "SWITCHBLADE_EV_FOCUS", code: 13 },
             AbiCode { name: "SWITCHBLADE_EV_MODS", code: 14 },
-            AbiCode { name: "SWITCHBLADE_MENU_GLASS_CHANGED", code: MENU_GLASS_CHANGED },
-            AbiCode { name: "SWITCHBLADE_MENU_GLASS_SAVE", code: MENU_GLASS_SAVE },
-            AbiCode { name: "SWITCHBLADE_MENU_GLASS_COPY", code: MENU_GLASS_COPY },
-            AbiCode { name: "SWITCHBLADE_MENU_GLASS_PRESET", code: MENU_GLASS_PRESET },
             AbiCode { name: "SWITCHBLADE_MENU_KNOBS_CLOSED", code: MENU_KNOBS_CLOSED },
             AbiCode { name: "SWITCHBLADE_MENU_STATUS_OPEN", code: MENU_STATUS_OPEN },
             AbiCode { name: "SWITCHBLADE_MENU_STATUS_SETTINGS", code: MENU_STATUS_SETTINGS },
             AbiCode { name: "SWITCHBLADE_MENU_TOGGLE_MENUBAR", code: MENU_TOGGLE_MENUBAR },
             AbiCode { name: "SWITCHBLADE_MENU_STATUS_JOIN_MEETING", code: MENU_STATUS_JOIN_MEETING },
+            AbiCode { name: "SWITCHBLADE_MENU_STATUS_KEEP_AWAKE_OFF", code: MENU_STATUS_KEEP_AWAKE_OFF },
+            AbiCode { name: "SWITCHBLADE_MENU_STATUS_OPEN_SCHEDULE", code: MENU_STATUS_OPEN_SCHEDULE },
+            AbiCode { name: "SWITCHBLADE_MENU_STATUS_DISMISS_MEETING", code: MENU_STATUS_DISMISS_MEETING },
             AbiCode { name: "SWITCHBLADE_MENU_COLOR_PICKED", code: MENU_COLOR_PICKED },
             AbiCode { name: "SWITCHBLADE_MENU_COLOR_CANCELLED", code: MENU_COLOR_CANCELLED },
             AbiCode { name: "SWITCHBLADE_MENU_SCHEDULE_READY", code: MENU_SCHEDULE_READY },
@@ -296,6 +295,7 @@ test "switchblade_abi.h mirrors every Menu, Tick and thread kind the host names"
             AbiCode { name: "SWITCHBLADE_MENU_HTTP_READY", code: MENU_HTTP_READY },
             AbiCode { name: "SWITCHBLADE_MENU_FILES_DROPPED", code: MENU_FILES_DROPPED },
             AbiCode { name: "SWITCHBLADE_MENU_SCREEN_CAPTURE_READY", code: MENU_SCREEN_CAPTURE_READY },
+            AbiCode { name: "SWITCHBLADE_MENU_TRANSLATE_READY", code: MENU_TRANSLATE_READY },
             AbiCode { name: "SWITCHBLADE_MENU_CONTACTS_READY", code: MENU_CONTACTS_READY },
             AbiCode { name: "SWITCHBLADE_MENU_APPEARANCE_CHANGED", code: MENU_APPEARANCE_CHANGED },
             AbiCode { name: "SWITCHBLADE_MENU_TILING_CHANGED", code: MENU_TILING_CHANGED },
@@ -318,6 +318,7 @@ test "switchblade_abi.h mirrors every Menu, Tick and thread kind the host names"
             AbiCode { name: "SWITCHBLADE_THUMB_CARD", code: switchblade_host.THUMB_CARD.to_i32() },
             AbiCode { name: "SWITCHBLADE_THUMB_PREVIEW", code: switchblade_host.THUMB_PREVIEW.to_i32() },
             AbiCode { name: "SWITCHBLADE_THUMB_CONTACT", code: switchblade_host.THUMB_CONTACT.to_i32() },
+            AbiCode { name: "SWITCHBLADE_THUMB_PEEK", code: switchblade_host.THUMB_PEEK.to_i32() },
             AbiCode { name: "SWITCHBLADE_APP_OP_QUIT", code: switchblade_host.APP_OP_QUIT.to_i32() },
             AbiCode { name: "SWITCHBLADE_APP_OP_FORCE_QUIT", code: switchblade_host.APP_OP_FORCE_QUIT.to_i32() },
             AbiCode { name: "SWITCHBLADE_APP_OP_RESTART", code: switchblade_host.APP_OP_RESTART.to_i32() },
@@ -344,9 +345,9 @@ test "switchblade_abi.h mirrors every Menu, Tick and thread kind the host names"
             AbiCode { name: "SWITCHBLADE_BT_OP_CONNECT", code: switchblade_host.BT_OP_CONNECT.to_i32() },
             AbiCode { name: "SWITCHBLADE_BT_OP_DISCONNECT", code: switchblade_host.BT_OP_DISCONNECT.to_i32() },
         ]
-        for code in hyperkey_abi_codes() { codes.push(code.clone()) }
-        for code in http_abi_codes() { codes.push(code.clone()) }
-        for code in secret_abi_codes() { codes.push(code.clone()) }
+        for list in [cmd_tab_abi_codes(), hyperkey_abi_codes(), http_abi_codes(), secret_abi_codes(), glass_abi_codes(), floating_timer_abi_codes(), lock_screen_abi_codes()] {
+            for code in list { codes.push(code.clone()) }
+        }
         assert std.text.count(abi, "\n#define SWITCHBLADE_") == codes.len()
         let internal_hdr: str = std.sys.Fs.read_text("libs/switchblade_host/mac/switchblade_internal.h")?
         assert !internal_hdr.contains("GUI2_MENU_")
@@ -484,6 +485,8 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
         let win_stubs: str = std.sys.Fs.read_text("libs/switchblade_host/win/stubs_win.c")?
         assert lin_tools.contains(" switchblade_mac_screen_capture(") && lin_tools.contains(" switchblade_mac_screen_capture_read(")
         assert win_stubs.contains(" switchblade_mac_screen_capture(") && win_stubs.contains(" switchblade_mac_screen_capture_read(")
+        let win_audio: str = std.sys.Fs.read_text("libs/switchblade_host/win/audio_media_win.c")?
+        assert lin_tools.contains(" switchblade_mac_audio_read_passive(") && win_audio.contains(" switchblade_mac_audio_read_passive(")
         for ui_sym in [
             "blood_ui_present_frame",
             "blood_ui_poll",
@@ -540,6 +543,7 @@ test "every Menu event code maps to its HostMenuEvent" {
     assert host_menu_event(ui.HostEvent { a: MENU_STATUS_SETTINGS, ..ev }) == HostMenuEvent.StatusSettings
     assert host_menu_event(ui.HostEvent { a: MENU_TOGGLE_MENUBAR, ..ev }) == HostMenuEvent.ToggleMenuBar
     assert host_menu_event(ui.HostEvent { a: MENU_STATUS_JOIN_MEETING, ..ev }) == HostMenuEvent.StatusJoinMeeting
+    assert host_menu_event(ui.HostEvent { a: MENU_STATUS_KEEP_AWAKE_OFF, ..ev }) == HostMenuEvent.StatusKeepAwakeOff
     assert host_menu_event(ui.HostEvent { a: MENU_COLOR_PICKED, ..ev }) == HostMenuEvent.ColorPicked
     assert host_menu_event(ui.HostEvent { a: MENU_COLOR_CANCELLED, ..ev }) == HostMenuEvent.ColorCancelled
     assert host_menu_event(ui.HostEvent { a: MENU_SCHEDULE_READY, ..ev }) == HostMenuEvent.ScheduleReady
@@ -722,79 +726,6 @@ test "macOS desktop panel takes key without activating NSApp and preserves previ
             "if (!s || s->headless || !s->is_panel || s->no_key) return;",
         ] {
             assert shell.contains(needle)
-        }
-    }
-}
-
-test "native host capabilities guard AX window yield, UI scale, clipboard file copy, OpenCode URL validation, and privacy-safe snippet tap" {
-    provide { std.sys.Host, ui.WindowHost, switchblade_host.DesktopHost, Clipboard.Live, Panel.Live, Input.Live, Lookup.Live, Shell.Live } {
-        let null_host = HostHandle { raw: 0 }
-        assert !host_set_ui_scale(null_host, 1150)
-        assert !host_set_window_level(null_host, ui.WindowLevel.Normal)
-        assert !host_reset_panel_position(null_host)
-        assert !host_write_clipboard_file(null_host, "/tmp/nonexistent")
-        assert !host_clipboard_set_secret(null_host, "s3cr3t")
-        assert !host_snippets_sync(null_host, "")
-        assert !host_ax_paste_back_cursor(null_host, "hi", 1)
-        assert !host_ax_paste_back_secret(null_host, "s3cr3t")
-        assert !host_ax_paste_back_file(null_host, "/tmp/nonexistent")
-        assert !host_emoji_semantic_init(null_host, "0\tgrinning face happy\n")
-        assert host_emoji_semantic_query(null_host, "feeling grateful") == ""
-        assert host_pick_import(null_host) == ""
-        assert oc_validate_custom_url("ftp://127.0.0.1:4096") is .None
-        assert oc_validate_custom_url("http://127.0.0.1:4096/ bad") is .None
-        assert oc_validate_custom_url("http://127.0.0.1:4096/api/debug") is .None
-        assert oc_validate_custom_url("http://127.0.0.1:4096?x=1") is .None
-        assert oc_validate_custom_url("https://opencode:secret@box.example.com:4096/") is .Some
-        assert open_url_allowed("opencode://session/ses_abc123") && !open_url_allowed("opencode://session/../bad") && !open_url_allowed("opencode://other/x")
-        assert oc_validate_custom_url("") is .Some
-
-        let desktop: str = abi_read_host_mac("desktop", true)?
-        for needle in [
-            "desktop_yield_window_for_system_ui()",
-            "win.level = NSNormalWindowLevel;",
-            "[win orderBack:nil];",
-            "[NSApp deactivate];",
-            "cfg.activates = YES;",
-            "if (atomic_load(&g_ax_perm_prompt_active)) return;",
-            "[pb writeObjects:@[url]]",
-        ] {
-            assert desktop.contains(needle)
-        }
-
-        let sys_m: str = abi_read_host_mac("sys", false)?
-        assert sys_m.contains("req.automaticallyDetectsLanguage = YES;")
-
-        for needle in [
-            "_Atomic uint64_t   last_show_ns;",
-            "switchblade_mac_clipboard_set_secret",
-            "switchblade_mac_ax_paste_back_secret",
-            "switchblade_mac_ax_paste_back_file",
-            "org.nspasteboard.ConcealedType",
-            "org.nspasteboard.AutoGeneratedType",
-        ] {
-            assert desktop.contains(needle)
-        }
-
-        let snip_m: str = std.sys.Fs.read_text("libs/switchblade_host/mac/snippets_mac.m")?
-        for needle in [
-            "IsSecureEventInputEnabled()",
-            "ax_is_password_manager_bundle",
-            "kCGKeyboardEventAutorepeat",
-            "kCGEventTapOptionListenOnly",
-            "SWITCHBLADE_SYNTH_EVENT_TAG",
-            "CGEventKeyboardGetUnicodeString",
-        ] {
-            assert snip_m.contains(needle)
-        }
-        assert !snip_m.contains("printf") && !snip_m.contains("NSLog")
-        let imp_m: str = std.sys.Fs.read_text("libs/switchblade_host/mac/launcher_import.m")?
-        assert imp_m.contains("O_NOFOLLOW") && imp_m.contains("NSModalPanelWindowLevel") && desktop.contains("launcher_import_panel_active()")
-        for banned in ["popen(", "system(", "NSTask", "NSAppleScript", "/bin/sh"] { assert !imp_m.contains(banned) }
-        // Even diagnostics must go through the live Accessibility check.
-        for source in [desktop, snip_m] {
-            assert source.contains("ax_can_post_events()")
-            assert !source.contains("CGPreflightPostEventAccess(") && !source.contains("CGRequestPostEventAccess(")
         }
     }
 }

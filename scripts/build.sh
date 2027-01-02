@@ -195,7 +195,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSCalendarsFullAccessUsageDescription</key><string>$BRAND_NAME displays and creates calendar events and opens meeting links locally.</string>
   <key>NSCalendarsUsageDescription</key><string>$BRAND_NAME displays and creates calendar events and opens meeting links locally.</string>
   <key>NSCameraUsageDescription</key><string>$BRAND_NAME previews your camera locally in Camera Mirror mode.</string>
-  <key>NSAppleEventsUsageDescription</key><string>$BRAND_NAME uses Automation to list or switch your open browser tabs, save the current page, and run system or media commands you trigger.</string>
+  <key>NSAppleEventsUsageDescription</key><string>$BRAND_NAME uses Automation to show Now Playing info from music apps and browsers, list or switch your open browser tabs, save the current page, and run system or media commands you trigger.</string>
   <key>NSBluetoothAlwaysUsageDescription</key><string>$BRAND_NAME lists your paired Bluetooth devices and connects or disconnects them locally.</string>
   <key>NSBluetoothPeripheralUsageDescription</key><string>$BRAND_NAME lists your paired Bluetooth devices and connects or disconnects them locally.</string>
   <key>NSContactsUsageDescription</key><string>$BRAND_NAME searches your contacts and shows upcoming birthdays locally in memory.</string>

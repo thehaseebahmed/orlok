@@ -1,0 +1,485 @@
+/// Unit, deterministic property, and fuzz tests for inline colour operations (`color_ops.blood`).
+namespace switchblade
+
+priv fn cop_eval(query: str) -> Option<ColorAnswer> {
+    eval_color(query)
+}
+
+priv fn cop_hex_is(query: str, want: str) -> bool {
+    if eval_color(query) is .Some(ans) {
+        !ans.is_contrast && ans.hex == want && ans.title == want && ans.copy_text == want
+    } else {
+        false
+    }
+}
+
+priv fn cop_rgba_eq(a: ColorRgba, b: ColorRgba) -> bool {
+    a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a
+}
+
+priv fn cop_u8_diff(a: u8, b: u8) -> u8 {
+    if a >= b { a - b } else { b - a }
+}
+
+priv fn cop_next(mut state: u64) -> u64 {
+    state = state + 1
+    std.rand.splitmix_mix(state ^ 0x2354_c010_9e37_79b9)
+}
+
+priv fn cop_rand_rgba(mut state: u64) -> ColorRgba {
+    let x = cop_next(mut state)
+    ColorRgba {
+        r: (x & 0xff).to_u8(),
+        g: ((x >> 8) & 0xff).to_u8(),
+        b: ((x >> 16) & 0xff).to_u8(),
+        a: ((x >> 24) & 0xff).to_u8(),
+    }
+}
+
+priv fn cop_has_bad_float_text(s: str) -> bool {
+    let low = std.text.lower(s)
+    low.contains("nan") || low.contains("inf")
+}
+
+priv fn cop_answer_valid(ans: ColorAnswer) -> bool {
+    if ans.hex.len() != 7 && ans.hex.len() != 9 { return false }
+    if ans.hex.byte(0) != '#' { return false }
+    for i: u64 in 1..ans.hex.len() {
+        if hex_nibble(ans.hex.byte(i)) is .None { return false }
+    }
+    if cop_has_bad_float_text(ans.title) { return false }
+    if cop_has_bad_float_text(ans.subtitle) { return false }
+    if cop_has_bad_float_text(ans.copy_text) { return false }
+    if cop_has_bad_float_text(ans.rgb_str) { return false }
+    if cop_has_bad_float_text(ans.hsl_str) { return false }
+    if cop_has_bad_float_text(ans.oklch_str) { return false }
+    if !ans.is_contrast {
+        let want_hex = color_hex_text(ans.r, ans.g, ans.b, ans.a)
+        if ans.hex != want_hex || ans.title != want_hex || ans.copy_text != want_hex {
+            return false
+        }
+        if ans.a == 255 && ans.hex.len() != 7 { return false }
+        if ans.a < 255 && ans.hex.len() != 9 { return false }
+    }
+    true
+}
+
+priv fn cop_spread(c: ColorRgba) -> u8 {
+    let hi = std.num.max(c.r, std.num.max(c.g, c.b))
+    let lo = std.num.min(c.r, std.num.min(c.g, c.b))
+    hi - lo
+}
+
+test "color ops: issue #2354 headline examples and contrast preservation" {
+    assert cop_hex_is("mix #ff0000 and #0000ff", "#800080")
+    assert cop_hex_is("invert #12F999", "#ED0666")
+    assert cop_hex_is("#12F999 at 50%", "#12F99980")
+
+    let contrast = color_answer("#fff on #000")
+    assert contrast.is_contrast
+    assert contrast.title == "21:1  ·  AAA"
+    assert contrast.copy_text == "21:1 (AAA)"
+    assert color_rejects("#fff and #000")
+}
+
+test "color ops: invert preserves alpha and accepts all input formats" {
+    assert cop_hex_is("invert #000000", "#FFFFFF")
+    assert cop_hex_is("invert #FFFFFF", "#000000")
+    assert cop_hex_is("invert #000", "#FFFFFF")
+    assert cop_hex_is("invert #f008", "#00FFFF88")
+    assert cop_hex_is("invert #12F99980", "#ED066680")
+    assert cop_hex_is("invert #12F99900", "#ED066600")
+    assert cop_hex_is("  INVERT   #12f999  ", "#ED0666")
+    assert cop_hex_is("invert(#12F999)", "#ED0666")
+    assert cop_hex_is("invert(rgb(18, 249, 153))", "#ED0666")
+    assert cop_hex_is("invert rgba(18, 249, 153, 0.5)", "#ED066680")
+    assert cop_hex_is("invert rgb(255 0 0 / 50%)", "#00FFFF80")
+    assert cop_hex_is("invert hsl(0, 100%, 50%)", "#00FFFF")
+    assert cop_hex_is("invert hsla(120deg, 100%, 50%, 0.5)", "#FF00FF80")
+    assert cop_hex_is("invert oklch(1 0 0)", "#000000")
+    assert cop_hex_is("invert oklch(0 0 0)", "#FFFFFF")
+    assert cop_hex_is("invert red", "#00FFFF")
+    assert cop_hex_is("invert rebeccapurple", "#99CC66")
+}
+
+test "color ops: mix supports phrase, comma, functional, weighted and transparent inputs" {
+    assert cop_hex_is("mix #ff0000 and #0000ff", "#800080")
+    assert cop_hex_is("mix #ff0000 with #0000ff", "#800080")
+    assert cop_hex_is("mix #ff0000 #0000ff", "#800080")
+    assert cop_hex_is("mix #ff0000, #0000ff", "#800080")
+    assert cop_hex_is("mix #ff0000,#0000ff", "#800080")
+    assert cop_hex_is("mix(#ff0000, #0000ff)", "#800080")
+    assert cop_hex_is("mix(#ff0000, #0000ff, 50%)", "#800080")
+    assert cop_hex_is("mix #ff0000 and #0000ff 0%", "#FF0000")
+    assert cop_hex_is("mix #ff0000 and #0000ff 100%", "#0000FF")
+    assert cop_hex_is("mix #ff0000 and #0000ff at 0%", "#FF0000")
+    assert cop_hex_is("mix #ff0000 and #0000ff at 100%", "#0000FF")
+    assert cop_hex_is("mix #000000 and #ffffff 25%", "#404040")
+    assert cop_hex_is("mix #000000, #ffffff, 75%", "#BFBFBF")
+    assert cop_hex_is("mix #000000 #ffffff 50%", "#808080")
+    assert cop_hex_is("mix red and blue", "#800080")
+    assert cop_hex_is("mix rgb(255, 0, 0) and hsl(240, 100%, 50%)", "#800080")
+    assert cop_hex_is("mix(rgb(255, 0, 0), hsl(240, 100%, 50%), 50%)", "#800080")
+    assert cop_hex_is("mix oklch(0 0 0) and oklch(1 0 0)", "#808080")
+    assert cop_hex_is("mix #f00 and #00f 50%", "#800080")
+    assert cop_hex_is("mix #ff0000 and #0000ff00", "#80008080")
+    assert cop_hex_is("mix #ff000000 and #0000ff00", "#80008000")
+    assert cop_hex_is("mix #ff000080 and #0000ff80", "#80008080")
+    assert cop_hex_is("mix #00000000 and #ffffffff 25%", "#40404040")
+    assert cop_hex_is("MIX\t#ff0000\tand\t#0000ff", "#800080")
+}
+
+test "color ops: explicit opacity replaces existing alpha" {
+    assert cop_hex_is("#12F999 at 50%", "#12F99980")
+    assert cop_hex_is("#12F999 at 0%", "#12F99900")
+    assert cop_hex_is("#12F999 at 100%", "#12F999")
+    assert cop_hex_is("#12F99920 at 50%", "#12F99980")
+    assert cop_hex_is("#12F99920 at 100%", "#12F999")
+    assert cop_hex_is("#12F99900 at 50%", "#12F99980")
+    assert cop_hex_is("#12F999 at 50% opacity", "#12F99980")
+    assert cop_hex_is("#12F999 at 50% alpha", "#12F99980")
+    assert cop_hex_is("#12F999 opacity 50%", "#12F99980")
+    assert cop_hex_is("#12F999 alpha 50%", "#12F99980")
+    assert cop_hex_is("opacity #12F999 50%", "#12F99980")
+    assert cop_hex_is("alpha #12F999 50%", "#12F99980")
+    assert cop_hex_is("opacity(#12F999, 50%)", "#12F99980")
+    assert cop_hex_is("alpha(#12F999, 50%)", "#12F99980")
+    assert cop_hex_is("rgb(18, 249, 153) at 50%", "#12F99980")
+    assert cop_hex_is("rgba(18, 249, 153, 0.1) at 50%", "#12F99980")
+    assert cop_hex_is("hsl(0, 100%, 50%) at 50%", "#FF000080")
+    assert cop_hex_is("oklch(1 0 0) at 50%", "#FFFFFF80")
+    assert cop_hex_is("red at 25%", "#FF000040")
+    assert cop_hex_is("#fff at .5%", "#FFFFFF01")
+    assert cop_hex_is("#fff at 12.5%", "#FFFFFF20")
+}
+
+test "color ops: lighten, darken, saturate and desaturate syntax and endpoints" {
+    assert cop_hex_is("lighten #12F999 0%", "#12F999")
+    assert cop_hex_is("darken #12F999 0%", "#12F999")
+    assert cop_hex_is("lighten #12F999 100%", "#FFFFFF")
+    assert cop_hex_is("darken #12F999 100%", "#000000")
+    assert cop_hex_is("lighten #12F99980 100%", "#FFFFFF80")
+    assert cop_hex_is("darken #12F99980 100%", "#00000080")
+    assert cop_hex_is("lighten #000000 100%", "#FFFFFF")
+    assert cop_hex_is("darken #ffffff 100%", "#000000")
+    assert cop_hex_is("lighten #ffffff 20%", "#FFFFFF")
+    assert cop_hex_is("darken #000000 20%", "#000000")
+
+    let l1 = color_answer("lighten #2E3440 20%")
+    assert l1.hex == color_answer("lighten #2E3440 by 20%").hex
+    assert l1.hex == color_answer("lighten(#2E3440, 20%)").hex
+    assert color_oklab(l1.r, l1.g, l1.b).l > color_oklab(46, 52, 64).l
+
+    let d1 = color_answer("darken #3A93E6 20%")
+    assert d1.hex == color_answer("darken #3A93E6 by 20%").hex
+    assert d1.hex == color_answer("darken(#3A93E6, 20%)").hex
+    assert color_oklab(d1.r, d1.g, d1.b).l < color_oklab(58, 147, 230).l
+
+    // Neutral gray stays strictly neutral when lightened or darkened.
+    let lg = color_answer("lighten #808080 15%")
+    assert lg.r == lg.g && lg.g == lg.b && lg.r > 128
+    let dg = color_answer("darken #808080 15%")
+    assert dg.r == dg.g && dg.g == dg.b && dg.r < 128
+
+    // Saturate and desaturate across syntax forms, alpha, and neutral grays.
+    assert cop_hex_is("saturate #3A93E6 0%", "#3A93E6")
+    assert cop_hex_is("desaturate #3A93E6 0%", "#3A93E6")
+    assert cop_hex_is("saturate #808080 50%", "#808080")
+    assert cop_hex_is("desaturate #808080 50%", "#808080")
+    assert cop_hex_is("desaturate #ff0000 100%", "#808080")
+    assert cop_hex_is("desaturate #ff000080 100%", "#80808080")
+    assert cop_hex_is("saturate hsl(120, 50%, 50%) 50%", "#00FF00")
+    assert cop_hex_is("saturate hsl(120, 50%, 50%) by 50%", "#00FF00")
+    assert cop_hex_is("saturate(hsl(120, 50%, 50%), 50%)", "#00FF00")
+    assert cop_hex_is("desaturate(hsl(120, 100%, 50%), 100%)", "#808080")
+    assert cop_hex_is("desaturate hsl(120, 100%, 50%) by 100%", "#808080")
+    assert cop_hex_is("saturate #ff0000 50%", "#FF0000")
+}
+
+test "color ops: answer populates full DisplayRow and copy actions" {
+    let ans = color_answer("mix #ff0000 and #0000ff")
+    assert cop_answer_valid(ans)
+    assert ans.rgb_str == "rgb(128, 0, 128)"
+    assert ans.hsl_str == "hsl(300, 100%, 25%)"
+    let row = row_from_color(ans)
+    assert row.kind is DisplayRowKind.Color
+    assert !row.color_contrast
+    assert row.kind_label == "Color"
+    assert row.copy_text == "#800080"
+    assert row.color_r == 128 && row.color_g == 0 && row.color_b == 128 && row.color_a == 255
+    let actions = build_color_actions(row.color_contrast)
+    assert actions.len() == 4
+}
+
+test "color ops: rejects normal searches, nested ops, malformed syntax and invalid percentages" {
+    for bad in [
+        "mix",
+        "mix ",
+        "mix audio",
+        "mix tape",
+        "mix red",
+        "mix red and",
+        "mix and red blue",
+        "mix red and blue and green",
+        "mix red or blue",
+        "mix red and blue 50",
+        "mix red and blue -1%",
+        "mix red and blue -0%",
+        "mix red and blue +50%",
+        "mix red and blue 100.1%",
+        "mix red and blue 150%",
+        "mix red and blue 999999999999%",
+        "mix red and blue 50%%",
+        "mix red and blue 50deg",
+        "mix red and blue 50.%",
+        "mix red and blue .%",
+        "mix red and blue 1e1%",
+        "mix red and blue nan%",
+        "mix red and blue inf%",
+        "mix red and blue at",
+        "mix red and blue at 50",
+        "mix red, blue,",
+        "mix red, , blue",
+        "mix()",
+        "mix(red)",
+        "mix(red, blue, 50%, 10%)",
+        "mix(red, blue) and green",
+        "mix (red, blue)",
+        "invert",
+        "invert colors",
+        "invert color",
+        "invert display",
+        "invert screen",
+        "invert #fff #000",
+        "invert invert #fff",
+        "invert()",
+        "invert(#fff, #000)",
+        "invert(#fff) extra (x)",
+        "invert(#fff",
+        "invert #fff)",
+        "lighten",
+        "lighten #fff",
+        "lighten up",
+        "lighten #fff 20",
+        "lighten #fff -5%",
+        "lighten #fff +5%",
+        "lighten #fff 101%",
+        "lighten #fff by",
+        "lighten #fff by 20",
+        "lighten #fff by 20% extra",
+        "darken",
+        "darken #000",
+        "darken #000 -1%",
+        "darken #000 100.01%",
+        "darken(#000)",
+        "saturate",
+        "saturate #f00",
+        "saturate #f00 200%",
+        "saturate #f00 -10%",
+        "desaturate",
+        "desaturate #f00",
+        "desaturate #f00 105%",
+        "desaturate #f00 -0.1%",
+        "alpha",
+        "alpha beta",
+        "alpha #fff",
+        "alpha #fff by 50%",
+        "opacity",
+        "opacity settings",
+        "opacity #fff 120%",
+        "opacity #fff -5%",
+        "#12F999 at",
+        "#12F999 at 50",
+        "#12F999 at 0.5",
+        "#12F999 at -10%",
+        "#12F999 at +10%",
+        "#12F999 at 101%",
+        "#12F999 at 50% extra",
+        "red at 5",
+        "red at 5pm",
+        "gold at 100",
+        "safari at 50%",
+        "hello at 50%",
+        "rgb(255, 0, 0 at 50%",
+        "mix rgb(255, 0, 0 and #00f",
+    ] {
+        assert color_rejects(bad)
+    }
+}
+
+test "color ops property: invert is an exact involution on 500 seeded RGBA colours" {
+    let seed: u64 = 0
+    for _: u64 in 0..500 {
+        let c = cop_rand_rgba(mut seed)
+        let inv = color_invert(c)
+        assert inv.a == c.a
+        assert cop_rgba_eq(color_invert(inv), c)
+        let hex = color_hex_text(c.r, c.g, c.b, c.a)
+        let once = color_answer("invert $hex")
+        assert cop_answer_valid(once)
+        assert once.r == inv.r && once.g == inv.g && once.b == inv.b && once.a == inv.a
+        let twice = color_answer("invert ${once.hex}")
+        assert twice.hex == hex
+    }
+}
+
+test "color ops property: mix identity, endpoints, symmetry and bounds on 400 seeded pairs" {
+    let seed: u64 = 1000
+    for _: u64 in 0..400 {
+        let a = cop_rand_rgba(mut seed)
+        let b = cop_rand_rgba(mut seed)
+        let pct = (cop_next(mut seed) % 1001).to_f64() / 10.0
+
+        assert cop_rgba_eq(color_mix(a, a, pct), a)
+        assert cop_rgba_eq(color_mix(a, b, 0.0), a)
+        assert cop_rgba_eq(color_mix(a, b, 100.0), b)
+
+        let ab = color_mix(a, b, 50.0)
+        let ba = color_mix(b, a, 50.0)
+        assert cop_u8_diff(ab.r, ba.r) <= 1
+        assert cop_u8_diff(ab.g, ba.g) <= 1
+        assert cop_u8_diff(ab.b, ba.b) <= 1
+        assert cop_u8_diff(ab.a, ba.a) <= 1
+        assert cop_rgba_eq(ab, ba)
+
+        let m = color_mix(a, b, pct)
+        assert m.r >= std.num.min(a.r, b.r) && m.r <= std.num.max(a.r, b.r)
+        assert m.g >= std.num.min(a.g, b.g) && m.g <= std.num.max(a.g, b.g)
+        assert m.b >= std.num.min(a.b, b.b) && m.b <= std.num.max(a.b, b.b)
+        assert m.a >= std.num.min(a.a, b.a) && m.a <= std.num.max(a.a, b.a)
+
+        let rev = color_mix(b, a, 100.0 - pct)
+        assert cop_u8_diff(m.r, rev.r) <= 1
+        assert cop_u8_diff(m.g, rev.g) <= 1
+        assert cop_u8_diff(m.b, rev.b) <= 1
+        assert cop_u8_diff(m.a, rev.a) <= 1
+    }
+}
+
+test "color ops property: lighten and darken monotonicity and clamping on 200 seeded colours" {
+    let seed: u64 = 5000
+    let steps: [f64; 6] = [0.0, 10.0, 25.0, 50.0, 75.0, 100.0]
+    for _: u64 in 0..200 {
+        let c = cop_rand_rgba(mut seed)
+        assert cop_rgba_eq(color_op_apply_adjust(ColorAdjust.Lighten, c, 0.0), c)
+        assert cop_rgba_eq(color_op_apply_adjust(ColorAdjust.Darken, c, 0.0), c)
+
+        let top = color_op_apply_adjust(ColorAdjust.Lighten, c, 100.0)
+        assert top.r == 255 && top.g == 255 && top.b == 255 && top.a == c.a
+        let bot = color_op_apply_adjust(ColorAdjust.Darken, c, 100.0)
+        assert bot.r == 0 && bot.g == 0 && bot.b == 0 && bot.a == c.a
+
+        let prev_up = color_oklab(c.r, c.g, c.b).l
+        let prev_dn = prev_up
+        for p in steps {
+            let up = color_op_apply_adjust(ColorAdjust.Lighten, c, p)
+            let dn = color_op_apply_adjust(ColorAdjust.Darken, c, p)
+            assert up.a == c.a && dn.a == c.a
+            let lu = color_oklab(up.r, up.g, up.b).l
+            let ld = color_oklab(dn.r, dn.g, dn.b).l
+            // Allow tiny tolerance for 8-bit sRGB quantization and 14-step gamut bisection.
+            assert lu + 0.01 >= prev_up
+            assert ld <= prev_dn + 0.01
+            prev_up = lu
+            prev_dn = ld
+        }
+    }
+}
+
+test "color ops property: saturate and desaturate monotonicity and clamping on 250 seeded colours" {
+    let seed: u64 = 9000
+    let steps: [f64; 6] = [0.0, 10.0, 25.0, 50.0, 75.0, 100.0]
+    for _: u64 in 0..250 {
+        let c = cop_rand_rgba(mut seed)
+        assert cop_rgba_eq(color_op_apply_adjust(ColorAdjust.Saturate, c, 0.0), c)
+        assert cop_rgba_eq(color_op_apply_adjust(ColorAdjust.Desaturate, c, 0.0), c)
+
+        let flat = color_op_apply_adjust(ColorAdjust.Desaturate, c, 100.0)
+        assert flat.r == flat.g && flat.g == flat.b && flat.a == c.a
+
+        let full = color_op_apply_adjust(ColorAdjust.Saturate, c, 100.0)
+        assert full.a == c.a
+        if c.r == c.g && c.g == c.b {
+            assert cop_rgba_eq(full, c)
+        } else {
+            let hi = std.num.max(full.r, std.num.max(full.g, full.b))
+            let lo = std.num.min(full.r, std.num.min(full.g, full.b))
+            assert lo == 0 || hi == 255
+        }
+
+        let prev_sat = cop_spread(c)
+        let prev_desat = prev_sat
+        for p in steps {
+            let sc = color_op_apply_adjust(ColorAdjust.Saturate, c, p)
+            let dc = color_op_apply_adjust(ColorAdjust.Desaturate, c, p)
+            assert sc.a == c.a && dc.a == c.a
+            let ss = cop_spread(sc)
+            let ds = cop_spread(dc)
+            // At fixed HSL lightness, sRGB channel spread (max - min) is linear in S up to +-1 rounding.
+            assert ss.to_u64() + 1 >= prev_sat.to_u64()
+            assert ds.to_u64() <= prev_desat.to_u64() + 1
+            prev_sat = ss
+            prev_desat = ds
+        }
+    }
+}
+
+test "color ops property: explicit alpha replaces alpha and stays monotonic on 200 seeded colours" {
+    let seed: u64 = 12000
+    for _: u64 in 0..200 {
+        let c = cop_rand_rgba(mut seed)
+        let p1 = (cop_next(mut seed) % 1001).to_f64() / 10.0
+        let p2 = (cop_next(mut seed) % 1001).to_f64() / 10.0
+        let lo = std.num.min(p1, p2)
+        let hi = std.num.max(p1, p2)
+        let c_lo = color_with_alpha(c, lo)
+        let c_hi = color_with_alpha(c, hi)
+        assert c_lo.r == c.r && c_lo.g == c.g && c_lo.b == c.b
+        assert c_hi.r == c.r && c_hi.g == c.g && c_hi.b == c.b
+        assert c_lo.a <= c_hi.a
+        assert color_with_alpha(c, 0.0).a == 0
+        assert color_with_alpha(c, 100.0).a == 255
+    }
+}
+
+test "color ops fuzz: 2500 seeded malformed, multi-byte UTF-8 and extreme-number inputs" {
+    let atoms: [str; 36] = [
+        "mix", "invert", "lighten", "darken", "saturate", "desaturate",
+        "alpha", "opacity", "and", "with", "at", "by",
+        "on", "vs", "#fff", "#12F999", "#12F99980", "#00000000",
+        "red", "rgb(255, 0, 0)", "hsl(120deg 50% 50%)", "oklch(0.65 0.15 250)",
+        "0%", "50%", "100%", "-0%", "-999999999999%", "999999999999999999999%",
+        "1e308%", "NaN%", "inf%", "é", "日本語", "🎨", "(", ")",
+    ]
+    let seps: [str; 8] = [" ", "  ", "\t", ",", ", ", "", "/", "·"]
+    let seed: u64 = 42000
+    let accepted: u64 = 0
+    for i: u64 in 0..2500 {
+        let count = 1 + (cop_next(mut seed) % 6)
+        let q: str = ""
+        for k: u64 in 0..count {
+            if k > 0 {
+                let si = cop_next(mut seed) % 8
+                q.push(seps[si])
+            }
+            let ai = cop_next(mut seed) % 36
+            q.push(atoms[ai])
+        }
+        // Every 10th iteration, also splice awkward UTF-8 and extreme decimals directly into an op.
+        if i % 10 == 0 {
+            let tail = atoms[cop_next(mut seed) % 36]
+            q = "mix #ff0000 and $tail 99.9999999999%"
+        } else if i % 10 == 1 {
+            let mid = atoms[cop_next(mut seed) % 36]
+            q = "invert($mid🎨)"
+        } else if i % 10 == 2 {
+            let p = atoms[cop_next(mut seed) % 36]
+            q = "#12F999 at $p"
+        }
+        if cop_eval(q) is .Some(ans) {
+            assert cop_answer_valid(ans)
+            accepted = accepted + 1
+        }
+    }
+    assert accepted > 0
+}

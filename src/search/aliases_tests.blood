@@ -291,7 +291,7 @@ test "Settings › General › Aliases lists every alias with its item; ↵ edit
 
 test "Linux shows Search with Aliases right before Fallback Commands, and the empty Aliases page names Ctrl+K" {
     let rows = settings_active_rows(SettingsSection.Search, "", Platform.Linux)
-    assert rows.len() == 6 && rows[3] == SettingRow.Aliases && rows[4] == SettingRow.FallbackCommands
+    assert rows.len() == 7 && rows[3] == SettingRow.Commands && rows[4] == SettingRow.Aliases && rows[5] == SettingRow.FallbackCommands
     provide { TextMeasure.Proportional } {
         let vs = LauncherViewState.new()
         vs.linux_keys = true

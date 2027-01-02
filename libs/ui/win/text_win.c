@@ -126,6 +126,7 @@ typedef struct ShapeCacheEntry {
     uint32_t glyph_count;
     float    width_px;
     uint8_t  opsz_bucket;
+    bool     base_rtl;
     bool     used;
 } ShapeCacheEntry;
 
@@ -162,6 +163,7 @@ struct UiText {
     uint32_t               ct_mask_cap;
     bool                   cleartype;
     bool                   last_shape_complete;
+    bool                   last_shape_rtl;
     ShapedGlyph           *shaped;
     uint32_t               shaped_cap;
 
@@ -1468,15 +1470,17 @@ static uint32_t shape_utf16(
     *out_width_px = 0.0f;
     if (out_all_interned) *out_all_interned = true;
     if (out_complete) *out_complete = false;
+    if (t) t->last_shape_rtl = false;
     if (!t || !slot || !slot->face || !wstr || wlen == 0u) return 0u;
     if (!primary_face) primary_face = slot->face;
     bool keep_primary = slot->axis_weight || (primary_face != slot->face);
 
     bool has_bidi = ui_win_u16_has_bidi((const uint16_t *)wstr, wlen);
-    DWRITE_READING_DIRECTION para_dir =
-        (has_bidi && ui_win_u16_base_is_rtl((const uint16_t *)wstr, wlen))
-            ? DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
-            : DWRITE_READING_DIRECTION_LEFT_TO_RIGHT;
+    bool base_rtl = has_bidi && ui_win_u16_base_is_rtl((const uint16_t *)wstr, wlen);
+    t->last_shape_rtl = base_rtl;
+    DWRITE_READING_DIRECTION para_dir = base_rtl
+        ? DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
+        : DWRITE_READING_DIRECTION_LEFT_TO_RIGHT;
     CTextSource src = {
         .iface = { &g_src_vtbl }, .text = wstr, .len = wlen, .locale = t->locale, .dir = para_dir,
     };
@@ -1779,7 +1783,10 @@ static uint32_t shape_cached_opsz(
 ) {
     *out_glyphs = t ? t->shaped : NULL;
     *out_width_px = 0.0f;
-    if (t) t->last_shape_complete = false;
+    if (t) {
+        t->last_shape_complete = false;
+        t->last_shape_rtl = false;
+    }
     if (!t || !utf8 || utf8_len == 0u || face_slot >= UI_FACE_SLOTS || !t->slots[face_slot].set) {
         return 0u;
     }
@@ -1802,6 +1809,7 @@ static uint32_t shape_cached_opsz(
             && t->sc_text && memcmp(t->sc_text + e->text_off, utf8, utf8_len) == 0) {
             t->shape_cache_hits++;
             t->last_shape_complete = true;
+            t->last_shape_rtl = e->base_rtl;
             *out_glyphs = (e->glyph_count > 0u && t->sc_glyphs) ? (t->sc_glyphs + e->glyph_off) : NULL;
             *out_width_px = e->width_px;
             return e->glyph_count;
@@ -1851,6 +1859,7 @@ static uint32_t shape_cached_opsz(
                 .glyph_count = n,
                 .width_px = tw,
                 .opsz_bucket = bucket,
+                .base_rtl = t->last_shape_rtl,
                 .used = true,
             };
             *out_glyphs = n > 0u ? (t->sc_glyphs + g_off) : NULL;
@@ -1969,7 +1978,9 @@ static void emit_line(UiText *t, EmitCtx *em, uint32_t fslot, const uint8_t *utf
     float tw = 0.0f;
     const ShapedGlyph *glyphs = NULL;
     uint32_t n = shape_cached_opsz(t, fslot, utf8, utf8_len, em_px, bucket, &glyphs, &tw);
-    uint32_t keep = n;
+    bool base_rtl = t->last_shape_rtl;
+    UiWinTruncSpan span = { .start = 0u, .end = n, .kept_w = tw, .ell_left = false };
+    bool truncated = false;
     UINT16 ell_gid = 0u;
     float ell_adv = 0.0f;
     IDWriteFontFace *ell_face = slot->face;
@@ -1984,10 +1995,14 @@ static void emit_line(UiText *t, EmitCtx *em, uint32_t fslot, const uint8_t *utf
                 ell_adv = (float)gm.advanceWidth * em_px / du;
             }
         }
-        float w = 0.0f;
-        keep = 0u;
-        while (keep < n && w + glyphs[keep].adv <= box_w - ell_adv) w += glyphs[keep++].adv;
-        tw = w + ell_adv;
+        span = ui_win_bidi_truncate_span(
+            glyphs, sizeof(ShapedGlyph),
+            offsetof(ShapedGlyph, u16_cluster), ~UI_CLUSTER_FLAGS,
+            offsetof(ShapedGlyph, adv),
+            n, box_w - ell_adv, base_rtl
+        );
+        truncated = (span.end - span.start) < n;
+        tw = span.kept_w + ell_adv;
     }
     float ox = box_x + align_offset_px(tr->align, box_w, tw);
     float asc = 0.0f, desc = 0.0f, line = 0.0f;
@@ -1997,12 +2012,16 @@ static void emit_line(UiText *t, EmitCtx *em, uint32_t fslot, const uint8_t *utf
         float cap = face_cap_px(&slot->metrics, em_px);
         if (cap > 0.0f) base = tr->rect[1] * sc + (tr->rect[3] * sc + cap) * 0.5f;
     }
-    emit_range(t, em, glyphs, 0u, keep, ox, base);
-    if (keep < n && ell_gid != 0u) {
-        float pen = ox;
-        for (uint32_t i = 0u; i < keep; i++) pen += glyphs[i].adv;
+    float text_x = ox;
+    if (truncated && span.ell_left && ell_gid != 0u) {
         uint16_t ell_fid = (ell_face == slot->face) ? slot->face_id : intern_face(t, ell_face, NULL);
-        emit_glyph(t, em, ell_face, ell_fid, quantize_em_q4(em_px), ell_gid, pen, base, 0.0f, em->is_icon);
+        emit_glyph(t, em, ell_face, ell_fid, quantize_em_q4(em_px), ell_gid, ox, base, 0.0f, em->is_icon);
+        text_x = ox + ell_adv;
+    }
+    emit_range(t, em, glyphs, span.start, span.end, text_x, base);
+    if (truncated && !span.ell_left && ell_gid != 0u) {
+        uint16_t ell_fid = (ell_face == slot->face) ? slot->face_id : intern_face(t, ell_face, NULL);
+        emit_glyph(t, em, ell_face, ell_fid, quantize_em_q4(em_px), ell_gid, ox + span.kept_w, base, 0.0f, em->is_icon);
     }
 }
 

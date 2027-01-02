@@ -1,0 +1,782 @@
+/// Deterministic grammar-guided, mutation, and adversarial fuzz suite across all four inline
+/// evaluators (calc, convert, datetime, color), plus Root-search single-row collision,
+/// ordinary-search false-positive, and cross-feature differential tests (#2336-#2362).
+namespace switchblade
+
+/// 2026-01-15 12:00:00 UTC (fixed instant for deterministic datetime fuzzing).
+priv const IFZ_NOW_S: i64 = 1768478400
+priv const IFZ_TZ_S: i64 = -28800
+priv const IFZ_MAX_ERRORS: u64 = 24
+
+@overflow(wrap)
+priv fn ifz_next(mut state: u64) -> u64 {
+    state = state + 0x9e37_79b9_7f4a_7c15
+    std.rand.splitmix_mix(state)
+}
+
+priv fn ifz_pick(mut state: u64, items: Vec<str>) -> str {
+    items[ifz_next(mut state) % items.len()].clone()
+}
+
+/// True when `s` is well-formed UTF-8.
+@budget(max_heap_allocs: 0)
+priv fn ifz_valid_utf8(s: str) -> bool {
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let b0 = s.byte(i)
+        if b0 < 0x80 {
+            i = i + 1
+        } else if b0 >= 0xC2 && b0 <= 0xDF {
+            if i + 1 >= n || (s.byte(i + 1) & 0xC0) != 0x80 { return false }
+            i = i + 2
+        } else if b0 >= 0xE0 && b0 <= 0xEF {
+            if i + 2 >= n { return false }
+            let b1 = s.byte(i + 1)
+            let b2 = s.byte(i + 2)
+            if (b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 { return false }
+            if b0 == 0xE0 && b1 < 0xA0 { return false }
+            if b0 == 0xED && b1 >= 0xA0 { return false }
+            i = i + 3
+        } else if b0 >= 0xF0 && b0 <= 0xF4 {
+            if i + 3 >= n { return false }
+            let b1 = s.byte(i + 1)
+            let b2 = s.byte(i + 2)
+            let b3 = s.byte(i + 3)
+            if (b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80 { return false }
+            if b0 == 0xF0 && b1 < 0x90 { return false }
+            if b0 == 0xF4 && b1 > 0x8F { return false }
+            i = i + 4
+        } else {
+            return false
+        }
+    }
+    true
+}
+
+/// Snap a byte index backward to the nearest UTF-8 codepoint boundary.
+@budget(max_heap_allocs: 0)
+priv fn ifz_char_floor(s: str, at: u64) -> u64 {
+    let i = std.num.min(at, s.len())
+    while i > 0 && i < s.len() && (s.byte(i) & 0xC0) == 0x80 {
+        i = i - 1
+    }
+    i
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ifz_is_ascii_alnum(b: u8) -> bool {
+    std.text.is_ascii_alpha(b) || std.text.is_ascii_digit(b)
+}
+
+/// Detect exact `NaN`/`nan`/`inf`/`Infinity` numeric tokens without false-positiving on words
+/// like `info` or uppercase base-24..36 outputs such as `24171 to base 36` -> `INF`.
+@budget(max_heap_allocs: 0)
+priv fn ifz_has_bad_float_token(s: str, allow_upper_radix: bool) -> bool {
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        if !ifz_is_ascii_alnum(s.byte(i)) {
+            i = i + 1
+            continue
+        }
+        let start = i
+        while i < n && ifz_is_ascii_alnum(s.byte(i)) {
+            i = i + 1
+        }
+        let tok = s[start..i]
+        let is_bad = tok.eq_ignore_ascii_case("nan")
+            || tok.eq_ignore_ascii_case("inf")
+            || tok.eq_ignore_ascii_case("infinity")
+        if is_bad {
+            if allow_upper_radix && (tok == "NAN" || tok == "INF" || tok == "INFINITY") {
+                continue
+            }
+            return true
+        }
+    }
+    false
+}
+
+/// True when `s` starts with `-` followed by a zero-only decimal (e.g. `-0`, `-0.0`, `-0,00`)
+/// and ends immediately or with `%`, a space, or a compact duration suffix (`d`/`h`/`m`/`s`).
+@budget(max_heap_allocs: 0)
+priv fn ifz_is_neg_zero_num(s: str) -> bool {
+    if s.len() < 2 || s.byte(0) != '-' { return false }
+    if s == "-0x0" || s == "-0b0" || s == "-0o0" { return true }
+    let i: u64 = 1
+    let saw_zero = false
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '0' {
+            saw_zero = true
+            i = i + 1
+        } else if b == '.' || b == ',' {
+            i = i + 1
+        } else {
+            break ()
+        }
+    }
+    if !saw_zero { return false }
+    if i == s.len() { return true }
+    let b = s.byte(i)
+    if std.text.is_ascii_digit(b) { return false }
+    if b == ' ' || b == '%' { return true }
+    if i + 1 == s.len() && (b == 'd' || b == 'h' || b == 'm' || b == 's') { return true }
+    false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ifz_strip_currency(s: str) -> u64 {
+    if s.len() == 0 { return 0 }
+    if s.byte(0) == '$' { return 1 }
+    if s.len() >= 2 && s.byte(0) == 'R' && s.byte(1) == '$' { return 2 }
+    if s.starts_with("€") || s.starts_with("₹") || s.starts_with("₩") || s.starts_with("₦") { return 3 }
+    if s.starts_with("£") || s.starts_with("¥") { return 2 }
+    0
+}
+
+/// Detect `-0`, `-0.0`, `-0%`, `-$0.00`, `$-0.00`, `-0m`, `-0s`, `-0 cm`, and currency variants.
+@budget(max_heap_allocs: 0)
+priv fn ifz_is_neg_zero_text(s: str) -> bool {
+    if ifz_is_neg_zero_num(s) { return true }
+    let c0 = ifz_strip_currency(s)
+    if c0 > 0 && ifz_is_neg_zero_num(s[c0..s.len()]) { return true }
+    if s.len() > 2 && s.byte(0) == '-' {
+        let rest = s[1..s.len()]
+        let c1 = ifz_strip_currency(rest)
+        if c1 > 0 {
+            let after = rest[c1..rest.len()]
+            if after.len() > 0 && after.byte(0) == '0' {
+                let i: u64 = 0
+                while i < after.len() && (after.byte(i) == '0' || after.byte(i) == '.' || after.byte(i) == ',') {
+                    i = i + 1
+                }
+                if i == after.len() || after.byte(i) == ' ' || after.byte(i) == '%' { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn ifz_record(mut errs: Vec<str>, msg: str) {
+    if errs.len() < IFZ_MAX_ERRORS {
+        errs.push(msg.clone())
+    }
+}
+
+priv fn ifz_check_text(mut errs: Vec<str>, tag: str, q: str, field: str, val: str, allow_upper_radix: bool) {
+    if val.len() == 0 {
+        ifz_record(mut errs, "$tag empty $field for [$q]")
+        return ()
+    }
+    if !ifz_valid_utf8(val) {
+        ifz_record(mut errs, "$tag invalid utf8 in $field for [$q]")
+        return ()
+    }
+    if ifz_has_bad_float_token(val, allow_upper_radix) {
+        ifz_record(mut errs, "$tag bad float in $field=[$val] for [$q]")
+    }
+    if ifz_is_neg_zero_text(val) {
+        ifz_record(mut errs, "$tag neg zero in $field=[$val] for [$q]")
+    }
+}
+
+priv fn ifz_check_color(mut errs: Vec<str>, q: str, ans: ColorAnswer) {
+    ifz_check_text(mut errs, "color", q, "title", ans.title, false)
+    ifz_check_text(mut errs, "color", q, "copy_text", ans.copy_text, false)
+    ifz_check_text(mut errs, "color", q, "subtitle", ans.subtitle, false)
+    ifz_check_text(mut errs, "color", q, "hex", ans.hex, false)
+    ifz_check_text(mut errs, "color", q, "rgb", ans.rgb_str, false)
+    ifz_check_text(mut errs, "color", q, "hsl", ans.hsl_str, false)
+    ifz_check_text(mut errs, "color", q, "oklch", ans.oklch_str, false)
+    let hex_ok = (ans.hex.len() == 7 || ans.hex.len() == 9) && ans.hex.byte(0) == '#'
+    if !hex_ok {
+        ifz_record(mut errs, "color bad hex=[${ans.hex}] for [$q]")
+    } else {
+        for i: u64 in 1..ans.hex.len() {
+            if hex_nibble(ans.hex.byte(i)) is .None {
+                ifz_record(mut errs, "color bad hex digit=[${ans.hex}] for [$q]")
+                break ()
+            }
+        }
+    }
+    if !(ans.rgb_str.starts_with("rgb(") || ans.rgb_str.starts_with("rgba(")) || !ans.rgb_str.ends_with(")") {
+        ifz_record(mut errs, "color bad rgb=[${ans.rgb_str}] for [$q]")
+    }
+    if !(ans.hsl_str.starts_with("hsl(") || ans.hsl_str.starts_with("hsla(")) || !ans.hsl_str.ends_with(")") {
+        ifz_record(mut errs, "color bad hsl=[${ans.hsl_str}] for [$q]")
+    }
+    if !ans.oklch_str.starts_with("oklch(") || !ans.oklch_str.ends_with(")") {
+        ifz_record(mut errs, "color bad oklch=[${ans.oklch_str}] for [$q]")
+    }
+}
+
+priv fn ifz_check_query(
+    mut errs: Vec<str>,
+    q: str,
+    rates: RateTable,
+    locs: [(str, LocaleFormat, str); 3],
+) {
+    for li: u64 in 0..3 {
+        let (lname, fmt, cur) = locs[li]
+        if eval_calc_in(q, fmt) is .Some(ans) {
+            let tag = "calc($lname)"
+            if !is_finite_f64(ans.raw_value) {
+                ifz_record(mut errs, "$tag non-finite raw_value for [$q]")
+            } else if ans.raw_value == 0.0 && !(1.0 / ans.raw_value > 0.0) {
+                ifz_record(mut errs, "$tag -0.0 raw_value fmt=[${ans.formatted}] for [$q]")
+            }
+            let allow_upper = match calc_match_radix_tail(ans.expr) {
+                .Some((_, r)) => r > 23,
+                .None => false,
+            }
+            let disp = calc_display_answer_in(ans, fmt)
+            ifz_check_text(mut errs, tag, q, "formatted", ans.formatted, allow_upper)
+            ifz_check_text(mut errs, tag, q, "display", disp, allow_upper)
+        }
+        if eval_convert_in(q, rates, cur, fmt) is .Some(cv) {
+            let tag = "conv($lname)"
+            ifz_check_text(mut errs, tag, q, "title", cv.title, false)
+            ifz_check_text(mut errs, tag, q, "copy_text", cv.copy_text, false)
+            ifz_check_text(mut errs, tag, q, "category", cv.category, false)
+            if !ifz_valid_utf8(cv.subtitle) {
+                ifz_record(mut errs, "$tag invalid utf8 subtitle for [$q]")
+            }
+            let is_pace = cv.category == "Pace" || cv.title.contains("min/km") || cv.title.contains("min/mi")
+            if is_pace && (cv.title.contains(":60") || cv.copy_text.contains(":60")) {
+                ifz_record(mut errs, "$tag pace :60 title=[${cv.title}] copy=[${cv.copy_text}] for [$q]")
+            }
+        }
+        if eval_datetime_in(q, IFZ_NOW_S, IFZ_TZ_S, .None, fmt) is .Some(dt) {
+            let tag = "dt($lname)"
+            ifz_check_text(mut errs, tag, q, "title", dt.title, false)
+            ifz_check_text(mut errs, tag, q, "copy_text", dt.copy_text, false)
+            ifz_check_text(mut errs, tag, q, "category", dt.category, false)
+            if !ifz_valid_utf8(dt.subtitle) {
+                ifz_record(mut errs, "$tag invalid utf8 subtitle for [$q]")
+            }
+        }
+    }
+    if eval_color(q) is .Some(col) {
+        ifz_check_color(mut errs, q, col)
+    }
+}
+
+priv fn ifz_locales() -> [(str, LocaleFormat, str); 3] {
+    let (en, en_c) = locale_from_host("en_US")
+    let (de, de_c) = locale_from_host("de_DE")
+    let (fr, fr_c) = locale_from_host("fr_FR")
+    [("en_US", en, en_c), ("de_DE", de, de_c), ("fr_FR", fr, fr_c)]
+}
+
+priv fn ifz_repeat(unit: str, count: u64) -> str {
+    let out: str = ""
+    for _: u64 in 0..count { out.push(unit) }
+    out
+}
+
+priv fn ifz_join_errors(errs: Vec<str>) -> str {
+    let out: str = ""
+    for i: u64 in 0..errs.len() {
+        if i > 0 { out.push(" | ") }
+        out.push(errs[i])
+    }
+    out
+}
+
+priv fn ifz_tokens() -> Vec<str> {
+    [
+        "mix", "invert", "lighten", "darken", "saturate", "desaturate", "opacity", "alpha",
+        "as fraction", "as improper", "as mixed", "to nearest", "quarter", "half", "tenth",
+        "tip on", "discount on", "split", "ways", "compounded", "monthly", "daily", "annually",
+        "quarterly", "continuously", "for", "years", "to mixed", "to hms", "to dhms",
+        "transfer", "at", "ppi", "dpi", "min/km", "min/mi", "to Hz", "stone", "st",
+        "as % of", "is what % of", "sum(", "avg(", "median(", "min(", "max(", "gcd(",
+        "hypot(", "fact(", "sinh(", "cosh(", "tanh(", "asinh(", "acosh(", "atanh(",
+        "round(", "square root of", "**", "power", "to base", "in base", "to hex", "to bin",
+        "and", "or", "xor", "<<", ">>", "&", "|", "^", "week", "W01", "W53", "W00",
+        "time difference between", "local time", "until", "till", "->", "to", "in", "as",
+        "on", "vs", "with", "by", "of", "from", "0x", "0b", "0o", "0xFF", "0b1010", "0o77",
+        "1e308", "-1e308", "1e-308", "-1e-308", "99999999999999999999999",
+        "18446744073709551615", "9223372036854775808", "9223372036854775807",
+        "0", "-0", "-0.0", "0.0", "1", "-1", "2", "10", "16", "36", "37", "64", "255",
+        "NaN", "inf", "-inf", "Infinity", "0.0000000000001", "-0.0000000000001",
+        "0.5", "1.375", "1,375", "3.35", "59.999", "24171", "30191", "100%", "0%", "-5%",
+        "#fff", "#000", "#123456", "#abcdef80", "rgb(255,0,0)", "hsl(120,50%,50%)", "oklch(50% 0.2 180)",
+        "red", "A4", "C#4", "Bb-1", "C9", "MB", "Mbps", "GB", "km/h", "mph", "cm", "px", "in",
+        "min", "h", "s", "deg", "rad", "Tokyo", "Singapore", "Japan", "UTC", "PST", "EST",
+        "22:40", "01:10", "5:20", "5:59.99", "2026", "2026-W01", "$", "R$", "(", ")", ",",
+        "+", "-", "*", "/", "%", "!", "?", ":", ".", "=",
+        "√", "′", "″", "’", "”", "–", "\u{2014}", "°", "×", "÷", "♯", "♭",
+        "€", "£", "¥", "₹", "₩", "₦", "İ", "ß", "ﬁ", "Ω", "µ", "東京", "🔥", "👨‍👩‍👧",
+        "\u{0301}", "\u{00A0}", "\u{200B}", "\t", "\r", "\n",
+    ]
+}
+
+priv fn ifz_seeds() -> Vec<str> {
+    [
+        "mix #fff and #000", "mix(#123456, #abcdef, 25%)", "invert #123456",
+        "lighten #336699 by 20%", "darken red 15%", "saturate #336699 30%",
+        "desaturate #336699 50%", "#336699 at 40% opacity", "alpha(#ff0000, 50%)",
+        "1.375 as fraction", "1.375 as improper", "1.375 as mixed", "1/4 + 3/8 as fraction",
+        "3.35 to nearest quarter", "round(467, -1)", "18% tip on $60 split 3",
+        "20% discount on €100", "$1000 at 5% for 10 years compounded monthly",
+        "135 min to mixed", "3661 s to hms", "90061 s to dhms",
+        "transfer 100 MB at 40 Mbps", "100 MB / 40 Mbps",
+        "1.5 in in px at 300 ppi", "300 px to in at 150 dpi",
+        "5:20 min/km in km/h", "12 km/h to min/km", "8:00 min/mi to mph",
+        "A4 to Hz", "C♯4 to Hz", "B♭3 to Hz", "8 stone", "10 st to kg",
+        "5′8″ to cm", "5’8” to cm", "5'8\" to cm",
+        "90 deg as % of 360 deg", "250 g is what % of 1 kg",
+        "avg(45 min, 1 h)", "sum(10 cm, 20 mm)", "median(1 km, 500 m, 2 km)",
+        "min(2 h, 90 min)", "max(1 lb, 1 kg)",
+        "gcd(84, 30)", "hypot(3, 4)", "fact(6)",
+        "sinh(0)", "cosh(1)", "tanh(0.5)", "asinh(1)", "acosh(2)", "atanh(0.5)",
+        "√16", "square root of 16", "2 ** 10", "2 power 10",
+        "255 to base 16", "360 to base 7", "24171 to base 36", "0xFF and 0x0F",
+        "0b1010 or 0b0101", "12 xor 5", "1 << 10", "1024 >> 3", "15 & 6", "8 | 4",
+        "22:40 to 01:10", "9:00am until 5:30pm", "10:15 -> 11:45",
+        "week 1 2026", "2026-W01", "W01 2026",
+        "time difference between Tokyo and Singapore", "Japan local time", "local time in Tokyo",
+        "3pm pst to est", "increase 100 by 10%", "decrease 100 by 10%",
+        "25 is what % of 200", "20 is 10% of what",
+    ]
+}
+
+priv fn ifz_grammar_query(mut st: u64, nums: Vec<str>, units: Vec<str>, cols: Vec<str>, utf: Vec<str>) -> str {
+    let a = ifz_pick(mut st, nums)
+    let b = ifz_pick(mut st, nums)
+    let c = ifz_pick(mut st, nums)
+    let u1 = ifz_pick(mut st, units)
+    let u2 = ifz_pick(mut st, units)
+    let c1 = ifz_pick(mut st, cols)
+    let c2 = ifz_pick(mut st, cols)
+    let x = ifz_pick(mut st, utf)
+    match ifz_next(mut st) % 28 {
+        0 => "mix $c1 and $c2 at $a%",
+        1 => "invert($c1)",
+        2 => "lighten $c1 by $a%",
+        3 => "darken($c1, $a%)",
+        4 => "saturate $c1 $a%",
+        5 => "$c1 at $a% opacity",
+        6 => "$a/$b as fraction",
+        7 => "$a as mixed",
+        8 => "$a to nearest $b",
+        9 => "round($a, $b)",
+        10 => "$a% tip on $$$b split $c",
+        11 => "$a% discount on €$b",
+        12 => "$$$a at $b% for $c years compounded monthly",
+        13 => "$a $u1 to mixed",
+        14 => "$a $u1 to hms",
+        15 => "transfer $a MB at $b Mbps",
+        16 => "$a MB / $b Mbps",
+        17 => "$a in in px at $b ppi",
+        18 => "$a km/h to min/km",
+        19 => "$a:$b min/km in mph",
+        20 => "$a $u1 as % of $b $u2",
+        21 => "avg($a $u1, $b $u2)",
+        22 => "gcd($a, $b)",
+        23 => "hypot($a, $b)",
+        24 => "$a to base $b",
+        25 => "$a and $b",
+        26 => "$a << $b",
+        _ => "$x$a $u1 to $b $u2$x",
+    }
+}
+
+priv fn ifz_mutate(mut st: u64, base: str, other: str, toks: Vec<str>) -> str {
+    let s = base.clone()
+    let ops = 1 + (ifz_next(mut st) % 3)
+    for _: u64 in 0..ops {
+        let kind = ifz_next(mut st) % 6
+        if kind == 0 {
+            let p = ifz_char_floor(s, ifz_next(mut st) % (s.len() + 1))
+            let ins = ifz_pick(mut st, toks)
+            s = "${s[0..p]}$ins${s[p..s.len()]}"
+        } else if kind == 1 && s.len() > 0 {
+            let p1 = ifz_char_floor(s, ifz_next(mut st) % s.len())
+            let p2 = ifz_char_floor(s, p1 + 1 + (ifz_next(mut st) % 6))
+            if p2 > p1 { s = "${s[0..p1]}${s[p2..s.len()]}" }
+        } else if kind == 2 {
+            let p = ifz_char_floor(s, ifz_next(mut st) % (s.len() + 1))
+            s = "${s[0..p]}İ${s[p..s.len()]}"
+        } else if kind == 3 {
+            let p1 = ifz_char_floor(s, ifz_next(mut st) % (s.len() + 1))
+            let p2 = ifz_char_floor(other, ifz_next(mut st) % (other.len() + 1))
+            s = "${s[0..p1]} ${other[p2..other.len()]}"
+        } else if kind == 4 {
+            let ws = match ifz_next(mut st) % 5 {
+                0 => "\t", 1 => "\r", 2 => "\n", 3 => "\u{00A0}", _ => "\u{200B}",
+            }
+            s = s.replace(" ", ws)
+        } else {
+            let p = ifz_next(mut st) % 4
+            if p == 0 { s = "-$s" }
+            else if p == 1 { s = "($s)" }
+            else if p == 2 { s = "$s?" }
+            else { s = std.text.upper(s) }
+        }
+        if s.len() > 256 {
+            let cut = ifz_char_floor(s, 256)
+            s = s[0..cut].clone()
+        }
+    }
+    s
+}
+
+test "inline fuzz: adversarial, deep nesting, UTF-8 case-folding, and 10k+ seeded inputs" {
+    let rates = RateTable.offline()
+    let locs = ifz_locales()
+    let errs: Vec<str> = []
+
+    let adversarial: Vec<str> = [
+        "", " ", "\t\r\n", "\u{00A0}", "\u{200B}", "İ", "İİİ", "ß", "ﬁ", "👨‍👩‍👧",
+        "-0", "-0.0", "-(0)", "-√0", "0 * -1", "-1 * 0", "0 / -1", "-0 / 5", "-0 + -0",
+        "sinh(-0)", "tanh(-0)", "asinh(-0)", "atanh(-0)", "sin(-0)", "round(-0.1, 0)",
+        "round(-0.4)", "round(-1, -1)", "round(-4, -2)", "floor(-0)", "ceil(-0.5)",
+        "-0 as % of 5", "0 as % of -5", "-0 is what % of 10", "0 is -5% of what",
+        "increase -0 by -0", "decrease -0 by 0", "decrease 0 by 0",
+        "% change from -5 to -5", "-0 to nearest quarter", "-0.001 to nearest 1",
+        "-0.0001 to nearest 0.5", "-0 as fraction", "-0 as improper", "-0 as mixed",
+        "-0.0000000000001 as fraction", "-0 to base 2", "-0 to base 16", "-0 to base 36",
+        "0% tip on $0", "0% tip on $0 split 3", "100% discount on $0", "100% discount on $50",
+        "0% tip on $-0", "$0 at 5% for 10 years compounded monthly",
+        "$0 at 0% for 0 years compounded monthly", "18% tip on $0.001 split 999999",
+        "24171 to base 36", "30191 to base 36", "-24171 to base 36",
+        "18446744073709551615 to base 36", "18446744073709551615 to base 2",
+        "18446744073709551615 and 1", "1 << 63", "1 << 64", "1 << 1000", "1 >> 64",
+        "9223372036854775808 to hex", "-9223372036854775808 to hex",
+        "1e308 * 10", "-1e308 * 10", "1e308 ** 2", "1e-308 / 1e308", "-1e-308 / 1e308",
+        "hypot(1e308, 1e308)", "hypot(1e-308, 1e-308)", "sinh(1000)", "cosh(1000)",
+        "tanh(1000)", "tanh(-1000)", "asinh(1e308)", "acosh(1e308)", "acosh(0.5)",
+        "atanh(1)", "atanh(-1)", "atanh(0.9999999999999999)", "fact(170)", "fact(171)",
+        "fact(-1)", "fact(0)", "gcd(0, 0)", "gcd(-84, 30)", "gcd(9007199254740991, 0)",
+        "gcd(1e308, 2)", "round(1e308, -308)", "round(1, 1000)", "round(1, -1000)",
+        "-0 s to mixed", "-0 s to hms", "-0 s to dhms", "-0.0001 s to mixed",
+        "-0.4 s to hms", "-0.00001 min to mixed", "-1e-308 s to mixed", "-5e-324 s to mixed",
+        "1 B / 1 GB/s", "-0.00000005 s to mixed", "-0 c to c", "-0 m to cm",
+        "-0.000000001 km to km", "-0′0″", "-0'0\" to cm", "-0.001 ft 0 in",
+        "0 MB / 40 Mbps", "-10 MB / 40 Mbps", "100 MB / 0 Mbps", "1e308 MB / 1e-308 Mbps",
+        "1e-308 MB / 1e308 Mbps", "transfer 0 MB at 10 Mbps", "transfer 1e308 GB at 1 bps",
+        "5:59.999 min/km in min/km", "5:59.999 min/km in min/mi",
+        "10.0001 km/h to min/km", "10.00001 km/h to min/km", "10.000001 km/h to min/km",
+        "12.0001 km/h to min/km", "12.00001 km/h to min/km", "15.00001 km/h to min/km",
+        "60.0001 km/h to min/km", "6.00001 mph to min/mi", "10.00001 mph to min/mi",
+        "0 km/h to min/km", "-5 km/h to min/km", "1e-9 km/h to min/km", "1e9 km/h to min/km",
+        "0:00 min/km in km/h", "0:00.0001 min/km in km/h", "999999999999:59 min/km in km/h",
+        "1e308 in in px at 1e308 ppi", "1 in in px at 0 ppi", "1 in in px at -300 ppi",
+        "0 in in px at 300 ppi", "-0 in in px at 300 ppi",
+        "0 deg as % of 360 deg", "-0 deg as % of 360 deg", "0 m as % of -5 m",
+        "avg(-0 m, 0 m)", "sum(-0 s, -0 s)", "avg(1e308 m, 1e308 m)",
+        "10 İ to cm", "İ 10 cm to m", "5 MB İ / 40 Mbps", "transfer 10 İ MB at 5 Mbps",
+        "avg(İ, 1 h)", "avg(10 m, İ)", "10 m as % of İ", "İ as % of 10 m",
+        "A4 İ to Hz", "Aİ4 to Hz", "5′İ″ to cm", "5′8″ to İ",
+        "mix #fff İ #000", "İnvert #fff", "lighten #fff by İ%",
+        "time difference between İstanbul and Tokyo", "İstanbul local time",
+        "local time in İstanbul", "week İ 2026", "2026-Wİ", "İ 22:40 to 01:10",
+        "10 İ to base 16", "İ as fraction", "18% tip on $İ split 2",
+        "1e308 ft 0 in", "0 ft 1e308 in", "99999999999999999999999 stone",
+        "C-1 to Hz", "G9 to Hz", "C-99 to Hz", "C99 to Hz", "A♯-1 to Hz", "B♭9 to Hz",
+        "mix #fff and #000 at 0%", "mix #fff and #000 at 100%", "mix #fff and #000 at 999%",
+        "lighten #000000 by 100%", "darken #ffffff by 100%", "oklch(0% 0 0)",
+        "oklch(100% 0.4 359.999)", "hsl(359.999, 100%, 50%)",
+        "00:00 to 00:00", "23:59 to 00:00", "24:00 to 00:00", "week 0 2026",
+        "week 53 2026", "week 53 2025", "week 54 2026", "week 1 0000", "week 1 9999",
+    ]
+    for q in adversarial { ifz_check_query(mut errs, q, rates, locs) }
+
+    // 200-deep nesting and recursion-depth stress inputs.
+    let deep_parens = "${ifz_repeat("(", 200)}1${ifz_repeat(")", 200)}"
+    let deep_sqrt = "${ifz_repeat("√", 200)}16"
+    let deep_pow = "${ifz_repeat("1**", 200)}1"
+    let deep_minus = "${ifz_repeat("-", 200)}0"
+    let deep_add = "${ifz_repeat("1+(", 200)}1${ifz_repeat(")", 200)}"
+    let deep_inv = "${ifz_repeat("invert(", 200)}#fff${ifz_repeat(")", 200)}"
+    let deep_avg = "${ifz_repeat("avg(", 200)}1 m${ifz_repeat(")", 200)}"
+    let deep_bit = "${ifz_repeat("(", 200)}1 and 1${ifz_repeat(")", 200)}"
+    let deep_frac = "${ifz_repeat("(", 200)}1/2${ifz_repeat(")", 200)} as fraction"
+    let deep_shift = "${ifz_repeat("1<<", 200)}0"
+    let deep_list: [str; 10] = [
+        deep_parens, deep_sqrt, deep_pow, deep_minus, deep_add,
+        deep_inv, deep_avg, deep_bit, deep_frac, deep_shift,
+    ]
+    for q in deep_list { ifz_check_query(mut errs, q, rates, locs) }
+
+    // 10,500 deterministic seeded inputs: 3,500 grammar + 3,500 mutation + 3,500 token soup.
+    let toks = ifz_tokens()
+    let seeds = ifz_seeds()
+    let nums: Vec<str> = [
+        "0", "-0", "-0.0", "1", "-1", "2", "3.35", "0.0000000000001", "-0.0000000000001",
+        "10", "16", "36", "59.999", "60", "64", "100", "255", "1e308", "-1e308",
+        "1e-308", "-1e-308", "99999999999999999999999", "18446744073709551615",
+        "9223372036854775808", "0xFF", "0b1010", "NaN", "inf", "1,5", "1.234,56",
+        "24171", "30191", "10.00001", "12.00001", "0.25", "-0.25",
+    ]
+    let units: Vec<str> = [
+        "s", "min", "h", "d", "m", "cm", "km", "in", "ft", "g", "kg", "lb", "st", "stone",
+        "MB", "GB", "Mbps", "deg", "rad", "px", "km/h", "mph", "°C", "°F", "USD", "EUR",
+    ]
+    let cols: Vec<str> = [
+        "#fff", "#000", "#123456", "#abcdef", "#12345680", "red", "white", "black",
+        "rgb(0,0,0)", "rgb(255, 128, 0)", "hsl(0, 100%, 50%)", "oklch(50% 0.2 120)", "İ",
+    ]
+    let utf: Vec<str> = [
+        "İ", "ß", "ﬁ", "√", "′", "″", "’", "”", "–", "\u{2014}", "°", "×", "÷",
+        "♯", "♭", "€", "£", "¥", "₹", "₩", "₦", "Ω", "µ", "東京", "🔥", "👨‍👩‍👧",
+        "\u{0301}", "\u{00A0}", "\u{200B}",
+    ]
+    let seps: [str; 10] = [" ", "", "  ", "\t", "\r", "\n", "\u{00A0}", "\u{200B}", ", ", "/"]
+
+    let st: u64 = 0x5b1a_de27_f022_2027
+    for _: u64 in 0..3500 {
+        let q = ifz_grammar_query(mut st, nums, units, cols, utf)
+        ifz_check_query(mut errs, q, rates, locs)
+    }
+    for _: u64 in 0..3500 {
+        let base = ifz_pick(mut st, seeds)
+        let other = ifz_pick(mut st, seeds)
+        let q = ifz_mutate(mut st, base, other, toks)
+        ifz_check_query(mut errs, q, rates, locs)
+    }
+    for _: u64 in 0..3500 {
+        let count = 1 + (ifz_next(mut st) % 7)
+        let q: str = ""
+        for k: u64 in 0..count {
+            if k > 0 { q.push(seps[ifz_next(mut st) % seps.len()]) }
+            q.push(ifz_pick(mut st, toks))
+        }
+        ifz_check_query(mut errs, q, rates, locs)
+    }
+
+    let report = ifz_join_errors(errs)
+    assert report == ""
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ifz_is_inline_kind(k: DisplayRowKind) -> bool {
+    k is DisplayRowKind.Calc
+        || k is DisplayRowKind.Convert
+        || k is DisplayRowKind.Color
+        || k is DisplayRowKind.DateTime
+}
+
+priv fn ifz_kind_name(k: DisplayRowKind) -> str {
+    match k {
+        DisplayRowKind.Calc => "Calc",
+        DisplayRowKind.Convert => "Convert",
+        DisplayRowKind.Color => "Color",
+        DisplayRowKind.DateTime => "DateTime",
+        _ => "Other",
+    }
+}
+
+test "inline collision audit: every #2336-#2362 feature yields one clean Root row" {
+    let cat = CatalogIndex.demo()
+    let idx = SearchIndex.from_entries([])
+    let cmds = builtin_commands()
+    let emojis = builtin_emojis()
+    let qls = builtin_quicklinks()
+    let usage = UsageStore.new()
+    let ov = OverrideStore.new()
+    let ctx = RootQueryContext { now_s: IFZ_NOW_S, tz_offset_s: IFZ_TZ_S, limit: 12 }
+
+    let cases: Vec<(str, str)> = [
+        ("135 min to mixed", "Convert"),
+        ("3661 s to hms", "Convert"),
+        ("22:40 to 01:10", "DateTime"),
+        ("9:00am until 5:30pm", "DateTime"),
+        ("100 MB / 40 Mbps", "Convert"),
+        ("transfer 750 MB at 40 Mbps", "Convert"),
+        ("1.375 as mixed", "Calc"),
+        ("0.625 as fraction", "Calc"),
+        ("90 deg as % of 360 deg", "Convert"),
+        ("90° as % of 360°", "Convert"),
+        ("250 g is what % of 1 kg", "Convert"),
+        ("5:20 min/km in km/h", "Convert"),
+        ("12 km/h to min/km", "Convert"),
+        ("1.5 in in px at 300 ppi", "Convert"),
+        ("300 px to in at 150 dpi", "Convert"),
+        ("18% tip on $60 split 3", "Calc"),
+        ("20% discount on $80", "Calc"),
+        ("round(467, -1)", "Calc"),
+        ("3.35 to nearest quarter", "Calc"),
+        ("avg(45 min, 1 h)", "Convert"),
+        ("sum(10 cm, 20 mm)", "Convert"),
+        ("week 1 2026", "DateTime"),
+        ("2026-W01", "DateTime"),
+        ("gcd(84, 30)", "Calc"),
+        ("255 to base 16", "Calc"),
+        ("255 to hex", "Calc"),
+        ("360 to base 7", "Calc"),
+        ("A4 to Hz", "Convert"),
+        ("C♯4 to Hz", "Convert"),
+        ("sinh(0)", "Calc"),
+        ("asinh(1)", "Calc"),
+        ("time difference between Tokyo and Singapore", "DateTime"),
+        ("$1000 at 5% for 10 years compounded monthly", "Calc"),
+        ("mix #fff and #000", "Color"),
+        ("invert #123456", "Color"),
+        ("lighten #336699 by 20%", "Color"),
+        ("8 stone", "Convert"),
+        ("10 st to kg", "Convert"),
+        ("Japan local time", "DateTime"),
+        ("hypot(3, 4)", "Calc"),
+        ("fact(6)", "Calc"),
+        ("√16", "Calc"),
+        ("square root of 16", "Calc"),
+        ("0xFF and 0x0F", "Calc"),
+        ("1 and 2", "Calc"),
+        ("1 << 10", "Calc"),
+        ("5′8″ to cm", "Convert"),
+        ("5’8” to cm", "Convert"),
+        ("2 ** 10", "Calc"),
+        ("2 ^ 10", "Calc"),
+        ("2 power 10", "Calc"),
+        ("3pm pst to est", "DateTime"),
+    ]
+
+    let errs: Vec<str> = []
+    for (q, want_kind) in cases {
+        let rows = build_root_rows(cat, idx, cmds, emojis, qls, [], [], [], usage, ov, q, SearchScope.Root, ctx)
+        let hits: Vec<str> = []
+        for r in rows {
+            if ifz_is_inline_kind(r.kind) {
+                hits.push("${ifz_kind_name(r.kind)}:${r.title}")
+            }
+        }
+        if hits.len() != 1 {
+            ifz_record(mut errs, "[$q] expected 1 $want_kind row, got ${hits.len()}: ${ifz_join_errors(hits)}")
+        } else if !hits[0].starts_with("$want_kind:") {
+            ifz_record(mut errs, "[$q] expected $want_kind, got ${hits[0]}")
+        }
+    }
+    let report = ifz_join_errors(errs)
+    assert report == ""
+}
+
+test "inline false-positive audit: 130+ ordinary searches produce zero inline answers" {
+    let cat = CatalogIndex.demo()
+    let idx = SearchIndex.from_entries([])
+    let cmds = builtin_commands()
+    let emojis = builtin_emojis()
+    let qls = builtin_quicklinks()
+    let usage = UsageStore.new()
+    let ov = OverrideStore.new()
+    let ctx = RootQueryContext { now_s: IFZ_NOW_S, tz_offset_s: IFZ_TZ_S, limit: 12 }
+
+    let ordinary: Vec<str> = [
+        "Invert Colors", "Dark Mode", "Lock Screen", "Activity Monitor", "System Settings",
+        "Safari", "Finder", "Terminal", "Ghostty", "Notes", "Calendar", "Messages",
+        "Mail", "Music", "Photos", "Preview", "Slack", "Discord", "Figma", "Xcode",
+        "Visual Studio Code", "Keychain Access", "Disk Utility", "Font Book",
+        "Empty Trash", "Sleep", "Restart", "Shut Down", "Mute", "Volume Up",
+        "Toggle Dock Icon", "Pick Color", "Clipboard History", "Quit All Apps",
+        "mix", "invert", "lighten", "darken", "saturate", "desaturate", "opacity", "alpha",
+        "fact", "fact 5", "power", "powerpoint", "week", "week 1", "w2", "w9",
+        "local time", "time difference", "bar", "A4", "C4", "B2", "F1", "1st", "2nd",
+        "3rd", "21st", "31st", "101st", "2w", "cats and dogs", "bread and butter",
+        "this or that", "round", "round robin", "sum", "mean", "average", "median",
+        "min", "max", "base", "base 64", "basecamp", "transfer", "file transfer",
+        "gcd", "hypot", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
+        "tip", "tips", "discount", "split", "split view", "fraction", "improper",
+        "mixed", "quarter", "stone", "rolling stone", "nearest", "compounded",
+        "monthly", "square root", "square", "root", "ppi", "dpi", "hms", "dhms",
+        "until", "till", "xor", "and", "or", "1 and 2 apples", "shell_mac.m", "package.blood",
+        "README.md", "Cargo.toml", "index.ts", "main.rs", "app.config.json",
+        "notes-2026.txt", "invoice_q1.pdf", "screenshot.png", ".gitignore",
+        "http://localhost:3000", "https://example.com", "git status", "cargo test",
+        "docker compose up", "brew update", "ssh config", "hello world",
+        "meeting notes", "grocery list", "project roadmap", "design system",
+        "color palette", "mix tape", "invert selection", "lighten up",
+        "alpha release", "opacity slider", "time zone", "new york", "tokyo",
+        "100", "42", "2026", "0", "3.14", "1sts",
+    ]
+    assert ordinary.len() >= 130
+
+    let errs: Vec<str> = []
+    for q in ordinary {
+        let rows = build_root_rows(cat, idx, cmds, emojis, qls, [], [], [], usage, ov, q, SearchScope.Root, ctx)
+        for r in rows {
+            if ifz_is_inline_kind(r.kind) {
+                ifz_record(mut errs, "[$q] -> ${ifz_kind_name(r.kind)}:${r.title} (${r.kind_label})")
+            }
+        }
+    }
+    let report = ifz_join_errors(errs)
+    assert report == ""
+}
+
+priv fn ifz_calc_fmt(q: str) -> str {
+    match eval_calc(q) {
+        .Some(a) => a.formatted,
+        .None => "<none>",
+    }
+}
+
+priv fn ifz_conv_title(q: str) -> str {
+    match eval_convert(q) {
+        .Some(a) => a.title,
+        .None => "<none>",
+    }
+}
+
+test "inline differential: cross-feature compositions and algebraic identities" {
+    assert ifz_calc_fmt("√(3**2 + 4**2)") == "5"
+    assert ifz_calc_fmt("hypot(3, 4)") == "5"
+    assert ifz_calc_fmt("hypot(4, 3)") == "5"
+    assert ifz_calc_fmt("square root of (3 power 2 + 4 power 2)") == "5"
+
+    assert ifz_calc_fmt("fact(5) to base 16") == "0x78"
+    assert ifz_calc_fmt("fact(5) to hex") == "0x78"
+    assert ifz_calc_fmt("gcd(48, 18) to base 2") == "0b110"
+    assert ifz_calc_fmt("gcd(18, 48) to bin") == "0b110"
+    assert ifz_calc_fmt("(1 << 10) to base 16") == "0x400"
+    assert ifz_calc_fmt("2 ** 10") == ifz_calc_fmt("1 << 10")
+    assert ifz_calc_fmt("2 ** 10") == ifz_calc_fmt("2 ^ 10")
+    assert ifz_calc_fmt("2 ** 10") == ifz_calc_fmt("2 power 10")
+    assert ifz_calc_fmt("24171 to base 36") == "INF"
+
+    assert ifz_calc_fmt("round(sinh(asinh(123.45)), 2)") == "123.45"
+    assert ifz_calc_fmt("round(cosh(acosh(12.5)), 2)") == "12.5"
+    assert ifz_calc_fmt("round(tanh(atanh(0.75)), 2)") == "0.75"
+    assert ifz_calc_fmt("round(1234, -2)") == "1200"
+    assert ifz_calc_fmt("1234 to nearest 100") == "1200"
+    assert ifz_calc_fmt("round(1.005, 2)") == "1.01"
+    assert ifz_calc_fmt("round(-1.005, 2)") == "-1.01"
+    assert ifz_calc_fmt("1.005 to nearest 0.01") == "1.01"
+    assert ifz_calc_fmt("18% tip on 90 deg") == "<none>"
+    assert ifz_calc_fmt("90 deg to nearest 1") == "<none>"
+    assert ifz_calc_fmt("90 deg as % of 360") == "<none>"
+    assert ifz_calc_fmt("1/4 + 3/8 as fraction") == "5/8"
+    assert ifz_calc_fmt("1.375 as mixed") == "1 3/8"
+    assert ifz_calc_fmt("1.375 as improper") == "11/8"
+
+    // Unit compositions and prime-mark equivalences.
+    assert ifz_conv_title("avg(30 min, 1 h)") == "45 min"
+    assert ifz_conv_title("30 min + 1 h") == "1h 30m"
+    let p_ascii = ifz_conv_title("5'8\" to cm")
+    assert p_ascii != "<none>"
+    assert ifz_conv_title("5′8″ to cm") == p_ascii
+    assert ifz_conv_title("5’8” to cm") == p_ascii
+    assert ifz_conv_title("750 MB / 40 Mbps") == ifz_conv_title("150 s to mixed")
+    assert ifz_conv_title("750 MB / 40 Mbps") == "2m 30s"
+    assert ifz_conv_title("1 B / 1 GB/s") == "1e-9s"
+    assert ifz_conv_title("0.00000005 s to mixed") == "5e-8s"
+    assert ifz_conv_title("-0.00000005 s to mixed") == "-5e-8s"
+
+    // ISO week 1 2026 starts Mon Dec 29, 2025.
+    let wk = eval_datetime("week 1 2026", IFZ_NOW_S, 0) ?? { assert false; return () }
+    assert wk.title.contains("Dec 29") && wk.title.contains("Jan 4")
+    let inv_wk = eval_datetime("week of Dec 29 2025", IFZ_NOW_S, 0) ?? { assert false; return () }
+    assert inv_wk.title.contains("1")
+
+    // Color invert is an involution over mixed colors, and 0% shifts preserve the color.
+    let mixed = eval_color("mix(#123456, #abcdef)") ?? { assert false; return () }
+    let inv1 = eval_color("invert(${mixed.hex})") ?? { assert false; return () }
+    let inv2 = eval_color("invert(${inv1.hex})") ?? { assert false; return () }
+    assert inv2.hex == mixed.hex
+    let l0 = eval_color("lighten(${mixed.hex}, 0%)") ?? { assert false; return () }
+    let d0 = eval_color("darken(${mixed.hex}, 0%)") ?? { assert false; return () }
+    assert l0.hex == mixed.hex && d0.hex == mixed.hex
+}

@@ -459,8 +459,9 @@ pub layer OnbPanelSpy: Panel needs { OnbPanelSpyControl } {
     fn render_screenshot(host: HostHandle, mut fb: ui.FrameBuffers, mut icons: Vec<ui.IconRun>, mut text: std.bytes.Bytes, path: str) -> bool {
         let _ = host; let _ = fb.quads.len(); let _ = icons.len(); let _ = text.len(); let _ = path; false
     }
-    fn sync_glass(host: HostHandle, g: GlassConfig, slots: GlassSlots) -> bool { let _ = host; let _ = g; let _ = slots.saved.len(); true }
+    fn sync_glass(host: HostHandle, g: GlassConfig, slots: GlassSlots) -> bool { let _ = host; let _ = g; let _ = slots.presets.len(); true }
     fn read_glass(host: HostHandle, fallback: GlassConfig) -> GlassConfig { let _ = host; fallback }
+    fn read_glass_preset_name(host: HostHandle) -> str { let _ = host; "" }
     fn toggle_knobs(host: HostHandle, mode: u64) -> bool { let _ = host; let _ = mode; false }
     fn origin(host: HostHandle) -> Option<(f32, f32)> { let _ = host; .None }
     fn set_origin(host: HostHandle, x: f32, y: f32) -> bool { let _ = host; let _ = x; let _ = y; false }
@@ -477,6 +478,7 @@ pub layer OnbPanelSpy: Panel needs { OnbPanelSpyControl } {
     }
     fn upload_image(host: HostHandle, id: u64, rgba: [u8], w: u64, h: u64) -> u64 { let _ = host; let _ = id; let _ = rgba.len(); let _ = w; let _ = h; 0 }
     fn release_image(host: HostHandle, id: u64) { let _ = host; let _ = id }
+    fn peek_thumb(_host: HostHandle, _req: ThumbReq, _spec: str) -> bool { false }
     fn app_icon_path(slug: str) -> str { let _ = slug; "" }
 }
 
@@ -530,7 +532,7 @@ test "onboarding uses normal window level, stays open on blur, and restores pane
     }
 }
 
-test "onboarding drags on empty background and keeps controls interactive" {
+test "onboarding drags only in the panel drag band and keeps controls interactive" {
     provide { std.sys.Host, OnbPanelSpyStore, AppTest } {
         provide { OnbPanelSpy } {
             let host = HostHandle { raw: 1 }
@@ -539,43 +541,49 @@ test "onboarding drags on empty background and keeps controls interactive" {
             st.platform = Platform.Windows
             st.visible = true
 
-            // Header background and left artwork stage start a window drag.
-            app_handle_mouse_down(mut st, mut vs, host, 20.0, 20.0, 0, 100)
+            // Empty header drag band starts a drag; corners, stage, and margins near Skip/Continue do not.
+            app_handle_mouse_down(mut st, mut vs, host, 120.0, 20.0, 0, 100)
+            assert OnbPanelSpyControl.drags() == 1
             let (gx, gy) = onb_test_center(onb_stage_rect())
+            let (sx, sy) = onb_test_center(onb_skip_rect())
+            app_handle_mouse_down(mut st, mut vs, host, 20.0, 20.0, 0, 150)
             app_handle_mouse_down(mut st, mut vs, host, gx, gy, 0, 200)
-            assert OnbPanelSpyControl.drags() == 2
+            app_handle_mouse_down(mut st, mut vs, host, sx - 40.0, sy, 0, 220)
+            app_handle_mouse_down(mut st, mut vs, host, 600.0, PANEL_H - FOOTER_H * 0.5, 0, 240)
+            assert st.mode is ViewMode.Onboarding && st.onboarding.ix == 0 && OnbPanelSpyControl.drags() == 1
 
             // Hotkey option and step dot do not drag.
             let (hx, hy) = onb_test_center(onb_hotkey_rect(0))
             app_handle_mouse_down(mut st, mut vs, host, hx, hy, 0, 300)
             let (dx, dy) = onb_test_center(onb_dot_rect(1, 3))
             app_handle_mouse_down(mut st, mut vs, host, dx, dy, 0, 400)
-            assert st.onb_step() is OnbStep.TryIt && OnbPanelSpyControl.drags() == 2
+            assert st.onb_step() is OnbStep.TryIt && OnbPanelSpyControl.drags() == 1
 
-            // Try-it field and chip do not drag; empty stage still does.
+            // Try-it field, chip, and empty stage do not drag; header drag band still does.
             let (fx, fy) = onb_test_center(onb_field_rect())
             app_handle_mouse_down(mut st, mut vs, host, fx, fy, 0, 500)
             let chips = onb_chip_rects()
             let (cx, cy) = onb_test_center(chips[1])
             app_handle_mouse_down(mut st, mut vs, host, cx, cy, 0, 600)
-            assert st.onboarding.query == onb_sample(1) && OnbPanelSpyControl.drags() == 2
             app_handle_mouse_down(mut st, mut vs, host, gx, gy, 0, 700)
-            assert OnbPanelSpyControl.drags() == 3
+            assert st.onboarding.query == onb_sample(1) && OnbPanelSpyControl.drags() == 1
+            app_handle_mouse_down(mut st, mut vs, host, 120.0, 20.0, 0, 750)
+            assert OnbPanelSpyControl.drags() == 2
 
-            // Personalize swatch does not drag; empty background does.
+            // Personalize swatch and empty stage do not drag; header drag band does.
             app_onboarding_go(mut st, 2)
             assert st.onb_step() is OnbStep.Personalize
             let (wx, wy) = onb_test_center(onb_swatch_rect(1))
             app_handle_mouse_down(mut st, mut vs, host, wx, wy, 0, 800)
+            app_handle_mouse_down(mut st, mut vs, host, gx, gy, 0, 850)
+            assert OnbPanelSpyControl.drags() == 2
+            app_handle_mouse_down(mut st, mut vs, host, 120.0, 20.0, 0, 900)
             assert OnbPanelSpyControl.drags() == 3
-            app_handle_mouse_down(mut st, mut vs, host, gx, gy, 0, 900)
-            assert OnbPanelSpyControl.drags() == 4
 
             // Skip button on an earlier step exits without dragging.
             app_onboarding_go(mut st, 0)
-            let (sx, sy) = onb_test_center(onb_skip_rect())
             app_handle_mouse_down(mut st, mut vs, host, sx, sy, 0, 1000)
-            assert st.mode is ViewMode.Root && OnbPanelSpyControl.drags() == 4
+            assert st.mode is ViewMode.Root && OnbPanelSpyControl.drags() == 3
         }
     }
 }
@@ -690,7 +698,7 @@ pub layer OnbIconSpy: System needs { OnbIconSpyControl } {
     fn dismiss_notifications() -> DismissNotifOutcome { DismissNotifOutcome.Dismissed { count: 0 } }
     fn login_item_status() -> LoginItemStatus { LoginItemStatus.Off }
     fn login_item_set(enable: bool) -> LoginItemStatus { if enable { LoginItemStatus.On } else { LoginItemStatus.Off } }
-    fn windows_session_action(action: SystemAction) -> bool { windows_session_op(action) is .Some }
+    fn session_action(action: SystemAction) -> bool { windows_session_op(action) is .Some }
     fn is_dark() -> bool { true }
     fn tz_offset_s() -> i64 { 0 }
     fn weather_locale() -> str { "" }
@@ -721,12 +729,12 @@ test "app_settings_set_app_icon skips host apply when normalized icon is unchang
             app_settings_set_app_icon(mut st, host, "vamp", 100)
             app_settings_set_app_icon(mut st, host, " VAMP ", 200)
             assert OnbIconSpyControl.applied().is_empty()
-            assert st.overlay.toast == "App Icon · Vamp"
+            assert st.overlay.toast == "Dock Icon · Vamp"
 
             app_settings_set_app_icon(mut st, host, "velvet", 300)
             assert OnbIconSpyControl.applied() == ["velvet"]
             assert st.overrides.app_icon == "velvet"
-            assert st.overlay.toast == "App Icon · Velvet"
+            assert st.overlay.toast == "Dock Icon · Velvet"
 
             app_settings_set_app_icon(mut st, host, "velvet", 400)
             assert OnbIconSpyControl.applied() == ["velvet"]

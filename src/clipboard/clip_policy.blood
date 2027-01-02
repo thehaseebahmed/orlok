@@ -533,7 +533,7 @@ priv fn app_clip_apply_limits_loaded(mut st: LauncherState, now_s: i64, refreshe
     st.clipboard.enter_action = st.overrides.clip_enter_action
     let pruned = ClipboardHistory.prune_expired(mut st.clipboard, now_s)
     let evicted = ClipboardHistory.enforce_limits(mut st.clipboard)
-    paste_deck_sync_total(mut st.overlay.paste_deck, st.clipboard.paste_stack.len())
+    paste_deck_sync_stack(mut st.overlay.paste_deck, st.clipboard.paste_stack)
     let saved = if pruned > 0 || evicted > 0 || refreshed > 0 {
         let ok = app_save_clipboard(st)
         if ok { app_unlink_evicted_clip_files(mut st) }
@@ -561,7 +561,7 @@ priv fn app_clip_prune_expired(mut st: LauncherState, now_s: i64) -> bool needs 
     let keep = app_selected_clip_id(st)
     let pruned = ClipboardHistory.prune_expired(mut st.clipboard, now_s)
     if pruned == 0 { return false }
-    paste_deck_sync_total(mut st.overlay.paste_deck, st.clipboard.paste_stack.len())
+    paste_deck_sync_stack(mut st.overlay.paste_deck, st.clipboard.paste_stack)
     if app_save_clipboard(st) {
         app_unlink_evicted_clip_files(mut st)
     }
@@ -619,16 +619,16 @@ priv fn app_clip_apply_limits(mut st: LauncherState, host: HostHandle, now_s: i6
 
 /// Build an O(1) lookup set of every cached image, link-thumbnail and avatar path referenced by `items`.
 priv fn clip_referenced_paths(items: Vec<ClipEntry>) -> Map<str, bool> {
-    let live: Map<str, bool> = Map.with_capacity(items.len() * 2)
+    let live: Map<str, bool> = Map.new()
     for e in items {
         if (e.kind is ClipKind.Image) && e.image_path.len() > 0 {
             live.insert_str_view(e.image_path, true)
         }
-        if e.link_meta.thumb_path.len() > 0 {
-            live.insert_str_view(e.link_meta.thumb_path, true)
+        if clip_link_thumb(e).len() > 0 {
+            live.insert_str_view(clip_link_thumb(e), true)
         }
-        if e.link_meta.avatar_path.len() > 0 {
-            live.insert_str_view(e.link_meta.avatar_path, true)
+        if clip_link_avatar(e).len() > 0 {
+            live.insert_str_view(clip_link_avatar(e), true)
         }
     }
     live

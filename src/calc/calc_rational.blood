@@ -1,0 +1,276 @@
+/// Checked exact rational arithmetic and expression parsing for the inline calculator.
+/// Used by fraction formatting and exact decimal-tie rounding to the nearest increment.
+namespace switchblade
+
+/// Reduced exact rational `(-1)^neg * num / den` with `den > 0`, `gcd(num, den) == 1`,
+/// and `num == 0` canonicalized to `neg == false, den == 1`.
+@derive(Eq, Copy)
+priv struct CalcRat { neg: bool, num: u64, den: u64 }
+
+priv struct CalcRatParser { src: str, pos: u64, depth: u64, style: NumberStyle }
+
+@budget(max_heap_allocs: 0)
+priv fn rat_gcd(a: u64, b: u64) -> u64 {
+    let x = a
+    let y = b
+    while y != 0 {
+        let t = x % y
+        x = y
+        y = t
+    }
+    x
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rat_add_u64(a: u64, b: u64) -> Option<u64> {
+    if a > std.u64.MAX - b { .None } else { .Some(a + b) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rat_mul_u64(a: u64, b: u64) -> Option<u64> {
+    if a == 0 || b == 0 { return .Some(0) }
+    if a > std.u64.MAX / b { .None } else { .Some(a * b) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rat_new(neg: bool, num: u64, den: u64) -> Option<CalcRat> {
+    if den == 0 { return .None }
+    if num == 0 { return .Some(CalcRat { neg: false, num: 0, den: 1 }) }
+    let g = rat_gcd(num, den)
+    .Some(CalcRat { neg, num: num / g, den: den / g })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rat_mul(a: CalcRat, b: CalcRat) -> Option<CalcRat> {
+    if a.num == 0 || b.num == 0 { return .Some(CalcRat { neg: false, num: 0, den: 1 }) }
+    let g1 = rat_gcd(a.num, b.den)
+    let g2 = rat_gcd(b.num, a.den)
+    let num = rat_mul_u64(a.num / g1, b.num / g2) ?? return .None
+    let den = rat_mul_u64(a.den / g2, b.den / g1) ?? return .None
+    .Some(CalcRat { neg: a.neg != b.neg, num, den })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rat_div(a: CalcRat, b: CalcRat) -> Option<CalcRat> {
+    if b.num == 0 { return .None }
+    rat_mul(a, CalcRat { neg: b.neg, num: b.den, den: b.num })
+}
+
+/// Checked rational addition (or subtraction when `sub` is true), canceling shared denominator
+/// factors before multiplying to avoid premature `u64` overflow.
+@budget(max_heap_allocs: 0)
+priv fn rat_add(a: CalcRat, b: CalcRat, sub: bool) -> Option<CalcRat> {
+    let b_neg = if b.num == 0 { false } else { b.neg != sub }
+    let g = rat_gcd(a.den, b.den)
+    let da = a.den / g
+    let db = b.den / g
+    let lhs = rat_mul_u64(a.num, db) ?? return .None
+    let rhs = rat_mul_u64(b.num, da) ?? return .None
+    let (neg, sum): (bool, u64) = if a.neg == b_neg {
+        let s = rat_add_u64(lhs, rhs) ?? return .None
+        (a.neg, s)
+    } else if lhs >= rhs {
+        (a.neg, lhs - rhs)
+    } else {
+        (b_neg, rhs - lhs)
+    }
+    if sum == 0 { return .Some(CalcRat { neg: false, num: 0, den: 1 }) }
+    let g2 = rat_gcd(sum, g)
+    let den = rat_mul_u64(da, b.den / g2) ?? return .None
+    .Some(CalcRat { neg, num: sum / g2, den })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rat_to_f64(r: CalcRat) -> f64 {
+    if r.num == 0 { return 0.0 }
+    let mag = r.num.to_f64() / r.den.to_f64()
+    calc_clean_zero(if r.neg { -mag } else { mag })
+}
+
+/// Convert a normalized unsigned `[0-9.]` decimal string into a reduced `CalcRat`, trimming
+/// trailing fractional zeros first so `1.50000000000000000000` stays exact without overflowing.
+priv fn rat_from_norm_decimal(raw: str) -> Option<CalcRat> {
+    let end = fmt_trimmed_end(raw)
+    let num: u64 = 0
+    let den: u64 = 1
+    let in_frac = false
+    for i: u64 in 0..end {
+        let b = raw.byte(i)
+        if b == '.' {
+            in_frac = true
+        } else {
+            let d = (b - '0').to_u64()
+            if num > (std.u64.MAX - d) / 10 { return .None }
+            num = num * 10 + d
+            if in_frac {
+                if den > std.u64.MAX / 10 { return .None }
+                den = den * 10
+            }
+        }
+    }
+    rat_new(false, num, den)
+}
+
+/// Format a terminating reduced rational with at most 10 fractional digits in `[1e-6, 1e15]`
+/// without going through binary64, avoiding float dust; otherwise defer to `format_calc_number`.
+priv fn rat_format_decimal(r: CalcRat, raw: f64) -> str {
+    if r.num == 0 { return "0" }
+    let av = raw.abs()
+    if av > 1000000000000000.0 || av < 0.000001 { return format_calc_number(raw) }
+    let d = r.den
+    let p2: u64 = 0
+    let p5: u64 = 0
+    while d % 2 == 0 { d = d / 2; p2 = p2 + 1 }
+    while d % 5 == 0 { d = d / 5; p5 = p5 + 1 }
+    let scale = std.num.max(p2, p5)
+    if d != 1 || scale > 10 { return format_calc_number(raw) }
+    let scaled = r.num
+    let factor: u64 = if p2 > p5 { 5 } else { 2 }
+    let steps = if p2 > p5 { p2 - p5 } else { p5 - p2 }
+    for _ in 0..steps {
+        scaled = match rat_mul_u64(scaled, factor) {
+            .Some(v) => v,
+            .None => return format_calc_number(raw),
+        }
+    }
+    let pow10: u64 = 1
+    for _ in 0..scale { pow10 = pow10 * 10 }
+    let whole = scaled / pow10
+    let frac = scaled % pow10
+    let out: str = if r.neg { "-" } else { "" }
+    std.text.push_u64(mut out, whole)
+    if frac == 0 { return out }
+    let digits: str = ""
+    std.text.push_u64(mut digits, frac)
+    let buf = std.bytes.Bytes.with_capacity(out.len() + 1 + scale)
+    buf.push_str(out)
+    buf.push_byte('.')
+    let pad = scale - digits.len()
+    for _ in 0..pad { buf.push_byte('0') }
+    let dend = digits.len()
+    while dend > 0 && digits.byte(dend - 1) == '0' { dend = dend - 1 }
+    buf.push_str(digits[0..dend])
+    bytes_into_str(buf)
+}
+
+priv fn rat_parse_expr(mut p: CalcRatParser) -> Option<CalcRat> {
+    if p.depth >= MAX_CALC_DEPTH { return .None }
+    p.depth = p.depth + 1
+    let acc = match rat_parse_term(mut p) {
+        .Some(v) => v,
+        .None => { p.depth = p.depth - 1; return .None },
+    }
+    while true {
+        p.pos = skip_spaces(p.src, p.pos)
+        if p.pos >= p.src.len() { break () }
+        let b = p.src.byte(p.pos)
+        if b != '+' && b != '-' { break () }
+        p.pos = p.pos + 1
+        let rhs = match rat_parse_term(mut p) {
+            .Some(v) => v,
+            .None => { p.depth = p.depth - 1; return .None },
+        }
+        acc = match rat_add(acc, rhs, b == '-') {
+            .Some(v) => v,
+            .None => { p.depth = p.depth - 1; return .None },
+        }
+    }
+    p.depth = p.depth - 1
+    .Some(acc)
+}
+
+/// Match `*`, `/`, or UTF-8 `×` (`0xC3 0x97`) / `÷` (`0xC3 0xB7`) at `at`, returning `(is_div, width)`.
+@budget(max_heap_allocs: 0)
+priv fn rat_mul_op_at(s: str, at: u64) -> Option<(bool, u64)> {
+    let b = s.byte(at)
+    if b == '*' { return .Some((false, 1)) }
+    if b == '/' { return .Some((true, 1)) }
+    if b == 0xC3 && at + 1 < s.len() {
+        let b1 = s.byte(at + 1)
+        if b1 == 0x97 { return .Some((false, 2)) }
+        if b1 == 0xB7 { return .Some((true, 2)) }
+    }
+    .None
+}
+
+priv fn rat_parse_term(mut p: CalcRatParser) -> Option<CalcRat> {
+    let acc = rat_parse_unary(mut p) ?? return .None
+    while true {
+        p.pos = skip_spaces(p.src, p.pos)
+        if p.pos >= p.src.len() { break () }
+        let (is_div, width) = match rat_mul_op_at(p.src, p.pos) {
+            .Some(op) => op,
+            .None => break (),
+        }
+        p.pos = p.pos + width
+        let rhs = rat_parse_unary(mut p) ?? return .None
+        acc = if is_div { rat_div(acc, rhs) ?? return .None } else { rat_mul(acc, rhs) ?? return .None }
+    }
+    .Some(acc)
+}
+
+priv fn rat_parse_unary(mut p: CalcRatParser) -> Option<CalcRat> {
+    if p.depth >= MAX_CALC_DEPTH { return .None }
+    p.pos = skip_spaces(p.src, p.pos)
+    if p.pos >= p.src.len() { return .None }
+    let b = p.src.byte(p.pos)
+    if b == '+' || b == '-' {
+        p.pos = p.pos + 1
+        p.depth = p.depth + 1
+        let inner = rat_parse_unary(mut p)
+        p.depth = p.depth - 1
+        let v = inner ?? return .None
+        return .Some(if b == '-' && v.num > 0 { CalcRat { neg: !v.neg, num: v.num, den: v.den } } else { v })
+    }
+    rat_parse_primary(mut p)
+}
+
+priv fn rat_parse_primary(mut p: CalcRatParser) -> Option<CalcRat> {
+    let n = p.src.len()
+    if p.pos >= n { return .None }
+    let b = p.src.byte(p.pos)
+    if b == '(' {
+        p.pos = p.pos + 1
+        let v = rat_parse_expr(mut p) ?? return .None
+        p.pos = skip_spaces(p.src, p.pos)
+        if p.pos >= n || p.src.byte(p.pos) != ')' { return .None }
+        p.pos = p.pos + 1
+        return .Some(v)
+    }
+    if !std.text.is_ascii_digit(b) && b != '.' { return .None }
+    let span = calc_scan_decimal_in(p.src, p.pos, true, true, p.style) ?? return .None
+    // Reject scientific notation and magnitude/word suffixes so only exact decimal literals match.
+    if span.end < n && std.text.is_ascii_alpha(p.src.byte(span.end)) { return .None }
+    let norm = calc_norm_decimal(p.src, p.pos, span)
+    let base = rat_from_norm_decimal(norm) ?? return .None
+    p.pos = span.end
+    // Accept a mixed-number literal `<int> <uint>/<uint>` (e.g. `1 3/8`) as a single unsigned primary
+    // so a leading unary `-` negates the whole mixed number (`-1 3/8` == `-11/8`).
+    if span.dec_at == span.end && p.pos < n && p.src.byte(p.pos) == ' ' {
+        let j = skip_spaces(p.src, p.pos)
+        let num_end = std.text.skip_bytes(p.src, j, std.text.is_ascii_digit)
+        if num_end > j && num_end < n && p.src.byte(num_end) == '/' {
+            let den_start = num_end + 1
+            let den_end = std.text.skip_bytes(p.src, den_start, std.text.is_ascii_digit)
+            if den_end > den_start {
+                let fn_num = calc_parse_ascii_u64(p.src[j..num_end]) ?? return .None
+                let fn_den = calc_parse_ascii_u64(p.src[den_start..den_end]) ?? return .None
+                let frac = rat_new(false, fn_num, fn_den) ?? return .None
+                p.pos = den_end
+                return rat_add(base, frac, false)
+            }
+        }
+    }
+    .Some(base)
+}
+
+/// Evaluate an exact rational expression (finite decimal literals, integer ratios, mixed numbers,
+/// `+ - * / × ÷`, unary signs, and parentheses). Irrational constants and functions return `None`.
+priv fn calc_eval_rat(s: str, style: NumberStyle) -> Option<CalcRat> {
+    let sub = std.text.trim(s)
+    if sub.len() == 0 || calc_looks_like_date(sub) { return .None }
+    let parser = CalcRatParser { src: sub, pos: 0, depth: 0, style }
+    let r = rat_parse_expr(mut parser) ?? return .None
+    parser.pos = skip_spaces(parser.src, parser.pos)
+    if parser.pos == parser.src.len() { .Some(r) } else { .None }
+}

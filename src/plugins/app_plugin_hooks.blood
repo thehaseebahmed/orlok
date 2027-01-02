@@ -158,7 +158,7 @@ priv fn plugin_hook_drain_outcome(
     let want_yield = false
     for eff in outcome.effects {
         match eff {
-            .StoreDirty => plugin_persist_kv(mut st, ctx.slug, ctx.instance_id, inst, false)
+            .StoreDirty => { let _ = plugin_persist_kv(mut st, ctx.slug, ctx.instance_id, inst, false) }
             .YieldRequested => want_yield = true
             .HttpSend(_) | .HttpCancel(_) | .Toast { .. } | .SecretsDirty
             | .ClipWrite { .. } | .ClipPaste { .. } | .OpenUrl { .. } | .ClosePanel => ()

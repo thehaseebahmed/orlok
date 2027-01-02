@@ -38,12 +38,12 @@ priv fn st_snapshot(query: str, accent: AccentPreset, ax: bool) -> SettingsSnaps
 
 test "settings list seven nested tabs at rest and search every tab while a query filters them" {
     let rows = st_rows("")
-    assert rows.len() == 68 && SETTING_ROW_COUNT == 69
+    assert rows.len() == 78 && SETTING_ROW_COUNT == 79
     assert SettingRow.ClipRetention.title() == "Retention"
     let secs = settings_sections_for(Platform.MacOS)
     assert secs.len() == 7
     let want_titles: Vec<str> = ["General", "Search", "Appearance", "Hotkeys", "Clipboard", "Extensions", "AI"]
-    let want_counts: Vec<u64> = [9, 6, 8, 4, 7, 1, 8]
+    let want_counts: Vec<u64> = [9, 7, 8, 5, 7, 1, 8]
     let top_total: u64 = 0
     for si: u64 in 0..secs.len() {
         let tab_rows = settings_active_rows(secs[si], "", Platform.MacOS)
@@ -51,11 +51,11 @@ test "settings list seven nested tabs at rest and search every tab while a query
         assert tab_rows[0].section() == secs[si]
         top_total = top_total + tab_rows.len()
     }
-    assert top_total == 43
+    assert top_total == 45
     let privacy = st_rows("privacy")
-    assert privacy.len() == 6 && privacy[0] == SettingRow.ScreenShare && privacy[3] == SettingRow.Calendar && privacy[4] == SettingRow.Contacts && privacy[5] == SettingRow.ClipEncrypt
+    assert privacy.len() == 7 && privacy[0] == SettingRow.ScreenShare && privacy[3] == SettingRow.Calendar && privacy[4] == SettingRow.Contacts && privacy[5] == SettingRow.NowPlaying && privacy[6] == SettingRow.ClipEncrypt
     let privacy_from_oc = settings_active_rows(SettingsSection.OpenCode, "privacy", Platform.MacOS)
-    assert privacy_from_oc.len() == 6 && privacy_from_oc[0] == SettingRow.ScreenShare
+    assert privacy_from_oc.len() == 7 && privacy_from_oc[0] == SettingRow.ScreenShare
     assert st_rows("widgets").len() == 1 && st_rows("widgets")[0] == SettingRow.Widgets
     assert st_rows("meeting reminders") == [SettingRow.MeetingNotifications]
     assert settings_enter_label(SettingRow.MeetingNotifications) == "Toggle"
@@ -182,7 +182,7 @@ test "the Settings view draws each row's title, the glass preset, the permission
         let vs = LauncherViewState.new()
         render_settings_view(mut vs, st_snapshot("", AccentPreset.Teal, false), "", 0.0, FrameOptions { mode: ViewMode.Settings }, 0, 0.0, GlassConfig {}, "", ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H })
         assert st_has_run(vs, "Filter settings…") && !st_has_run(vs, "Glass Knobs")
-        assert st_has_run(vs, "Accent") && st_has_run(vs, "App Icon") && st_has_run(vs, "Vamp") && st_has_run(vs, "System") && st_has_run(vs, "Dusk")
+        assert st_has_run(vs, "Accent") && st_has_run(vs, "Dock Icon") && st_has_run(vs, DOCK_ICON_HIDDEN_NOTE) && st_has_run(vs, "Vamp") && st_has_run(vs, "System") && st_has_run(vs, "Dusk")
         assert st_has_run(vs, "Widgets") && st_has_run(vs, "3 enabled") && !st_has_run(vs, "Show Dock Icon")
         for sec in settings_sections_for(Platform.MacOS) { assert st_has_run(vs, sec.title()) }
         let general = LauncherViewState.new()
@@ -202,7 +202,7 @@ test "the Settings view draws each row's title, the glass preset, the permission
         assert st_has_run(clip_tab, "2,000 items, 512 MB")
         let perms = LauncherViewState.new()
         render_settings_view(mut perms, st_snapshot("privacy", AccentPreset.Sapphire, false), "privacy", 49.0, FrameOptions { mode: ViewMode.Settings }, 0, 0.0, GlassConfig {}, "", ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H })
-        assert st_has_run(perms, "Required") && st_has_run(perms, "Allow") && !st_has_run(perms, "Granted") && st_has_run(perms, "6 matches")
+        assert st_has_run(perms, "Required") && st_has_run(perms, "Allow") && !st_has_run(perms, "Granted") && st_has_run(perms, "7 matches")
         assert perm_state_from_bits(1 | (0 << 2) | (2 << 4), 0) == PermState.Granted
         assert perm_state_from_bits(1 | (0 << 2) | (2 << 4), 2) == PermState.NotAsked
         assert perm_state_from_bits(1 | (0 << 2) | (2 << 4), 4) == PermState.Denied
@@ -293,7 +293,7 @@ test "App Icon drill-in row shows active thumbnail and summary label and drills 
     provide { TextMeasure.Fixed } {
         let vs = LauncherViewState.new()
         render_settings_view(mut vs, blood_snap, "", 0.0, FrameOptions { mode: ViewMode.Settings }, 6, 0.0, GlassConfig {}, "", ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H })
-        assert st_has_run(vs, "App Icon") && st_has_run(vs, "Velvet · Thread") && st_has_run(vs, "Open")
+        assert st_has_run(vs, "Dock Icon") && st_has_run(vs, DOCK_ICON_HIDDEN_NOTE) && st_has_run(vs, "Velvet · Thread") && st_has_run(vs, "Open")
     }
 }
 
@@ -507,7 +507,7 @@ test "Linux Settings keyboard navigation and clicks stay within the active tab's
             st.platform = Platform.Linux
             st.catalog.cmds = builtin_commands_for(Platform.Linux)
             let rows = settings_visible_rows_for("", Platform.Linux)
-            assert rows.len() == 51 && settings_state_rows(st).len() == 3
+            assert rows.len() == 53 && settings_state_rows(st).len() == 3
             assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.GroupWindowManagement)
 
             for _: u64 in 0..rows.len() {
@@ -703,7 +703,7 @@ test "Toggle App Visibility setting lives in macOS Hotkeys, defaults off, and fl
         let vs = LauncherViewState.new()
         let st = test_launcher(ViewMode.Settings, true)
         st.panel.settings.tab = SettingsSection.Hotkeys
-        st.selected = 3
+        st.selected = 4
         assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.HotkeyToggleVisibility)
         assert !settings_snapshot(st).hotkey_toggle_visibility
 

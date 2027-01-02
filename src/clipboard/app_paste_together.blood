@@ -107,7 +107,8 @@ priv fn app_build_clipboard_actions(st: LauncherState) -> Vec<RowAction> {
         let (filtered, avail) = paste_deck_avail(st)
         build_paste_deck_actions(stack_len, filtered, avail, st.overlay.paste_deck)
     } else if clip_selected_item_idx(st) is .Some(ci) {
-        let base = build_clipboard_actions_full(st.clipboard.items[ci], stack_len)
+        let base = build_clipboard_actions_full_for(st.clipboard.items[ci], stack_len, st.platform, st.overrides.clip_enter_action)
+        if !st.overrides.opencode_enabled { base.retain(|a: RowAction| -> bool { !(a.kind is RowActionKind.AskAiAboutClip) }) }
         if stack_len > 1 { pt_insert_actions_before_tail(base, 2) } else { base }
     } else {
         let base = build_clipboard_empty_actions(stack_len)
@@ -187,7 +188,7 @@ priv fn app_paste_dispatched(mut st: LauncherState, host: HostHandle, receipt: i
         let msg = if !partial { "Paste interrupted · Queue kept" }
             else if unchanged { "Partial paste · Check the text before retrying · Queue kept" }
             else { "Partial paste · Check the text before retrying" }
-        if !st.visible { host_ai_toast(host, msg, if partial { 3500 } else { 2000 }) }
+        if !st.visible { app_post_hud_toast(mut st, host, msg, if partial { 3500 } else { 2000 }) }
         host_announce(host, msg)
         return app_set_toast(mut st, msg, now_ns)
     }
@@ -343,7 +344,9 @@ priv fn app_deliver_queued_clip(mut st: LauncherState, host: HostHandle, e: Clip
         if ticket > 0 { return .Pending { ticket } }
         if host_write_clipboard_image(host, e.image_path) { .CopiedFallback } else { .Failed }
     } else if app_ax_primer_if_untrusted(mut st, host, e.text, false) {
-        if clip_has_rich(e) { let _ = host_write_clipboard_rich(host, e.text, e.rtf, e.html) }
+        if clip_has_rich(e) && host_write_clipboard_rich(host, e.text, e.rtf, e.html) {
+            st.overlay.card = PanelCard.AxPrimer { copied: "it", emoji: false, window_mgmt: false }
+        }
         .PrimerOpened
     } else if clip_has_rich(e) {
         let ticket = host_start_paste_rich(host, e.text, e.rtf, e.html)

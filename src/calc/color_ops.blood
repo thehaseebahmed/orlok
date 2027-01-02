@@ -1,0 +1,275 @@
+/// Single-operation inline colour expressions: mix, invert, explicit opacity, lighten, darken,
+/// saturate and desaturate. Reuses `color_parse` for operands, OKLab lightness shifting from
+/// `color.blood`, and HSL conversion and `color_from_rgba` formatting from `color_format.blood`.
+namespace switchblade
+
+@derive(Copy, Eq)
+priv enum ColorAdjust {
+    Lighten,
+    Darken,
+    Saturate,
+    Desaturate,
+    Alpha,
+}
+
+/// Invert sRGB channels while preserving alpha. Exact involution for every RGBA byte tuple.
+@budget(max_heap_allocs: 0)
+priv fn color_invert(c: ColorRgba) -> ColorRgba {
+    ColorRgba { r: 255 - c.r, g: 255 - c.g, b: 255 - c.b, a: c.a }
+}
+
+/// Replace a colour's alpha with an explicit opacity percentage in 0..=100.
+@budget(max_heap_allocs: 0)
+priv fn color_with_alpha(c: ColorRgba, pct: f64) -> ColorRgba {
+    let clamped = std.num.clamp(pct, 0.0, 100.0)
+    ColorRgba { r: c.r, g: c.g, b: c.b, a: color_round_u8(clamped * 255.0 / 100.0) }
+}
+
+/// Linearly interpolate one 8-bit channel from `x` to `y` by `t` in 0..=1, rounding half up.
+@budget(max_heap_allocs: 0)
+priv fn color_lerp_u8(x: u8, y: u8, t: f64) -> u8 {
+    if x == y || t <= 0.0 { return x }
+    if t >= 1.0 { return y }
+    let xf = x.to_f64()
+    let yf = y.to_f64()
+    color_round_u8(xf + (yf - xf) * t)
+}
+
+/// Linear sRGB channel mix from `a` (at 0%) to `b` (at 100%), interpolating alpha identically.
+@budget(max_heap_allocs: 0)
+priv fn color_mix(a: ColorRgba, b: ColorRgba, pct: f64) -> ColorRgba {
+    if !(pct >= 0.0) { return a }
+    let t = std.num.clamp(pct, 0.0, 100.0) / 100.0
+    if t <= 0.0 { return a }
+    if t >= 1.0 { return b }
+    ColorRgba {
+        r: color_lerp_u8(a.r, b.r, t),
+        g: color_lerp_u8(a.g, b.g, t),
+        b: color_lerp_u8(a.b, b.b, t),
+        a: color_lerp_u8(a.a, b.a, t),
+    }
+}
+
+/// Shift HSL saturation by `delta_s` percentage points, clamping to 0..=100 and preserving alpha.
+/// Neutral grays stay unchanged so saturating an achromatic colour never invents a red hue.
+@budget(max_heap_allocs: 0)
+priv fn color_shift_saturation(c: ColorRgba, delta_s: f64) -> ColorRgba {
+    if delta_s == 0.0 || delta_s != delta_s { return c }
+    if c.r == c.g && c.g == c.b { return c }
+    let (h, s, l) = color_to_hsl(c.r, c.g, c.b)
+    let ns = std.num.clamp(s + delta_s, 0.0, 100.0)
+    color_from_hsl(color_wrap_hue(h), ns, l, c.a)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn color_op_apply_adjust(kind: ColorAdjust, c: ColorRgba, pct: f64) -> ColorRgba {
+    let p = std.num.clamp(pct, 0.0, 100.0)
+    match kind {
+        ColorAdjust.Lighten => color_shift_lightness(c, p / 100.0, 1.0),
+        ColorAdjust.Darken => color_shift_lightness(c, -p / 100.0, 1.0),
+        ColorAdjust.Saturate => color_shift_saturation(c, p),
+        ColorAdjust.Desaturate => color_shift_saturation(c, -p),
+        ColorAdjust.Alpha => color_with_alpha(c, p),
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn color_op_adjust_kind(word: str) -> Option<ColorAdjust> {
+    match word {
+        "lighten" => .Some(ColorAdjust.Lighten),
+        "darken" => .Some(ColorAdjust.Darken),
+        "saturate" => .Some(ColorAdjust.Saturate),
+        "desaturate" => .Some(ColorAdjust.Desaturate),
+        "alpha" | "opacity" => .Some(ColorAdjust.Alpha),
+        _ => .None,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn color_op_is_alpha_word(word: str) -> bool {
+    word == "alpha" || word == "opacity"
+}
+
+/// An unsigned percentage in 0%..=100% with an explicit trailing "%".
+priv fn color_op_parse_pct(text: str) -> Option<f64> {
+    if text.len() < 2 { return .None }
+    let b0 = text.byte(0)
+    if b0 == '-' || b0 == '+' { return .None }
+    let num = color_parse_num(text, 0) ?? return .None
+    if num.end != text.len() || num.neg || !(num.unit is ColorUnit.Pct) { return .None }
+    if !(num.value >= 0.0 && num.value <= 100.0) { return .None }
+    .Some(num.value)
+}
+
+/// True when `text` contains a comma outside parentheses.
+@budget(max_heap_allocs: 0)
+priv fn color_op_has_top_comma(text: str) -> bool {
+    let depth: u64 = 0
+    for i: u64 in 0..text.len() {
+        let b = text.byte(i)
+        if b == '(' {
+            depth = depth + 1
+        } else if b == ')' {
+            if depth == 0 { return false }
+            depth = depth - 1
+        } else if b == ',' && depth == 0 {
+            return true
+        }
+    }
+    false
+}
+
+/// Split `text` on commas outside balanced parentheses, rejecting unbalanced input or > `max_parts`.
+/// Every slice boundary is 0, `text.len()`, or an ASCII comma byte, so UTF-8 boundaries hold.
+priv fn color_op_split_commas(text: str, max_parts: u64) -> Option<Vec<str>> {
+    let parts: Vec<str> = []
+    let depth: u64 = 0
+    let start: u64 = 0
+    for i: u64 in 0..text.len() {
+        let b = text.byte(i)
+        if b == '(' {
+            depth = depth + 1
+        } else if b == ')' {
+            if depth == 0 { return .None }
+            depth = depth - 1
+        } else if b == ',' && depth == 0 {
+            if parts.len() + 1 >= max_parts { return .None }
+            parts.push(std.text.trim(text[start..i]))
+            start = i + 1
+        }
+    }
+    if depth != 0 { return .None }
+    parts.push(std.text.trim(text[start..text.len()]))
+    .Some(parts)
+}
+
+/// Split `text` on ASCII whitespace outside balanced parentheses, rejecting unbalanced input or
+/// more than `max_tokens` tokens. Every slice boundary is an ASCII space, 0, or `text.len()`.
+priv fn color_op_split_tokens(text: str, max_tokens: u64) -> Option<Vec<str>> {
+    let tokens: Vec<str> = []
+    let n = text.len()
+    let i = skip_spaces(text, 0)
+    while i < n {
+        if tokens.len() >= max_tokens { return .None }
+        let start = i
+        let depth: u64 = 0
+        while i < n {
+            let b = text.byte(i)
+            if b == '(' {
+                depth = depth + 1
+            } else if b == ')' {
+                if depth == 0 { return .None }
+                depth = depth - 1
+            } else if depth == 0 && std.text.is_ascii_space(b) {
+                break ()
+            }
+            i = i + 1
+        }
+        if depth != 0 { return .None }
+        tokens.push(text[start..i].clone())
+        i = skip_spaces(text, i)
+    }
+    .Some(tokens)
+}
+
+priv fn color_op_eval_mix_args(args: Vec<str>) -> Option<ColorRgba> {
+    if args.len() != 2 && args.len() != 3 { return .None }
+    let a = color_parse(args[0]) ?? return .None
+    let b = color_parse(args[1]) ?? return .None
+    let pct = if args.len() == 3 { color_op_parse_pct(args[2]) ?? return .None } else { 50.0 }
+    .Some(color_mix(a, b, pct))
+}
+
+priv fn color_op_eval_adjust(kind: ColorAdjust, color_text: str, pct_text: str) -> Option<ColorRgba> {
+    let c = color_parse(color_text) ?? return .None
+    let pct = color_op_parse_pct(pct_text) ?? return .None
+    .Some(color_op_apply_adjust(kind, c, pct))
+}
+
+/// Functional syntax: `invert(c)`, `mix(a, b[, p%])`, and `<adjust>(c, p%)`.
+priv fn color_op_eval_call(text: str) -> Option<ColorRgba> {
+    let n = text.len()
+    if n < 5 || text.byte(n - 1) != ')' { return .None }
+    let open: u64 = 0
+    while open < n && text.byte(open) >= 'a' && text.byte(open) <= 'z' {
+        open = open + 1
+    }
+    if open == 0 || open + 1 >= n || text.byte(open) != '(' { return .None }
+    let name = text[0..open]
+    let body = text[(open + 1)..(n - 1)]
+    if name == "invert" {
+        let args = color_op_split_commas(body, 1) ?? return .None
+        let c = color_parse(args[0]) ?? return .None
+        return .Some(color_invert(c))
+    }
+    if name == "mix" {
+        let args = color_op_split_commas(body, 3) ?? return .None
+        return color_op_eval_mix_args(args)
+    }
+    let kind = color_op_adjust_kind(name) ?? return .None
+    let args = color_op_split_commas(body, 2) ?? return .None
+    if args.len() != 2 { return .None }
+    color_op_eval_adjust(kind, args[0], args[1])
+}
+
+/// Phrase syntax for `mix`: `mix <a> [and|with] <b> [[at] <p%>]`, or comma-separated `mix <a>, <b>[, <p%>]`.
+priv fn color_op_eval_mix_phrase(rest: str) -> Option<ColorRgba> {
+    if color_op_has_top_comma(rest) {
+        let args = color_op_split_commas(rest, 3) ?? return .None
+        return color_op_eval_mix_args(args)
+    }
+    let tokens = color_op_split_tokens(rest, 5) ?? return .None
+    let n = tokens.len()
+    if n < 2 { return .None }
+    let a = color_parse(tokens[0]) ?? return .None
+    let idx: u64 = 1
+    if tokens[idx] == "and" || tokens[idx] == "with" {
+        idx = idx + 1
+        if idx >= n { return .None }
+    }
+    let b = color_parse(tokens[idx]) ?? return .None
+    idx = idx + 1
+    if idx == n { return .Some(color_mix(a, b, 50.0)) }
+    if tokens[idx] == "at" {
+        idx = idx + 1
+        if idx >= n { return .None }
+    }
+    if idx + 1 != n { return .None }
+    let pct = color_op_parse_pct(tokens[idx]) ?? return .None
+    .Some(color_mix(a, b, pct))
+}
+
+/// Evaluate one complete single-operation colour expression from trimmed, lowercased text.
+priv fn color_eval_op(text: str) -> Option<ColorRgba> {
+    if color_op_eval_call(text) is .Some(c) { return .Some(c) }
+    if text.len() > 4 && text.starts_with("mix") && std.text.is_ascii_space(text.byte(3)) {
+        return color_op_eval_mix_phrase(text[4..text.len()])
+    }
+    let tokens = color_op_split_tokens(text, 4) ?? return .None
+    let n = tokens.len()
+    if n < 2 { return .None }
+    let first = tokens[0]
+    if first == "invert" {
+        if n != 2 { return .None }
+        let c = color_parse(tokens[1]) ?? return .None
+        return .Some(color_invert(c))
+    }
+    if color_op_adjust_kind(first) is .Some(kind) {
+        if n == 3 {
+            return color_op_eval_adjust(kind, tokens[1], tokens[2])
+        }
+        if n == 4 && !(kind is ColorAdjust.Alpha) && tokens[2] == "by" {
+            return color_op_eval_adjust(kind, tokens[1], tokens[3])
+        }
+        return .None
+    }
+    // Postfix explicit opacity: "<color> at <pct>% [opacity|alpha]" or "<color> (opacity|alpha) <pct>%".
+    let mid = tokens[1]
+    if mid == "at" && (n == 3 || (n == 4 && color_op_is_alpha_word(tokens[3]))) {
+        return color_op_eval_adjust(ColorAdjust.Alpha, first, tokens[2])
+    }
+    if n == 3 && color_op_is_alpha_word(mid) {
+        return color_op_eval_adjust(ColorAdjust.Alpha, first, tokens[2])
+    }
+    .None
+}

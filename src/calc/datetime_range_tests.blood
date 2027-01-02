@@ -1,0 +1,667 @@
+/// Exhaustive, property, and seeded fuzz tests for elapsed clock spans (#2337),
+/// ISO week date ranges (#2347), place time differences (#2352), and "local time" queries (#2356).
+namespace switchblade
+
+/// 2026-01-15 12:00:00 UTC (northern winter).
+priv const DTR_JAN_2026: i64 = 1768478400
+/// 2026-07-15 12:00:00 UTC (northern summer).
+priv const DTR_JUL_2026: i64 = 1784116800
+
+priv fn dtr_at(query: str, now_s: i64, offset_s: i64) -> DateTimeAnswer {
+    eval_datetime(query, now_s, offset_s) ?? DateTimeAnswer {
+        title: "none",
+        subtitle: "none",
+        copy_text: "none",
+        category: "none",
+    }
+}
+
+priv fn dtr_in(query: str, now_s: i64, offset_s: i64, fmt: LocaleFormat) -> DateTimeAnswer {
+    eval_datetime_in(query, now_s, offset_s, .None, fmt) ?? DateTimeAnswer {
+        title: "none",
+        subtitle: "none",
+        copy_text: "none",
+        category: "none",
+    }
+}
+
+priv fn dtr_rejects(query: str) -> bool {
+    eval_datetime(query, DTR_JAN_2026, 0) is .None
+}
+
+@overflow(wrap)
+priv fn dtr_next(mut state: u64) -> u64 {
+    state = state + 0x9e37_79b9_7f4a_7c15
+    std.rand.splitmix_mix(state)
+}
+
+/// Format a minute of day (`0..1440`) as a 24-hour query token `"HH:MM"`.
+priv fn dtr_fmt24(m: i64) -> str {
+    let u = m.to_u64()
+    "${fmt_pad2(u / 60)}:${fmt_pad2(u % 60)}"
+}
+
+/// Format a minute of day (`0..1440`) as a 12-hour query token `"h:MMam"` / `"h:MMpm"`.
+priv fn dtr_fmt12(m: i64) -> str {
+    let h24 = m / 60
+    let mm = (m % 60).to_u64()
+    let h12 = if h24 % 12 == 0 { 12 } else { h24 % 12 }
+    let mer = if h24 < 12 { "am" } else { "pm" }
+    "$h12:${fmt_pad2(mm)}$mer"
+}
+
+/// Independent ISO 8601 53-week oracle: a year has 53 ISO weeks iff Jan 1 is Thursday,
+/// or it is a leap year and Jan 1 is Wednesday.
+priv fn dtr_has_53_iso_weeks(y: i64) -> bool {
+    let jan1_wd = weekday_index(days_from_civil(y, 1, 1))
+    jan1_wd == 4 || (dt_is_leap_year(y) && jan1_wd == 3)
+}
+
+priv fn dtr_expected_elapsed_title(elapsed_min: i64) -> str {
+    if elapsed_min == 0 { return "0m" }
+    let h = elapsed_min / 60
+    let m = elapsed_min % 60
+    if m == 0 { "${h}h" } else if h == 0 { "${m}m" } else { "${h}h ${m}m" }
+}
+
+priv fn dtr_has_bad_float(s: str) -> bool {
+    if s.contains("NaN") || s.contains("Infinity") || s.contains("infinity") { return true }
+    let words = dt_split_words(s)
+    for w in words {
+        if w == "inf" || w == "-inf" || w == "+inf" || w == "nan" || w == "-nan" { return true }
+    }
+    false
+}
+
+priv fn dtr_assert_same_answer(a: DateTimeAnswer, b: DateTimeAnswer) {
+    assert a.title == b.title
+    assert a.subtitle == b.subtitle
+    assert a.copy_text == b.copy_text
+    assert a.category == b.category
+    match (a.card, b.card) {
+        (.Some(ca), .Some(cb)) => {
+            assert ca.left == cb.left
+            assert ca.left_caption == cb.left_caption
+            assert ca.right == cb.right
+            assert ca.right_caption == cb.right_caption
+            assert ca.right_badge == cb.right_badge
+            match (ca.day_bar, cb.day_bar) {
+                (.Some(ba), .Some(bb)) => {
+                    assert ba.at_min == bb.at_min
+                    assert ba.from_min == bb.from_min
+                }
+                (.None, .None) => ()
+                _ => assert false
+            }
+        }
+        (.None, .None) => ()
+        _ => assert false
+    }
+}
+
+test "clock span: issue 2337 examples, separators, locale, and card" {
+    let a = dtr_at("9:10am to 11:35am", DTR_JAN_2026, 0)
+    assert a.title == "2h 25m" && a.copy_text == "2h 25m" && a.category == "Duration"
+    assert a.subtitle == "9:10 AM → 11:35 AM  ·  145 minutes"
+    if a.card is .Some(c) {
+        assert c.left == "9:10 AM" && c.left_caption == "to 11:35 AM"
+        assert c.right == "2h 25m" && c.right_caption == "145 minutes" && c.right_badge == ""
+    } else { assert false }
+
+    let b = dtr_at("11:45pm to 1:10am", DTR_JAN_2026, 0)
+    assert b.title == "1h 25m" && b.copy_text == "1h 25m" && b.category == "Duration"
+    assert b.subtitle == "11:45 PM → 1:10 AM  ·  next day  ·  85 minutes"
+    if b.card is .Some(c) {
+        assert c.left == "11:45 PM" && c.left_caption == "to 1:10 AM · next day"
+        assert c.right == "1h 25m" && c.right_caption == "85 minutes" && c.right_badge == "+1d"
+    } else { assert false }
+
+    let c24 = dtr_in("22:40 to 01:10", DTR_JAN_2026, 0, LocaleFormat { hour24: true })
+    assert c24.title == "2h 30m" && c24.copy_text == "2h 30m"
+    assert c24.subtitle == "22:40 → 01:10  ·  next day  ·  150 minutes"
+
+    let variants = [
+        "9:10 AM to 11:35 AM",
+        "  9:10\tam   to\t11:35 pm? ",
+        "9:10am until 11:35am",
+        "9:10am till 11:35am",
+        "9:10am -> 11:35am",
+        "9:10am->11:35am",
+        "9:10am – 11:35am",
+        "9:10am–11:35am",
+        "from 9:10am to 11:35am",
+        "from 9:10am until 11:35am",
+        "from 9:10am till 11:35am",
+        "time between 9:10am and 11:35am",
+        "hours between 9:10am and 11:35am?",
+        "9:10am to 11:35",
+        "09:10 to 11:35am",
+    ]
+    for i: u64 in 0..variants.len() {
+        let got = dtr_at(variants[i], DTR_JAN_2026, 0)
+        if i == 1 {
+            assert got.title == "14h 25m"
+        } else {
+            assert got.title == "2h 25m"
+        }
+    }
+
+    assert dtr_at("9am to 5pm", DTR_JAN_2026, 0).title == "8h"
+    assert dtr_at("22:40 to 1:10am", DTR_JAN_2026, 0).title == "2h 30m"
+    assert dtr_at("11:59pm to 12:00am", DTR_JAN_2026, 0).title == "1m"
+    assert dtr_at("11:59pm to 12:00am", DTR_JAN_2026, 0).subtitle == "11:59 PM → 12:00 AM  ·  next day  ·  1 minute"
+    assert dtr_at("12:00am to 11:59pm", DTR_JAN_2026, 0).title == "23h 59m"
+    assert dtr_at("12:00am to 12:00pm", DTR_JAN_2026, 0).title == "12h"
+    assert dtr_at("12:00pm to 12:00am", DTR_JAN_2026, 0).title == "12h"
+    assert dtr_at("12am to 12pm", DTR_JAN_2026, 0).title == "12h"
+    assert dtr_at("12pm to 12am", DTR_JAN_2026, 0).title == "12h"
+
+    let eq = dtr_at("9:10am to 9:10am", DTR_JAN_2026, 0)
+    assert eq.title == "0m" && eq.subtitle == "Same time  ·  9:10 AM"
+    if eq.card is .Some(c) {
+        assert c.right == "0m" && c.right_caption == "Same time" && c.right_badge == ""
+    } else { assert false }
+    assert dtr_at("00:00 to 12:00am", DTR_JAN_2026, 0).title == "0m"
+    assert dtr_at("12:00 to 12:00pm", DTR_JAN_2026, 0).title == "0m"
+    assert dtr_at("23:59 to 23:59", DTR_JAN_2026, 0).title == "0m"
+}
+
+test "clock span: boundary grid and seeded wrap invariant elapsed(a, b) + elapsed(b, a) == 24h" {
+    let bounds: [i64; 12] = [0, 1, 59, 60, 540, 719, 720, 721, 779, 1360, 1425, 1439]
+    for a in bounds {
+        for b in bounds {
+            let ab = dt_clock_elapsed_min(a, b)
+            let ba = dt_clock_elapsed_min(b, a)
+            if a == b {
+                assert ab == 0 && ba == 0
+            } else {
+                assert ab > 0 && ba > 0 && ab + ba == 1440
+            }
+            let want = dtr_expected_elapsed_title(ab)
+            assert dtr_at("${dtr_fmt24(a)} to ${dtr_fmt24(b)}", DTR_JAN_2026, 0).title == want
+            assert dtr_at("${dtr_fmt12(a)} to ${dtr_fmt12(b)}", DTR_JAN_2026, 0).title == want
+        }
+    }
+
+    let seed: u64 = 0x2337_cafe_babe_0001
+    for step: u64 in 0..400 {
+        let a = (dtr_next(mut seed) % 1440).to_i64()
+        let b = (dtr_next(mut seed) % 1440).to_i64()
+        let ab = dt_clock_elapsed_min(a, b)
+        let ba = dt_clock_elapsed_min(b, a)
+        if a == b {
+            assert ab == 0 && ba == 0
+        } else {
+            assert ab + ba == 1440
+        }
+        let lhs = if step % 2 == 0 { dtr_fmt12(a) } else { dtr_fmt24(a) }
+        let rhs = if (step / 2) % 2 == 0 { dtr_fmt24(b) } else { dtr_fmt12(b) }
+        let got_ab = dtr_at("$lhs to $rhs", DTR_JAN_2026, 0)
+        let got_ba = dtr_at("$rhs to $lhs", DTR_JAN_2026, 0)
+        assert got_ab.title == dtr_expected_elapsed_title(ab)
+        assert got_ba.title == dtr_expected_elapsed_title(ba)
+    }
+}
+
+test "clock span: rejects invalid or incomplete clocks and never shadows zones or dates" {
+    let bad = [
+        "24:00 to 01:00",
+        "24:01 to 01:00",
+        "25:00 to 01:00",
+        "09:00 to 24:00",
+        "09:00 to 24:01",
+        "09:00 to 25:00",
+        "13:00pm to 2:00pm",
+        "13pm to 2pm",
+        "1:00pm to 13:00pm",
+        "0:00am to 1:00am",
+        "0am to 1am",
+        "0pm to 1pm",
+        "9:60 to 10:00",
+        "9:00 to 10:60",
+        "9:5 to 10:00",
+        "9:100 to 10:00",
+        "9:10:00 to 10:00:00",
+        "99:00 to 10:00",
+        "9 to 5",
+        "9 to 5pm",
+        "9am to 5",
+        "9:10",
+        "9:10am",
+        "9:10am to",
+        "9:10am to ",
+        "to 11:35am",
+        "9:10am to 11:35am to 1pm",
+        "9:10amx to 10am",
+        "9:10am to 10amx",
+        "11:35 - 9:10",
+        "9:10am - 11:35am",
+        "3pm to 5pm est",
+        "3pm pst to 5pm",
+        "2026-01-01 9am to 5pm",
+        "from 9am",
+        "from 9am to",
+        "from 9am -> 5pm",
+        "time between 9am and",
+        "time between 9 and 5",
+        "hours between 9am and 5",
+    ]
+    for q in bad {
+        assert dtr_rejects(q)
+    }
+
+    // Existing timezone conversions and date arithmetic remain untouched.
+    assert dtr_at("3pm pst to est", DTR_JAN_2026, 0).category == "Time Zone"
+    assert dtr_at("3pm pst in est", DTR_JAN_2026, 0).category == "Time Zone"
+    assert dtr_at("3pm to tokyo", DTR_JAN_2026, 0).category == "Time Zone"
+    assert dtr_at("10pm London in Tokyo", DTR_JAN_2026, 0).category == "Time Zone"
+    assert dtr_at("3pm in utc", DTR_JAN_2026, -28800).category == "Time Zone"
+    assert dtr_at("5pm pst", DTR_JAN_2026, 0).category == "Time Zone"
+    assert dtr_at("time between jan 1 and jan 15", DTR_JAN_2026, 0).title == "14 days"
+    assert dtr_at("hours between 2026-01-01 and 2026-01-03", DTR_JAN_2026, 0).title == "48 hours"
+    assert dtr_at("2024-11 - 2024-05", DTR_JAN_2026, 0).title == "6 months"
+}
+
+test "iso week range: issue 2347 examples, syntaxes, locales, and boundaries" {
+    let w1 = dtr_at("week 1 2026", DTR_JAN_2026, 0)
+    assert w1.title == "Dec 29, 2025 – Jan 4, 2026"
+    assert w1.copy_text == "Dec 29, 2025 – Jan 4, 2026"
+    assert w1.subtitle == "ISO week 1 of 2026  ·  2025-12-29 → 2026-01-04"
+    assert w1.category == "Date"
+    if w1.card is .Some(c) {
+        assert c.left == "Mon, Dec 29" && c.left_caption == "2025-12-29 · 2026-W01"
+        assert c.right == "Sun, Jan 4" && c.right_caption == "2026-01-04 · 7 days"
+    } else { assert false }
+
+    let w44 = dtr_at("week 44 2026", DTR_JAN_2026, 0)
+    assert w44.title == "Oct 26 – Nov 1, 2026"
+    assert w44.subtitle == "ISO week 44 of 2026  ·  2026-10-26 → 2026-11-01"
+
+    assert dtr_at("week 2 2026", DTR_JAN_2026, 0).title == "Jan 5 – Jan 11, 2026"
+    assert dtr_at("week 53 2026", DTR_JAN_2026, 0).title == "Dec 28, 2026 – Jan 3, 2027"
+    assert dtr_at("week 53 2020", DTR_JAN_2026, 0).title == "Dec 28, 2020 – Jan 3, 2021"
+    assert dtr_rejects("week 53 2021")
+    assert dtr_rejects("week 53 2025")
+    assert dtr_rejects("week 53 2027")
+
+    let w1_forms = [
+        "week 01 2026",
+        "WEEK 1 2026",
+        "week 1, 2026",
+        "week 1 of 2026",
+        "iso week 1 2026",
+        "iso week 01 of 2026?",
+        "wk 1 2026",
+        "W1 2026",
+        "W01 2026",
+        "w01 2026?",
+        "2026-W01",
+        "2026-w01",
+        "2026-W1",
+        "2026 W01",
+        "2026 week 1",
+        "  week\t1   2026 ? ",
+    ]
+    for q in w1_forms {
+        dtr_assert_same_answer(dtr_at(q, DTR_JAN_2026, 0), w1)
+    }
+    assert dtr_at("W44 2026", DTR_JAN_2026, 0).title == "Oct 26 – Nov 1, 2026"
+    assert dtr_at("2026-W44", DTR_JAN_2026, 0).title == "Oct 26 – Nov 1, 2026"
+
+    let dmy = LocaleFormat { date_order: DateOrder.Dmy }
+    let ymd = LocaleFormat { date_order: DateOrder.Ymd }
+    assert dtr_in("week 1 2026", DTR_JAN_2026, 0, dmy).title == "29 Dec 2025 – 4 Jan 2026"
+    assert dtr_in("week 44 2026", DTR_JAN_2026, 0, dmy).title == "26 Oct – 1 Nov 2026"
+    assert dtr_in("week 1 2026", DTR_JAN_2026, 0, ymd).title == "2025 Dec 29 – 2026 Jan 4"
+    assert dtr_in("week 44 2026", DTR_JAN_2026, 0, ymd).title == "2026 Oct 26 – Nov 1"
+
+    // Calendar bounds: 9999-W52 spills into year 10000 and is rejected; 9999-W51 and 1000-W01 fit.
+    assert dtr_rejects("week 52 9999")
+    assert dtr_at("week 51 9999", DTR_JAN_2026, 0).category == "Date"
+    assert dtr_at("week 1 1000", DTR_JAN_2026, 0).category == "Date"
+
+    // Existing date-to-week queries stay intact.
+    assert dtr_at("week of January 1 2026", DTR_JAN_2026, 0).title == "Week 1"
+    assert dtr_at("week of October 26 2026", DTR_JAN_2026, 0).title == "Week 44"
+    assert dtr_at("week number 2026-01-01", DTR_JAN_2026, 0).title == "Week 1"
+    assert dtr_at("iso week 2026-01-01", DTR_JAN_2026, 0).title == "Week 1"
+    assert dtr_at("week number", DTR_JAN_2026, 0).title == "Week 3"
+    assert dtr_at("iso week", DTR_JAN_2026, 0).title == "Week 3"
+
+    let bad = [
+        "week",
+        "week 1",
+        "week 44",
+        "w1",
+        "w2",
+        "w4",
+        "w9",
+        "w44",
+        "week 0 2026",
+        "week 00 2026",
+        "week 54 2026",
+        "week 99 2026",
+        "week 001 2026",
+        "week 999 2026",
+        "week -1 2026",
+        "week 1 26",
+        "week 1 0999",
+        "week 1 10000",
+        "week 1 of",
+        "week of 2026",
+        "week 1 in 2026",
+        "2026-W00",
+        "2026-W54",
+        "2026-W001",
+        "2026-W01-1",
+        "2026-W",
+        "W0 2026",
+        "W54 2026",
+        "W53 2025",
+        "2025-W53",
+    ]
+    for q in bad {
+        assert dtr_rejects(q)
+    }
+}
+
+test "iso week range: exhaustive 1970..=2040 contiguity, 53-week oracle, and round-trip" {
+    let prev_sun: Option<i64> = .None
+    for y: i64 in 1970..=2040 {
+        let has53 = dtr_has_53_iso_weeks(y)
+        let max_w: i64 = if has53 { 53 } else { 52 }
+        for w: i64 in 1..=max_w {
+            let (mon, sun) = dt_iso_week_bounds(y, w) ?? {
+                assert false
+                return ()
+            }
+            assert weekday_index(mon) == 1
+            assert weekday_index(sun) == 0
+            assert sun - mon == 6
+            if prev_sun is .Some(ps) {
+                assert mon == ps + 1
+            }
+            prev_sun = .Some(sun)
+
+            let (my, mw) = dt_iso_year_week(mon)
+            let (sy, sw) = dt_iso_year_week(sun)
+            assert my == y && mw == w && sy == y && sw == w
+
+            let ans = dtr_at("week $w $y", DTR_JAN_2026, 0)
+            let iso_ans = dtr_at("$y-W${fmt_pad2(w.to_u64())}", DTR_JAN_2026, 0)
+            assert ans.category == "Date" && ans.title == iso_ans.title
+
+            let want_tag = "ISO week $w of $y"
+            let rt_mon = dtr_at("week of ${dt_ymd(mon)}", DTR_JAN_2026, 0)
+            let rt_sun = dtr_at("week of ${dt_ymd(sun)}", DTR_JAN_2026, 0)
+            assert rt_mon.title == "Week $w" && rt_mon.subtitle.contains(want_tag)
+            assert rt_sun.title == "Week $w" && rt_sun.subtitle.contains(want_tag)
+        }
+        if !has53 {
+            assert dt_iso_week_bounds(y, 53) is .None
+            assert dtr_rejects("week 53 $y")
+            assert dtr_rejects("$y-W53")
+        }
+        assert dt_iso_week_bounds(y, 0) is .None
+        assert dt_iso_week_bounds(y, 54) is .None
+        assert dt_iso_week_bounds(y, 999) is .None
+        assert dtr_rejects("week 0 $y")
+        assert dtr_rejects("week 54 $y")
+        assert dtr_rejects("week 999 $y")
+    }
+}
+
+test "time difference: issue 2352 examples, phrasings, fractional offsets, and 'and' places" {
+    let ts = dtr_at("time difference between Tokyo and Singapore", DTR_JAN_2026, 0)
+    assert ts.title == "Tokyo is 1h ahead of Singapore"
+    assert ts.copy_text == "Tokyo is 1h ahead of Singapore"
+    assert ts.subtitle == "Tokyo 9:00 PM (UTC+9)  ·  Singapore 8:00 PM (UTC+8)"
+    assert ts.category == "Time Zone"
+    assert ts.card is .None
+
+    let st = dtr_at("time difference between Singapore and Tokyo", DTR_JAN_2026, 0)
+    assert st.title == "Singapore is 1h behind Tokyo"
+
+    let kt = dtr_at("time difference between Kathmandu and Tokyo", DTR_JAN_2026, 0)
+    assert kt.title == "Kathmandu is 3h 15m behind Tokyo"
+    let tk = dtr_at("time difference between Tokyo and Kathmandu", DTR_JAN_2026, 0)
+    assert tk.title == "Tokyo is 3h 15m ahead of Kathmandu"
+
+    // 15-minute gap between India (+5:30) and Nepal (+5:45).
+    assert dtr_at("time difference between Kathmandu and Kolkata", DTR_JAN_2026, 0).title == "Kathmandu is 15m ahead of Kolkata"
+    assert dtr_at("time difference between Kolkata and Kathmandu", DTR_JAN_2026, 0).title == "Kolkata is 15m behind Kathmandu"
+
+    // Chatham Islands (+13:45 in Jan, +12:45 in Jul) vs Kathmandu (+5:45).
+    assert dtr_at("time difference between Chatham Islands and Kathmandu", DTR_JAN_2026, 0).title == "Chatham Islands is 8h ahead of Kathmandu"
+    assert dtr_at("time difference between Chatham Islands and Kathmandu", DTR_JUL_2026, 0).title == "Chatham Islands is 7h ahead of Kathmandu"
+
+    // Equal offsets (distinct names and identical canonical name).
+    assert dtr_at("time difference between Tokyo and Seoul", DTR_JAN_2026, 0).title == "Tokyo and Seoul are on the same time"
+    assert dtr_at("time difference between Tokyo and Tokyo", DTR_JAN_2026, 0).title == "Same time in Tokyo"
+    assert dtr_at("time difference between nyc and new york", DTR_JAN_2026, 0).title == "Same time in New York"
+
+    // Place names that themselves contain " and ".
+    assert dtr_at("time difference between Trinidad and Tobago and Tokyo", DTR_JAN_2026, 0).title == "Trinidad and Tobago is 13h behind Tokyo"
+    assert dtr_at("time difference between Tokyo and Trinidad and Tobago", DTR_JAN_2026, 0).title == "Tokyo is 13h ahead of Trinidad and Tobago"
+    assert dtr_at("time difference between Bosnia and Herzegovina and Trinidad and Tobago", DTR_JAN_2026, 0).title == "Bosnia and Herzegovina is 5h ahead of Trinidad and Tobago"
+    assert dtr_at("time difference between Newfoundland and Labrador and Kathmandu", DTR_JAN_2026, 0).title == "Newfoundland is 9h 15m behind Kathmandu"
+
+    // 24-hour locale subtitle.
+    let ts24 = dtr_in("time difference between Tokyo and Singapore", DTR_JAN_2026, 0, LocaleFormat { hour24: true })
+    assert ts24.subtitle == "Tokyo 21:00 (UTC+9)  ·  Singapore 20:00 (UTC+8)"
+
+    let phrasings = [
+        "time diff between Tokyo and Singapore",
+        "what is the time difference between Tokyo and Singapore?",
+        "what's the time difference between Tokyo and Singapore?",
+        "what’s the time difference between Tokyo and Singapore?",
+        "whats the time difference between Tokyo and Singapore",
+        "time difference from Tokyo to Singapore",
+        "time diff from Tokyo to Singapore",
+        "time difference Tokyo and Singapore",
+        "time difference Tokyo vs Singapore",
+        "time difference Tokyo to Singapore",
+        "time diff Tokyo vs Singapore?",
+        "  TIME\tDIFFERENCE  between  tokyo  AND  singapore ? ",
+    ]
+    for q in phrasings {
+        assert dtr_at(q, DTR_JAN_2026, 0).title == "Tokyo is 1h ahead of Singapore"
+    }
+
+    let bad = [
+        "time difference",
+        "time diff",
+        "time difference between",
+        "time difference between tokyo",
+        "time difference between tokyo and",
+        "time difference between and tokyo",
+        "time difference between tokyo and mars",
+        "time difference between mars and tokyo",
+        "time difference between 2026-01-01 and 2026-02-01",
+        "time difference from tokyo",
+        "time difference tokyo",
+    ]
+    for q in bad {
+        assert dtr_rejects(q)
+    }
+}
+
+test "time difference: mismatched DST transition dates and antisymmetry matrix" {
+    // New York (US DST: Mar 8 .. Nov 1, 2026) vs London (EU DST: Mar 29 .. Oct 25, 2026).
+    let mar15 = days_from_civil(2026, 3, 15) * DT_DAY_S + 12 * 3600
+    let oct28 = days_from_civil(2026, 10, 28) * DT_DAY_S + 12 * 3600
+    let nov15 = days_from_civil(2026, 11, 15) * DT_DAY_S + 12 * 3600
+    assert dtr_at("time difference between New York and London", DTR_JAN_2026, 0).title == "New York is 5h behind London"
+    assert dtr_at("time difference between New York and London", mar15, 0).title == "New York is 4h behind London"
+    assert dtr_at("time difference between New York and London", DTR_JUL_2026, 0).title == "New York is 5h behind London"
+    assert dtr_at("time difference between New York and London", oct28, 0).title == "New York is 4h behind London"
+    assert dtr_at("time difference between New York and London", nov15, 0).title == "New York is 5h behind London"
+
+    // Opposite hemispheres: Sydney (+11 Jan / +10 Jul) vs London (0 Jan / +1 Jul).
+    assert dtr_at("time difference between Sydney and London", DTR_JAN_2026, 0).title == "Sydney is 11h ahead of London"
+    assert dtr_at("time difference between Sydney and London", DTR_JUL_2026, 0).title == "Sydney is 9h ahead of London"
+
+    let places: [str; 10] = [
+        "utc", "london", "new york", "tokyo", "singapore",
+        "kolkata", "kathmandu", "chatham islands", "sydney", "newfoundland and labrador",
+    ]
+    let instants: [i64; 2] = [DTR_JAN_2026, DTR_JUL_2026]
+    for t in instants {
+        for pa in places {
+            let za = dt_zone(pa) ?? { assert false; return () }
+            let oa = dt_offset_at(za, t)
+            for pb in places {
+                let zb = dt_zone(pb) ?? { assert false; return () }
+                let ob = dt_offset_at(zb, t)
+                let ab = dtr_at("time difference between $pa and $pb", t, 0)
+                let ba = dtr_at("time difference between $pb and $pa", t, 0)
+                let gap = oa - ob
+                if gap == 0 {
+                    if za.name == zb.name {
+                        assert ab.title == "Same time in ${za.name}"
+                    } else {
+                        assert ab.title == "${za.name} and ${zb.name} are on the same time"
+                        assert ba.title == "${zb.name} and ${za.name} are on the same time"
+                    }
+                } else if gap > 0 {
+                    let dur = dt_duration_hm(gap)
+                    assert ab.title == "${za.name} is $dur ahead of ${zb.name}"
+                    assert ba.title == "${zb.name} is $dur behind ${za.name}"
+                } else {
+                    let dur = dt_duration_hm(0 - gap)
+                    assert ab.title == "${za.name} is $dur behind ${zb.name}"
+                    assert ba.title == "${zb.name} is $dur ahead of ${za.name}"
+                }
+            }
+        }
+    }
+}
+
+test "local time world clock: issue 2356 exact equivalence to 'time in <place>' and rejections" {
+    let places = [
+        "Japan",
+        "Tokyo",
+        "New York",
+        "San Francisco",
+        "Chatham Islands",
+        "Trinidad and Tobago",
+        "London, UK",
+        "São Paulo",
+        "İstanbul",
+        "Reykjavík",
+        "Côte d'Ivoire",
+        "u.k.",
+    ]
+    let pst: i64 = -28800
+    for p in places {
+        let want = dtr_at("time in $p", DTR_JAN_2026, pst)
+        assert want.category == "World Clock"
+        let forms = [
+            "$p local time",
+            "$p LOCAL TIME",
+            "$p local time?",
+            "  $p   local\ttime ? ",
+            "local time in $p",
+            "Local Time In $p?",
+            "current local time in $p",
+            "what is the local time in $p?",
+            "what's the local time in $p?",
+            "what’s the local time in $p?",
+            "whats the local time in $p",
+        ]
+        for q in forms {
+            dtr_assert_same_answer(dtr_at(q, DTR_JAN_2026, pst), want)
+        }
+    }
+
+    let bad = [
+        "local time",
+        "local time?",
+        "   local time   ",
+        "local time in",
+        "local time in   ",
+        "local time in ?",
+        "current local time",
+        "current local time in",
+        "my local time",
+        "the local time",
+        "your local time",
+        "our local time",
+        "what is my local time",
+        "dinner local time",
+        "mars local time",
+        "local time in mars",
+        "local time in tokyo??",
+        "tokyo local time??",
+        "local time tokyo",
+        "reading local time",
+        "cat local time",
+        "東京 local time",
+        "local time in 東京",
+        "tokyo, germany local time",
+    ]
+    for q in bad {
+        assert dtr_rejects(q)
+    }
+}
+
+test "normal search non-matches stay quiet" {
+    let quiet = [
+        "", "   ", "\t\n", "?", "??", "week", "local", "local time", "time",
+        "time difference", "to", "from", "and", "between", "9:10", "w", "w2",
+        "w4", "w9", "wk", "iso", "safari", "terminal", "–", "->", "to to",
+    ]
+    for q in quiet {
+        assert dtr_rejects(q)
+    }
+}
+
+test "seeded fuzz: 2500 adversarial and multi-byte UTF-8 queries never panic or emit NaN/inf" {
+    let atoms: [str; 36] = [
+        "week", "iso week", "wk", "w", "W", "2026", "0", "1", "53", "54",
+        "99999999999999999999999999999999", "9:10am", "11:35pm", "22:40", "24:01", "12:00",
+        "to", "until", "till", "->", "–", "-", "from", "and", "vs", "between",
+        "time difference", "time diff", "local time", "in", "tokyo", "kathmandu",
+        "東京", "🕐", "İ", "’′°·→ßé",
+    ]
+    let seps: [str; 8] = [" ", "  ", "", "\t", "\n", "\r", "\u{00a0}", "\u{3000}"]
+    let tails: [str; 6] = ["", "?", " ?", "??", ",", "🇯🇵"]
+    let fmts: [LocaleFormat; 4] = [
+        LocaleFormat {},
+        LocaleFormat { hour24: true },
+        LocaleFormat { date_order: DateOrder.Dmy, hour24: true },
+        LocaleFormat { date_order: DateOrder.Ymd },
+    ]
+    let seed: u64 = 0x2347_2352_2356_dead
+    let hits: u64 = 0
+    let misses: u64 = 0
+    for i: u64 in 0..2500 {
+        let count = (dtr_next(mut seed) % 6) + 1
+        let q: str = ""
+        for k: u64 in 0..count {
+            if k > 0 {
+                let si = dtr_next(mut seed) % seps.len()
+                q.push(seps[si])
+            }
+            let ai = dtr_next(mut seed) % atoms.len()
+            q.push(atoms[ai])
+        }
+        let ti = dtr_next(mut seed) % tails.len()
+        q.push(tails[ti])
+        let fmt = fmts[i % fmts.len()]
+        let now_s = if i % 2 == 0 { DTR_JAN_2026 } else { DTR_JUL_2026 }
+        if eval_datetime_in(q, now_s, -28800, .None, fmt) is .Some(ans) {
+            hits += 1
+            assert ans.title.len() > 0
+            assert ans.copy_text.len() > 0
+            assert ans.category.len() > 0
+            assert !dtr_has_bad_float(ans.title)
+            assert !dtr_has_bad_float(ans.subtitle)
+            assert !dtr_has_bad_float(ans.copy_text)
+        } else {
+            misses += 1
+        }
+    }
+    assert hits + misses == 2500
+    assert hits > 0 && misses > 0
+}

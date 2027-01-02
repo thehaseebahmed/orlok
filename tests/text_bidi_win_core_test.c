@@ -185,6 +185,98 @@ static void test_bidi_caret_offsets(void) {
     }
 }
 
+static void test_bidi_truncate_span(void) {
+    const uint32_t flag_mask = 0x3FFFFFFFu;
+
+    // LTR: keeps visual-left prefix [0, 3) and puts ellipsis on the right.
+    {
+        const FakeClusterGlyph g[] = {
+            { 0u, 10.0f }, { 1u, 10.0f }, { 2u, 10.0f }, { 3u, 10.0f }, { 4u, 10.0f },
+        };
+        UiWinTruncSpan s = ui_win_bidi_truncate_span(
+            g, sizeof(g[0]), offsetof(FakeClusterGlyph, cl), flag_mask,
+            offsetof(FakeClusterGlyph, adv), 5u, 35.0f, false);
+        assert(!s.ell_left && s.start == 0u && s.end == 3u && near_f(s.kept_w, 30.0f));
+    }
+
+    // Pure RTL after L2 reorder: logical [0..5] -> visual [5, 4, 3, 2, 1, 0].
+    // Truncating to 35 px keeps logical start {0, 1, 2} (visual [3, 6)) with ellipsis on the left.
+    {
+        FakeClusterGlyph g[] = {
+            { 0u, 10.0f }, { 1u, 10.0f }, { 2u, 10.0f },
+            { 3u, 10.0f }, { 4u, 10.0f }, { 5u, 10.0f },
+        };
+        uint8_t lv[6] = { 1, 1, 1, 1, 1, 1 };
+        FakeClusterGlyph tmp;
+        ui_win_bidi_reorder_l2(g, sizeof(g[0]), lv, 6u, &tmp);
+        UiWinTruncSpan s = ui_win_bidi_truncate_span(
+            g, sizeof(g[0]), offsetof(FakeClusterGlyph, cl), flag_mask,
+            offsetof(FakeClusterGlyph, adv), 6u, 35.0f, true);
+        assert(s.ell_left && s.start == 3u && s.end == 6u && near_f(s.kept_w, 30.0f));
+        assert(g[s.start].cl == 2u && g[s.end - 1u].cl == 0u);
+    }
+
+    // RTL multi-glyph cluster (base + zero-width combining mark) with high flag bits set:
+    // logical [base(cl=0,10), mark(cl=0,0), base(cl=2,8), mark(cl=2,0), base(cl=4,9)]
+    // -> visual [cl=4, mark2, base2, mark0, base0]. Never splits a mark from its base.
+    {
+        FakeClusterGlyph g[] = {
+            { 0u | 0x40000000u, 10.0f }, { 0u, 0.0f },
+            { 2u, 8.0f }, { 2u | 0x80000000u, 0.0f },
+            { 4u, 9.0f },
+        };
+        uint8_t lv[5] = { 1, 1, 1, 1, 1 };
+        FakeClusterGlyph tmp;
+        ui_win_bidi_reorder_l2(g, sizeof(g[0]), lv, 5u, &tmp);
+
+        UiWinTruncSpan fit_two = ui_win_bidi_truncate_span(
+            g, sizeof(g[0]), offsetof(FakeClusterGlyph, cl), flag_mask,
+            offsetof(FakeClusterGlyph, adv), 5u, 18.0f, true);
+        assert(fit_two.ell_left && fit_two.start == 1u && fit_two.end == 5u && near_f(fit_two.kept_w, 18.0f));
+
+        UiWinTruncSpan fit_one = ui_win_bidi_truncate_span(
+            g, sizeof(g[0]), offsetof(FakeClusterGlyph, cl), flag_mask,
+            offsetof(FakeClusterGlyph, adv), 5u, 17.5f, true);
+        assert(fit_one.ell_left && fit_one.start == 3u && fit_one.end == 5u && near_f(fit_one.kept_w, 10.0f));
+    }
+
+    // Mixed RTL paragraph "12 ש 34" (levels [2,2,1,1,1,2,2]): visual [3][4][ ][ש][ ][1][2].
+    // Keeping 22 px retains the leading "12 " (6 + 6 + 4 = 16 px) on the visual right.
+    {
+        FakeClusterGlyph g[] = {
+            { 0u, 6.0f }, { 1u, 6.0f }, { 2u, 4.0f }, { 3u, 10.0f },
+            { 4u, 4.0f }, { 5u, 6.0f }, { 6u, 6.0f },
+        };
+        uint8_t lv[7] = { 2, 2, 1, 1, 1, 2, 2 };
+        FakeClusterGlyph tmp;
+        ui_win_bidi_reorder_l2(g, sizeof(g[0]), lv, 7u, &tmp);
+        UiWinTruncSpan s = ui_win_bidi_truncate_span(
+            g, sizeof(g[0]), offsetof(FakeClusterGlyph, cl), flag_mask,
+            offsetof(FakeClusterGlyph, adv), 7u, 22.0f, true);
+        assert(s.ell_left && s.start == 4u && s.end == 7u && near_f(s.kept_w, 16.0f));
+    }
+
+    // Degenerate / fail-closed inputs: zero/negative/NaN width, empty, NULL, NaN advance.
+    {
+        const FakeClusterGlyph g[] = { { 0u, 10.0f }, { 1u, NAN } };
+        UiWinTruncSpan z_ltr = ui_win_bidi_truncate_span(
+            g, sizeof(g[0]), 0u, flag_mask, sizeof(uint32_t), 2u, 0.0f, false);
+        assert(!z_ltr.ell_left && z_ltr.start == 0u && z_ltr.end == 0u && z_ltr.kept_w == 0.0f);
+        UiWinTruncSpan z_rtl = ui_win_bidi_truncate_span(
+            g, sizeof(g[0]), 0u, flag_mask, sizeof(uint32_t), 2u, -5.0f, true);
+        assert(z_rtl.ell_left && z_rtl.start == 2u && z_rtl.end == 2u && z_rtl.kept_w == 0.0f);
+        UiWinTruncSpan nan_w = ui_win_bidi_truncate_span(
+            g, sizeof(g[0]), 0u, flag_mask, sizeof(uint32_t), 2u, NAN, true);
+        assert(nan_w.start == 2u && nan_w.end == 2u);
+        UiWinTruncSpan nan_adv = ui_win_bidi_truncate_span(
+            g, sizeof(g[0]), 0u, flag_mask, sizeof(uint32_t), 2u, 50.0f, true);
+        assert(nan_adv.start == 2u && nan_adv.end == 2u);
+        UiWinTruncSpan nul = ui_win_bidi_truncate_span(
+            NULL, sizeof(g[0]), 0u, flag_mask, sizeof(uint32_t), 0u, 50.0f, false);
+        assert(nul.start == 0u && nul.end == 0u);
+    }
+}
+
 int main(void) {
     // Detection (ASCII, Hebrew, Arabic, surrogate-pair RTL U+10800, emoji).
     const uint16_t ascii[] = { 'h', 'e', 'l', 'l', 'o' };
@@ -281,6 +373,7 @@ int main(void) {
     }
 
     test_bidi_caret_offsets();
+    test_bidi_truncate_span();
 
     printf("text_bidi_win_core_test: ok\n");
     return 0;

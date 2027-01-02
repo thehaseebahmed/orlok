@@ -112,7 +112,7 @@ priv fn oc_session_perm(sessions: Vec<OpenCodeSession>, sid: str) -> (str, str) 
 priv fn root_row_same(a: DisplayRow, b: DisplayRow) -> bool {
     if a.kind != b.kind || a.uri_key != b.uri_key { return false }
     match a.kind {
-        DisplayRowKind.App => a.app_lifecycle == b.app_lifecycle && a.is_running == b.is_running && a.copy_text == b.copy_text
+        DisplayRowKind.App => a.app_lifecycle == b.app_lifecycle && a.is_running == b.is_running && a.can_run_as_admin == b.can_run_as_admin && a.copy_text == b.copy_text
         DisplayRowKind.Entry => a.copy_text == b.copy_text && a.entry_id == b.entry_id
         DisplayRowKind.OpenCodeSession => a.copy_text == b.copy_text && a.oc_status == b.oc_status
         DisplayRowKind.Transform | DisplayRowKind.Emoji | DisplayRowKind.Dictionary | DisplayRowKind.Timer | DisplayRowKind.BrowserTab | DisplayRowKind.CalendarCreate => a.copy_text == b.copy_text && a.title == b.title
@@ -123,7 +123,7 @@ priv fn root_row_same(a: DisplayRow, b: DisplayRow) -> bool {
         DisplayRowKind.Bookmark => a.url == b.url && a.title == b.title
         DisplayRowKind.SshHost => a.title == b.title && a.subtitle == b.subtitle
         DisplayRowKind.RecentProject => a.uri_key == b.uri_key && a.copy_text == b.copy_text
-        DisplayRowKind.Command => a.cmd_id == b.cmd_id && a.ask_prompt == b.ask_prompt && a.files_query == b.files_query
+        DisplayRowKind.Command => a.cmd_id == b.cmd_id && a.ask_prompt == b.ask_prompt && a.files_query == b.files_query && a.url == b.url
         DisplayRowKind.Clipboard => a.clip_id == b.clip_id && a.copy_text == b.copy_text
         DisplayRowKind.Snippet => a.snippet_id == b.snippet_id && a.copy_text == b.copy_text
         DisplayRowKind.Contact => a.contact_has_email == b.contact_has_email && a.contact_has_phone == b.contact_has_phone
@@ -473,7 +473,7 @@ priv fn app_apply_schedule_ready(mut st: LauncherState, mut vs: LauncherViewStat
 pub enum TabsActionTarget {
     Inactive
     Empty
-    Tab { prev_sel: u64, tab: BrowserTab, dup_count: u64 }
+    Tab { prev_sel: u64, tab: BrowserTab, dup_count: u64, prev_ids: Vec<u64> }
 }
 
 priv fn tab_same_content(a: BrowserTab, b: BrowserTab) -> bool {
@@ -484,17 +484,31 @@ priv fn tab_same_content(a: BrowserTab, b: BrowserTab) -> bool {
         && (a.url.len() > 0 || a.title == b.title)
 }
 
+priv fn tab_same_scope(a: BrowserTab, b: BrowserTab) -> bool {
+    (!b.stable_id || a.win_idx == b.win_idx) && tab_same_content(a, b)
+}
+
 priv fn tabs_count_matching(tabs: TabsState, want: BrowserTab) -> u64 {
     let n: u64 = 0
     for idx in tabs.filtered {
-        if idx < tabs.items.len() && tab_same_content(tabs.items[idx], want) {
+        if idx < tabs.items.len() && tab_same_scope(tabs.items[idx], want) {
             n = n + 1
         }
     }
     n
 }
 
-priv fn tabs_find_same_row(tabs: TabsState, want: BrowserTab, prev_dup: u64) -> Option<u64> {
+priv fn tabs_window_ids(tabs: TabsState, want: BrowserTab) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    for t in tabs.items {
+        if t.stable_id && t.bundle == want.bundle && t.win_idx == want.win_idx {
+            ids.push(t.tab_idx)
+        }
+    }
+    ids
+}
+
+priv fn tabs_find_same_row(tabs: TabsState, want: BrowserTab, prev_dup: u64, prev_ids: Vec<u64>) -> Option<u64> {
     let n = tabs.filtered.len()
     if want.stable_id {
         for i in 0..n {
@@ -506,7 +520,13 @@ priv fn tabs_find_same_row(tabs: TabsState, want: BrowserTab, prev_dup: u64) -> 
                 }
             }
         }
-        return Option<u64>.None
+        // Windows UIA mints fresh tokens on every pass. If any old token in this window survived,
+        // the provider kept IDs across the refresh and the missing tab was removed or filtered out.
+        for t in tabs.items {
+            if t.stable_id && t.bundle == want.bundle && t.win_idx == want.win_idx && prev_ids.contains(t.tab_idx) {
+                return Option<u64>.None
+            }
+        }
     }
     let matches: u64 = 0
     let only_hit: u64 = 0
@@ -516,7 +536,7 @@ priv fn tabs_find_same_row(tabs: TabsState, want: BrowserTab, prev_dup: u64) -> 
         let idx = tabs.filtered[i]
         if idx < tabs.items.len() {
             let t = tabs.items[idx]
-            if tab_same_content(t, want) {
+            if tab_same_scope(t, want) {
                 matches = matches + 1
                 only_hit = i
                 if t.win_idx == want.win_idx && t.tab_idx == want.tab_idx && t.title == want.title {
@@ -540,8 +560,9 @@ priv fn app_capture_tabs_action_target(st: LauncherState) -> TabsActionTarget {
     if !(st.mode is ViewMode.Tabs) { return TabsActionTarget.Inactive }
     match tabs_selected_tab(st.live.tabs) {
         .Some(tab) => {
-            let dup_count: u64 = if tab.stable_id { 1 } else { tabs_count_matching(st.live.tabs, tab) }
-            TabsActionTarget.Tab { prev_sel: st.live.tabs.selected, tab, dup_count }
+            let dup_count = tabs_count_matching(st.live.tabs, tab)
+            let prev_ids = if tab.stable_id { tabs_window_ids(st.live.tabs, tab) } else { [] }
+            TabsActionTarget.Tab { prev_sel: st.live.tabs.selected, tab, dup_count, prev_ids }
         }
         .None => TabsActionTarget.Empty
     }
@@ -562,8 +583,8 @@ priv fn app_finish_tabs_ready(mut st: LauncherState, host: HostHandle, target: T
             st.selected = st.live.tabs.selected
             st.scroll_y = 0.0
         }
-        TabsActionTarget.Tab { prev_sel, tab, dup_count } => {
-            let hit = tabs_find_same_row(st.live.tabs, tab, dup_count)
+        TabsActionTarget.Tab { prev_sel, tab, dup_count, prev_ids } => {
+            let hit = tabs_find_same_row(st.live.tabs, tab, dup_count, prev_ids)
             let cnt = st.live.tabs.filtered.len()
             let lv = tabs_list_viewport(cnt)
             match hit {
@@ -608,6 +629,9 @@ priv fn app_apply_context_ready(mut st: LauncherState, mut vs: LauncherViewState
     if st.live.translator.pending_open_seq != 0 {
         app_tr_on_pending_open(mut st, mut vs, host, parsed, now_ns)
     }
+    if st.live.plugin.pending_launch is .Some {
+        app_plugin_on_pending_launch(mut st, mut vs, host, parsed, now_ns)
+    }
 }
 
 /// Apply drained OpenCode wire events (delivered via `HttpReady`), keeping an open Root ⌘K menu pinned to the same
@@ -621,11 +645,24 @@ priv fn app_apply_opencode_ready(mut st: LauncherState, host: HostHandle, evs: V
         match ev {
             OcEvent.ServerStatus { status } => {
                 st.chat.server = status.clone()
-                if st.chat.picker.open {
-                    st.chat.picker.items = oc_build_model_choices(st.chat.server, st.chat.picker.query)
-                    if st.chat.picker.sel >= st.chat.picker.items.len() { st.chat.picker.sel = 0 }
-                }
+                chat_refresh_model_picker(mut st.chat)
                 app_refresh_ai_model_catalog(mut st)
+                status_changed = true
+            }
+            OcEvent.ModelSelected { sid, model } => {
+                if sid == ChatState.session_id(st.chat) && st.chat.pending_model_ref.len() > 0 && st.chat.pending_model_ref == model {
+                    let title = std.mem.take(mut st.chat.pending_model_title)
+                    st.chat.pending_model_ref = ""
+                    if title.len() > 0 { app_set_toast(mut st, "Model: $title", now_ns) }
+                    status_changed = true
+                }
+            }
+            OcEvent.ModelSelectFailed { sid, msg } => {
+                if sid == ChatState.session_id(st.chat) {
+                    st.chat.pending_model_ref = ""
+                    st.chat.pending_model_title = ""
+                }
+                app_set_toast(mut st, "Couldn't switch model: $msg", now_ns)
                 status_changed = true
             }
             OcEvent.Graduated { sid, title, dir_base } => {
@@ -645,17 +682,24 @@ priv fn app_apply_opencode_ready(mut st: LauncherState, host: HostHandle, evs: V
                 app_set_toast(mut st, "Couldn't reply to permission: $msg", now_ns)
                 status_changed = true
             }
-            OcEvent.Interrupted { sid, label } => {
-                app_finish_oc_interrupt(mut st, sid, label, now_ns)
+            OcEvent.Interrupted { sid, label, from_stop } => {
+                app_finish_oc_interrupt(mut st, sid, label, from_stop, now_ns)
                 action_sess_changed = true
                 status_changed = true
             }
             OcEvent.InterruptFailed { msg, .. } => {
+                st.chat.defer_stop_toast = false
                 app_set_toast(mut st, "Couldn't interrupt session: $msg", now_ns)
                 status_changed = true
             }
             OcEvent.SessionLifecycle { .. } => {
-                if app_ai_owns_wire(st) { let _ = ChatState.apply_event(mut st.chat, ev, now_ns) }
+                if app_ai_owns_wire(st) {
+                    let was_created = st.chat.session_created
+                    let _ = ChatState.apply_event(mut st.chat, ev, now_ns)
+                    if !was_created && st.chat.session_created {
+                        app_chat_flush_queued_model(mut st, host, now_ns)
+                    }
+                }
                 if st.live.ai.stash is .Some(sc) {
                     let next_sc = sc.clone()
                     if ChatState.apply_event(mut next_sc, ev, now_ns) { st.live.ai.stash = .Some(next_sc) }
@@ -675,7 +719,11 @@ priv fn app_apply_opencode_ready(mut st: LauncherState, host: HostHandle, evs: V
         if status_changed { st.dirty = true }
         return ()
     }
+    let was_created = st.chat.session_created
     let chat_changed = ChatState.apply_batch(mut st.chat, evs, now_ns)
+    if !was_created && st.chat.session_created {
+        app_chat_flush_queued_model(mut st, host, now_ns)
+    }
     let sess_changed = oc_sessions_apply_batch(mut st.live.oc_sessions, evs) || action_sess_changed
     if ChatState.is_adopted(st.chat) && !ChatState.is_live(st.chat) {
         if oc_sessions_status_for(st.live.oc_sessions, st.chat.adopted_sid) is .Some(sst) {

@@ -4,6 +4,7 @@ namespace switchblade
 
 @derive(Eq, Copy)
 pub enum SettingsGroup {
+    Meetings,
     WindowManagement,
     Permissions,
     Updates,
@@ -18,6 +19,7 @@ priv const SETTINGS_GROUP_LIST_TOP: f32 = 64.0
 @budget(max_heap_allocs: 0)
 pub fn SettingsGroup.row(g: SettingsGroup) -> SettingRow {
     match g {
+        .Meetings => SettingRow.GroupMeetings
         .WindowManagement => SettingRow.GroupWindowManagement
         .Permissions => SettingRow.GroupPermissions
         .Updates => SettingRow.GroupUpdates
@@ -36,6 +38,7 @@ pub fn SettingsGroup.symbol(g: SettingsGroup) -> str { g.row().symbol() }
 @budget(max_heap_allocs: 0)
 pub fn SettingsGroup.slug(g: SettingsGroup) -> str {
     match g {
+        .Meetings => "meetings"
         .WindowManagement => "window-management"
         .Permissions => "permissions"
         .Updates => "updates"
@@ -49,6 +52,7 @@ pub fn SettingsGroup.slug(g: SettingsGroup) -> str {
 /// The nested group a `--settings-page`, legacy `--settings-tab`, or deep-link `tab=` slug names.
 priv fn settings_group_from_slug(raw: str) -> Option<SettingsGroup> {
     match std.text.lower(std.text.trim(raw)) {
+        "meetings" | "menu-bar-meeting" | "menu_bar_meeting" => .Some(.Meetings)
         "window-management" | "window_management" => .Some(.WindowManagement)
         "permissions" => .Some(.Permissions)
         "updates" | "updates-feedback" | "updates_feedback" => .Some(.Updates)
@@ -64,6 +68,7 @@ priv fn settings_group_from_slug(raw: str) -> Option<SettingsGroup> {
 @budget(max_heap_allocs: 0)
 pub fn SettingRow.as_group(r: SettingRow) -> Option<SettingsGroup> {
     match r {
+        .GroupMeetings => .Some(.Meetings)
         .GroupWindowManagement => .Some(.WindowManagement)
         .GroupPermissions => .Some(.Permissions)
         .GroupUpdates => .Some(.Updates)
@@ -79,10 +84,11 @@ pub fn SettingRow.as_group(r: SettingRow) -> Option<SettingsGroup> {
 @budget(max_heap_allocs: 0)
 pub fn SettingRow.parent_group(r: SettingRow) -> Option<SettingsGroup> {
     match r {
+        .MenuBarMeeting | .MenuBarMeetingLead | .MenuBarMeetingHideAfter | .MenuBarMeetingHideTitles | .MenuBarMeetingLinksOnly => .Some(.Meetings)
         .WindowGaps | .AlmostMaximizeSize | .WindowCycling => .Some(.WindowManagement)
-        .Accessibility | .Camera | .Calendar | .Contacts => .Some(.Permissions)
+        .Accessibility | .Camera | .Calendar | .Contacts | .NowPlaying => .Some(.Permissions)
         .AutoUpdates | .CheckUpdates | .SendFeedback => .Some(.Updates)
-        .DockIcon | .DefaultCurrency | .EmojiSkinTone | .ImportLauncher => .Some(.More)
+        .DockIcon | .RecordCalcHistory | .DefaultCurrency | .EmojiSkinTone | .ImportLauncher => .Some(.More)
         .FileIncludeFolders | .FileIgnorePatterns | .ScriptsScanPath | .LabsHideRowTypes | .LabsInlineGhost => .Some(.Indexing)
         .ClipMaxItems | .ClipMaxBytes | .ClipIgnoredPatterns | .ClipEncrypt => .Some(.Limits)
         .GlassKnobs | .LabsExpandMotion => .Some(.GlassMotion)
@@ -90,19 +96,30 @@ pub fn SettingRow.parent_group(r: SettingRow) -> Option<SettingsGroup> {
     }
 }
 
+/// Platform-aware parent group: on macOS, Meeting Reminders shares the Meetings sub-page with the
+/// menu bar countdown controls; on Windows it stays directly in General.
+@budget(max_heap_allocs: 0)
+pub fn SettingRow.parent_group_for(r: SettingRow, platform: Platform) -> Option<SettingsGroup> {
+    if r is SettingRow.MeetingNotifications {
+        return if platform.is_macos() { .Some(.Meetings) } else { .None }
+    }
+    r.parent_group()
+}
+
 /// Whether this row appears directly in its tab at rest (rather than inside a sub-page).
 @budget(max_heap_allocs: 0)
-pub fn SettingRow.is_top_level(r: SettingRow) -> bool {
-    r.parent_group() is .None && !(r is SettingRow.OpenCodeCliHint)
+pub fn SettingRow.is_top_level_for(r: SettingRow, platform: Platform) -> bool {
+    r.parent_group_for(platform) is .None && !(r is SettingRow.OpenCodeCliHint)
 }
 
 /// The rows inside `group` supported on `platform`, in display order.
 priv fn settings_group_rows(group: SettingsGroup, platform: Platform) -> Vec<SettingRow> {
     let all: Vec<SettingRow> = match group {
+        .Meetings => [SettingRow.MeetingNotifications, SettingRow.MenuBarMeeting, SettingRow.MenuBarMeetingLead, SettingRow.MenuBarMeetingHideAfter, SettingRow.MenuBarMeetingHideTitles, SettingRow.MenuBarMeetingLinksOnly]
         .WindowManagement => [SettingRow.WindowGaps, SettingRow.AlmostMaximizeSize, SettingRow.WindowCycling]
-        .Permissions => [SettingRow.Accessibility, SettingRow.Camera, SettingRow.Calendar, SettingRow.Contacts]
+        .Permissions => [SettingRow.Accessibility, SettingRow.Camera, SettingRow.Calendar, SettingRow.Contacts, SettingRow.NowPlaying]
         .Updates => [SettingRow.AutoUpdates, SettingRow.CheckUpdates, SettingRow.SendFeedback]
-        .More => [SettingRow.DockIcon, SettingRow.DefaultCurrency, SettingRow.EmojiSkinTone, SettingRow.ImportLauncher]
+        .More => [SettingRow.DockIcon, SettingRow.RecordCalcHistory, SettingRow.DefaultCurrency, SettingRow.EmojiSkinTone, SettingRow.ImportLauncher]
         .Indexing => [SettingRow.FileIncludeFolders, SettingRow.FileIgnorePatterns, SettingRow.ScriptsScanPath, SettingRow.LabsHideRowTypes, SettingRow.LabsInlineGhost]
         .Limits => [SettingRow.ClipMaxItems, SettingRow.ClipMaxBytes, SettingRow.ClipIgnoredPatterns, SettingRow.ClipEncrypt]
         .GlassMotion => [SettingRow.GlassKnobs, SettingRow.LabsExpandMotion]
@@ -117,6 +134,7 @@ priv fn settings_group_rows(group: SettingsGroup, platform: Platform) -> Vec<Set
 /// Right-spine summary shown on a group's drill-in row in its parent tab.
 priv fn settings_group_summary(group: SettingsGroup, s: SettingsSnapshot) -> str {
     match group {
+        .Meetings => if s.menu_bar_meeting { "Menu bar · ${s.menu_bar_meeting_lead}" } else if s.meeting_notifications { "Reminders on" } else { "Off" }
         .WindowManagement => "${s.window_gaps} gaps"
         .Permissions => {
             let total: u64 = 0
@@ -137,10 +155,14 @@ priv fn settings_group_summary(group: SettingsGroup, s: SettingsSnapshot) -> str
                 total = total + 1
                 if s.contacts_perm is PermState.Granted { granted = granted + 1 }
             }
+            if SettingRow.NowPlaying.support().supports(s.platform) {
+                total = total + 1
+                if s.now_playing_perm is PermState.Granted { granted = granted + 1 }
+            }
             "$granted of $total granted"
         }
         .Updates => if s.update_pill.len() > 0 { s.update_pill.clone() } else { "v$SWITCHBLADE_VERSION · Local" }
-        .More => if s.platform.is_macos() { "Dock, currency, emoji, import" } else { "Currency, emoji" }
+        .More => if s.platform.is_macos() { "Dock, calculator, emoji, import" } else { "Calculator, currency, emoji" }
         .Indexing => "Folders, patterns, labels"
         .Limits => "${s.clip_max_items} items, ${s.clip_max_bytes}"
         .GlassMotion => if s.labs_expand_spring { "Spring" } else { "Instant" }
@@ -215,7 +237,7 @@ priv fn app_settings_group_key(mut st: LauncherState, mut vs: LauncherViewState,
     if key == KEY_ESCAPE {
         app_close_settings_page(mut st)
     } else if key == KEY_RETURN {
-        app_settings_activate(mut st, mut vs, host, now_ns)
+        if !m.repeat { app_settings_activate(mut st, mut vs, host, now_ns) }
     } else if plain && (key == KEY_LEFT || key == KEY_RIGHT) {
         if settings_selected_row(st) is .Some(r) && r.cycles_for(st.platform) {
             app_settings_step(mut st, host, key == KEY_RIGHT, now_ns)

@@ -1,0 +1,312 @@
+/// Exact 64-bit unsigned bitwise operations, shifts, and numeric `base N` (2..=36) suffix matching
+/// for the inline calculator. Keeps `^` reserved for exponentiation and leaves bare literals and
+/// arithmetic on the main calculator path.
+namespace switchblade
+
+priv const CALC_MIN_RADIX: u8 = 2
+priv const CALC_MAX_RADIX: u8 = 36
+priv const CALC_BIT_WIDTH: u64 = 64
+
+@derive(Eq, Copy)
+priv enum CalcBitTok {
+    Num { value: u64 },
+    And,
+    Or,
+    Xor,
+    Shl,
+    Shr,
+    Open,
+    Close,
+}
+
+priv struct CalcBitParser {
+    tokens: Vec<CalcBitTok>,
+    pos: u64,
+    depth: u64,
+}
+
+/// Match a trailing `<lhs> (to|in|as) base <N>` suffix with `N` in `2..=36` (no leading zero,
+/// ASCII case-insensitive keywords, single-space separators). Returns `(lhs_end, radix)`.
+/// Every slice boundary is checked to be an ASCII byte so multi-byte UTF-8 input never traps.
+@budget(max_heap_allocs: 0)
+priv fn calc_match_base_n_tail(s: str) -> Option<(u64, u8)> {
+    let n = s.len()
+    // Shortest valid input is "0 to base 2" (11 bytes).
+    if n < 11 { return .None }
+    let d_start = n
+    while d_start > 0 && std.text.is_ascii_digit(s.byte(d_start - 1)) {
+        d_start = d_start - 1
+    }
+    let d_len = n - d_start
+    if d_len == 0 || d_len > 2 || s.byte(d_start) == '0' { return .None }
+    let radix: u8 = if d_len == 1 {
+        s.byte(d_start) - '0'
+    } else {
+        (s.byte(d_start) - '0') * 10 + (s.byte(d_start + 1) - '0')
+    }
+    if radix < CALC_MIN_RADIX || radix > CALC_MAX_RADIX { return .None }
+    // " <prep> base " is 9 bytes; require at least 1 byte before it for <lhs>.
+    if d_start <= 9 { return .None }
+    let lhs_end = d_start - 9
+    if s.byte(lhs_end) != ' ' || s.byte(lhs_end + 3) != ' ' || s.byte(d_start - 1) != ' ' {
+        return .None
+    }
+    let prep = s[(lhs_end + 1)..(lhs_end + 3)]
+    let prep_ok = prep.eq_ignore_ascii_case("to")
+        || prep.eq_ignore_ascii_case("in")
+        || prep.eq_ignore_ascii_case("as")
+    if !prep_ok { return .None }
+    if !s[(lhs_end + 4)..(d_start - 1)].eq_ignore_ascii_case("base") { return .None }
+    .Some((lhs_end, radix))
+}
+
+/// True when `s` contains a symbolic bitwise operator (`&`, `|`, `<<`, `>>`), allowing spaceless
+/// forms such as `1<<10` or `10&3` through `eval_calc_in`'s fast pre-check.
+@budget(max_heap_allocs: 0)
+priv fn calc_has_bit_op(s: str) -> bool {
+    let n = s.len()
+    for i: u64 in 0..n {
+        let b = s.byte(i)
+        if b == '&' || b == '|' { return true }
+        if (b == '<' || b == '>') && i + 1 < n && s.byte(i + 1) == b { return true }
+    }
+    false
+}
+
+/// Allocation-free gate rejecting ordinary arithmetic and text queries before tokenizing.
+@budget(max_heap_allocs: 0)
+priv fn calc_bits_has_candidate(s: str) -> bool {
+    let n = s.len()
+    let start = std.text.skip_bytes(s, 0, std.text.is_ascii_space)
+    if start >= n { return false }
+    let b0 = s.byte(start)
+    if !std.text.is_ascii_digit(b0) && b0 != '(' { return false }
+    for i: u64 in start..n {
+        let b = s.byte(i)
+        if b == '&' || b == '|' { return true }
+        if (b == '<' || b == '>') && i + 1 < n && s.byte(i + 1) == b { return true }
+        if i > start {
+            let prev = s.byte(i - 1)
+            if std.text.is_ascii_space(prev) || prev == ')' {
+                let lo = std.text.ascii_lower(b)
+                if lo == 'a' || lo == 'o' || lo == 'x' { return true }
+            }
+        }
+    }
+    false
+}
+
+/// Checked 64-bit left shift: rejects shift counts `>= 64` and any shift that drops a set bit.
+@budget(max_heap_allocs: 0)
+priv fn calc_bits_shl(lhs: u64, rhs: u64) -> Option<u64> {
+    if rhs >= CALC_BIT_WIDTH { return .None }
+    if rhs == 0 { return .Some(lhs) }
+    if lhs > (std.u64.MAX >> rhs) { return .None }
+    .Some(lhs << rhs)
+}
+
+/// Checked 64-bit logical right shift: rejects shift counts `>= 64`.
+@budget(max_heap_allocs: 0)
+priv fn calc_bits_shr(lhs: u64, rhs: u64) -> Option<u64> {
+    if rhs >= CALC_BIT_WIDTH { return .None }
+    .Some(lhs >> rhs)
+}
+
+/// Scan a word operator (`and`, `or`, `xor`) bounded by ASCII whitespace or matching parentheses
+/// so identifiers and attached text such as `10and3` or `android` never match.
+@budget(max_heap_allocs: 0)
+priv fn calc_bits_scan_word(s: str, i: u64) -> Option<(CalcBitTok, u64)> {
+    let n = s.len()
+    if i == 0 { return .None }
+    let prev = s.byte(i - 1)
+    if !std.text.is_ascii_space(prev) && prev != ')' { return .None }
+    let end = std.text.skip_bytes(s, i, std.text.is_ascii_alpha)
+    if end == i || end >= n { return .None }
+    let next = s.byte(end)
+    if !std.text.is_ascii_space(next) && next != '(' { return .None }
+    let w = s[i..end]
+    if w.eq_ignore_ascii_case("and") { .Some((CalcBitTok.And, end)) }
+    else if w.eq_ignore_ascii_case("or") { .Some((CalcBitTok.Or, end)) }
+    else if w.eq_ignore_ascii_case("xor") { .Some((CalcBitTok.Xor, end)) }
+    else { .None }
+}
+
+/// Scan a nonnegative exact `u64` literal (`0x`, `0b`, `0o`, or decimal) starting at ASCII digit `i`.
+/// Rejects fractions, exponents, attached letters, leading/trailing underscores, and `u64` overflow.
+priv fn calc_bits_scan_num(s: str, i: u64, style: NumberStyle) -> Option<(u64, u64)> {
+    let n = s.len()
+    if s.byte(i) == '0' && i + 1 < n {
+        let p = std.text.ascii_lower(s.byte(i + 1))
+        if p == 'x' || p == 'b' || p == 'o' {
+            if i + 2 >= n || s.byte(i + 2) == '_' { return .None }
+            let rad: u64 = if p == 'x' { 16 } else if p == 'b' { 2 } else { 8 }
+            let (mag, end) = calc_scan_radix_u64(s, i, rad) ?? return .None
+            if s.byte(end - 1) == '_' { return .None }
+            return .Some((mag, end))
+        }
+    }
+    let end = i
+    while end < n {
+        let c = s.byte(end)
+        if std.text.is_ascii_digit(c) || c == '_' || c == ',' {
+            end = end + 1
+        } else {
+            break ()
+        }
+    }
+    if end == i || s.byte(end - 1) == '_' { return .None }
+    if end < n && (s.byte(end) == '.' || std.text.is_ascii_alpha(s.byte(end))) { return .None }
+    let (neg, mag) = calc_parse_exact_int(s[i..end], style) ?? return .None
+    if neg { return .None }
+    .Some((mag, end))
+}
+
+/// Tokenize a complete bitwise expression, requiring at least one bitwise operator so bare
+/// literals and parenthesized numbers stay on the main calculator path.
+priv fn calc_bits_tokenize(s: str, style: NumberStyle) -> Option<Vec<CalcBitTok>> {
+    let n = s.len()
+    let tokens: Vec<CalcBitTok> = []
+    let saw_op = false
+    let i: u64 = 0
+    while i < n {
+        let b = s.byte(i)
+        if std.text.is_ascii_space(b) {
+            i = i + 1
+        } else if std.text.is_ascii_digit(b) {
+            let (value, end) = calc_bits_scan_num(s, i, style) ?? return .None
+            tokens.push(CalcBitTok.Num { value })
+            i = end
+        } else if b == '(' {
+            tokens.push(CalcBitTok.Open)
+            i = i + 1
+        } else if b == ')' {
+            tokens.push(CalcBitTok.Close)
+            i = i + 1
+        } else if b == '&' {
+            tokens.push(CalcBitTok.And)
+            saw_op = true
+            i = i + 1
+        } else if b == '|' {
+            tokens.push(CalcBitTok.Or)
+            saw_op = true
+            i = i + 1
+        } else if b == '<' && i + 1 < n && s.byte(i + 1) == '<' {
+            tokens.push(CalcBitTok.Shl)
+            saw_op = true
+            i = i + 2
+        } else if b == '>' && i + 1 < n && s.byte(i + 1) == '>' {
+            tokens.push(CalcBitTok.Shr)
+            saw_op = true
+            i = i + 2
+        } else if std.text.is_ascii_alpha(b) {
+            let (tok, end) = calc_bits_scan_word(s, i) ?? return .None
+            tokens.push(tok)
+            saw_op = true
+            i = end
+        } else {
+            return .None
+        }
+    }
+    if saw_op { .Some(tokens) } else { .None }
+}
+
+// Precedence (lowest to highest, all left-associative): or -> xor -> and -> shift -> primary.
+
+priv fn calc_bits_parse_or(mut p: CalcBitParser) -> Option<u64> {
+    if p.depth >= MAX_CALC_DEPTH { return .None }
+    p.depth = p.depth + 1
+    let acc = match calc_bits_parse_xor(mut p) {
+        .Some(v) => v,
+        .None => {
+            p.depth = p.depth - 1
+            return .None
+        },
+    }
+    while p.pos < p.tokens.len() && p.tokens[p.pos] is CalcBitTok.Or {
+        p.pos = p.pos + 1
+        if calc_bits_parse_xor(mut p) is .Some(rhs) {
+            acc = acc | rhs
+        } else {
+            p.depth = p.depth - 1
+            return .None
+        }
+    }
+    p.depth = p.depth - 1
+    .Some(acc)
+}
+
+priv fn calc_bits_parse_xor(mut p: CalcBitParser) -> Option<u64> {
+    let acc = calc_bits_parse_and(mut p) ?? return .None
+    while p.pos < p.tokens.len() && p.tokens[p.pos] is CalcBitTok.Xor {
+        p.pos = p.pos + 1
+        let rhs = calc_bits_parse_and(mut p) ?? return .None
+        acc = acc ^ rhs
+    }
+    .Some(acc)
+}
+
+priv fn calc_bits_parse_and(mut p: CalcBitParser) -> Option<u64> {
+    let acc = calc_bits_parse_shift(mut p) ?? return .None
+    while p.pos < p.tokens.len() && p.tokens[p.pos] is CalcBitTok.And {
+        p.pos = p.pos + 1
+        let rhs = calc_bits_parse_shift(mut p) ?? return .None
+        acc = acc & rhs
+    }
+    .Some(acc)
+}
+
+priv fn calc_bits_parse_shift(mut p: CalcBitParser) -> Option<u64> {
+    let acc = calc_bits_parse_primary(mut p) ?? return .None
+    while p.pos < p.tokens.len() {
+        let tok = p.tokens[p.pos]
+        if tok is CalcBitTok.Shl || tok is CalcBitTok.Shr {
+            p.pos = p.pos + 1
+            let rhs = calc_bits_parse_primary(mut p) ?? return .None
+            acc = if tok is CalcBitTok.Shl {
+                calc_bits_shl(acc, rhs) ?? return .None
+            } else {
+                calc_bits_shr(acc, rhs) ?? return .None
+            }
+        } else {
+            break ()
+        }
+    }
+    .Some(acc)
+}
+
+priv fn calc_bits_parse_primary(mut p: CalcBitParser) -> Option<u64> {
+    if p.pos >= p.tokens.len() { return .None }
+    let tok = p.tokens[p.pos]
+    if tok is CalcBitTok.Num { value: v } {
+        p.pos = p.pos + 1
+        return .Some(v)
+    }
+    if tok is CalcBitTok.Open {
+        p.pos = p.pos + 1
+        let v = calc_bits_parse_or(mut p) ?? return .None
+        if p.pos < p.tokens.len() && p.tokens[p.pos] is CalcBitTok.Close {
+            p.pos = p.pos + 1
+            return .Some(v)
+        }
+    }
+    .None
+}
+
+/// Evaluate a complete nonnegative 64-bit bitwise expression with at least one bitwise operator.
+priv fn calc_eval_bits_u64(s: str, style: NumberStyle) -> Option<u64> {
+    if !calc_bits_has_candidate(s) { return .None }
+    let tokens = calc_bits_tokenize(s, style) ?? return .None
+    let p = CalcBitParser { tokens, pos: 0, depth: 0 }
+    let val = calc_bits_parse_or(mut p) ?? return .None
+    if p.pos == p.tokens.len() { .Some(val) } else { .None }
+}
+
+/// Evaluate a standalone bitwise query into an exact ungrouped decimal `CalcAnswer`.
+priv fn calc_eval_bits(trimmed: str, style: NumberStyle) -> Option<CalcAnswer> {
+    let val = calc_eval_bits_u64(trimmed, style) ?? return .None
+    .Some(CalcAnswer {
+        expr: trimmed.clone(),
+        formatted: calc_format_radix_u64(false, val, 10),
+        raw_value: val.to_f64(),
+    })
+}

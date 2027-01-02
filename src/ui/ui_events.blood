@@ -61,6 +61,12 @@ priv const MENU_STATUS_OPEN: i32 = 105
 priv const MENU_STATUS_SETTINGS: i32 = 106
 priv const MENU_TOGGLE_MENUBAR: i32 = 107
 priv const MENU_STATUS_JOIN_MEETING: i32 = 108
+priv const MENU_STATUS_KEEP_AWAKE_OFF: i32 = 109
+priv const MENU_STATUS_OPEN_SCHEDULE: i32 = 110
+priv const MENU_STATUS_DISMISS_MEETING: i32 = 111
+priv const MENU_GLASS_NEW: i32 = 112
+priv const MENU_GLASS_RENAME: i32 = 113
+priv const MENU_GLASS_DELETE: i32 = 114
 priv const MENU_COLOR_PICKED: i32 = 200
 priv const MENU_COLOR_CANCELLED: i32 = 201
 priv const MENU_SCHEDULE_READY: i32 = 302
@@ -104,6 +110,9 @@ priv const MENU_EMOJI_SEMANTIC_READY: i32 = switchblade_host.MENU_EMOJI_SEMANTIC
 priv const MENU_HTTP_READY: i32 = switchblade_host.MENU_HTTP_READY
 priv const MENU_FILES_DROPPED: i32 = switchblade_host.MENU_FILES_DROPPED
 priv const MENU_SCREEN_CAPTURE_READY: i32 = switchblade_host.MENU_SCREEN_CAPTURE_READY
+priv const MENU_TRANSLATE_READY: i32 = switchblade_host.MENU_TRANSLATE_READY
+priv const MENU_FLOATING_TIMER_TOGGLE: i32 = switchblade_host.MENU_FLOATING_TIMER_TOGGLE
+priv const MENU_FLOATING_TIMER_DISMISS: i32 = switchblade_host.MENU_FLOATING_TIMER_DISMISS
 
 priv const MEDIA_CMD_TOGGLE: u64 = 1
 priv const MEDIA_CMD_PLAY: u64 = 2
@@ -136,20 +145,25 @@ pub fn host_event_zero() -> ui.HostEvent {
 
 @derive(Eq, Copy)
 pub enum HostMenuEvent {
-    GlassChanged, GlassSave, GlassCopy, GlassPreset, KnobsClosed,
-    StatusOpen, StatusSettings, ToggleMenuBar, StatusJoinMeeting, ScheduleCreateDone,
+    GlassChanged, GlassSave, GlassCopy, GlassPreset, GlassNew, GlassRename, GlassDelete, KnobsClosed,
+    StatusOpen, StatusSettings, ToggleMenuBar, StatusJoinMeeting, StatusKeepAwakeOff, StatusOpenSchedule, StatusDismissMeeting, ScheduleCreateDone,
     ColorPicked, ColorCancelled, ScheduleReady, ClipOcrReady,
     ScreenOcrReady, ScriptDone, UpdateReady, ControlReq,
     DictReady, TabsReady, AppearanceChanged, AudioReady, HotkeyStatus, EjectFailed, StorageReady, WindowsReady, TilingChanged, TilingGo, CmdTabNext, CmdTabPrev, CmdTabApp, CmdTabAppPrev, CmdTabCommit, CmdTabCancel, UninstallScanReady, UninstallDone, ContactsReady, FocusCheck, MediaReady, AppsReady, FilesChanged, BluetoothReady, MenuItemsReady,
-    ContextReady, EmojiSemanticReady, PasteDispatched, PastePartial, HttpReady, FilesDropped, ScreenCaptureReady, RunningAppsChanged, SystemWake, Unknown,
+    ContextReady, EmojiSemanticReady, PasteDispatched, PastePartial, HttpReady, FilesDropped, ScreenCaptureReady, TranslateReady, FloatingTimerToggle, FloatingTimerDismiss, RunningAppsChanged, SystemWake, Unknown,
 }
 
-priv const MENU_EVENT_TABLE: [(i32, HostMenuEvent); 52] = [
+priv const MENU_EVENT_TABLE: [(i32, HostMenuEvent); 61] = [
     (MENU_GLASS_CHANGED, HostMenuEvent.GlassChanged), (MENU_GLASS_SAVE, HostMenuEvent.GlassSave),
     (MENU_GLASS_COPY, HostMenuEvent.GlassCopy), (MENU_GLASS_PRESET, HostMenuEvent.GlassPreset),
+    (MENU_GLASS_NEW, HostMenuEvent.GlassNew), (MENU_GLASS_RENAME, HostMenuEvent.GlassRename),
+    (MENU_GLASS_DELETE, HostMenuEvent.GlassDelete),
     (MENU_KNOBS_CLOSED, HostMenuEvent.KnobsClosed), (MENU_STATUS_OPEN, HostMenuEvent.StatusOpen),
     (MENU_STATUS_SETTINGS, HostMenuEvent.StatusSettings), (MENU_TOGGLE_MENUBAR, HostMenuEvent.ToggleMenuBar),
     (MENU_STATUS_JOIN_MEETING, HostMenuEvent.StatusJoinMeeting),
+    (MENU_STATUS_KEEP_AWAKE_OFF, HostMenuEvent.StatusKeepAwakeOff),
+    (MENU_STATUS_OPEN_SCHEDULE, HostMenuEvent.StatusOpenSchedule),
+    (MENU_STATUS_DISMISS_MEETING, HostMenuEvent.StatusDismissMeeting),
     (MENU_COLOR_PICKED, HostMenuEvent.ColorPicked), (MENU_COLOR_CANCELLED, HostMenuEvent.ColorCancelled),
     (MENU_SCHEDULE_READY, HostMenuEvent.ScheduleReady),
     (MENU_CLIP_OCR_READY, HostMenuEvent.ClipOcrReady), (MENU_SCREEN_OCR_READY, HostMenuEvent.ScreenOcrReady),
@@ -180,6 +194,9 @@ priv const MENU_EVENT_TABLE: [(i32, HostMenuEvent); 52] = [
     (MENU_EMOJI_SEMANTIC_READY, HostMenuEvent.EmojiSemanticReady),
     (MENU_HTTP_READY, HostMenuEvent.HttpReady), (MENU_FILES_DROPPED, HostMenuEvent.FilesDropped),
     (MENU_SCREEN_CAPTURE_READY, HostMenuEvent.ScreenCaptureReady),
+    (MENU_TRANSLATE_READY, HostMenuEvent.TranslateReady),
+    (MENU_FLOATING_TIMER_TOGGLE, HostMenuEvent.FloatingTimerToggle),
+    (MENU_FLOATING_TIMER_DISMISS, HostMenuEvent.FloatingTimerDismiss),
 ]
 
 @budget(max_heap_allocs: 0)

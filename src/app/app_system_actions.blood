@@ -1,0 +1,191 @@
+namespace switchblade
+
+priv fn app_run_system_action(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, act: SystemAction, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+    if st.platform.is_windows() && !windows_command_available(act, cmd_support(act)) {
+        app_set_toast(mut st, st.platform.unavailable(), now_ns)
+        return ()
+    }
+    let live_io = st.is_live()
+    if app_try_arm_system_confirm(mut st, act, now_ns) { return () }
+    if !live_io && (act is SystemAction.CopyLatestDownload | SystemAction.OpenLatestDownload) {
+        return app_set_toast(mut st, "Downloads unavailable in preview", now_ns)
+    }
+    match act {
+        SystemAction.OpenClipboard => app_enter_mode(mut st, mut vs, host, ViewMode.Clipboard)
+        SystemAction.OpenPasteDeck => app_open_paste_deck(mut st, mut vs, host, true, now_ns)
+        SystemAction.OpenEmoji => app_enter_mode(mut st, mut vs, host, ViewMode.Emoji)
+        SystemAction.OpenGif => app_enter_mode(mut st, mut vs, host, ViewMode.Gif)
+        SystemAction.OpenCamera => app_enter_mode(mut st, mut vs, host, ViewMode.Camera)
+        SystemAction.OpenProcesses => app_enter_mode(mut st, mut vs, host, ViewMode.Processes)
+        SystemAction.OpenWeather => app_enter_mode(mut st, mut vs, host, ViewMode.Weather)
+        SystemAction.OpenDictionary => app_enter_dictionary(mut st, mut vs, host, "", DictTab.Definitions)
+        SystemAction.OpenTimers => app_enter_mode(mut st, mut vs, host, ViewMode.Timers)
+        SystemAction.OpenTabs => app_enter_mode(mut st, mut vs, host, ViewMode.Tabs)
+        SystemAction.OpenStorage => app_enter_mode(mut st, mut vs, host, ViewMode.Storage)
+        SystemAction.OpenWindows => app_enter_mode(mut st, mut vs, host, ViewMode.Windows)
+        SystemAction.OpenMenuItems => app_enter_mode(mut st, mut vs, host, ViewMode.MenuItems)
+        SystemAction.OpenCalcHistory => app_enter_mode(mut st, mut vs, host, ViewMode.CalcHistory)
+        SystemAction.OpenSystemMonitor => app_enter_mode(mut st, mut vs, host, ViewMode.SystemMonitor)
+        SystemAction.OpenTranslator => app_enter_mode(mut st, mut vs, host, ViewMode.Translate)
+        SystemAction.OpenScratchpad => app_enter_mode(mut st, mut vs, host, ViewMode.Scratchpad)
+        SystemAction.MediaPlayPause | SystemAction.MediaNext | SystemAction.MediaPrev => {
+            let cmd = match act {
+                SystemAction.MediaNext => MEDIA_CMD_NEXT
+                SystemAction.MediaPrev => MEDIA_CMD_PREV
+                _ => MEDIA_CMD_TOGGLE
+            }
+            app_set_toast(mut st, media_run_command(host, st.home, st.run_mode(), cmd), now_ns)
+        }
+        SystemAction.MediaCopyTrack => {
+            let txt = NowPlayingState.copy_text(st.live.np)
+            if txt.len() > 0 { app_copy_to_clipboard(mut st, host, txt, "Copied '$txt'", now_ns) } else { app_set_toast(mut st, "Nothing playing", now_ns) }
+        }
+        SystemAction.CopyLatestDownload => {
+            let dl_dir = resolve_downloads_dir(st.platform, st_user_home(st), st.rt)
+            match latest_download_in_dir(dl_dir) {
+                .None => app_set_toast(mut st, "No files in Downloads", now_ns)
+                .Some((full_path, name)) => {
+                    if !host_write_clipboard_file(host, full_path) {
+                        host_log(mut st.logs, "switchblade: failed to copy latest download $name ($full_path)")
+                        app_set_toast(mut st, "Couldn't copy $name", now_ns)
+                    } else {
+                        app_set_toast(mut st, "Copied $name", now_ns)
+                    }
+                }
+            }
+        }
+        SystemAction.OpenLatestDownload => {
+            let dl_dir = resolve_downloads_dir(st.platform, st_user_home(st), st.rt)
+            match latest_download_in_dir(dl_dir) {
+                .None => app_set_toast(mut st, "No files in Downloads", now_ns)
+                .Some((full_path, name)) => {
+                    if live_io {
+                        if open_path_ok(full_path, false) {
+                            app_hide(mut st, host)
+                        } else {
+                            host_log(mut st.logs, "switchblade: failed to open latest download $name ($full_path)")
+                            app_set_toast(mut st, "Couldn't open $name", now_ns)
+                        }
+                    } else {
+                        app_set_toast(mut st, "Opened $name", now_ns)
+                    }
+                }
+            }
+        }
+        SystemAction.OpenSchedule => app_enter_mode(mut st, mut vs, host, ViewMode.Schedule)
+        SystemAction.JoinNextMeeting => app_join_next_meeting(mut st, mut vs, host, now_ns)
+        SystemAction.CreateEvent => app_stage_create_event(mut st, mut vs, host, now_ns)
+        SystemAction.OpenContacts => if st.platform.is_linux() { app_set_toast(mut st, "Unavailable on Linux", now_ns) } else { app_enter_mode(mut st, mut vs, host, ViewMode.Contacts) }
+        SystemAction.OpenChat => if st.overrides.opencode_enabled { app_enter_mode(mut st, mut vs, host, ViewMode.Chat) } else { app_set_toast(mut st, OC_DISABLED_TOAST, now_ns) }
+        SystemAction.OpenChatHistory => {
+            if st.overrides.opencode_enabled {
+                app_enter_mode(mut st, mut vs, host, ViewMode.Chat)
+                app_chat_history_open(mut st)
+            } else {
+                app_set_toast(mut st, OC_DISABLED_TOAST, now_ns)
+            }
+        }
+        SystemAction.OpenAudio => app_enter_mode(mut st, mut vs, host, ViewMode.Audio)
+        SystemAction.OpenBluetooth => app_enter_mode(mut st, mut vs, host, ViewMode.Bluetooth)
+        SystemAction.AudioToggleMute | SystemAction.AudioVolumeUp | SystemAction.AudioVolumeDown => app_run_audio_command(mut st, host, act, now_ns)
+        SystemAction.AudioNextOutput => app_audio_cycle(mut st, host, AudioDirection.Output, now_ns)
+        SystemAction.AudioNextInput => app_audio_cycle(mut st, host, AudioDirection.Input, now_ns)
+        SystemAction.ScreenOcr => app_start_screen_ocr(mut st, host, now_ns)
+        SystemAction.OpenSnippets => app_enter_mode(mut st, mut vs, host, ViewMode.Snippets)
+        SystemAction.CreateSnippet => app_snippet_from_root(mut st, mut vs, host, .None)
+        SystemAction.EditAiModel => if !st.overrides.opencode_enabled { app_set_toast(mut st, OC_DISABLED_TOAST, now_ns) } else {
+            app_return_to_settings(mut st, mut vs, host, SettingRow.AiCommandsModel)
+            app_open_ai_model_page(mut st)
+        }
+        SystemAction.OpenSettings => app_enter_mode(mut st, mut vs, host, ViewMode.Settings)
+        SystemAction.OpenAppIconStudio => app_enter_mode(mut st, mut vs, host, ViewMode.AppIcon)
+        SystemAction.OpenOnboarding => app_enter_mode(mut st, mut vs, host, ViewMode.Onboarding)
+        SystemAction.OpenWhatsNew => app_whats_new_open(mut st, host)
+        SystemAction.CheckUpdates => app_check_updates(mut st, host, now_ns)
+        SystemAction.InstallUpdate => app_install_update(mut st, host, now_ns)
+        SystemAction.SendFeedback => app_send_feedback(mut st, host, now_ns)
+        SystemAction.QuitSwitchblade => st.should_quit = true
+        SystemAction.Confetti => app_confetti_fire(mut st, host, now_ns)
+        SystemAction.ImportLauncher => {
+            if snip_editor_open(st) || st.overlay.ql_editor.editing || template_form_open(st) {
+                return app_set_toast(mut st, "Finish editing before importing", now_ns)
+            }
+            if !(st.mode is ViewMode.Root | ViewMode.Snippets | ViewMode.Quicklinks) {
+                app_enter_mode(mut st, mut vs, host, ViewMode.Root)
+            }
+            ActionsMenuState.close(mut st.overlay.actions)
+            app_import(mut st, mut vs, host, false, now_ns)
+        }
+        SystemAction.EditQuicklinks => app_open_quicklinks_view(mut st, mut vs, host)
+        SystemAction.SaveCurrentPage => app_save_current_page_as_quicklink(mut st, mut vs, host, now_ns)
+        SystemAction.OpenScriptsFolder => app_open_scripts_folder(mut st, host, now_ns)
+        SystemAction.ReloadScripts => app_reload_scripts(mut st, mut vs, host, now_ns)
+        SystemAction.ToggleSummonHotkey | SystemAction.RestoreSpotlightHotkey => {
+            if st.platform.is_linux() || (act is SystemAction.RestoreSpotlightHotkey && !st.platform.is_macos()) {
+                app_set_toast(mut st, st.platform.unavailable(), now_ns)
+            } else {
+                if act is SystemAction.ToggleSummonHotkey { app_toggle_summon_hotkey(mut st, host, now_ns) } else { app_restore_spotlight_hotkey(mut st, host, now_ns) }
+                if st.mode is ViewMode.Root { app_rebuild_rows(mut st, host) }
+            }
+        }
+        SystemAction.ToggleDockIcon => if !st.platform.is_macos() { app_set_toast(mut st, st.platform.unavailable(), now_ns) } else { app_toggle_dock_icon(mut st, host, now_ns) }
+        SystemAction.EditTilingRules => app_edit_tiling_rules(mut st, host, now_ns)
+        SystemAction.ToggleTiling => app_toggle_tiling(mut st, host, now_ns)
+        SystemAction.ToggleMenuBarIcon => if st.platform.is_linux() { app_set_toast(mut st, "Unavailable on Linux", now_ns) } else { app_toggle_menu_bar_icon(mut st, host, now_ns) }
+        SystemAction.ResetWindowPosition => app_set_toast(mut st, if host_reset_panel_position(host) { "Window position reset" } else { "Couldn't reset window position" }, now_ns)
+        SystemAction.SearchFiles => app_enter_search_files(mut st, mut vs, host, "")
+        SystemAction.SearchScreenshots => app_enter_screenshots(mut st, mut vs, host, now_ns)
+        SystemAction.PickColor => {
+            if st.demo {
+                app_set_toast(mut st, "Color picker disabled in demo", now_ns)
+            } else {
+                app_hide(mut st, host)
+                if !host_pick_color(host) {
+                    st.visible = true
+                    st.panel.pending_show = true
+                    app_set_toast(mut st, "Color picker unavailable", now_ns)
+                }
+            }
+        }
+        SystemAction.OpenGlassSettings => app_open_glass_settings(mut st, mut vs, host)
+        SystemAction.OpenWidgets => app_enter_mode(mut st, mut vs, host, ViewMode.Widgets)
+        SystemAction.ReindexFiles => app_reindex(mut st, mut vs, host, now_ns)
+        SystemAction.ReloadApps => {
+            if live_io && host_apps_request_rescan(host, true) {
+                st.rt.apps_reload_toast = true
+                app_set_toast(mut st, "Reloading apps…", now_ns)
+            } else {
+                if live_io {
+                    host_unlink_file(host_data_path(st.home, "catalog.tsv"))
+                    if !st.rt.synthetic_catalog { app_rescan_catalog(mut st, host) }
+                }
+                app_refresh_results(mut st, mut vs, host)
+                app_set_toast(mut st, "Reloaded ${st.catalog.cat.apps.len()} apps", now_ns)
+            }
+        }
+        SystemAction.ResetAllRanking => {
+            if st.overlay.reset_all_armed_ns > 0 && now_ns <= st.overlay.reset_all_armed_ns {
+                st.overlay.reset_all_armed_ns = 0
+                UsageStore.reset_all(mut st.catalog.usage)
+                save_usage_store(st.home, st.catalog.usage)
+                app_clear_all_arg_history(mut st)
+                app_refresh_results(mut st, mut vs, host)
+                app_set_toast(mut st, "Reset all learned ranking", now_ns)
+            } else {
+                st.overlay.reset_all_armed_ns = now_ns + RESET_ARM_TTL_NS
+                app_set_toast(mut st, "Press ↵ again to reset all ranking", now_ns)
+            }
+        }
+        SystemAction.UnhideItems => {
+            let cnt = OverrideStore.unhide_all(mut st.overrides)
+            if cnt > 0 { st.rt.idx_stale = true }
+            app_refresh_results(mut st, mut vs, host)
+            if cnt == 1 { app_save_overrides_toast(mut st, "Restored 1 hidden item", now_ns) }
+            else if cnt > 1 { app_save_overrides_toast(mut st, "Restored $cnt hidden items", now_ns) }
+            else { app_set_toast(mut st, "No hidden items", now_ns) }
+        }
+        SystemAction.EjectAllDisks | SystemAction.ToggleMicMute | SystemAction.KeepAwake | SystemAction.ToggleHiddenFiles | SystemAction.HideOtherApps | SystemAction.UnhideAllApps | SystemAction.QuitFrontmostApp | SystemAction.RestartFrontmostApp | SystemAction.DismissNotifications => app_run_desktop_system_cmd(mut st, mut vs, host, act, now_ns)
+        SystemAction.WindowLeftHalf | SystemAction.WindowRightHalf | SystemAction.WindowTopHalf | SystemAction.WindowBottomHalf | SystemAction.WindowFirstThird | SystemAction.WindowCenterThird | SystemAction.WindowLastThird | SystemAction.WindowFirstTwoThirds | SystemAction.WindowCenterTwoThirds | SystemAction.WindowLastTwoThirds | SystemAction.WindowTopLeftQuarter | SystemAction.WindowTopRightQuarter | SystemAction.WindowBottomLeftQuarter | SystemAction.WindowBottomRightQuarter | SystemAction.WindowMaximize | SystemAction.WindowAlmostMaximize | SystemAction.WindowMaximizeWidth | SystemAction.WindowMaximizeHeight | SystemAction.WindowCenter | SystemAction.WindowReasonableSize | SystemAction.WindowRestore | SystemAction.WindowNextDisplay | SystemAction.WindowPreviousDisplay | SystemAction.WindowDisplayAbove | SystemAction.WindowDisplayBelow | SystemAction.WindowMakeLarger | SystemAction.WindowMakeSmaller | SystemAction.WindowMoveUp | SystemAction.WindowMoveDown | SystemAction.WindowMoveLeft | SystemAction.WindowMoveRight | SystemAction.WindowCenterHalf | SystemAction.WindowFirstFourth | SystemAction.WindowSecondFourth | SystemAction.WindowThirdFourth | SystemAction.WindowLastFourth | SystemAction.WindowFirstThreeFourths | SystemAction.WindowCenterThreeFourths | SystemAction.WindowLastThreeFourths | SystemAction.WindowTopLeftSixth | SystemAction.WindowTopCenterSixth | SystemAction.WindowTopRightSixth | SystemAction.WindowBottomLeftSixth | SystemAction.WindowBottomCenterSixth | SystemAction.WindowBottomRightSixth | SystemAction.WindowMoveToLeftEdge | SystemAction.WindowMoveToRightEdge | SystemAction.WindowMoveToTopEdge | SystemAction.WindowMoveToBottomEdge | SystemAction.WindowToggleFullscreen => app_run_window_system_action(mut st, mut vs, host, act, now_ns)
+        SystemAction.Restart | SystemAction.ShutDown | SystemAction.LogOut | SystemAction.Sleep | SystemAction.ShowDesktop | SystemAction.OpenTrash | SystemAction.SleepDisplays | SystemAction.LockScreen | SystemAction.StartScreenSaver | SystemAction.ToggleDarkMode | SystemAction.EmptyTrash => app_run_session_action(mut st, host, act, now_ns)
+    }
+}

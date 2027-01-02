@@ -312,3 +312,77 @@ static inline bool ui_win_bidi_caret_offsets(
     }
     return true;
 }
+
+typedef struct UiWinTruncSpan {
+    uint32_t start;    // first kept visual glyph index (inclusive)
+    uint32_t end;      // last kept visual glyph index (exclusive)
+    float    kept_w;   // sum of advances in [start, end)
+    bool     ell_left; // true when the ellipsis belongs on the visual left (RTL)
+} UiWinTruncSpan;
+
+// Choose the kept visual glyph slice [start, end) when a single shaped line
+// (already in UAX #9 L2 visual left-to-right order) overflows its box and must
+// fit within `avail_w` (box_w - ellipsis_adv).
+// - LTR (`base_rtl == false`): keeps a prefix from the visual left [0, end) and
+//   places the ellipsis on the right.
+// - RTL (`base_rtl == true`): keeps whole trailing visual clusters from the
+//   visual right [start, count) (the logical start of the RTL line, keeping
+//   combining marks attached to their base glyph) and places the ellipsis on
+//   the left.
+static inline UiWinTruncSpan ui_win_bidi_truncate_span(
+    const void *glyphs, size_t glyph_stride,
+    size_t cluster_off, uint32_t cluster_mask, size_t adv_off,
+    uint32_t count, float avail_w, bool base_rtl
+) {
+    UiWinTruncSpan out = {
+        .start = base_rtl ? count : 0u,
+        .end = base_rtl ? count : 0u,
+        .kept_w = 0.0f,
+        .ell_left = base_rtl,
+    };
+    if (!glyphs || count == 0u || !(avail_w > 0.0f)) return out;
+    if (glyph_stride < cluster_off + sizeof(uint32_t) || glyph_stride < adv_off + sizeof(float)) {
+        return out;
+    }
+    const uint8_t *base = (const uint8_t *)glyphs;
+    if (!base_rtl) {
+        uint32_t keep = 0u;
+        float w = 0.0f;
+        while (keep < count) {
+            float adv = 0.0f;
+            memcpy(&adv, base + (size_t)keep * glyph_stride + adv_off, sizeof(adv));
+            if (!(w + adv <= avail_w)) break;
+            w += adv;
+            keep++;
+        }
+        out.start = 0u;
+        out.end = keep;
+        out.kept_w = w;
+        return out;
+    }
+    uint32_t start = count;
+    float w = 0.0f;
+    while (start > 0u) {
+        uint32_t cl = 0u;
+        memcpy(&cl, base + (size_t)(start - 1u) * glyph_stride + cluster_off, sizeof(cl));
+        cl &= cluster_mask;
+        uint32_t j = start;
+        float cw = 0.0f;
+        while (j > 0u) {
+            uint32_t prev_cl = 0u;
+            memcpy(&prev_cl, base + (size_t)(j - 1u) * glyph_stride + cluster_off, sizeof(prev_cl));
+            if ((prev_cl & cluster_mask) != cl) break;
+            float adv = 0.0f;
+            memcpy(&adv, base + (size_t)(j - 1u) * glyph_stride + adv_off, sizeof(adv));
+            cw += adv;
+            j--;
+        }
+        if (!(w + cw <= avail_w)) break;
+        w += cw;
+        start = j;
+    }
+    out.start = start;
+    out.end = count;
+    out.kept_w = w;
+    return out;
+}

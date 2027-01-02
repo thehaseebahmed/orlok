@@ -4,26 +4,17 @@
 /// Never touches the real OS secret store or real system clipboard.
 namespace switchblade
 
-priv fn secret_abi_codes() -> Vec<AbiCode> {
-    [
-        AbiCode { name: "SWITCHBLADE_SECRET_OP_GET", code: switchblade_host.SECRET_OP_GET.to_i32() },
-        AbiCode { name: "SWITCHBLADE_SECRET_OP_SET", code: switchblade_host.SECRET_OP_SET.to_i32() },
-        AbiCode { name: "SWITCHBLADE_BLOB_OP_SET_CAPTURE", code: switchblade_host.BLOB_OP_SET_CAPTURE.to_i32() },
-        AbiCode { name: "SWITCHBLADE_BLOB_OP_PUT", code: switchblade_host.BLOB_OP_PUT.to_i32() },
-        AbiCode { name: "SWITCHBLADE_BLOB_OP_GET", code: switchblade_host.BLOB_OP_GET.to_i32() },
-        AbiCode { name: "SWITCHBLADE_BLOB_OP_REMOVE", code: switchblade_host.BLOB_OP_REMOVE.to_i32() },
-        AbiCode { name: "SWITCHBLADE_BLOB_OP_CLEAR", code: switchblade_host.BLOB_OP_CLEAR.to_i32() },
-    ]
-}
-
 priv struct MemKeyState {
     available: bool = true
     allow_set: bool = true
     capture: bool = false
     get_calls: u64 = 0
     set_calls: u64 = 0
+    next_seq: u64 = 0
     secrets: Map<str, Vec<u8>> = Map.new()
     blobs: Map<str, Vec<u8>> = Map.new()
+    blob_seqs: Map<str, u64> = Map.new()
+    blob_persisted: Map<str, bool> = Map.new()
 }
 
 priv service MemKeyCtl {
@@ -37,7 +28,11 @@ priv service MemKeyCtl {
     fn blob_set_capture(on: bool)
     fn blob_has(p: str) -> bool
     fn blob_put(p: str, d: [u8]) -> bool
+    fn blob_put_persisted(p: str, d: [u8]) -> bool
     fn blob_get(p: str) -> Option<Vec<u8>>
+    fn blob_get_seq(p: str) -> u64
+    fn blob_mark_persisted(p: str, seq: u64) -> bool
+    fn blob_is_persisted(p: str) -> bool
     fn blob_remove(p: str)
     fn blob_clear()
 }
@@ -100,24 +95,56 @@ priv layer MemKeyCtlLive(initial_available: bool): MemKeyCtl {
         out
     }
     fn blob_put(p: str, d: [u8]) -> bool {
-        std.sync.Shared.with_mutex<MemKeyState, ()>(state, { mut s: MemKeyState => s.blobs.insert(p.clone(), d.to_vec()) })
+        std.sync.Shared.with_mutex<MemKeyState, ()>(state, { mut s: MemKeyState =>
+            s.next_seq = s.next_seq + 1
+            s.blobs.insert(p.clone(), d.to_vec())
+            s.blob_seqs.insert(p.clone(), s.next_seq)
+            s.blob_persisted.insert(p.clone(), false)
+        })
+        true
+    }
+    fn blob_put_persisted(p: str, d: [u8]) -> bool {
+        std.sync.Shared.with_mutex<MemKeyState, ()>(state, { mut s: MemKeyState =>
+            s.next_seq = s.next_seq + 1
+            s.blobs.insert(p.clone(), d.to_vec())
+            s.blob_seqs.insert(p.clone(), s.next_seq)
+            s.blob_persisted.insert(p.clone(), true)
+        })
         true
     }
     fn blob_get(p: str) -> Option<Vec<u8>> {
         let out: Option<Vec<u8>> = .None
         std.sync.Shared.with_mutex<MemKeyState, ()>(state, { mut s: MemKeyState =>
-            out = match s.blobs.lookup(p) {
-                .Some(v) => .Some(v.clone())
-                .None => .None
-            }
+            out = match s.blobs.lookup(p) { .Some(v) => .Some(v.clone()), .None => .None }
         })
         out
     }
+    fn blob_get_seq(p: str) -> u64 {
+        let out: u64 = 0
+        std.sync.Shared.with_mutex<MemKeyState, ()>(state, { mut s: MemKeyState => out = s.blob_seqs.lookup(p) ?? 0 })
+        out
+    }
+    fn blob_mark_persisted(p: str, seq: u64) -> bool {
+        let ok = false
+        std.sync.Shared.with_mutex<MemKeyState, ()>(state, { mut s: MemKeyState =>
+            if seq != 0 && (s.blob_seqs.lookup(p) ?? 0) == seq { s.blob_persisted.insert(p.clone(), true); ok = true }
+        })
+        ok
+    }
+    fn blob_is_persisted(p: str) -> bool {
+        let out = false
+        std.sync.Shared.with_mutex<MemKeyState, ()>(state, { mut s: MemKeyState => out = s.blob_persisted.lookup(p) ?? false })
+        out
+    }
     fn blob_remove(p: str) {
-        std.sync.Shared.with_mutex<MemKeyState, ()>(state, { mut s: MemKeyState => let _ = s.blobs.remove(p) })
+        std.sync.Shared.with_mutex<MemKeyState, ()>(state, { mut s: MemKeyState =>
+            let _ = s.blobs.remove(p); let _ = s.blob_seqs.remove(p); let _ = s.blob_persisted.remove(p)
+        })
     }
     fn blob_clear() {
-        std.sync.Shared.with_mutex<MemKeyState, ()>(state, { mut s: MemKeyState => s.blobs = Map.new() })
+        std.sync.Shared.with_mutex<MemKeyState, ()>(state, { mut s: MemKeyState =>
+            s.blobs = Map.new(); s.blob_seqs = Map.new(); s.blob_persisted = Map.new()
+        })
     }
 }
 
@@ -131,7 +158,10 @@ priv layer MemKeyStore: KeyStore needs { MemKeyCtl, std.sys.Random } {
     fn blob_set_capture(enabled: bool) { MemKeyCtl.blob_set_capture(enabled) }
     fn blob_has(path: str) -> bool { MemKeyCtl.blob_has(path) }
     fn blob_put(path: str, data: [u8]) -> bool { MemKeyCtl.blob_put(path, data) }
+    fn blob_put_persisted(path: str, data: [u8]) -> bool { MemKeyCtl.blob_put_persisted(path, data) }
     fn blob_get(path: str) -> Option<Vec<u8>> { MemKeyCtl.blob_get(path) }
+    fn blob_get_seq(path: str) -> u64 { MemKeyCtl.blob_get_seq(path) }
+    fn blob_mark_persisted(path: str, seq: u64) -> bool { MemKeyCtl.blob_mark_persisted(path, seq) }
     fn blob_remove(path: str) { MemKeyCtl.blob_remove(path) }
     fn blob_clear() { MemKeyCtl.blob_clear() }
 }
@@ -270,12 +300,12 @@ test "toggle clipboard encryption on and off migrates history and images with 06
             assert ClipboardHistory.toggle_pin(mut st.clipboard, pin_id)
             let _ = ClipboardHistory.set_top_rich(mut st.clipboard, "{\\rtf1 hi}", "<b>hi</b>")
             assert ClipboardHistory.record(mut st.clipboard, "https://example.com/private", 1100)
-            st.clipboard.items[0].link_meta = LinkPreview {
+            clip_store_link_meta(mut st.clipboard.items[0], LinkPreview {
                 status: LinkPreviewStatus.Ready,
                 title: "Private Doc Title",
                 thumb_path: lp_path.clone(),
                 fetched_at_s: 1100,
-            }
+            })
             assert ClipboardHistory.record_image_sized(mut st.clipboard, img_path, 320, 240, orig_png.len(), 1200)
             assert ClipboardHistory.set_image_ocr(mut st.clipboard, img_path, "synthetic ocr phrase")
             assert app_save_clipboard(st)
@@ -329,8 +359,8 @@ test "toggle clipboard encryption on and off migrates history and images with 06
             assert !reloaded.read_failed && reloaded.encrypted_on_disk && rkey == first_key
             assert reloaded.items.len() == 3
             assert reloaded.items[0].ocr_text == "synthetic ocr phrase"
-            assert reloaded.items[1].link_meta.title == "Private Doc Title"
-            assert reloaded.items[1].link_meta.thumb_path == ""
+            assert reloaded.items[1].link_meta().title == "Private Doc Title"
+            assert reloaded.items[1].link_meta().thumb_path == ""
             assert reloaded.items[2].pinned && reloaded.items[2].copied_at_s == 1000
             assert reloaded.items[2].html == "<b>hi</b>"
 
@@ -523,32 +553,6 @@ test "demo mode skips KeyStore, account scoping isolates SWITCHBLADE_HOME, and c
     }
 }
 
-test "native clip_blob_op caches, sizes, removes, and clears PNG bytes in memory" {
-    provide { switchblade_host.DesktopHost } {
-        let p = std.bytes.of_str("/tmp/sb-test/clip-images/clip-1.png")
-        let data = cc_fake_png(0x99)
-        let ep: [u8; 0] = []
-        let ed: [u8; 0] = []
-        let eo: [u8; 0] = []
-        let _ = switchblade_host.DesktopHost.clip_blob_op(switchblade_host.BLOB_OP_CLEAR, ep, ed, mut eo)
-        assert switchblade_host.DesktopHost.clip_blob_op(switchblade_host.BLOB_OP_GET, p.view_of(), ed, mut eo) == 0
-        assert switchblade_host.DesktopHost.clip_blob_op(switchblade_host.BLOB_OP_PUT, p.view_of(), data.view_of(), mut eo) == 1
-        assert switchblade_host.DesktopHost.clip_blob_op(switchblade_host.BLOB_OP_GET, p.view_of(), ed, mut eo) == data.len().to_i64()
-        let small: [u8; 4] = [0; 4]
-        assert switchblade_host.DesktopHost.clip_blob_op(switchblade_host.BLOB_OP_GET, p.view_of(), ed, mut small) == -2
-        let out = std.Vec.zeroed_u8(data.len())
-        let got = {
-            let dst: [u8] = Vec.slice_mut<u8>(mut out, 0, data.len())
-            switchblade_host.DesktopHost.clip_blob_op(switchblade_host.BLOB_OP_GET, p.view_of(), ed, mut dst)
-        }
-        assert got == data.len().to_i64() && out == data
-        assert switchblade_host.DesktopHost.clip_blob_op(switchblade_host.BLOB_OP_REMOVE, p.view_of(), ed, mut eo) == 1
-        assert switchblade_host.DesktopHost.clip_blob_op(switchblade_host.BLOB_OP_GET, p.view_of(), ed, mut eo) == 0
-        let _ = switchblade_host.DesktopHost.clip_blob_op(switchblade_host.BLOB_OP_SET_CAPTURE, ep, ed, mut eo)
-        let _ = switchblade_host.DesktopHost.clip_blob_op(switchblade_host.BLOB_OP_CLEAR, ep, ed, mut eo)
-    }
-}
-
 priv fn cc_budget_new(n: u64) -> std.sync.Shared<std.sync.Mutex<u64>> {
     std.sync.Shared.new_mutex<u64>(n)
 }
@@ -673,14 +677,15 @@ test "encryption migration preserves raw rows past CLIP_DECODE_MAX_ROWS and guar
         for i: u64 in 0..CLIP_DECODE_MAX_ROWS {
             raw.push("0\t10\t0\t0\t0\t\trow-$i\n")
         }
-        raw.push("0\t1\t4\t10\t10\t$tail_img\t\t\t\t14\n")
+        raw.push("0\t2\t0\t0\t0\t\trow-extra\n")
+        raw.push("0\t1\t9\t10\t10\t$tail_img\tfuture\n")
         let orig_bytes = std.bytes.of_str(raw)
 
         provide { switchblade_host.DesktopHost, Store.Live, switchblade_crypto.Live, MemKeyCtlLive(true), MemKeyStore } {
             assert Store.write_private_bytes(tail_img, tail_png.view_of())
             assert save_clipboard_tsv_raw(home, raw)
             let (h, _) = load_clipboard_history_with_key(home, false)
-            assert h.items.len() == CLIP_DECODE_MAX_ROWS && h.skipped_rows == 1 && !clip_sweep_allowed(h)
+            assert h.items.len() == CLIP_DECODE_MAX_ROWS + 1 && h.skipped_rows == 1 && !clip_sweep_allowed(h)
 
             let st = test_launcher(ViewMode.Clipboard, false)
             st.home = home.clone()

@@ -1,6 +1,8 @@
 cask "switchblade" do
   version "@VERSION@"
   sha256 arm:          "@MACOS_SHA256@",
+         intel:        "@MACOS_SHA256@",
+         arm64_linux:  "@LINUX_SHA256@",
          x86_64_linux: "@LINUX_SHA256@"
 
   on_macos do
@@ -16,6 +18,7 @@ cask "switchblade" do
     uninstall quit: "anomaly.switchblade"
 
     zap trash: [
+      "~/.cache/switchblade",
       "~/.config/switchblade",
       "~/.local/share/switchblade",
       "~/Library/Caches/anomaly.switchblade",

@@ -1,0 +1,490 @@
+/// Quantity percentage comparisons (`400 m as % of 1.6 km` -> `25%`, `16 GiB as % of 64 GiB` -> `25%`)
+/// and unit-bearing variadic aggregates (`sum`, `avg`/`average`/`mean`, `median`, `min`, `max`, plus
+/// optional trailing `in`/`to <unit>`). Covers strictly multiplicative physical and CSS units while
+/// leaving unitless calls, attached calculator magnitude suffixes, temperatures, and currencies out.
+namespace switchblade
+
+/// Maximum nesting depth for unit aggregate calls such as `sum(min(...), max(...))`.
+priv const CONV_AGG_MAX_DEPTH: u64 = 16
+
+/// Threshold above which aggregate output switches to scientific notation (matching `format_calc_number`).
+priv const CONV_AGG_SCI_MIN: f64 = 1_000_000_000_000_000.0
+
+priv struct ConvAggQty {
+    value: f64,
+    unit: ConvUnit,
+    src_name: str,
+    bare_m_only: bool,
+    all_attached_mag: bool,
+}
+
+@budget(max_heap_allocs: 0)
+priv fn conv_agg_is_multiplicative(u: ConvUnit) -> bool {
+    !(u.kind is ConvKind.Temp || u.kind is ConvKind.Money || u.kind is ConvKind.Crypto)
+        && u.shift == 0.0
+        && u.scale > 0.0
+        && is_finite_f64(u.scale)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn conv_agg_is_yr_mo(u: ConvUnit) -> bool {
+    u.kind is ConvKind.Time && (u.label == "yr" || u.label == "mo")
+}
+
+@budget(max_heap_allocs: 0)
+priv fn conv_agg_clean_zero(v: f64) -> f64 {
+    if v == 0.0 { 0.0 } else { v }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn conv_agg_is_char_boundary(s: str, at: u64) -> bool {
+    at == 0 || at == s.len() || (at < s.len() && (s.byte(at) & 0xC0) != 0x80)
+}
+
+/// Slice `raw` at byte offsets computed from `lower`, returning `""` whenever lowercasing changed
+/// byte lengths or a boundary would split a multi-byte UTF-8 sequence.
+priv fn conv_agg_raw_slice(raw: str, lower: str, start: u64, end: u64) -> str {
+    if raw.len() == lower.len()
+        && start <= end
+        && end <= raw.len()
+        && conv_agg_is_char_boundary(raw, start)
+        && conv_agg_is_char_boundary(raw, end)
+    {
+        raw[start..end]
+    } else {
+        ""
+    }
+}
+
+priv fn conv_agg_format(x: f64) -> str {
+    if x == 0.0 { return "0" }
+    if x.abs() > CONV_AGG_SCI_MIN { return fmt_sci(x, 6) }
+    conv_format(x)
+}
+
+/// Match a variadic aggregate function name followed by optional ASCII spaces and `(` at `at`,
+/// returning `(kind, after_open_paren)`.
+@budget(max_heap_allocs: 0)
+priv fn conv_agg_head(s: str, at: u64) -> Option<(CalcFn, u64)> {
+    let n = s.len()
+    if at >= n { return .None }
+    let b = std.text.ascii_lower(s.byte(at))
+    if b != 's' && b != 'a' && b != 'm' { return .None }
+    let end = std.text.skip_bytes(s, at, std.text.is_ascii_alpha)
+    let len = end - at
+    if len < 3 || len > 7 { return .None }
+    let fk = calc_fn_from_word(s[at..end]) ?? return .None
+    if !calc_fn_is_variadic(fk) { return .None }
+    let open = std.text.skip_bytes(s, end, std.text.is_ascii_space)
+    if open >= n || s.byte(open) != '(' { return .None }
+    .Some((fk, open + 1))
+}
+
+/// Allocation-free entry guard for `eval_convert_in` on unit aggregate calls.
+@budget(max_heap_allocs: 0)
+priv fn conv_agg_start(query: str, lead: u64) -> bool {
+    conv_agg_head(query, lead) is .Some
+}
+
+/// Byte offset of the `)` matching the `(` immediately before `from`.
+@budget(max_heap_allocs: 0)
+priv fn conv_agg_find_close(s: str, from: u64) -> Option<u64> {
+    let n = s.len()
+    let depth: u64 = 1
+    let i = from
+    while i < n {
+        let b = s.byte(i)
+        if b == '(' {
+            depth = depth + 1
+        } else if b == ')' {
+            depth = depth - 1
+            if depth == 0 { return .Some(i) }
+        }
+        i = i + 1
+    }
+    .None
+}
+
+/// Convert `value` between two compatible multiplicative units, preserving exact 12:1 `yr`/`mo`
+/// and avoiding spurious overflow/underflow in the intermediate base unit.
+@budget(max_heap_allocs: 0)
+priv fn conv_agg_convert_val(value: f64, from: ConvUnit, to: ConvUnit) -> Option<f64> {
+    if !is_finite_f64(value) { return .None }
+    if value == 0.0 { return .Some(0.0) }
+    if from.label == to.label { return .Some(value) }
+    if conv_agg_is_yr_mo(from) && conv_agg_is_yr_mo(to) {
+        let out = if from.label == "yr" { value * 12.0 } else { value / 12.0 }
+        return if is_finite_f64(out) { .Some(conv_agg_clean_zero(out)) } else { .None }
+    }
+    let base = value * from.scale
+    if is_finite_f64(base) && base != 0.0 {
+        let out = base / to.scale
+        return if is_finite_f64(out) { .Some(conv_agg_clean_zero(out)) } else { .None }
+    }
+    let out = value * (from.scale / to.scale)
+    if is_finite_f64(out) { .Some(conv_agg_clean_zero(out)) } else { .None }
+}
+
+/// Compute `(a / b) * 100` for two compatible multiplicative quantities without overflowing on
+/// large same-scale inputs such as `1e308 km as % of 1e308 km`.
+@budget(max_heap_allocs: 0)
+priv fn conv_agg_ratio_pct(a: ConvAggQty, b: ConvAggQty) -> Option<f64> {
+    if !is_finite_f64(a.value) || !is_finite_f64(b.value) || b.value == 0.0 { return .None }
+    if a.value == 0.0 { return .Some(0.0) }
+    let ratio: f64 = if a.unit.label == b.unit.label {
+        a.value / b.value
+    } else {
+        let (sa, sb): (f64, f64) = if conv_agg_is_yr_mo(a.unit) && conv_agg_is_yr_mo(b.unit) {
+            (if a.unit.label == "yr" { 12.0 } else { 1.0 }, if b.unit.label == "yr" { 12.0 } else { 1.0 })
+        } else {
+            (a.unit.scale, b.unit.scale)
+        }
+        let ab = a.value * sa
+        let bb = b.value * sb
+        if is_finite_f64(ab) && ab != 0.0 && is_finite_f64(bb) && bb != 0.0 {
+            ab / bb
+        } else {
+            let sr = sa / sb
+            let vr = a.value / b.value
+            if is_finite_f64(vr) && vr != 0.0 { vr * sr } else { (a.value * sr) / b.value }
+        }
+    }
+    if !is_finite_f64(ratio) { return .None }
+    let pct = ratio * 100.0
+    if !is_finite_f64(pct) { return .None }
+    .Some(conv_agg_clean_zero(pct))
+}
+
+/// Scan one unit-bearing argument (a nested aggregate call, or one or more `<num> <unit>` terms
+/// joined by `+`/`-` or juxtaposition) starting at `start`, returning the offset of the following
+/// `,` or `)`. Scanning numbers with `conv_parse_number_in` keeps decimal and grouping commas
+/// (`1,5 km`, `1,000 m`) intact while still splitting tight pairs like `10 m2,20 m2`.
+priv fn conv_agg_scan_arg_end(lower: str, start: u64, style: NumberStyle) -> Option<u64> {
+    let n = lower.len()
+    if start >= n { return .None }
+    if conv_agg_head(lower, start) is .Some((_, inner)) {
+        let close = conv_agg_find_close(lower, inner) ?? return .None
+        let after = skip_spaces(lower, close + 1)
+        if after < n && (lower.byte(after) == ',' || lower.byte(after) == ')') {
+            return .Some(after)
+        }
+        return .None
+    }
+    let pos = start
+    while pos < n {
+        let num = conv_parse_number_in(lower, pos, style) ?? return .None
+        let u_at = skip_spaces(lower, num.end)
+        let u = conv_parse_unit_token(lower, u_at) ?? return .None
+        let after = skip_spaces(lower, u.end)
+        if after >= n { return .None }
+        let b = lower.byte(after)
+        if b == ',' || b == ')' { return .Some(after) }
+        pos = if b == '+' || b == '-' { skip_spaces(lower, after + 1) } else { after }
+    }
+    .None
+}
+
+/// Split the comma-separated argument list starting right after `(` into trimmed `(start, end)`
+/// byte spans, returning `(spans, after_close_paren)`. Rejects empty lists and stray commas.
+priv fn conv_agg_split_args(lower: str, inner: u64, style: NumberStyle) -> Option<(Vec<(u64, u64)>, u64)> {
+    let n = lower.len()
+    let spans: Vec<(u64, u64)> = []
+    let pos = skip_spaces(lower, inner)
+    while pos < n {
+        let delim = conv_agg_scan_arg_end(lower, pos, style) ?? return .None
+        let end = std.text.rskip_bytes(lower, delim, std.text.is_ascii_space)
+        if end <= pos { return .None }
+        spans.push((pos, end))
+        if lower.byte(delim) == ')' {
+            return .Some((spans, delim + 1))
+        }
+        pos = skip_spaces(lower, delim + 1)
+    }
+    .None
+}
+
+/// Parse a whole trimmed single or compound/combined multiplicative quantity (`45 min`, `1h 30m`,
+/// `2 lb 8 oz`, `1 km + 200 m`).
+priv fn conv_agg_parse_qty_whole(raw: str, lower: str, rates: RateTable, time_ctx: bool, css_ctx: bool, style: NumberStyle) -> Option<ConvAggQty> {
+    if lower.len() == 0 { return .None }
+    let first = conv_expr_parse_qty(raw, lower, 0, rates, time_ctx, css_ctx, style) ?? return .None
+    if !is_finite_f64(first.value) || !conv_agg_is_multiplicative(first.unit) { return .None }
+    if skip_spaces(lower, first.end) == lower.len() {
+        return .Some(ConvAggQty {
+            value: first.value,
+            unit: first.unit,
+            src_name: first.src_name,
+            bare_m_only: first.bare_m_as_min,
+            all_attached_mag: first.attached_mag,
+        })
+    }
+    let is_yr_mo = conv_agg_is_yr_mo(first.unit)
+    let retry_css = !css_ctx && first.src_name == "pt"
+    if conv_expr_parse_combined_from(raw, lower, rates, move first, is_yr_mo, style) is .Some(hit) {
+        if conv_agg_is_multiplicative(hit.unit) && is_finite_f64(hit.value) {
+            return .Some(ConvAggQty {
+                value: hit.value,
+                unit: hit.unit,
+                src_name: hit.src_name,
+                bare_m_only: false,
+                all_attached_mag: hit.all_attached_mag,
+            })
+        }
+    }
+    if retry_css {
+        let css_first = conv_expr_parse_qty(raw, lower, 0, rates, false, true, style) ?? return .None
+        let hit = conv_expr_parse_combined_from(raw, lower, rates, move css_first, false, style) ?? return .None
+        if conv_agg_is_multiplicative(hit.unit) && is_finite_f64(hit.value) {
+            return .Some(ConvAggQty {
+                value: hit.value,
+                unit: hit.unit,
+                src_name: hit.src_name,
+                bare_m_only: false,
+                all_attached_mag: hit.all_attached_mag,
+            })
+        }
+    }
+    .None
+}
+
+priv fn conv_agg_parse_arg(raw: str, lower: str, rates: RateTable, time_ctx: bool, css_ctx: bool, style: NumberStyle, depth: u64) -> Option<ConvAggQty> {
+    if conv_agg_head(lower, 0) is .Some {
+        return conv_agg_parse_call(raw, lower, rates, time_ctx, css_ctx, style, depth + 1)
+    }
+    conv_agg_parse_qty_whole(raw, lower, rates, time_ctx, css_ctx, style)
+}
+
+/// Apply a variadic aggregate to a non-empty list of finite values already normalized to one unit.
+priv fn conv_agg_reduce(fk: CalcFn, mut vals: Vec<f64>) -> Option<f64> {
+    let n = vals.len()
+    if n == 0 { return .None }
+    if fk is CalcFn.Median { return calc_median(mut vals) }
+    let first = vals[0]
+    if fk is CalcFn.Min {
+        let lo = first
+        for i in 1..n { lo = std.num.min(lo, vals[i]) }
+        return .Some(conv_agg_clean_zero(lo))
+    }
+    if fk is CalcFn.Max {
+        let hi = first
+        for i in 1..n { hi = std.num.max(hi, vals[i]) }
+        return .Some(conv_agg_clean_zero(hi))
+    }
+    let acc = first
+    let scale = first.abs()
+    let lo = first
+    let hi = first
+    for i in 1..n {
+        let v = vals[i]
+        lo = std.num.min(lo, v)
+        hi = std.num.max(hi, v)
+        scale = std.num.max(scale, v.abs())
+        let next = acc + v
+        if !is_finite_f64(next) { return .None }
+        acc = calc_snap_zero(next, scale)
+        if acc == 0.0 { scale = 0.0 }
+    }
+    if fk is CalcFn.Avg {
+        let raw_avg = acc / n.to_f64()
+        if !is_finite_f64(raw_avg) { return .None }
+        // Keep the arithmetic mean inside [min, max] despite 1-ULP rounding on equal values.
+        return .Some(conv_agg_clean_zero(std.num.clamp(raw_avg, lo, hi)))
+    }
+    .Some(conv_agg_clean_zero(acc))
+}
+
+priv fn conv_agg_eval_from(
+    fk: CalcFn,
+    raw: str,
+    lower: str,
+    spans: Vec<(u64, u64)>,
+    move first: ConvAggQty,
+    rates: RateTable,
+    style: NumberStyle,
+    depth: u64,
+) -> Option<ConvAggQty> {
+    let kind = first.unit.kind
+    let time_ctx = kind is ConvKind.Time
+    let css_ctx = kind is ConvKind.Css
+    let has_clear_time = time_ctx && !first.bare_m_only
+    let all_attached_mag = first.all_attached_mag
+    let vals: Vec<f64> = [first.value]
+    for i in 1..spans.len() {
+        let (s, e) = spans[i]
+        let sub_lower = lower[s..e]
+        let sub_raw = conv_agg_raw_slice(raw, lower, s, e)
+        let q = conv_agg_parse_arg(sub_raw, sub_lower, rates, time_ctx, css_ctx, style, depth) ?? return .None
+        if q.unit.kind != kind { return .None }
+        if time_ctx && !q.bare_m_only { has_clear_time = true }
+        all_attached_mag = all_attached_mag && q.all_attached_mag
+        let v = conv_agg_convert_val(q.value, q.unit, first.unit) ?? return .None
+        vals.push(v)
+    }
+    if time_ctx && !has_clear_time { return .None }
+    let out = conv_agg_reduce(fk, mut vals) ?? return .None
+    .Some(ConvAggQty {
+        value: out,
+        unit: first.unit,
+        src_name: first.src_name,
+        bare_m_only: false,
+        all_attached_mag,
+    })
+}
+
+/// Parse and evaluate a complete trimmed unit aggregate call `fn(arg1, arg2, ...)` in the first
+/// argument's unit, honoring `time_ctx` (bare `m` as minutes) and `css_ctx` (`pt` as CSS points).
+priv fn conv_agg_parse_call(
+    raw: str,
+    lower: str,
+    rates: RateTable,
+    time_ctx: bool,
+    css_ctx: bool,
+    style: NumberStyle,
+    depth: u64,
+) -> Option<ConvAggQty> {
+    if depth > CONV_AGG_MAX_DEPTH { return .None }
+    let (fk, inner) = conv_agg_head(lower, 0) ?? return .None
+    let (spans, after_close) = conv_agg_split_args(lower, inner, style) ?? return .None
+    if skip_spaces(lower, after_close) != lower.len() { return .None }
+    let min_args: u64 = if fk is CalcFn.Min || fk is CalcFn.Max { 2 } else { 1 }
+    if spans.len() < min_args { return .None }
+    let (s0, e0) = spans[0]
+    let first_lower = lower[s0..e0]
+    let first_raw = conv_agg_raw_slice(raw, lower, s0, e0)
+    let first = conv_agg_parse_arg(first_raw, first_lower, rates, time_ctx, css_ctx, style, depth) ?? return .None
+    let retry_css = !css_ctx && first.src_name == "pt"
+    if conv_agg_eval_from(fk, raw, lower, spans, move first, rates, style, depth) is .Some(hit) {
+        return .Some(hit)
+    }
+    if retry_css {
+        let css_first = conv_agg_parse_arg(first_raw, first_lower, rates, false, true, style, depth) ?? return .None
+        return conv_agg_eval_from(fk, raw, lower, spans, move css_first, rates, style, depth)
+    }
+    .None
+}
+
+/// Entry point for `conv_parse_expr_query` when an aggregate call carries an explicit target unit
+/// (`avg(45 min, 1 h) in s`, `sum(1 km, 200 m) to m`).
+priv fn conv_agg_parse_for_target(raw_lhs: str, lhs: str, rates: RateTable, dst_text: str, style: NumberStyle) -> Option<ConvAggQty> {
+    if !(conv_agg_head(lhs, 0) is .Some) { return .None }
+    let dst_hit = conv_lookup_with(dst_text, rates)
+    let dst_is_time = match dst_hit { .Some(u) => u.kind is ConvKind.Time, .None => false }
+    let dst_is_css = match dst_hit { .Some(u) => u.kind is ConvKind.Css, .None => false }
+    conv_agg_parse_call(raw_lhs, lhs, rates, dst_is_time, dst_is_css, style, 0)
+}
+
+/// Evaluate a targetless unit aggregate query (`avg(45 min, 1 h)` -> `52.5 min`). Skips calls where
+/// every term is an attached calculator magnitude suffix (`sum(5m, 2m)`) so `eval_calc` stays sole owner.
+priv fn conv_eval_agg(raw: str, lower: str, rates: RateTable, style: NumberStyle) -> Option<ConvertAnswer> {
+    if !(conv_agg_head(lower, 0) is .Some) { return .None }
+    let raw_in = conv_agg_raw_slice(raw, lower, 0, lower.len())
+    let res = conv_agg_parse_call(raw_in, lower, rates, false, false, style, 0) ?? return .None
+    if res.all_attached_mag { return .None }
+    let copy_text = conv_agg_format(res.value)
+    let title = "${conv_display_num(copy_text, style)} ${res.unit.label}"
+    .Some(ConvertAnswer { title, subtitle: raw.clone(), copy_text, category: "Convert", note: "" })
+}
+
+/// Match ASCII `word` at `at` in `s[0..end]` followed by at least one ASCII space, returning the
+/// offset of the next non-space byte (or `0` on mismatch).
+@budget(max_heap_allocs: 0)
+priv fn conv_agg_match_word(s: str, at: u64, end: u64, word: str) -> u64 {
+    let wlen = word.len()
+    if at + wlen >= end { return 0 }
+    for k in 0..wlen {
+        if s.byte(at + k) != word.byte(k) { return 0 }
+    }
+    if !std.text.is_ascii_space(s.byte(at + wlen)) { return 0 }
+    let next = std.text.skip_bytes(s, at + wlen, std.text.is_ascii_space)
+    if next < end { next } else { 0 }
+}
+
+/// Match `<pct> of ` (`%`, `percent`, or `percentage`) at `at` in `lower[0..end]`, returning the
+/// start offset of the right-hand operand (or `0` on mismatch).
+priv fn conv_agg_match_pct_of(lower: str, at: u64, end: u64) -> u64 {
+    let pw = calc_pct_word_len(lower[0..end], at)
+    if pw == 0 || at + pw >= end || !std.text.is_ascii_space(lower.byte(at + pw)) { return 0 }
+    let of_at = std.text.skip_bytes(lower, at + pw, std.text.is_ascii_space)
+    conv_agg_match_word(lower, of_at, end, "of")
+}
+
+/// Find a top-level `as [a] <pct> of` or `is what <pct> of` connector in `lower[0..end]` without
+/// collapsing whitespace, preserving exact byte offsets for case-sensitive `raw` unit tokens.
+priv fn conv_agg_find_pct_sep(lower: str, end: u64) -> Option<(u64, u64)> {
+    let depth: u64 = 0
+    let i: u64 = 0
+    while i < end {
+        let b = lower.byte(i)
+        if b == '(' {
+            depth = depth + 1
+            i = i + 1
+            continue
+        }
+        if b == ')' {
+            if depth == 0 { return .None }
+            depth = depth - 1
+            i = i + 1
+            continue
+        }
+        if depth == 0 && i > 0 && std.text.is_ascii_space(b) {
+            let w = std.text.skip_bytes(lower, i, std.text.is_ascii_space)
+            if w >= end { break () }
+            let wb = lower.byte(w)
+            let pct_at: u64 = if wb == 'a' {
+                let after_as = conv_agg_match_word(lower, w, end, "as")
+                if after_as > 0 {
+                    let after_a = conv_agg_match_word(lower, after_as, end, "a")
+                    if after_a > 0 { after_a } else { after_as }
+                } else {
+                    0
+                }
+            } else if wb == 'i' {
+                let after_is = conv_agg_match_word(lower, w, end, "is")
+                if after_is > 0 { conv_agg_match_word(lower, after_is, end, "what") } else { 0 }
+            } else {
+                0
+            }
+            if pct_at > 0 {
+                let rhs_start = conv_agg_match_pct_of(lower, pct_at, end)
+                if rhs_start > 0 {
+                    let lhs_end = std.text.rskip_bytes(lower, w, std.text.is_ascii_space)
+                    if lhs_end > 0 { return .Some((lhs_end, rhs_start)) }
+                }
+            }
+            i = w
+            continue
+        }
+        i = i + 1
+    }
+    .None
+}
+
+/// Evaluate `<quantity> as % of <quantity>` (and sibling `as [a] percent[age] of` /
+/// `is what %|percent[age] of` phrasings, with an optional trailing `?`).
+priv fn conv_eval_qty_pct(raw: str, lower: str, rates: RateTable, style: NumberStyle) -> Option<ConvertAnswer> {
+    if !lower.contains("of") { return .None }
+    let end = if lower.len() > 0 && lower.byte(lower.len() - 1) == '?' {
+        std.text.rskip_bytes(lower, lower.len() - 1, std.text.is_ascii_space)
+    } else {
+        lower.len()
+    }
+    let (lhs_end, rhs_start) = conv_agg_find_pct_sep(lower, end) ?? return .None
+    let lhs_lower = lower[0..lhs_end]
+    let rhs_lower = lower[rhs_start..end]
+    let lhs_raw = conv_agg_raw_slice(raw, lower, 0, lhs_end)
+    let rhs_raw = conv_agg_raw_slice(raw, lower, rhs_start, end)
+    let lhs = conv_agg_parse_arg(lhs_raw, lhs_lower, rates, false, false, style, 0) ?? return .None
+    let time_ctx = lhs.unit.kind is ConvKind.Time
+    let css_ctx = lhs.unit.kind is ConvKind.Css
+    let rhs = conv_agg_parse_arg(rhs_raw, rhs_lower, rates, time_ctx, css_ctx, style, 0) ?? return .None
+    if lhs.unit.kind != rhs.unit.kind && lhs.src_name == "pt" && rhs.unit.kind is ConvKind.Css {
+        lhs = conv_agg_parse_arg(lhs_raw, lhs_lower, rates, false, true, style, 0) ?? return .None
+    }
+    if lhs.unit.kind != rhs.unit.kind { return .None }
+    if lhs.all_attached_mag && rhs.all_attached_mag { return .None }
+    let pct = conv_agg_ratio_pct(lhs, rhs) ?? return .None
+    let num = format_calc_number(pct)
+    let copy_text = "${num}%"
+    let title = "${conv_display_num(num, style)}%"
+    .Some(ConvertAnswer { title, subtitle: raw.clone(), copy_text, category: "Convert", note: "" })
+}

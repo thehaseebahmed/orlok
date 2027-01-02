@@ -42,8 +42,99 @@ priv fn conv_match_data(name: str) -> Option<ConvUnit> {
     }
 }
 
-/// Map explicit mixed-case bit symbols from the original un-lowercased token to their canonical
-/// bit unit name. All-lowercase (`mb`, `mib`) and capital-B (`MB`, `MiB`, `kB`) forms stay bytes.
+/// Partial target unit prefixes for `ConvKind.DataRate`. Byte-rate spellings come first to match
+/// `CONV_PFX_DATA`; exact data-size tokens are excluded by `conv_data_rate_prefix`.
+priv const CONV_PFX_DATA_RATE: [(str, str); 27] = [
+    ("tb/s", "tb/s"), ("gb/s", "gb/s"), ("mb/s", "mb/s"), ("kb/s", "kb/s"), ("b/s", "b/s"),
+    ("gib/s", "gib/s"), ("mib/s", "mib/s"), ("kib/s", "kib/s"), ("tib/s", "tib/s"),
+    ("tbps", "tbps"), ("gbps", "gbps"), ("mbps", "mbps"), ("kbps", "kbps"), ("bps", "bps"),
+    ("kibps", "kibps"), ("mibps", "mibps"), ("gibps", "gibps"), ("tibps", "tibps"),
+    ("bit/s", "bit/s"), ("kbit/s", "kbit/s"), ("mbit/s", "mbit/s"), ("gbit/s", "gbit/s"), ("tbit/s", "tbit/s"),
+    ("kibit/s", "kibit/s"), ("mibit/s", "mibit/s"), ("gibit/s", "gibit/s"), ("tibit/s", "tibit/s"),
+]
+
+/// Build a `ConvKind.DataRate` unit by reusing the matching `ConvKind.Data` byte factor (base: 1 B/s).
+@budget(max_heap_allocs: 0)
+priv fn conv_data_rate_from(data_key: str, move label: str) -> Option<ConvUnit> {
+    let u = conv_match_data(data_key) ?? return .None
+    .Some(conv_scale(ConvKind.DataRate, u.scale, label))
+}
+
+/// Allocation-free lookup for lowercase data-rate unit names (base unit: 1 byte/s = 8 bits/s).
+/// Slashed `*b/s` follows `conv_match_data` (lowercase stays bytes/s; mixed-case `Mb/s` maps to
+/// `mbit/s` via `conv_case_bit_unit`), while `*bps` defaults to bits/s (`MBps` maps to `mb/s`).
+@budget(max_heap_allocs: 0)
+priv fn conv_match_data_rate(name: str) -> Option<ConvUnit> {
+    match name {
+        "b/s" => conv_data_rate_from("b", "B/s")
+        "kb/s" => conv_data_rate_from("kb", "KB/s")
+        "mb/s" => conv_data_rate_from("mb", "MB/s")
+        "gb/s" => conv_data_rate_from("gb", "GB/s")
+        "tb/s" => conv_data_rate_from("tb", "TB/s")
+        "kib/s" => conv_data_rate_from("kib", "KiB/s")
+        "mib/s" => conv_data_rate_from("mib", "MiB/s")
+        "gib/s" => conv_data_rate_from("gib", "GiB/s")
+        "tib/s" => conv_data_rate_from("tib", "TiB/s")
+        "bps" => conv_data_rate_from("bit", "bps")
+        "kbps" => conv_data_rate_from("kbit", "kbps")
+        "mbps" => conv_data_rate_from("mbit", "Mbps")
+        "gbps" => conv_data_rate_from("gbit", "Gbps")
+        "tbps" => conv_data_rate_from("tbit", "Tbps")
+        "kibps" => conv_data_rate_from("kibit", "Kibps")
+        "mibps" => conv_data_rate_from("mibit", "Mibps")
+        "gibps" => conv_data_rate_from("gibit", "Gibps")
+        "tibps" => conv_data_rate_from("tibit", "Tibps")
+        "bit/s" => conv_data_rate_from("bit", "bit/s")
+        "kbit/s" => conv_data_rate_from("kbit", "kbit/s")
+        "mbit/s" => conv_data_rate_from("mbit", "Mbit/s")
+        "gbit/s" => conv_data_rate_from("gbit", "Gbit/s")
+        "tbit/s" => conv_data_rate_from("tbit", "Tbit/s")
+        "kibit/s" => conv_data_rate_from("kibit", "Kibit/s")
+        "mibit/s" => conv_data_rate_from("mibit", "Mibit/s")
+        "gibit/s" => conv_data_rate_from("gibit", "Gibit/s")
+        "tibit/s" => conv_data_rate_from("tibit", "Tibit/s")
+        _ => .None
+    }
+}
+
+/// Partial target prefix lookup for `ConvKind.DataRate`. Rejects complete data-size names so
+/// `100 Mbps to MB` or `100 Mbps to Mb` stays invalid instead of auto-completing to a rate.
+@budget(max_heap_allocs: 0)
+priv fn conv_data_rate_prefix(raw: str) -> Option<ConvUnit> {
+    if conv_match_data(raw) is .Some { return .None }
+    conv_prefix_match_in(CONV_PFX_DATA_RATE, raw)
+}
+
+/// Natural default counterpart for bare data-rate units: bit rates pair with matching byte rates,
+/// decimal byte rates pair with `*bps`, and binary byte rates pair with decimal byte rates.
+@budget(max_heap_allocs: 0)
+priv fn conv_data_rate_counterpart(label: str) -> Option<ConvUnit> {
+    match label {
+        "bps" | "bit/s" => conv_match_data_rate("b/s")
+        "kbps" | "kbit/s" => conv_match_data_rate("kb/s")
+        "Mbps" | "Mbit/s" => conv_match_data_rate("mb/s")
+        "Gbps" | "Gbit/s" => conv_match_data_rate("gb/s")
+        "Tbps" | "Tbit/s" => conv_match_data_rate("tb/s")
+        "Kibps" | "Kibit/s" => conv_match_data_rate("kib/s")
+        "Mibps" | "Mibit/s" => conv_match_data_rate("mib/s")
+        "Gibps" | "Gibit/s" => conv_match_data_rate("gib/s")
+        "Tibps" | "Tibit/s" => conv_match_data_rate("tib/s")
+        "B/s" => conv_match_data_rate("bps")
+        "KB/s" => conv_match_data_rate("kbps")
+        "MB/s" => conv_match_data_rate("mbps")
+        "GB/s" => conv_match_data_rate("gbps")
+        "TB/s" => conv_match_data_rate("tbps")
+        "KiB/s" => conv_match_data_rate("kb/s")
+        "MiB/s" => conv_match_data_rate("mb/s")
+        "GiB/s" => conv_match_data_rate("gb/s")
+        "TiB/s" => conv_match_data_rate("tb/s")
+        _ => .None
+    }
+}
+
+/// Map case-sensitive symbols from the original un-lowercased token to their canonical lookup key:
+/// mixed-case bit sizes and rates (`Mb`, `Mb/s`, `Mb/`), capital-B `*Bps` byte rates (`MBps`,
+/// leaving all-caps `MBPS` as bits/s), and `mJ` (kept unmatched so millijoules never read as `MJ`).
 @budget(max_heap_allocs: 0)
 priv fn conv_case_bit_unit(raw: str) -> Option<str> {
     match raw {
@@ -55,8 +146,44 @@ priv fn conv_case_bit_unit(raw: str) -> Option<str> {
         "Mib" => .Some("mibit")
         "Gib" => .Some("gibit")
         "Tib" => .Some("tibit")
+        "Kb/s" => .Some("kbit/s")
+        "Mb/s" => .Some("mbit/s")
+        "Gb/s" => .Some("gbit/s")
+        "Tb/s" => .Some("tbit/s")
+        "Kib/s" => .Some("kibit/s")
+        "Mib/s" => .Some("mibit/s")
+        "Gib/s" => .Some("gibit/s")
+        "Tib/s" => .Some("tibit/s")
+        "Kb/" => .Some("kbit/")
+        "Mb/" => .Some("mbit/")
+        "Gb/" => .Some("gbit/")
+        "Tb/" => .Some("tbit/")
+        "Kib/" => .Some("kibit/")
+        "Mib/" => .Some("mibit/")
+        "Gib/" => .Some("gibit/")
+        "Tib/" => .Some("tibit/")
+        "Bps" => .Some("b/s")
+        "kBps" | "KBps" => .Some("kb/s")
+        "MBps" => .Some("mb/s")
+        "GBps" => .Some("gb/s")
+        "TBps" => .Some("tb/s")
+        "KiBps" => .Some("kib/s")
+        "MiBps" => .Some("mib/s")
+        "GiBps" => .Some("gib/s")
+        "TiBps" => .Some("tib/s")
+        "mJ" => .Some("mJ")
         _ => .None
     }
+}
+
+/// Apply `conv_case_bit_unit` to target tokens only for case-sensitive unit families so unrelated
+/// prefixes such as `100 usd to Gb` (`GBP`) remain unchanged.
+@budget(max_heap_allocs: 0)
+priv fn conv_case_target_name(kind: ConvKind, raw: str, move fallback: str) -> str {
+    if kind is ConvKind.Data || kind is ConvKind.DataRate || kind is ConvKind.Energy {
+        if conv_case_bit_unit(raw) is .Some(mapped) { return mapped }
+    }
+    fallback
 }
 
 /// Natural default counterpart for bare data units: decimal/binary bytes pair with each other,
@@ -86,17 +213,247 @@ priv fn conv_data_counterpart(label: str, value: f64) -> Option<ConvUnit> {
     }
 }
 
-/// Parse compound imperial height like `"5ft 10in"` or `"5'10\""`, optionally followed by a
-/// connector and target length unit (e.g. `"5 ft 11 in to cm"`, `"5'11\" -> mm"`). Bare and
-/// half-typed connector tails keep the rounded-centimetre height card; an explicit target
+/// Partial target unit prefixes for `ConvKind.Angle`.
+priv const CONV_PFX_ANGLE: [(str, str); 4] = [
+    ("degrees", "deg"), ("deg", "deg"), ("radians", "rad"), ("rad", "rad"),
+]
+
+/// Partial target unit prefixes for `ConvKind.Energy`. Exact power unit names are excluded by
+/// `conv_energy_prefix` so `1 kWh to kW` and `1 kWh to W` never auto-complete to energy units.
+priv const CONV_PFX_ENERGY: [(str, str); 15] = [
+    ("joules", "j"), ("kilojoules", "kj"), ("kj", "kj"),
+    ("megajoules", "mj"), ("mj", "mj"),
+    ("wh", "wh"), ("watthours", "wh"), ("watt hours", "wh"),
+    ("kwh", "kwh"), ("kilowatthours", "kwh"), ("kilowatt hours", "kwh"),
+    ("kilocalories", "kcal"), ("kcal", "kcal"), ("calories", "cal"), ("cal", "cal"),
+]
+
+/// Partial target unit prefixes for `ConvKind.Power`.
+priv const CONV_PFX_POWER: [(str, str); 3] = [
+    ("watts", "w"), ("kilowatts", "kw"), ("kw", "kw"),
+]
+
+/// Partial target unit prefixes for `ConvKind.Pressure`.
+priv const CONV_PFX_PRESSURE: [(str, str); 14] = [
+    ("pascals", "pa"), ("pa", "pa"),
+    ("hectopascals", "hpa"), ("hpa", "hpa"),
+    ("kilopascals", "kpa"), ("kpa", "kpa"),
+    ("millibars", "mbar"), ("mbar", "mbar"),
+    ("bars", "bar"),
+    ("atmospheres", "atm"), ("atm", "atm"),
+    ("psi", "psi"), ("mmhg", "mmhg"), ("inhg", "inhg"),
+]
+
+/// Partial target prefix lookup for `ConvKind.Energy`, rejecting complete power unit words so
+/// energy and power never cross-convert without a duration.
+@budget(max_heap_allocs: 0)
+priv fn conv_energy_prefix(raw: str) -> Option<ConvUnit> {
+    match raw {
+        "w" | "kw" | "watt" | "watts" | "kilowatt" | "kilowatts" => .None
+        _ => conv_prefix_match_in(CONV_PFX_ENERGY, raw)
+    }
+}
+
+/// Partial target unit prefixes for `ConvKind.Area`.
+priv const CONV_PFX_AREA: [(str, str); 26] = [
+    ("acres", "acre"), ("hectares", "ha"), ("ha", "ha"),
+    ("sqm", "sqm"), ("sq m", "sqm"), ("m2", "sqm"), ("m²", "sqm"),
+    ("square meters", "sqm"), ("square metres", "sqm"),
+    ("sqkm", "sqkm"), ("sq km", "sqkm"), ("km2", "sqkm"), ("km²", "sqkm"),
+    ("square kilometers", "sqkm"), ("square kilometres", "sqkm"),
+    ("sqft", "sqft"), ("sq ft", "sqft"), ("ft2", "sqft"), ("ft²", "sqft"),
+    ("square feet", "sqft"), ("square foot", "sqft"),
+    ("sqmi", "sqmi"), ("sq mi", "sqmi"), ("mi2", "sqmi"), ("mi²", "sqmi"),
+    ("square miles", "sqmi"),
+]
+
+/// Allocation-free lookup for angle, energy, power, pressure, area, short/long ton, data, and
+/// data-rate units. `cal` is the thermochemical small calorie (4.184 J); `kcal` is 4184 J.
+/// Pressure uses exact SI/conventional factors (base: 1 Pa; `mmHg` and `inHg` at 0 °C).
+/// Bare `ton` stays absent so it remains rejected as ambiguous and does not shadow `TON` FX codes.
+@budget(max_heap_allocs: 0)
+priv fn conv_match_extra(name: str) -> Option<ConvUnit> {
+    match name {
+        "deg" | "degree" | "°" => .Some(conv_scale(ConvKind.Angle, CALC_PI / 180.0, "deg"))
+        "rad" | "radian" => .Some(conv_scale(ConvKind.Angle, 1.0, "rad"))
+        "j" | "joule" => .Some(conv_scale(ConvKind.Energy, 1.0, "J"))
+        "kj" | "kilojoule" => .Some(conv_scale(ConvKind.Energy, 1_000.0, "kJ"))
+        "mj" | "megajoule" => .Some(conv_scale(ConvKind.Energy, 1_000_000.0, "MJ"))
+        "wh" | "watthour" | "watt hour" => .Some(conv_scale(ConvKind.Energy, 3_600.0, "Wh"))
+        "kwh" | "kilowatthour" | "kilowatt hour" => .Some(conv_scale(ConvKind.Energy, 3_600_000.0, "kWh"))
+        "cal" | "calorie" => .Some(conv_scale(ConvKind.Energy, 4.184, "cal"))
+        "kcal" | "kilocalorie" => .Some(conv_scale(ConvKind.Energy, 4_184.0, "kcal"))
+        "w" | "watt" => .Some(conv_scale(ConvKind.Power, 1.0, "W"))
+        "kw" | "kilowatt" => .Some(conv_scale(ConvKind.Power, 1_000.0, "kW"))
+        "pa" | "pascal" => .Some(conv_scale(ConvKind.Pressure, 1.0, "Pa"))
+        "hpa" | "hectopascal" => .Some(conv_scale(ConvKind.Pressure, 100.0, "hPa"))
+        "kpa" | "kilopascal" => .Some(conv_scale(ConvKind.Pressure, 1_000.0, "kPa"))
+        "mbar" | "millibar" => .Some(conv_scale(ConvKind.Pressure, 100.0, "mbar"))
+        "bar" => .Some(conv_scale(ConvKind.Pressure, 100_000.0, "bar"))
+        "atm" | "atmosphere" => .Some(conv_scale(ConvKind.Pressure, 101_325.0, "atm"))
+        "psi" => .Some(conv_scale(ConvKind.Pressure, 6_894.757293168361, "psi"))
+        "mmhg" => .Some(conv_scale(ConvKind.Pressure, 133.322387415, "mmHg"))
+        "inhg" => .Some(conv_scale(ConvKind.Pressure, 3_386.388640341, "inHg"))
+        "sqm" | "sq m" | "m2" | "m²" | "square meter" | "square metre" => .Some(conv_scale(ConvKind.Area, 1.0, "m²"))
+        "sqkm" | "sq km" | "km2" | "km²" | "square kilometer" | "square kilometre" => .Some(conv_scale(ConvKind.Area, 1_000_000.0, "km²"))
+        "sqft" | "sq ft" | "ft2" | "ft²" | "square foot" | "square feet" => .Some(conv_scale(ConvKind.Area, 0.09290304, "ft²"))
+        "sqmi" | "sq mi" | "mi2" | "mi²" | "square mile" => .Some(conv_scale(ConvKind.Area, 2_589_988.110336, "mi²"))
+        "acre" => .Some(conv_scale(ConvKind.Area, 4_046.8564224, "acre"))
+        "ha" | "hectare" => .Some(conv_scale(ConvKind.Area, 10_000.0, "ha"))
+        "short ton" | "us ton" => .Some(conv_scale(ConvKind.Mass, 907_184.74, "short ton"))
+        "long ton" | "imperial ton" | "uk ton" => .Some(conv_scale(ConvKind.Mass, 1_016_046.9088, "long ton"))
+        _ => if conv_match_data(name) is .Some(u) { .Some(u) } else { conv_match_data_rate(name) }
+    }
+}
+
+/// Natural default counterpart for angle, energy, power, pressure, area, short/long ton, data, and
+/// data-rate units. Bare `W` and `bar` stay quiet (like `t`, `pt`, and `cup`) so `2w` date typing
+/// and plain `bar` phrases do not emit spurious conversions.
+@budget(max_heap_allocs: 0)
+priv fn conv_extra_counterpart(label: str, value: f64) -> Option<ConvUnit> {
+    match label {
+        "deg" => conv_match_extra("rad")
+        "rad" => conv_match_extra("deg")
+        "J" => conv_match_extra("cal")
+        "cal" => conv_match_extra("j")
+        "kJ" => conv_match_extra("kcal")
+        "kcal" => conv_match_extra("kj")
+        "MJ" => conv_match_extra("kwh")
+        "Wh" => conv_match_extra("kj")
+        "kWh" => conv_match_extra("mj")
+        "kW" => conv_match_extra("w")
+        "Pa" => conv_match_extra("kpa")
+        "kPa" => conv_match_extra("psi")
+        "psi" => conv_match_extra("kpa")
+        "hPa" => conv_match_extra("inhg")
+        "inHg" => conv_match_extra("hpa")
+        "mbar" => conv_match_extra("hpa")
+        "atm" | "mmHg" => conv_match_extra("kpa")
+        "m²" => conv_match_extra("sqft")
+        "ft²" => conv_match_extra("sqm")
+        "km²" => conv_match_extra("sqmi")
+        "mi²" => conv_match_extra("sqkm")
+        "acre" => conv_match_extra("ha")
+        "ha" => conv_match_extra("acre")
+        "short ton" | "long ton" => conv_match("kg")
+        _ => if conv_data_counterpart(label, value) is .Some(u) { .Some(u) } else { conv_data_rate_counterpart(label) }
+    }
+}
+
+/// True when `query[lead..]` begins with a standalone `pi`, `tau`, `π`, or `τ` constant so
+/// expression conversions such as `pi rad to deg` and `pi/2 rad to deg` enter `eval_convert_in`.
+@budget(max_heap_allocs: 0)
+priv fn conv_const_start(query: str, lead: u64) -> bool {
+    let n = query.len()
+    let b = query.byte(lead)
+    if b == 0xCF && lead + 1 < n && (query.byte(lead + 1) == 0x80 || query.byte(lead + 1) == 0x84) {
+        return lead + 2 == n || !std.text.is_ascii_alnum(query.byte(lead + 2))
+    }
+    let lo = std.text.ascii_lower(b)
+    if lo == 'p' && lead + 2 <= n && std.text.ascii_lower(query.byte(lead + 1)) == 'i' {
+        return lead + 2 == n || !std.text.is_ascii_alnum(query.byte(lead + 2))
+    }
+    if lo == 't' && lead + 3 <= n && std.text.ascii_lower(query.byte(lead + 1)) == 'a'
+        && std.text.ascii_lower(query.byte(lead + 2)) == 'u' {
+        return lead + 3 == n || !std.text.is_ascii_alnum(query.byte(lead + 3))
+    }
+    false
+}
+
+/// True when `w` can introduce a two-word unit name (`fl oz`, `sq mi`, `square feet`, `short ton`,
+/// `long ton`, `deg c`, `deg f`, `watt hour`, `kilowatt hour`).
+@budget(max_heap_allocs: 0)
+priv fn conv_is_two_word_head(w: str) -> bool {
+    match w {
+        "fl" | "sq" | "square" | "short" | "us" | "long" | "imperial" | "uk" | "deg"
+        | "watt" | "kilowatt" => true
+        _ => false
+    }
+}
+
+/// Parse the second word (including in-progress target prefixes) of a two-word unit starting with
+/// `first` in lowercase `lower` (also accepting a hyphen for `watt-hour` and `kilowatt-hour`).
+/// Returns `.None` when the following word cannot complete `first`.
+priv fn conv_parse_two_word_unit(first: str, lower: str, after_first: u64) -> Option<ConvToken> {
+    if !conv_is_two_word_head(first) { return .None }
+    let hyphen = (first == "watt" || first == "kilowatt")
+        && after_first < lower.len() && lower.byte(after_first) == '-'
+    let next = if hyphen { after_first + 1 } else { skip_spaces(lower, after_first) }
+    if next <= after_first { return .None }
+    let end = std.text.skip_bytes(lower, next, std.text.is_ascii_alpha)
+    if end == next { return .None }
+    let tail = lower[next..end]
+    match first {
+        "fl" => if tail == "oz" { .Some(ConvToken { text: "fl oz", end }) }
+            else if tail == "o" { .Some(ConvToken { text: "fl o", end }) }
+            else { .None }
+        "deg" => if tail == "c" { .Some(ConvToken { text: "c", end }) }
+            else if tail == "f" { .Some(ConvToken { text: "f", end }) }
+            else { .None }
+        "sq" => if std.text.starts_with("m", tail) || std.text.starts_with("km", tail)
+            || std.text.starts_with("ft", tail) || std.text.starts_with("mi", tail) {
+            .Some(ConvToken { text: "sq $tail", end })
+        } else { .None }
+        "square" => if std.text.starts_with("meters", tail) || std.text.starts_with("metres", tail)
+            || std.text.starts_with("kilometers", tail) || std.text.starts_with("kilometres", tail)
+            || std.text.starts_with("foot", tail) || std.text.starts_with("feet", tail)
+            || std.text.starts_with("miles", tail) {
+            .Some(ConvToken { text: "square $tail", end })
+        } else { .None }
+        "short" | "us" | "long" | "imperial" | "uk" => if std.text.starts_with("tons", tail) {
+            .Some(ConvToken { text: "$first $tail", end })
+        } else { .None }
+        "watt" | "kilowatt" => if std.text.starts_with("hours", tail) {
+            .Some(ConvToken { text: "$first $tail", end })
+        } else { .None }
+        _ => .None
+    }
+}
+
+/// True when `w` is a base length symbol that accepts a trailing `2` or `²` area suffix.
+@budget(max_heap_allocs: 0)
+priv fn conv_is_area_base(w: str) -> bool {
+    w == "m" || w == "km" || w == "ft" || w == "mi"
+}
+
+/// Byte width of a feet mark (`'`, U+2032 `′`, or U+2019 `’`) at `at`, or 0 when absent.
+@budget(max_heap_allocs: 0)
+priv fn conv_foot_mark_len(s: str, at: u64) -> u64 {
+    if at >= s.len() { return 0 }
+    let b = s.byte(at)
+    if b == '\'' { return 1 }
+    if b == 0xE2 && at + 2 < s.len() && s.byte(at + 1) == 0x80
+        && (s.byte(at + 2) == 0xB2 || s.byte(at + 2) == 0x99) {
+        return 3
+    }
+    0
+}
+
+/// Byte width of an inches mark (`"`, U+2033 `″`, or U+201D `”`) at `at`, or 0 when absent.
+@budget(max_heap_allocs: 0)
+priv fn conv_inch_mark_len(s: str, at: u64) -> u64 {
+    if at >= s.len() { return 0 }
+    let b = s.byte(at)
+    if b == '"' { return 1 }
+    if b == 0xE2 && at + 2 < s.len() && s.byte(at + 1) == 0x80
+        && (s.byte(at + 2) == 0xB3 || s.byte(at + 2) == 0x9D) {
+        return 3
+    }
+    0
+}
+
+/// Parse compound imperial height like `"5ft 10in"`, `"5'10\""`, `"5′8″"`, or `"5’8”"`, optionally
+/// followed by a connector and target length unit (e.g. `"5 ft 11 in to cm"`, `"5'11\" -> mm"`).
+/// Bare and half-typed connector tails keep the rounded-centimetre height card; an explicit target
 /// matches the expanded single-unit conversion (e.g. `"71 in to cm"` -> `"180.34 cm"`).
 priv fn conv_parse_feet_inches(raw: str, lower: str, rates: RateTable, default_currency: str, style: NumberStyle) -> Option<ConvertAnswer> {
-    let n1 = conv_parse_number(lower, 0) ?? return .None
+    let n1 = conv_parse_number_in(lower, 0, style) ?? return .None
     let pos = skip_spaces(lower, n1.end)
     if pos >= lower.len() { return .None }
-    let by_mark: bool = lower.byte(pos) == '\''
+    let ft_mark = conv_foot_mark_len(lower, pos)
+    let by_mark: bool = ft_mark > 0
     let after_ft: u64 = if by_mark {
-        pos + 1
+        pos + ft_mark
     } else {
         let tk = conv_parse_token(lower, pos) ?? return .None
         if tk.text != "ft" && tk.text != "foot" && tk.text != "feet" {
@@ -106,18 +463,20 @@ priv fn conv_parse_feet_inches(raw: str, lower: str, rates: RateTable, default_c
     }
     let p2 = skip_spaces(lower, after_ft)
     if p2 >= lower.len() { return .None }
-    let n2 = conv_parse_number(lower, p2) ?? return .None
+    let n2 = conv_parse_number_in(lower, p2, style) ?? return .None
     let p3 = skip_spaces(lower, n2.end)
     let after = conv_feet_inches_end(lower, p3, by_mark, p3 > n2.end) ?? return .None
     let neg = n1.value < 0.0 || (lower.len() > 0 && lower.byte(0) == '-')
     let n2_signed = lower.byte(p2) == '+' || lower.byte(p2) == '-'
     let total_in = if neg && !n2_signed { n1.value * 12.0 - n2.value } else { n1.value * 12.0 + n2.value }
+    if !is_finite_f64(total_in) { return .None }
     let from_unit = conv_scale(ConvKind.Length, 0.0254, "in")
     let num = ConvNumber { value: total_in, end: after }
     let parts = conv_tail_query(raw, lower, num, from_unit, after, rates, default_currency, false) ?? return .None
     let subtitle = "${conv_display_num(conv_format(n1.value), style)} ft ${conv_display_num(conv_format(n2.value), style)} in"
     if parts.implicit {
         let cm = total_in * 2.54
+        if !is_finite_f64(cm) { return .None }
         let cm_s = fmt_decimal_trimmed(cm, 1)
         return .Some(ConvertAnswer {
             title: "${conv_display_num(cm_s, style)} cm",
@@ -128,9 +487,7 @@ priv fn conv_parse_feet_inches(raw: str, lower: str, rates: RateTable, default_c
         })
     }
     let result = total_in * parts.from.scale / parts.to.scale
-    if result != result || result == (1.0 / 0.0) || result == (-1.0 / 0.0) {
-        return .None
-    }
+    if !is_finite_f64(result) { return .None }
     let copy_text = conv_format(result)
     .Some(ConvertAnswer {
         title: "${conv_display_num(copy_text, style)} ${parts.to.label}",
@@ -142,13 +499,15 @@ priv fn conv_parse_feet_inches(raw: str, lower: str, rates: RateTable, default_c
 }
 
 /// Byte offset (after trailing spaces) where the inches part ends and an optional conversion tail
-/// begins: a `"` mark, an `in`/`inch`/`inches` token, or nothing at all when the feet used `'`.
+/// begins: an inches mark (`"`, `″`, `”`), an `in`/`inch`/`inches` token, or nothing at all when
+/// the feet used a prime or quote mark.
 priv fn conv_feet_inches_end(lower: str, p3: u64, by_mark: bool, spaced: bool) -> Option<u64> {
     if p3 == lower.len() {
         return if by_mark { .Some(p3) } else { .None }
     }
-    if lower.byte(p3) == '"' {
-        return .Some(skip_spaces(lower, p3 + 1))
+    let in_mark = conv_inch_mark_len(lower, p3)
+    if in_mark > 0 {
+        return .Some(skip_spaces(lower, p3 + in_mark))
     }
     if conv_parse_token(lower, p3) is .Some(tk) {
         if tk.text == "in" || tk.text == "inch" || tk.text == "inches" {

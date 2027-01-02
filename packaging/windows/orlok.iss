@@ -93,7 +93,8 @@ SignedUninstallerDir="{#SignedEngineDir}"
 
 [Tasks]
 Name: "addtopath"; Description: "Add Orlok to your user PATH (for orlok ctl and orlok mcp)"
-Name: "autostart"; Description: "Start Orlok when you sign in to Windows"
+; Offered only on fresh installs so upgrades preserve the user's current in-app startup choice.
+Name: "autostart"; Description: "Start Orlok when you sign in to Windows"; Check: ShouldOfferAutostart
 
 [Files]
 Source: "{#SourceDir}\orlok.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -107,7 +108,8 @@ Source: "..\..\libs\bwasm\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.bwasm";
 Name: "{autoprograms}\Orlok"; Filename: "{app}\orlok.exe"; WorkingDir: "{app}"; AppUserModelID: "TheHaseebAhmed.Orlok"; Comment: "Orlok"
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Orlok"; ValueData: """{app}\orlok.exe"" --background"; Flags: uninsdeletevalue; Tasks: autostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Orlok"; ValueData: """{app}\orlok.exe"" --background"; Flags: uninsdeletevalue; Tasks: autostart; Check: ShouldOfferAutostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Orlok"; ValueData: """{app}\orlok.exe"" --background"; Flags: uninsdeletevalue; Check: ShouldKeepAutostart
 ; Also clear startup entries created or toggled in-app or via Task Manager on uninstall.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Orlok"; Flags: dontcreatekey uninsdeletevalue
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"; ValueType: none; ValueName: "Orlok"; Flags: dontcreatekey uninsdeletevalue
@@ -128,6 +130,32 @@ Type: files; Name: "{app}\orlok.com.new"
 Type: files; Name: "{app}\.orlok-update-*.exe"
 
 [Code]
+var
+  WasInstalled: Boolean;
+  HadAutostart: Boolean;
+
+{ Snapshot install and Run-key state before Setup writes the uninstall key or
+  reuses prior task selections, so upgrades never re-enable startup after the
+  user turned it off in-app. }
+function InitializeSetup(): Boolean;
+begin
+  WasInstalled := RegKeyExists(
+    HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{5A6D1D8C-306C-4F8F-A935-13621731B906}_is1');
+  HadAutostart := RegValueExists(
+    HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Orlok');
+  Result := True;
+end;
+
+function ShouldOfferAutostart(): Boolean;
+begin
+  Result := not WasInstalled;
+end;
+
+function ShouldKeepAutostart(): Boolean;
+begin
+  Result := WasInstalled and HadAutostart;
+end;
+
 { Stops only orlok processes launched from this install directory so
   unrelated dev builds or isolated installs are never disturbed. }
 procedure StopInstalledOrlok();

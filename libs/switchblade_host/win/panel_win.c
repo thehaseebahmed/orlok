@@ -26,6 +26,8 @@ extern void switchblade_win_capture_target(HWND panel);
 extern uint64_t switchblade_win_camera_sync(uint64_t host);
 extern void switchblade_win_camera_shutdown(uint64_t host);
 extern void switchblade_win_preview_close(void);
+extern void switchblade_win_thumbs_release_previews(void);
+extern void switchblade_win_icons_set_light_theme(bool light);
 extern void switchblade_win_preview_destroy(void);
 extern void switchblade_win_preview_set_panel(void *panel);
 
@@ -291,12 +293,27 @@ static void panel_recenter_on_width_change(HWND hwnd, WINDOWPOS *pos) {
     pos->flags &= ~SWP_NOMOVE;
 }
 
+#define SB_PANEL_DISMISS_TIMER_ID ((UINT_PTR)0x53420546u)
+static void panel_dismiss_cancel(void);
+static bool panel_dismiss_start(HWND hwnd, ULONGLONG now_ms);
+static void panel_dismiss_tick(HWND hwnd);
+static bool panel_dismiss_suppresses_blur(ULONGLONG now_ms);
+
 static LRESULT CALLBACK panel_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_TIMER && wp == SB_PANEL_DISMISS_TIMER_ID && hwnd == g_panel_hwnd) {
+        panel_dismiss_tick(hwnd);
+        return 0;
+    }
+    if ((msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP) &&
+        wp == VK_ESCAPE && (ULONG_PTR)GetMessageExtraInfo() == (ULONG_PTR)SB_PANEL_ESC_INJECT_TAG) {
+        return 0;
+    }
     if (msg == WM_WINDOWPOSCHANGING && lp != 0) {
         panel_recenter_on_width_change(hwnd, (WINDOWPOS *)lp);
     }
     WNDPROC prev = (hwnd == g_panel_hwnd) ? g_prev_wndproc : NULL;
     bool destroying = (msg == WM_NCDESTROY && hwnd == g_panel_hwnd);
+    if (destroying) panel_dismiss_cancel();
     if (destroying && prev && (WNDPROC)GetWindowLongPtrW(hwnd, GWLP_WNDPROC) == panel_wndproc) {
         (void)SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)prev);
     }
@@ -316,6 +333,7 @@ static LRESULT CALLBACK panel_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 }
 
 static void panel_detach_wndproc(void) {
+    panel_dismiss_cancel();
     if (!g_panel_hwnd) return;
     if (!IsWindow(g_panel_hwnd)) {
         g_panel_hwnd = NULL;
@@ -445,7 +463,9 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
                 // Capture before the Win32 show activates: this is the window the user summoned
                 // the panel over, and the only foreign window the key retry may activate over.
                 // A show over an already visible panel has no fresh summon target, so never retry.
-                if (!IsWindowVisible(hwnd)) {
+                panel_dismiss_cancel();
+                bool was_hidden = !IsWindowVisible(hwnd);
+                if (was_hidden) {
                     g_show_foreground = GetForegroundWindow();
                     g_show_fg_is_shell_launcher = is_shell_launcher_window(g_show_foreground);
                     center_panel_on_active_monitor(host, hwnd, g_show_foreground);
@@ -457,9 +477,13 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
                 g_last_unsuppressed_blur_ms = 0u;
                 switchblade_win_tray_note_panel_visible(true, false);
                 switchblade_win_capture_target(hwnd);
-                schedule_focus_check(host);
+                if (!(was_hidden && g_show_fg_is_shell_launcher &&
+                      panel_dismiss_start(hwnd, g_show_tick_ms))) {
+                    schedule_focus_check(host);
+                }
             }
         } else if (g_active_host == host) {
+            panel_dismiss_cancel();
             LONG suppressed = InterlockedExchange(&g_suppress_focus_restore, 0);
             HWND prev = g_show_foreground;
             bool prev_is_shell_launcher = g_show_fg_is_shell_launcher;
@@ -475,6 +499,7 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
             switchblade_win_tray_note_panel_visible(false, from_blur);
             switchblade_win_preview_close();
             switchblade_win_camera_shutdown(host);
+            if (hwnd) switchblade_win_thumbs_release_previews();
             HWND cur_fg = GetForegroundWindow();
             SbPanelRestoreState restore = {
                 .suppressed = (suppressed != 0),
@@ -535,7 +560,8 @@ uint64_t switchblade_mac_should_suppress_blur(uint64_t host) {
     HWND fg = GetForegroundWindow();
     if (fg && (window_is_ours(fg) || is_ime_window(fg))) return 1u;
     ULONGLONG now = GetTickCount64();
-    if (g_show_tick_ms != 0u && now >= g_show_tick_ms && (now - g_show_tick_ms) < 180u) {
+    if ((g_show_tick_ms != 0u && now >= g_show_tick_ms && (now - g_show_tick_ms) < 180u) ||
+        panel_dismiss_suppresses_blur(now)) {
         return 1u;
     }
     g_last_unsuppressed_blur_ms = now;
@@ -615,6 +641,8 @@ static void panel_force_foreground(HWND hwnd, HWND fg, bool fg_is_shell_launcher
         if (GetForegroundWindow() != hwnd) (void)SetForegroundWindow(hwnd);
     }
 }
+
+#include "panel_win_dismiss.h"
 
 uint64_t switchblade_mac_reassert_panel_key(uint64_t host) {
     if (host == 0u) return 0u;
@@ -709,6 +737,7 @@ uint64_t switchblade_mac_set_glass_knobs(uint64_t host, const SwitchbladeGlassKn
     uint32_t r = (rgb >> 16) & 0xFFu, g = (rgb >> 8) & 0xFFu, b = rgb & 0xFFu;
     uint32_t luma = (r * 2126u + g * 7152u + b * 722u) / 10000u;
     (void)blood_ui_set_theme(host, luma >= 140u ? 1u : 0u);
+    switchblade_win_icons_set_light_theme(sb_panel_decode_light_appearance(g_last_knobs.preset_id));
     HWND hwnd = (HWND)ui_win_hwnd_for_host(host);
     return apply_glass_backdrop(hwnd, &g_last_knobs);
 }
@@ -717,6 +746,16 @@ uint64_t switchblade_mac_read_glass_knobs(uint64_t host, SwitchbladeGlassKnobs *
     if (!knobs || count < 1u || g_knobs_host != host) return 0u;
     knobs[0] = g_last_knobs;
     return 1u;
+}
+
+uint64_t switchblade_mac_set_glass_presets(uint64_t host, const uint8_t *tsv, uint64_t tsv_len) {
+    (void)host; (void)tsv; (void)tsv_len;
+    return 1u;
+}
+
+uint64_t switchblade_mac_read_glass_preset_name(uint64_t host, uint8_t *buf, uint64_t cap) {
+    (void)host; (void)buf; (void)cap;
+    return 0u;
 }
 
 uint64_t switchblade_mac_toggle_knobs(uint64_t host, uint64_t mode) {

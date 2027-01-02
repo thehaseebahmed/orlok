@@ -1,6 +1,6 @@
 /// Pure inline arithmetic calculator for Switchblade.
 /// Supports + - * / % ^ (right-associative), unary +/-, parentheses, decimals, base literals (0x/0b/0o),
-/// math functions (sqrt..round, min, max), constants (pi/π, tau/τ, e), postfix n! / squared / cubed,
+/// math functions (sqrt..round, min, max, sum, avg, median), constants (pi/π, tau/τ, e), postfix n! / squared / cubed,
 /// prefix multipliers (half/quarter/third/double/triple), percentage phrases, base conversions,
 /// thousands separators (, and _), magnitude suffixes, and natural operator words.
 namespace switchblade
@@ -10,7 +10,7 @@ namespace switchblade
 pub struct CalcAnswer { pub expr: str, pub formatted: str, pub raw_value: f64 }
 
 @derive(Copy)
-priv struct CalcVal { value: f64, from_pct: bool, scale: f64 = 0.0 }
+priv struct CalcVal { value: f64, from_pct: bool, scale: f64 = 0.0, from_angle: bool = false }
 
 @budget(max_heap_allocs: 0)
 priv fn calc_val_scale(v: CalcVal) -> f64 { std.num.max(v.value.abs(), v.scale) }
@@ -19,11 +19,24 @@ priv struct CalcParser { tokens: Vec<CalcTok>, pos: u64, depth: u64 }
 
 priv const MAX_CALC_DEPTH: u64 = 128
 
+@budget(max_heap_allocs: 0)
+priv fn calc_tok_ends_val(tokens: Vec<CalcTok>) -> bool {
+    if tokens.len() == 0 { return false }
+    match tokens[tokens.len() - 1] {
+        CalcTok.Num { value: _ } | CalcTok.Const { value: _ }
+        | CalcTok.Close | CalcTok.Bang | CalcTok.Squared | CalcTok.Cubed => true,
+        _ => false,
+    }
+}
+
 priv fn is_bare_tokens(tokens: Vec<CalcTok>) -> bool {
     let n: u64 = tokens.len()
-    n == 0
-        || (n == 1 && tokens[0] is CalcTok.Num { value: _ })
-        || (n == 2 && (tokens[0] is CalcTok.Plus || tokens[0] is CalcTok.Minus) && tokens[1] is CalcTok.Num { value: _ })
+    if n == 0 { return true }
+    let i: u64 = if tokens[0] is CalcTok.Plus || tokens[0] is CalcTok.Minus { 1 } else { 0 }
+    if i >= n { return false }
+    let trailing_angle = i + 2 == n && (tokens[i + 1] is CalcTok.Deg || tokens[i + 1] is CalcTok.Rad)
+    if tokens[i] is CalcTok.Num { value: _ } { return i + 1 == n || trailing_angle }
+    tokens[i] is CalcTok.Const { value: _ } && trailing_angle
 }
 
 priv fn parse_expr_val(mut p: CalcParser) -> Option<CalcVal> {
@@ -39,6 +52,7 @@ priv fn parse_expr_val(mut p: CalcParser) -> Option<CalcVal> {
     let acc: f64 = first.value
     let scale: f64 = calc_val_scale(first)
     let acc_pct: bool = first.from_pct
+    let acc_angle: bool = first.from_angle
     let ok: bool = true
     while p.pos < p.tokens.len() {
         let tok: CalcTok = p.tokens[p.pos]
@@ -53,6 +67,7 @@ priv fn parse_expr_val(mut p: CalcParser) -> Option<CalcVal> {
                 acc = if is_finite_f64(scale) { calc_snap_zero(next, scale) } else { next }
                 if acc == 0.0 { scale = 0.0 }
                 acc_pct = acc_pct && rv.from_pct
+                acc_angle = acc_angle || rv.from_angle
             } else {
                 ok = false
                 break ()
@@ -60,7 +75,7 @@ priv fn parse_expr_val(mut p: CalcParser) -> Option<CalcVal> {
         } else { break () }
     }
     p.depth = p.depth - 1
-    if ok { .Some(CalcVal { value: acc, from_pct: acc_pct, scale }) } else { .None }
+    if ok { .Some(CalcVal { value: acc, from_pct: acc_pct, scale, from_angle: acc_angle }) } else { .None }
 }
 
 priv fn parse_expr(mut p: CalcParser) -> Option<f64> {
@@ -84,10 +99,22 @@ priv fn parse_term(mut p: CalcParser) -> Option<CalcVal> {
     let acc: f64 = first.value
     let scale: f64 = calc_val_scale(first)
     let prev_pct: bool = first.from_pct
+    let prev_angle: bool = first.from_angle
     let ok: bool = true
     while p.pos < p.tokens.len() {
         let tok: CalcTok = p.tokens[p.pos]
-        if tok is CalcTok.Of || tok is CalcTok.Off || tok is CalcTok.On {
+        if tok is CalcTok.Deg || tok is CalcTok.Rad {
+            if prev_angle || prev_pct {
+                ok = false
+                break ()
+            }
+            p.pos = p.pos + 1
+            if tok is CalcTok.Deg {
+                acc = acc * (CALC_PI / 180.0)
+                scale = scale * (CALC_PI / 180.0)
+            }
+            prev_angle = true
+        } else if tok is CalcTok.Of || tok is CalcTok.Off || tok is CalcTok.On {
             if !prev_pct {
                 ok = false
                 break ()
@@ -116,8 +143,9 @@ priv fn parse_term(mut p: CalcParser) -> Option<CalcVal> {
                     acc = acc / rv.value
                     scale = std.num.max(scale, acc.abs() * rs) / rv.value.abs()
                 } else if rem_f64(acc, rv.value) is .Some(rm) {
+                    let exact_int = acc == trunc_f64(acc) && rv.value == trunc_f64(rv.value)
                     acc = rm
-                    scale = if rm == 0.0 { 0.0 } else { std.num.max(scale, rm.abs()) }
+                    scale = if rm == 0.0 { 0.0 } else if exact_int { rm.abs() } else { std.num.max(scale, rm.abs()) }
                 } else {
                     ok = false
                     break ()
@@ -129,7 +157,7 @@ priv fn parse_term(mut p: CalcParser) -> Option<CalcVal> {
             }
         } else { break () }
     }
-    if ok { .Some(CalcVal { value: acc, from_pct: prev_pct, scale }) } else { .None }
+    if ok { .Some(CalcVal { value: acc, from_pct: prev_pct, scale, from_angle: prev_angle }) } else { .None }
 }
 
 priv fn parse_unary_next(mut p: CalcParser) -> Option<CalcVal> {
@@ -145,7 +173,7 @@ priv fn parse_unary(mut p: CalcParser) -> Option<CalcVal> {
     let tok: CalcTok = p.tokens[p.pos]
     if tok is CalcTok.Minus || tok is CalcTok.Plus {
         let v = parse_unary_next(mut p) ?? return .None
-        return .Some(CalcVal { value: if tok is CalcTok.Minus { -v.value } else { v.value }, from_pct: v.from_pct, scale: v.scale })
+        return .Some(CalcVal { value: if tok is CalcTok.Minus { -v.value } else { v.value }, from_pct: v.from_pct, scale: v.scale, from_angle: v.from_angle })
     }
     if tok is CalcTok.Scale { kind: sc } {
         let v = parse_unary_next(mut p) ?? return .None
@@ -157,7 +185,13 @@ priv fn parse_unary(mut p: CalcParser) -> Option<CalcVal> {
     }
     if tok is CalcTok.Func { kind: fk } && (p.pos + 1 >= p.tokens.len() || !(p.tokens[p.pos + 1] is CalcTok.Open)) {
         let v = parse_unary_next(mut p) ?? return .None
-        let out = calc_apply_fn(fk, v.value) ?? return .None
+        let arg = v.value
+        if p.pos < p.tokens.len() && (p.tokens[p.pos] is CalcTok.Deg || p.tokens[p.pos] is CalcTok.Rad) {
+            if v.from_pct { return .None }
+            if p.tokens[p.pos] is CalcTok.Deg { arg = arg * (CALC_PI / 180.0) }
+            p.pos = p.pos + 1
+        }
+        let out = calc_apply_fn(fk, arg) ?? return .None
         return .Some(CalcVal { value: out, from_pct: false })
     }
     parse_power(mut p)
@@ -219,31 +253,7 @@ priv fn parse_primary(mut p: CalcParser) -> Option<CalcVal> {
         return .Some(CalcVal { value: v, from_pct: false })
     }
     if tok is CalcTok.Func { kind: fk } && p.pos + 1 < p.tokens.len() && p.tokens[p.pos + 1] is CalcTok.Open {
-        p.pos = p.pos + 2
-        if fk is CalcFn.Min || fk is CalcFn.Max {
-            let best: f64 = parse_expr(mut p) ?? return .None
-            if !is_finite_f64(best) { return .None }
-            let count: u64 = 1
-            while p.pos < p.tokens.len() && p.tokens[p.pos] is CalcTok.Comma {
-                p.pos = p.pos + 1
-                let nxt: f64 = parse_expr(mut p) ?? return .None
-                if !is_finite_f64(nxt) { return .None }
-                best = if fk is CalcFn.Min { std.num.min(best, nxt) } else { std.num.max(best, nxt) }
-                count = count + 1
-            }
-            if count >= 2 && p.pos < p.tokens.len() && p.tokens[p.pos] is CalcTok.Close {
-                p.pos = p.pos + 1
-                return .Some(CalcVal { value: best, from_pct: false })
-            }
-            return .None
-        }
-        let arg: f64 = parse_expr(mut p) ?? return .None
-        if p.pos < p.tokens.len() && p.tokens[p.pos] is CalcTok.Close {
-            p.pos = p.pos + 1
-            let out = calc_apply_fn(fk, arg) ?? return .None
-            return .Some(CalcVal { value: out, from_pct: false })
-        }
-        return .None
+        return calc_parse_fn_call(mut p, fk)
     }
     if tok is CalcTok.Open {
         p.pos = p.pos + 1
@@ -270,13 +280,14 @@ priv fn calc_eval_sub(s: str, allow_bare: bool, style: NumberStyle) -> Option<Ca
 priv const CALC_MAX_SAFE_INT_F64: f64 = 9007199254740991.0
 
 priv fn calc_format_radix_u64(neg: bool, mag: u64, radix: u8) -> str {
+    if radix < CALC_MIN_RADIX || radix > CALC_MAX_RADIX { return "" }
     let sign: str = if neg && mag > 0 { "-" } else { "" }
     if radix == 10 {
         let out: str = sign.clone()
         std.text.push_u64(mut out, mag)
         return out
     }
-    let pfx: str = if radix == 16 { "0x" } else if radix == 2 { "0b" } else { "0o" }
+    let pfx: str = if radix == 16 { "0x" } else if radix == 2 { "0b" } else if radix == 8 { "0o" } else { "" }
     if mag == 0 { return "${pfx}0" }
     let rev: Vec<u8> = []
     let r: u64 = radix.to_u64()
@@ -297,8 +308,9 @@ priv fn calc_format_radix_u64(neg: bool, mag: u64, radix: u8) -> str {
     bytes_into_str(out)
 }
 
-priv fn calc_format_radix(v: f64, radix: u8) -> Option<str> {
-    if radix == 10 { return .Some(format_calc_number(v)) }
+priv fn calc_format_radix(v: f64, radix: u8, int_only: bool) -> Option<str> {
+    if radix < CALC_MIN_RADIX || radix > CALC_MAX_RADIX { return .None }
+    if radix == 10 && !int_only { return .Some(format_calc_number(v)) }
     if !is_finite_f64(v) || v != trunc_f64(v) || v.abs() > CALC_MAX_SAFE_INT_F64 { return .None }
     .Some(calc_format_radix_u64(v < 0.0, v.abs().to_u64(), radix))
 }
@@ -315,7 +327,9 @@ priv fn calc_radix_hit(s: str, word: str, radix: u8) -> Option<(u64, u8)> {
 
 priv fn calc_match_radix_tail(s: str) -> Option<(u64, u8)> {
     if s.len() < 8 { return .None }
-    match std.text.ascii_lower(s.byte(s.len() - 1)) {
+    let last = std.text.ascii_lower(s.byte(s.len() - 1))
+    if std.text.is_ascii_digit(last) { return calc_match_base_n_tail(s) }
+    match last {
         'x' => calc_radix_hit(s, "hex", 16), 'n' => calc_radix_hit(s, "bin", 2),
         't' => calc_radix_hit(s, "oct", 8), 'c' => calc_radix_hit(s, "dec", 10),
         'y' => calc_radix_hit(s, "binary", 2),
@@ -358,6 +372,29 @@ priv fn calc_find_what_pct_sep(sq: str) -> Option<(u64, u64)> {
     .None
 }
 
+/// Strip a single trailing percent marker (`%`, ` percent`, or ` percentage`) ending at `end`.
+priv fn calc_strip_pct_suffix(sq: str, end: u64) -> Option<u64> {
+    if end >= 1 && calc_pct_word_len(sq, end - 1) == 1 { return .Some(end - 1) }
+    if end >= 8 && sq.byte(end - 8) == ' ' && calc_pct_word_len(sq, end - 7) == 7 { return .Some(end - 8) }
+    if end >= 11 && sq.byte(end - 11) == ' ' && calc_pct_word_len(sq, end - 10) == 10 { return .Some(end - 11) }
+    .None
+}
+
+/// Match a full squashed reverse-percentage query `<part> is <rate><pct> of what[?]`,
+/// returning `(part_end, rate_end)` where `rate` begins at `part_end + 4`.
+priv fn calc_find_rev_pct(sq: str) -> Option<(u64, u64)> {
+    let end = if sq.len() > 0 && sq.byte(sq.len() - 1) == '?' {
+        std.text.rskip_bytes(sq, sq.len() - 1, std.text.is_ascii_space)
+    } else {
+        sq.len()
+    }
+    if end < 8 || !sq[0..end].ends_with(" of what") { return .None }
+    let rate_end = calc_strip_pct_suffix(sq, end - 8) ?? return .None
+    let is_pos = std.text.find_sub_in(sq, 0, rate_end, " is ") ?? return .None
+    if is_pos == 0 || is_pos + 4 >= rate_end { return .None }
+    .Some((is_pos, rate_end))
+}
+
 priv fn calc_chg_pct_pfx_len(sq: str) -> u64 {
     let pw = calc_pct_word_len(sq, 0)
     if pw == 0 || pw + 1 >= sq.len() || sq.byte(pw) != ' ' { return 0 }
@@ -376,21 +413,37 @@ priv fn calc_eval_special(trimmed: str, style: NumberStyle) -> Option<CalcAnswer
         let lhs = trimmed[0..lhs_end]
         if calc_parse_exact_int(lhs, style) is .Some((neg, mag)) {
             let fmt = calc_format_radix_u64(neg, mag, radix)
-            let raw = if neg { -mag.to_f64() } else { mag.to_f64() }
+            let raw = if neg && mag > 0 { -mag.to_f64() } else { mag.to_f64() }
             return .Some(CalcAnswer { expr: trimmed.clone(), formatted: fmt, raw_value: raw })
         }
+        if calc_eval_bits_u64(lhs, style) is .Some(val) {
+            let fmt = calc_format_radix_u64(false, val, radix)
+            return .Some(CalcAnswer { expr: trimmed.clone(), formatted: fmt, raw_value: val.to_f64() })
+        }
+        let int_only = radix != 10 || std.text.is_ascii_digit(trimmed.byte(trimmed.len() - 1))
         let cv = calc_eval_sub(lhs, true, style) ?? return .None
-        let fmt = calc_format_radix(cv.value, radix) ?? return .None
-        return .Some(CalcAnswer { expr: trimmed.clone(), formatted: fmt, raw_value: cv.value })
+        let fmt = calc_format_radix(cv.value, radix, int_only) ?? return .None
+        let raw = if cv.value == 0.0 { 0.0 } else { cv.value }
+        return .Some(CalcAnswer { expr: trimmed.clone(), formatted: fmt, raw_value: raw })
     }
+    if calc_eval_bits(trimmed, style) is .Some(ans) { return .Some(ans) }
     let sq = dt_squash(trimmed)
     if calc_find_what_pct_sep(sq) is .Some((pos, rhs_start)) {
         let a = calc_eval_sub(sq[0..pos], true, style) ?? return .None
         let b = calc_eval_sub(sq[rhs_start..sq.len()], true, style) ?? return .None
-        if b.value == 0.0 { return .None }
+        if a.from_angle || b.from_angle || b.value == 0.0 { return .None }
         let pct = (a.value / b.value) * 100.0
         if !is_finite_f64(pct) { return .None }
         return .Some(CalcAnswer { expr: trimmed.clone(), formatted: "${format_calc_number(pct)}%", raw_value: pct })
+    }
+    if calc_find_rev_pct(sq) is .Some((part_end, rate_end)) {
+        let part = calc_eval_sub(sq[0..part_end], true, style) ?? return .None
+        let rate = calc_eval_sub(sq[(part_end + 4)..rate_end], true, style) ?? return .None
+        if part.from_angle || rate.from_angle || rate.from_pct || rate.value == 0.0 { return .None }
+        let whole = (part.value / rate.value) * 100.0
+        if !is_finite_f64(whole) { return .None }
+        let out = if whole == 0.0 { 0.0 } else { whole }
+        return .Some(CalcAnswer { expr: trimmed.clone(), formatted: format_calc_number(out), raw_value: out })
     }
     let chg_len = calc_chg_pct_pfx_len(sq)
     if chg_len > 0 {
@@ -398,7 +451,7 @@ priv fn calc_eval_special(trimmed: str, style: NumberStyle) -> Option<CalcAnswer
         if std.text.find_sub_in(rest, 0, rest.len(), " to ") is .Some(pos) {
             let a = calc_eval_sub(rest[0..pos], true, style) ?? return .None
             let b = calc_eval_sub(rest[(pos + 4)..rest.len()], true, style) ?? return .None
-            if a.value == 0.0 { return .None }
+            if a.from_angle || b.from_angle || a.value == 0.0 { return .None }
             let pct = ((b.value - a.value) / a.value.abs()) * 100.0
             if !is_finite_f64(pct) { return .None }
             let sign = if pct > 0.0 { "+" } else { "" }
@@ -412,13 +465,14 @@ priv fn calc_eval_special(trimmed: str, style: NumberStyle) -> Option<CalcAnswer
         if std.text.find_sub_in(rest, 0, rest.len(), " by ") is .Some(pos) {
             let a = calc_eval_sub(rest[0..pos], true, style) ?? return .None
             let b = calc_eval_sub(rest[(pos + 4)..rest.len()], true, style) ?? return .None
+            if a.from_angle || b.from_angle { return .None }
             let delta = if b.from_pct && !a.from_pct { a.value * b.value } else { b.value }
             let v = if is_inc { a.value + delta } else { a.value - delta }
             if !is_finite_f64(v) { return .None }
             return .Some(CalcAnswer { expr: trimmed.clone(), formatted: format_calc_number(v), raw_value: v })
         }
     }
-    .None
+    calc_eval_phrase(trimmed, sq, style)
 }
 
 /// Shortest readable form: exact integers under 1e15 without a decimal point,
@@ -465,15 +519,23 @@ priv fn calc_is_plain_decimal(s: str) -> bool {
     frac_end > frac_start && frac_end == s.len()
 }
 
-/// Format a plain-decimal calculator answer for display with `fmt`'s thousands and decimal
-/// separators. Non-decimal and special answers (hex/bin/oct, scientific notation, percentages,
-/// and non-numeric text) stay untouched, and `CalcAnswer.formatted` remains plain for copying.
+/// Format a plain-decimal or currency-prefixed calculator answer for display with `fmt`'s thousands
+/// and decimal separators. Other special answers (hex/bin/oct, fractions, scientific notation,
+/// percentages, and non-numeric text) stay untouched, and `CalcAnswer.formatted` remains plain for copying.
 priv fn calc_display_in(formatted: str, fmt: LocaleFormat) -> str {
     if calc_is_plain_decimal(formatted) {
-        locale_group_number(formatted, fmt.numbers)
-    } else {
-        formatted.clone()
+        return locale_group_number(formatted, fmt.numbers)
     }
+    calc_display_money_in(formatted, fmt.numbers)
+}
+
+/// Format a `CalcAnswer` for display in `fmt`, leaving non-decimal radix results (including
+/// unprefixed bases such as `360 to base 7` -> `1023`) ungrouped while keeping `formatted` plain.
+priv fn calc_display_answer_in(ans: CalcAnswer, fmt: LocaleFormat) -> str {
+    if calc_match_radix_tail(ans.expr) is .Some((_, radix)) && radix != 10 {
+        return ans.formatted.clone()
+    }
+    calc_display_in(ans.formatted, fmt)
 }
 
 /// Evaluate an inline calculator query using default US number conventions.
@@ -484,11 +546,14 @@ priv fn eval_calc(query: str) -> Option<CalcAnswer> {
 /// Evaluate an inline calculator query reading numbers in `fmt.numbers`; returns None for bare
 /// numbers or invalid input.
 priv fn eval_calc_in(query: str, fmt: LocaleFormat) -> Option<CalcAnswer> {
-    if !has_calc_op(query) { return .None }
+    if !has_calc_op(query) && !calc_has_bit_op(query) { return .None }
     let trimmed: str = std.text.trim(query)
     if calc_looks_like_date(trimmed) { return .None }
-    if calc_eval_special(trimmed, fmt.numbers) is .Some(ans) { return .Some(ans) }
+    if calc_eval_special(trimmed, fmt.numbers) is .Some(ans) {
+        return .Some(CalcAnswer { expr: ans.expr, formatted: ans.formatted, raw_value: calc_clean_zero(ans.raw_value) })
+    }
     if parse_f64(trimmed) is .Some(_) { return .None }
     let cv = calc_eval_sub(trimmed, false, fmt.numbers) ?? return .None
-    .Some(CalcAnswer { expr: trimmed, formatted: format_calc_number(cv.value), raw_value: cv.value })
+    let raw = calc_clean_zero(cv.value)
+    .Some(CalcAnswer { expr: trimmed, formatted: format_calc_number(raw), raw_value: raw })
 }

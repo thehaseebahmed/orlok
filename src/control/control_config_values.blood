@@ -30,7 +30,11 @@ priv fn cfg_parse_bool(key: str, val: std.json.Value) -> Result<bool, str> {
 }
 
 priv fn cfg_parse_u64_range(key: str, val: std.json.Value, max_val: u64) -> Result<u64, str> {
-    let err = "invalid value for $key: expected an integer from 0 to $max_val"
+    cfg_parse_u64_bounds(key, val, 0, max_val)
+}
+
+priv fn cfg_parse_u64_bounds(key: str, val: std.json.Value, min_val: u64, max_val: u64) -> Result<u64, str> {
+    let err = "invalid value for $key: expected an integer from $min_val to $max_val"
     let digits = match val {
         std.json.Value.Number { value } => mcp_normalize_u32_json(value.text) ?? return .Err(err)
         std.json.Value.Str { value } => {
@@ -44,7 +48,7 @@ priv fn cfg_parse_u64_range(key: str, val: std.json.Value, max_val: u64) -> Resu
         _ => return .Err(err)
     }
     let n = (try std.num.parse_u64(digits)).ok() ?? return .Err(err)
-    if n > max_val { return .Err(err) }
+    if n < min_val || n > max_val { return .Err(err) }
     .Ok(n)
 }
 
@@ -271,6 +275,15 @@ priv fn config_set_on_overrides_with_sys(mut ov: OverrideStore, idx: u64, val: s
         ConfigKey.MenuBarIcon => { ov.show_menu_bar_icon = cfg_parse_bool(key, val)?; ov.show_menu_bar_icon_set = true }
         ConfigKey.DockIcon => { ov.show_dock_icon = cfg_parse_bool(key, val)?; ov.show_dock_icon_set = true }
         ConfigKey.MeetingNotifications => { ov.meeting_notifications = cfg_parse_bool(key, val)?; ov.meeting_notifications_set = true }
+        ConfigKey.MenuBarMeeting => ov.menu_bar_meeting.enabled = cfg_parse_bool(key, val)?
+        ConfigKey.MenuBarMeetingLead => ov.menu_bar_meeting.lead_min = cfg_parse_u64_bounds(key, val, MENU_MEETING_LEAD_MIN, MENU_MEETING_LEAD_MAX)?
+        ConfigKey.MenuBarMeetingHideAfter => {
+            let s = cfg_parse_enum_str(key, id, val, platform, true)?
+            ov.menu_bar_meeting.hide_after = MeetingHideAfter.from_slug(s) ?? MeetingHideAfter.UntilEnd
+        }
+        ConfigKey.MenuBarMeetingHideTitles => ov.menu_bar_meeting.hide_titles = cfg_parse_bool(key, val)?
+        ConfigKey.MenuBarMeetingLinksOnly => ov.menu_bar_meeting.links_only = cfg_parse_bool(key, val)?
+        ConfigKey.CalcHistory => ov.record_calc_history = cfg_parse_bool(key, val)?
         ConfigKey.DefaultCurrency => {
             let raw = json_as_str(val) ?? return .Err("invalid value for default_currency: expected a 3-letter ISO fiat currency code")
             ov.default_currency = rates_normalize_fiat_code(raw) ?? return .Err("invalid value for default_currency: expected a 3-letter ISO fiat currency code (for example USD, EUR, PLN)")
@@ -327,14 +340,23 @@ priv fn config_set_on_overrides_with_sys(mut ov: OverrideStore, idx: u64, val: s
             if cfg_has_ctrl_ws(raw) {
                 return .Err("invalid value for $key: must not contain control whitespace")
             }
-            ov.summon_hotkey = parse_summon_hotkey(raw, platform) ?? return .Err("invalid value for $key: '$raw' (expected auto, cmd+space, opt+space, ctrl+space, or a valid chord like cmd+shift+space)")
+            let parsed = parse_summon_hotkey(raw, platform) ?? return .Err("invalid value for $key: '$raw' (expected auto, cmd+space, opt+space, ctrl+space, or a valid chord like cmd+shift+space)")
+            let explicit_custom = std.text.lower(std.text.trim(raw)).starts_with("custom:")
+            let keep_layout = !explicit_custom
+                && summon_hotkey_layout_ascii(ov.summon_hotkey) != 0
+                && summon_hotkey_slug_for(parsed, platform) == summon_hotkey_slug_for(ov.summon_hotkey, platform)
+            if !keep_layout {
+                if parsed != ov.summon_hotkey { ov.summon_hotkey_override = false }
+                ov.summon_hotkey = parsed
+            }
         }
         ConfigKey.CmdTabSwitcher => { ov.cmd_tab_switcher = cfg_parse_bool(key, val)?; ov.cmd_tab_switcher_set = true }
+        ConfigKey.CmdGraveSwitcher => ov.cmd_grave_switcher = cfg_parse_bool(key, val)?
         ConfigKey.HotkeyToggleVisibility => ov.hotkey_toggle_visibility = cfg_parse_bool(key, val)?
         ConfigKey.HyperkeyEnabled => ov.hyperkey.enabled = cfg_parse_bool(key, val)?
         ConfigKey.HyperkeyKey => {
             let s = cfg_parse_enum_str(key, id, val, platform, false)?
-            ov.hyperkey.key = if s == "rcmd" { HyperkeyKey.RightCmd } else if s == "ropt" { HyperkeyKey.RightOpt } else { HyperkeyKey.CapsLock }
+            ov.hyperkey.key = HyperkeyKey.from_slug(s)
         }
         ConfigKey.HyperkeyShift => ov.hyperkey.shift = cfg_parse_bool(key, val)?
         ConfigKey.HyperkeyQuickPress => {
@@ -389,6 +411,7 @@ priv fn config_set_on_overrides_with_sys(mut ov: OverrideStore, idx: u64, val: s
         ConfigKey.ClipIgnoredApps => cfg_set_ignored_apps(mut ov, val)?
         ConfigKey.ClipIgnoredPatterns => cfg_set_ignored_patterns(mut ov, val)?
         ConfigKey.ExtensionsDisabled => cfg_set_extensions_disabled(mut ov, val)?
+        ConfigKey.OpenCodeEnabled => ov.opencode_enabled = cfg_parse_bool(key, val)?
         ConfigKey.OpenCodeUrl => {
             let raw = std.text.trim(json_as_str(val) ?? return .Err("invalid value for opencode.url: expected a URL string"))
             if raw.len() == 0 {
@@ -427,6 +450,12 @@ priv fn config_reset_on_overrides(mut ov: OverrideStore, id: ConfigKey, platform
         ConfigKey.MenuBarIcon => { ov.show_menu_bar_icon = false; ov.show_menu_bar_icon_set = false }
         ConfigKey.DockIcon => { ov.show_dock_icon = false; ov.show_dock_icon_set = false }
         ConfigKey.MeetingNotifications => { ov.meeting_notifications = false; ov.meeting_notifications_set = false }
+        ConfigKey.MenuBarMeeting => ov.menu_bar_meeting.enabled = false
+        ConfigKey.MenuBarMeetingLead => ov.menu_bar_meeting.lead_min = MENU_MEETING_LEAD_DEFAULT
+        ConfigKey.MenuBarMeetingHideAfter => ov.menu_bar_meeting.hide_after = MeetingHideAfter.UntilEnd
+        ConfigKey.MenuBarMeetingHideTitles => ov.menu_bar_meeting.hide_titles = false
+        ConfigKey.MenuBarMeetingLinksOnly => ov.menu_bar_meeting.links_only = false
+        ConfigKey.CalcHistory => ov.record_calc_history = true
         ConfigKey.DefaultCurrency => { ov.default_currency = DEFAULT_CURRENCY; ov.default_currency_set = false }
         ConfigKey.EmojiSkinTone => ov.emoji_skin_tone = EmojiSkinTone.Default
         ConfigKey.WindowGaps => ov.window_gaps_pt = 0
@@ -447,8 +476,9 @@ priv fn config_reset_on_overrides(mut ov: OverrideStore, id: ConfigKey, platform
         ConfigKey.SearchHideRowTypes => { ov.labs_hide_row_types = true; ov.labs_hide_row_types_set = false }
         ConfigKey.SearchInlineAutocomplete => { ov.labs_inline_ghost = true; ov.labs_inline_ghost_set = false }
         ConfigKey.SearchFallbacks => { ov.fallbacks = []; ov.fallbacks_set = false }
-        ConfigKey.SummonHotkey => ov.summon_hotkey = SummonHotkey.Auto
+        ConfigKey.SummonHotkey => { ov.summon_hotkey = SummonHotkey.Auto; ov.summon_hotkey_override = false }
         ConfigKey.CmdTabSwitcher => { ov.cmd_tab_switcher = false; ov.cmd_tab_switcher_set = false }
+        ConfigKey.CmdGraveSwitcher => ov.cmd_grave_switcher = true
         ConfigKey.HotkeyToggleVisibility => ov.hotkey_toggle_visibility = false
         ConfigKey.HyperkeyEnabled => ov.hyperkey.enabled = false
         ConfigKey.HyperkeyKey => ov.hyperkey.key = HyperkeyKey.CapsLock
@@ -477,6 +507,7 @@ priv fn config_reset_on_overrides(mut ov: OverrideStore, id: ConfigKey, platform
         }
         ConfigKey.ClipIgnoredPatterns => ov.ignored_patterns = []
         ConfigKey.ExtensionsDisabled => ov.ext_off = []
+        ConfigKey.OpenCodeEnabled => ov.opencode_enabled = true
         ConfigKey.OpenCodeUrl => ov.opencode_url = ""
         ConfigKey.OpenCodeAiModel => ov.ai_model = ""
         ConfigKey.LabsExpandMotion => { ov.labs_expand_spring = false; ov.labs_expand_spring_set = false }
@@ -534,4 +565,27 @@ priv fn config_reset_all_overrides(mut ov: OverrideStore, platform: Platform) ->
     ov.snippets_auto_expand_windows = false
     ov.snippets_auto_expand_windows_set = false
     changed
+}
+
+/// Reset every override-backed setting and report `default_currency` in the changed indices
+/// only when its effective value (after applying `locale_currency`) actually changes.
+priv fn config_reset_all_overrides_for_locale(mut ov: OverrideStore, platform: Platform, locale_currency: str) -> Vec<u64> {
+    locale_apply_default_currency(mut ov, locale_currency)
+    let prev_currency = ov.default_currency.clone()
+    let raw = config_reset_all_overrides(mut ov, platform)
+    locale_apply_default_currency(mut ov, locale_currency)
+    let currency_changed = ov.default_currency != prev_currency
+    let out: Vec<u64> = []
+    let saw_currency = false
+    for ix in raw {
+        if CONFIG_SPECS[ix].id is ConfigKey.DefaultCurrency {
+            if !currency_changed { continue }
+            saw_currency = true
+        }
+        out.push(ix)
+    }
+    if currency_changed && !saw_currency {
+        if config_find_idx("default_currency") is .Some(ix) { out.push(ix) }
+    }
+    out
 }

@@ -1,0 +1,550 @@
+/// Tests for per-command argument history (#2365): store bounds, dedup, UTF-8, TSV injection
+/// safety, 0600 fail-closed persistence, privacy gating, launch recording, Up/Down recall,
+/// inline ghost completion, and Reset Ranking clearing.
+namespace switchblade
+
+priv fn ah_repeat(piece: str, count: u64) -> str {
+    let buf = std.bytes.Bytes.with_capacity(piece.len() * count)
+    for _ in 0..count { buf.push_str(piece) }
+    bytes_into_str(buf)
+}
+
+priv fn ah_make_ext_cmd(id: u32, uri_key: str, title: str, exec: ExtExec, has_arg: bool, sensitive: bool) -> ExtCmd {
+    ExtCmd {
+        id: ExtCmdId { raw: id },
+        pack_id: 0,
+        uri_key: uri_key.clone(),
+        pack_title: "Tools",
+        pack_title_lower: "tools",
+        pack_ws_mask: 0,
+        title: title.clone(),
+        title_lower: std.text.lower(title),
+        ws_mask: 0,
+        subtitle: "",
+        symbol: "terminal",
+        tint: ExtTint.Accent,
+        app_path: "",
+        mode: ScriptMode.Silent,
+        exec: exec.clone(),
+        has_arg,
+        arg_placeholder: "argument",
+        sensitive,
+    }
+}
+
+priv fn ah_make_script(id: u32, slug: str, takes_arg: bool, args: Vec<ScriptArg>) -> ScriptCmd {
+    ScriptCmd {
+        id: ScriptId { raw: id },
+        slug: slug.clone(),
+        uri_key: "script:$slug",
+        path: "/s/$slug.sh",
+        title: slug.clone(),
+        title_lower: slug.clone(),
+        ws_mask: 0,
+        subtitle: "",
+        symbol: "terminal",
+        mode: ScriptMode.Silent,
+        takes_arg,
+        arg_placeholder: "input",
+        args: args.clone(),
+        keywords_lower: "",
+        kws_lower: [],
+        kws_ws: [],
+    }
+}
+
+priv fn ah_make_launcher(demo: bool) -> LauncherState {
+    let st = test_launcher(ViewMode.Root, demo)
+    st.visible = true
+    st.platform = Platform.MacOS
+    st.overrides.labs_focused_search = false
+    st.overrides.labs_inline_ghost = true
+    st.catalog.cat = CatalogIndex.demo()
+    st.catalog.cmds = builtin_commands()
+    st.catalog.quicklinks = builtin_quicklinks()
+    st
+}
+
+test "arg history trims, deduplicates, isolates commands, and rejects empty or invalid inputs" {
+    let h = ArgHistory.new()
+    assert !ArgHistory.record(mut h, "ext:sh/run", "")
+    assert !ArgHistory.record(mut h, "ext:sh/run", "   \t  \n  ")
+    assert !ArgHistory.record(mut h, "", "git status")
+    assert !ArgHistory.record(mut h, " ext:sh/run", "git status")
+    assert !ArgHistory.record(mut h, "ext:sh/run ", "git status")
+    assert !ArgHistory.record(mut h, "ext:sh\trun", "git status")
+    assert !ArgHistory.record(mut h, ah_repeat("k", ARG_HISTORY_MAX_KEY_BYTES + 1), "ok")
+    assert h.items.len() == 0
+
+    assert ArgHistory.record(mut h, "ext:sh/run", "  git status  ")
+    assert !ArgHistory.record(mut h, "ext:sh/run", "git status")
+    assert ArgHistory.record(mut h, "ext:sh/run", "brew outdated")
+    assert ArgHistory.record(mut h, "ext:web/open", "git status")
+    assert h.items.len() == 3
+
+    // Move-to-front dedup only affects the matching command key.
+    assert ArgHistory.record(mut h, "ext:sh/run", "git status")
+    assert h.items.len() == 3
+    assert ArgHistory.match_at(h, "ext:sh/run", "", 0) == .Some("git status")
+    assert ArgHistory.match_at(h, "ext:sh/run", "", 1) == .Some("brew outdated")
+    assert ArgHistory.match_at(h, "ext:sh/run", "", 2) is .None
+    assert ArgHistory.match_at(h, "ext:web/open", "", 0) == .Some("git status")
+    assert ArgHistory.match_at(h, "ext:web/open", "", 1) is .None
+    assert ArgHistory.match_at(h, "ext:other/cmd", "", 0) is .None
+
+    // Literal backslashes (including backslash-n) are valid and round-trip cleanly.
+    assert ArgHistory.record(mut h, "ext:sh/run", "printf 'hi\\n'")
+    assert ArgHistory.record(mut h, "ext:sh/run", "C:\\work\\repo")
+    let decoded = ArgHistory.decode_tsv(ArgHistory.encode_tsv(h))
+    assert !decoded.read_failed
+    assert decoded.items == h.items
+}
+
+test "arg history enforces per-command and global caps and evicts oldest entries" {
+    let h = ArgHistory.new()
+    for i: u64 in 0..65 {
+        assert ArgHistory.record(mut h, "ext:sh/run", "cmd-$i")
+    }
+    assert h.items.len() == ARG_HISTORY_MAX_PER_CMD
+    assert ArgHistory.match_at(h, "ext:sh/run", "", 0) == .Some("cmd-64")
+    assert ArgHistory.match_at(h, "ext:sh/run", "", ARG_HISTORY_MAX_PER_CMD - 1) == .Some("cmd-15")
+    assert ArgHistory.match_at(h, "ext:sh/run", "", ARG_HISTORY_MAX_PER_CMD) is .None
+
+    // Global cap across 20 distinct commands (20 * 30 = 600 > 500).
+    let g = ArgHistory.new()
+    for c: u64 in 0..20 {
+        for i: u64 in 0..30 {
+            assert ArgHistory.record(mut g, "ext:p/c$c", "v-$c-$i")
+        }
+    }
+    assert g.items.len() == ARG_HISTORY_MAX_TOTAL
+    assert g.items[0] == ArgHistoryEntry { key: "ext:p/c19", arg: "v-19-29" }
+    // Oldest commands (c0..c2 and the first 10 of c3) were evicted.
+    assert ArgHistory.match_at(g, "ext:p/c0", "", 0) is .None
+    assert ArgHistory.match_at(g, "ext:p/c3", "", 0) == .Some("v-3-29")
+    assert arg_history_count_key(g, "ext:p/c3") == 20
+
+    // decode_tsv also enforces both caps and keeps the first (newest) duplicate.
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("$ARG_HISTORY_HEADER\n")
+    for i: u64 in 0..60 {
+        buf.push_str("ext:sh/run\titem-$i\n")
+    }
+    buf.push_str("ext:sh/run\titem-0\n")
+    for c: u64 in 0..15 {
+        for i: u64 in 0..40 {
+            buf.push_str("ext:b/k$c\tx-$i\n")
+        }
+    }
+    let dec = ArgHistory.decode_tsv(bytes_into_str(buf))
+    assert !dec.read_failed
+    assert dec.items.len() == ARG_HISTORY_MAX_TOTAL
+    assert arg_history_count_key(dec, "ext:sh/run") == ARG_HISTORY_MAX_PER_CMD
+    assert ArgHistory.match_at(dec, "ext:sh/run", "", 0) == .Some("item-0")
+    assert ArgHistory.match_at(dec, "ext:sh/run", "", ARG_HISTORY_MAX_PER_CMD - 1) == .Some("item-49")
+}
+
+test "arg history handles oversized arguments and multi-byte UTF-8 safely" {
+    let h = ArgHistory.new()
+    let exact_ascii = ah_repeat("a", ARG_HISTORY_MAX_ARG_BYTES)
+    let over_ascii = ah_repeat("a", ARG_HISTORY_MAX_ARG_BYTES + 1)
+    assert ArgHistory.record(mut h, "ext:sh/run", exact_ascii)
+    assert !ArgHistory.record(mut h, "ext:sh/run", over_ascii)
+
+    // 2-byte UTF-8 ('é' = 2 bytes): 256 * 2 = 512 accepted, 257 * 2 = 514 skipped.
+    let exact_2b = ah_repeat("é", 256)
+    let over_2b = ah_repeat("é", 257)
+    assert exact_2b.len() == ARG_HISTORY_MAX_ARG_BYTES
+    assert ArgHistory.record(mut h, "ext:sh/run", exact_2b)
+    assert !ArgHistory.record(mut h, "ext:sh/run", over_2b)
+
+    // 4-byte UTF-8 ('🚀' = 4 bytes): 128 * 4 = 512 accepted, 129 * 4 = 516 skipped.
+    let exact_4b = ah_repeat("🚀", 128)
+    let over_4b = ah_repeat("🚀", 129)
+    assert exact_4b.len() == ARG_HISTORY_MAX_ARG_BYTES
+    assert ArgHistory.record(mut h, "ext:sh/run", exact_4b)
+    assert !ArgHistory.record(mut h, "ext:sh/run", over_4b)
+
+    // Multi-byte prefix matching and ghost suffix.
+    assert ArgHistory.record(mut h, "ext:web/open", "café naïve 東京 🚀")
+    assert ArgHistory.ghost_suffix(h, "ext:web/open", "café ") == "naïve 東京 🚀"
+    assert ArgHistory.ghost_suffix(h, "ext:web/open", "café naïve 東京 ") == "🚀"
+    assert ArgHistory.ghost_suffix(h, "ext:web/open", "café naïve 東京 🚀") == ""
+    assert ArgHistory.ghost_suffix(h, "ext:web/open", "") == ""
+
+    let rt = ArgHistory.decode_tsv(ArgHistory.encode_tsv(h))
+    assert !rt.read_failed && rt.items == h.items
+}
+
+test "arg history rejects control bytes and decodes malformed or injected TSV fail-safe" {
+    let h = ArgHistory.new()
+    let nul_s = "a${std.text.from_scalar(0)}b"
+    let esc_s = "a${std.text.from_scalar(0x1b)}b"
+    let del_s = "a${std.text.from_scalar(0x7f)}b"
+    assert !ArgHistory.record(mut h, "ext:sh/run", nul_s)
+    assert !ArgHistory.record(mut h, "ext:sh/run", "a\tb")
+    assert !ArgHistory.record(mut h, "ext:sh/run", "a\nb")
+    assert !ArgHistory.record(mut h, "ext:sh/run", "a\rb")
+    assert !ArgHistory.record(mut h, "ext:sh/run", esc_s)
+    assert !ArgHistory.record(mut h, "ext:sh/run", del_s)
+    assert h.items.len() == 0
+
+    // Even if a caller mutates `items` directly, encode_tsv skips unsafe entries.
+    h.items.push(ArgHistoryEntry { key: "ext:sh/run", arg: "bad\tinjected" })
+    h.items.push(ArgHistoryEntry { key: "ext:sh/run", arg: "bad\nline" })
+    h.items.push(ArgHistoryEntry { key: "ext:sh/run", arg: nul_s.clone() })
+    h.items.push(ArgHistoryEntry { key: "ext:sh/run", arg: "good value" })
+    let enc = ArgHistory.encode_tsv(h)
+    let dec_enc = ArgHistory.decode_tsv(enc)
+    assert dec_enc.items.len() == 1 && dec_enc.items[0].arg == "good value"
+
+    // Mixed valid, CRLF, truncated, 3-column, escaped-control, and raw-control lines.
+    let raw = std.bytes.Bytes.new()
+    raw.push_str("$ARG_HISTORY_HEADER\r\n")
+    raw.push_str("\r\n")
+    raw.push_str("truncated-no-tab\n")
+    raw.push_str("ext:a/b\tcol1\tcol2\n")
+    raw.push_str("ext:a/b\t   \n")
+    raw.push_str("\tmissing-key\n")
+    raw.push_str("ext:a/b\tesc\\ttab\n")
+    raw.push_str("ext:a/b\tesc\\nnewline\n")
+    raw.push_str("ext:a/b\tesc\\rcr\n")
+    raw.push_str("ext:a/b\t$nul_s\n")
+    raw.push_str("ext:a/b\t$esc_s\n")
+    raw.push_str("ext:a/b\t$del_s\n")
+    raw.push_str("ext:a/b\tfirst valid\r\n")
+    raw.push_str("ext:a/b\tliteral\\\\n\n")
+    raw.push_str("ext:a/b\tfirst valid\n")
+    raw.push_str("ext:a/b\t${ah_repeat("z", ARG_HISTORY_MAX_ARG_BYTES + 5)}\n")
+    raw.push_str("ext:a/b\tsecond valid")
+    let dec = ArgHistory.decode_tsv(bytes_into_str(raw))
+    assert !dec.read_failed
+    assert dec.items.len() == 3
+    assert dec.items[0].arg == "first valid"
+    assert dec.items[1].arg == "literal\\n"
+    assert dec.items[2].arg == "second valid"
+
+    // Unknown future header fails closed so newer files are never overwritten.
+    let future = ArgHistory.decode_tsv("SWITCHBLADE_ARG_HISTORY_V2\next:a/b\tkeep\n")
+    assert future.read_failed && future.items.len() == 0
+
+    // Deterministic fuzz sweep over weird ASCII/control/backslash/tab/UTF-8 tokens.
+    let tokens: Vec<str> = ["", "\t", "\n", "\r", "\\", "\\t", "\\n", "\\\\", "ext:x/y", " ", "é", "🚀", nul_s, del_s, "ok"]
+    let rng = std.rand.seeded(2365)
+    for _ in 0..120 {
+        let fb = std.bytes.Bytes.new()
+        let parts = rng.next() % 18
+        for _ in 0..parts {
+            let pick = rng.next() % tokens.len()
+            fb.push_str(tokens[pick])
+        }
+        let s = bytes_into_str(fb)
+        let parsed = ArgHistory.decode_tsv(s)
+        assert parsed.items.len() <= ARG_HISTORY_MAX_TOTAL
+        for it in parsed.items {
+            assert it.key.len() > 0 && it.key.len() <= ARG_HISTORY_MAX_KEY_BYTES
+            assert it.arg.len() > 0 && it.arg.len() <= ARG_HISTORY_MAX_ARG_BYTES
+            assert !arg_history_has_control(it.key) && !arg_history_has_control(it.arg)
+        }
+    }
+}
+
+test "arg history persists 0600, fails closed on corrupt or newer files, and skips demo writes" {
+    provide { std.sys.Host, AppTest } {
+        let pid = std.sys.Process.pid()
+        let tmp = "${std.sys.temp_dir()}/sb-arg-history-test-$pid"
+        let _ = std.sys.Fs.remove_tree(tmp) ?? ()
+        defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }
+        let iso_home = resolve_store_home("/Users/demo", tmp)
+        let path = host_data_path(iso_home, ARG_HISTORY_FILE)
+
+        // Demo mode never records in memory or writes arg-history.tsv to disk.
+        let demo_st = ah_make_launcher(true)
+        demo_st.home = iso_home.clone()
+        let url_cmd = ah_make_ext_cmd(0, "ext:web/open", "Open", ExtExec.Url { template: "https://example.com/?q={arg}" }, true, false)
+        let vs = LauncherViewState.new()
+        let host = HostHandle { raw: 0 }
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            app_launch_ext_cmd(mut demo_st, mut vs, host, url_cmd, "hello", 100)
+            app_record_ext_arg(mut demo_st, url_cmd, "direct")
+        }
+        assert demo_st.catalog.arg_history.items.len() == 0
+        assert !(std.sys.Fs.exists(path) ?? false)
+
+        // Live save writes 0600 and reloads identically.
+        let h = ArgHistory.new()
+        assert ArgHistory.record(mut h, "ext:sh/run", "git status")
+        assert ArgHistory.record(mut h, "script:deploy", "staging")
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            assert save_arg_history(iso_home, h)
+        }
+        let stat = std.sys.Fs.lstat(path)?
+        assert stat.kind is std.sys.FileKind.File
+        if !std.os.windows() { assert (stat.mode & 511u16) == 384u16 }
+        let loaded = load_arg_history(iso_home)
+        assert !loaded.read_failed && loaded.items == h.items
+
+        // Invalid UTF-8 sets read_failed and blocks save_arg_history.
+        let bad_bytes: Vec<u8> = [0xff, 0xfe, '\n']
+        std.sys.Fs.write(path, bad_bytes)?
+        let bad = load_arg_history(iso_home)
+        assert bad.read_failed
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            assert !save_arg_history(iso_home, bad)
+        }
+        assert std.sys.Fs.read(path)? == [0xff, 0xfe, '\n']
+
+        // Unknown future header also sets read_failed and blocks overwriting.
+        let v2 = "SWITCHBLADE_ARG_HISTORY_V2\next:sh/run\tkeep\n"
+        std.sys.write_text(path, v2)?
+        let fut = load_arg_history(iso_home)
+        assert fut.read_failed
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            assert !save_arg_history(iso_home, fut)
+        }
+        assert std.sys.Fs.read_text(path)? == v2
+    }
+}
+
+test "arg history records only successful eligible launches and shields sensitive commands" {
+    provide { std.sys.Host, ScriptSimStore, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = ah_make_launcher(false)
+        let reg = ExtRegistry.demo()
+        assert reg.packs.len() > 0
+        let sens_pack = reg.packs[0].clone()
+        sens_pack.slug = "vault"
+        sens_pack.wasm_grants.sensitive = true
+        sens_pack.wasm_path = "/wasm/counter.wasm"
+        let ok_pack = reg.packs[0].clone()
+        ok_pack.slug = "counter"
+        ok_pack.wasm_grants.sensitive = false
+        ok_pack.wasm_path = "/wasm/counter.wasm"
+        let pid = std.sys.Process.pid()
+        let wasm_tmp = "${std.sys.temp_dir()}/sb-arg-history-wasm-$pid"
+        let _ = std.sys.Fs.remove_tree(wasm_tmp) ?? ()
+        std.sys.Fs.make_dir_all(wasm_tmp)?
+        defer { let _ = std.sys.Fs.remove_tree(wasm_tmp) ?? () }
+        let trap_wasm_path = "$wasm_tmp/init-trap.wasm"
+        std.sys.Fs.write(trap_wasm_path, ptt_build_wasm([0x00], [0x41, 0x00], [0x41, 0x00], []))?
+        let trap_pack = reg.packs[0].clone()
+        trap_pack.slug = "trap"
+        trap_pack.wasm_grants.sensitive = false
+        trap_pack.wasm_path = trap_wasm_path
+        st.catalog.exts = ExtRegistry { items: [], packs: [ok_pack, sens_pack, trap_pack] }
+
+        let url_cmd = ah_make_ext_cmd(0, "ext:web/open", "Open", ExtExec.Url { template: "https://example.com/?q={arg}" }, true, false)
+        let bad_url = ah_make_ext_cmd(1, "ext:web/bad", "Bad", ExtExec.Url { template: "javascript:{arg}" }, true, false)
+        let no_arg = ah_make_ext_cmd(2, "ext:web/plain", "Plain", ExtExec.Url { template: "https://example.com" }, false, false)
+        let sens_cmd = ah_make_ext_cmd(3, "ext:vault/find", "Find", ExtExec.Url { template: "https://example.com/?q={arg}" }, true, true)
+        let argv_cmd = ah_make_ext_cmd(4, "ext:sh/run", "Run", ExtExec.Argv { argv: ["/bin/echo", "{arg}"] }, true, false)
+        let wasm_ok = ah_make_ext_cmd(5, "ext:counter/run", "Counter", ExtExec.Wasm { command: "run", no_view: true, inline: false }, true, false)
+        let wasm_sens = ExtCmd { pack_id: 1, ..ah_make_ext_cmd(6, "ext:vault/wasm", "VaultWasm", ExtExec.Wasm { command: "run", no_view: true, inline: false }, true, false) }
+        let wasm_trap = ExtCmd { pack_id: 2, ..ah_make_ext_cmd(7, "ext:trap/run", "Trap", ExtExec.Wasm { command: "run", no_view: true, inline: false }, true, false) }
+
+        app_launch_ext_cmd(mut st, mut vs, host, url_cmd, "  rust docs  ", 100)
+        assert ArgHistory.match_at(st.catalog.arg_history, "ext:web/open", "", 0) == .Some("rust docs")
+
+        // Blocked URL, failed open, no-arg, sensitive cmd, and failed argv do not record.
+        app_launch_ext_cmd(mut st, mut vs, host, bad_url, "alert(1)", 200)
+        assert ArgHistory.match_at(st.catalog.arg_history, "ext:web/bad", "", 0) is .None
+        provide { ExtOpenFail } {
+            app_launch_ext_cmd(mut st, mut vs, host, url_cmd, "should-not-save", 300)
+        }
+        assert ArgHistory.match_at(st.catalog.arg_history, "ext:web/open", "", 0) == .Some("rust docs")
+        app_launch_ext_cmd(mut st, mut vs, host, no_arg, "ignored", 400)
+        assert ArgHistory.match_at(st.catalog.arg_history, "ext:web/plain", "", 0) is .None
+        app_launch_ext_cmd(mut st, mut vs, host, sens_cmd, "top-secret", 500)
+        assert ArgHistory.match_at(st.catalog.arg_history, "ext:vault/find", "", 0) is .None
+        app_launch_ext_cmd(mut st, mut vs, host, argv_cmd, "failed-argv", 600)
+        assert ArgHistory.match_at(st.catalog.arg_history, "ext:sh/run", "", 0) is .None
+
+        // WASM: records valid launch, skips pack-level sensitive and trapping/missing modules.
+        app_launch_ext_cmd(mut st, mut vs, host, wasm_ok, "missing-wasm", 700)
+        assert ArgHistory.match_at(st.catalog.arg_history, "ext:counter/run", "", 0) is .None
+        provide { ExtHookWasm } {
+            app_launch_ext_cmd(mut st, mut vs, host, wasm_ok, "ping 42", 800)
+            app_launch_ext_cmd(mut st, mut vs, host, wasm_sens, "vault-token", 900)
+        }
+        provide { switchblade_host.DesktopHost, Extensions.Live } {
+            app_launch_ext_cmd(mut st, mut vs, host, wasm_trap, "boom", 1000)
+        }
+        assert ArgHistory.match_at(st.catalog.arg_history, "ext:counter/run", "", 0) == .Some("ping 42")
+        assert ArgHistory.match_at(st.catalog.arg_history, "ext:vault/wasm", "", 0) is .None
+        assert ArgHistory.match_at(st.catalog.arg_history, "ext:trap/run", "", 0) is .None
+
+        // Script commands: literal text before percent-encoding, skips failed/password/unconfirmed.
+        let sc_enc = ah_make_script(0, "search", true, [ScriptArg { placeholder: "q", percent_encoded: true }])
+        let sc_pw = ah_make_script(1, "login", true, [ScriptArg { placeholder: "pw", password: true }])
+        let sc_conf = ScriptCmd { needs_confirmation: true, ..ah_make_script(2, "purge", true, []) }
+        st.catalog.scripts = ScriptCatalog { items: [sc_enc.clone(), sc_pw.clone(), sc_conf.clone()] }
+
+        // Failed script launch (AppTest returns false) does not record.
+        app_stage_root_arg(mut st, mut vs, host, StagedRootArg.Script { sc: sc_enc.clone() })
+        app_set_query_plain(mut st, "hello world")
+        app_run_script_cmd(mut st, mut vs, host, sc_enc.id, 1100)
+        assert ArgHistory.match_at(st.catalog.arg_history, "script:search", "", 0) is .None
+
+        provide { Extensions.ScriptSim } {
+            app_stage_root_arg(mut st, mut vs, host, StagedRootArg.Script { sc: sc_enc.clone() })
+            app_set_query_plain(mut st, "  hello world  ")
+            app_run_script_cmd(mut st, mut vs, host, sc_enc.id, 1200)
+            assert ArgHistory.match_at(st.catalog.arg_history, "script:search", "", 0) == .Some("hello world")
+            assert ScriptSimControl.runs().len() == 1
+            assert ScriptSimControl.runs()[0].args == ["hello%20world"]
+
+            // Password script arg is never recorded even when launched directly.
+            app_launch_script_req(mut st, mut vs, host, sc_pw, ["hunter2"], "", ScriptMode.Silent, false, false, 1300)
+            assert ArgHistory.match_at(st.catalog.arg_history, "script:login", "", 0) is .None
+
+            // needs_confirmation: first press only arms; second press launches and records.
+            app_stage_root_arg(mut st, mut vs, host, StagedRootArg.Script { sc: sc_conf.clone() })
+            app_set_query_plain(mut st, "old-logs")
+            app_run_script_cmd(mut st, mut vs, host, sc_conf.id, 1400)
+            assert ArgHistory.match_at(st.catalog.arg_history, "script:purge", "", 0) is .None
+            app_run_script_cmd(mut st, mut vs, host, sc_conf.id, 1500)
+            assert ArgHistory.match_at(st.catalog.arg_history, "script:purge", "", 0) == .Some("old-logs")
+        }
+
+        // Recall also shields sensitive and password commands even if pre-populated externally.
+        assert ArgHistory.record(mut st.catalog.arg_history, "ext:vault/find", "leaked-secret")
+        assert ArgHistory.record(mut st.catalog.arg_history, "ext:vault/wasm", "leaked-wasm")
+        assert ArgHistory.record(mut st.catalog.arg_history, "script:login", "leaked-pw")
+
+        app_stage_root_arg(mut st, mut vs, host, StagedRootArg.Ext { cmd: sens_cmd })
+        app_handle_key(mut st, mut vs, host, KEY_UP, 0, 1600)
+        assert st.query == ""
+        app_commit_query_edit(mut st, mut vs, host, ("leak", 4, 4))
+        assert app_root_inline_ghost(st) == ""
+
+        app_stage_root_arg(mut st, mut vs, host, StagedRootArg.Ext { cmd: wasm_sens })
+        app_handle_key(mut st, mut vs, host, KEY_UP, 0, 1700)
+        assert st.query == ""
+        app_commit_query_edit(mut st, mut vs, host, ("leak", 4, 4))
+        assert app_root_inline_ghost(st) == ""
+
+        app_stage_root_arg(mut st, mut vs, host, StagedRootArg.Script { sc: sc_pw })
+        app_handle_key(mut st, mut vs, host, KEY_UP, 0, 1800)
+        assert st.query == ""
+        app_commit_query_edit(mut st, mut vs, host, ("leak", 4, 4))
+        assert app_root_inline_ghost(st) == ""
+    }
+}
+
+test "staged arg chip supports Up/Down recall, draft restore, resets, ghost accept, and ranking reset" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = ah_make_launcher(false)
+        let sh = ah_make_ext_cmd(0, "ext:sh/run", "Run", ExtExec.Url { template: "https://example.com/?q={arg}" }, true, false)
+        let other = ah_make_ext_cmd(1, "ext:web/open", "Open", ExtExec.Url { template: "https://example.com/?u={arg}" }, true, false)
+        let sc = ah_make_script(0, "deploy", true, [])
+        st.catalog.exts = ExtRegistry { items: [sh.clone(), other.clone()], packs: [] }
+        st.catalog.scripts = ScriptCatalog { items: [sc.clone()] }
+
+        assert ArgHistory.record(mut st.catalog.arg_history, "ext:sh/run", "git diff")
+        assert ArgHistory.record(mut st.catalog.arg_history, "ext:sh/run", "brew outdated")
+        assert ArgHistory.record(mut st.catalog.arg_history, "ext:sh/run", "git")
+        assert ArgHistory.record(mut st.catalog.arg_history, "ext:sh/run", "git status")
+        assert ArgHistory.record(mut st.catalog.arg_history, "ext:web/open", "https://example.org")
+        assert ArgHistory.record(mut st.catalog.arg_history, "script:deploy", "production")
+
+        // Empty-draft Up/Down cycling across all entries, clamping at oldest and restoring "".
+        app_stage_root_arg(mut st, mut vs, host, StagedRootArg.Ext { cmd: sh.clone() })
+        app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 10)
+        assert st.query == "" && st.input.arg_recall.index is .None
+        app_handle_key(mut st, mut vs, host, KEY_UP, MOD_SHIFT, 20)
+        assert st.query == ""
+        app_handle_key(mut st, mut vs, host, KEY_UP, 0, 30)
+        assert st.query == "git status" && st.input.query_cursor == st.query.len()
+        app_handle_key(mut st, mut vs, host, KEY_UP, 0, 40)
+        assert st.query == "git"
+        // Ghost is suppressed while actively cycling Up/Down.
+        assert app_root_inline_ghost(st) == ""
+        app_handle_key(mut st, mut vs, host, KEY_UP, 0, 50)
+        assert st.query == "brew outdated"
+        app_handle_key(mut st, mut vs, host, KEY_UP, 0, 60)
+        assert st.query == "git diff"
+        app_handle_key(mut st, mut vs, host, KEY_UP, 0, 70)
+        assert st.query == "git diff"
+        app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 80)
+        assert st.query == "brew outdated"
+        app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 90)
+        assert st.query == "git"
+        app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 100)
+        assert st.query == "git status"
+        app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 110)
+        assert st.query == "" && st.input.arg_recall.index is .None
+
+        // Prefix-filtered cycling skips non-matches and exact-equal "git", restores draft on Down.
+        app_commit_query_edit(mut st, mut vs, host, ("git", 3, 3))
+        assert app_root_inline_ghost(st) == " status"
+        assert app_root_tab_target(st) == RootTabTarget.ExtSubmit
+        app_handle_key(mut st, mut vs, host, KEY_UP, 0, 120)
+        assert st.query == "git status"
+        app_handle_key(mut st, mut vs, host, KEY_UP, 0, 130)
+        assert st.query == "git diff"
+        app_handle_key(mut st, mut vs, host, KEY_UP, 0, 140)
+        assert st.query == "git diff"
+        app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 150)
+        assert st.query == "git status"
+        app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 160)
+        assert st.query == "git" && st.input.arg_recall.index is .None
+
+        // Editing text while cycling resets recall.
+        app_handle_key(mut st, mut vs, host, KEY_UP, 0, 170)
+        assert st.query == "git status" && st.input.arg_recall.index is .Some
+        app_handle_text(mut st, mut vs, host, ' ', 180)
+        assert st.query == "git status " && st.input.arg_recall.index is .None
+
+        // Right Arrow accepts inline ghost only when enabled and caret is at end without selection.
+        app_commit_query_edit(mut st, mut vs, host, ("git d", 5, 5))
+        assert app_root_inline_ghost(st) == "iff"
+        st.overrides.labs_inline_ghost = false
+        assert app_root_inline_ghost(st) == ""
+        st.overrides.labs_inline_ghost = true
+        st.input.query_cursor = 2
+        st.input.query_anchor = 2
+        assert app_root_inline_ghost(st) == ""
+        st.input.query_cursor = 5
+        st.input.query_anchor = 5
+        app_handle_key(mut st, mut vs, host, KEY_RIGHT, 0, 190)
+        assert st.query == "git diff" && app_root_inline_ghost(st) == ""
+
+        // Switching staged command resets recall and uses the new command's history.
+        app_commit_query_edit(mut st, mut vs, host, ("", 0, 0))
+        app_handle_key(mut st, mut vs, host, KEY_UP, 0, 200)
+        assert st.input.arg_recall.index is .Some
+        app_stage_root_arg(mut st, mut vs, host, StagedRootArg.Ext { cmd: other.clone() })
+        assert st.input.arg_recall.index is .None && st.query == ""
+        app_handle_key(mut st, mut vs, host, KEY_UP, 0, 210)
+        assert st.query == "https://example.org"
+
+        // Staged script chip also supports ghost completion and Up/Down recall.
+        app_stage_root_arg(mut st, mut vs, host, StagedRootArg.Script { sc: sc.clone() })
+        app_commit_query_edit(mut st, mut vs, host, ("prod", 4, 4))
+        assert app_root_inline_ghost(st) == "uction"
+        app_handle_key(mut st, mut vs, host, KEY_RIGHT, 0, 220)
+        assert st.query == "production"
+
+        // Closing the chip resets recall; normal Root search navigation is unaffected.
+        app_clear_staged_root_args(mut st)
+        assert st.input.arg_recall.index is .None && st.input.arg_recall.key == ""
+        app_commit_query_edit(mut st, mut vs, host, ("s", 1, 1))
+        assert st.rows.len() > 1
+        app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 230)
+        assert st.selected == 1 && st.query == "s"
+
+        // ResetItemRanking clears only that command's arg history; ResetAllRanking clears the rest.
+        st.rows = [DisplayRow { kind: DisplayRowKind.Extension, title: "Run", subtitle: "", kind_label: "Tools", copy_text: "", uri_key: "ext:sh/run" }]
+        app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.ResetItemRanking, 240)
+        assert ArgHistory.match_at(st.catalog.arg_history, "ext:sh/run", "", 0) is .None
+        assert ArgHistory.match_at(st.catalog.arg_history, "ext:web/open", "", 0) == .Some("https://example.org")
+
+        app_run_system_action(mut st, mut vs, host, SystemAction.ResetAllRanking, 1000)
+        assert st.catalog.arg_history.items.len() == 2
+        app_run_system_action(mut st, mut vs, host, SystemAction.ResetAllRanking, 2000)
+        assert st.catalog.arg_history.items.len() == 0
+    }
+}

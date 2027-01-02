@@ -20,6 +20,7 @@ pub service Panel {
     fn render_screenshot(host: HostHandle, mut fb: ui.FrameBuffers, mut icons: Vec<ui.IconRun>, mut text: std.bytes.Bytes, path: str) -> bool
     fn sync_glass(host: HostHandle, g: GlassConfig, slots: GlassSlots) -> bool
     fn read_glass(host: HostHandle, fallback: GlassConfig) -> GlassConfig
+    fn read_glass_preset_name(host: HostHandle) -> str
     fn toggle_knobs(host: HostHandle, mode: u64) -> bool
     fn origin(host: HostHandle) -> Option<(f32, f32)>
     fn set_origin(host: HostHandle, x: f32, y: f32) -> bool
@@ -34,6 +35,8 @@ pub service Panel {
     fn confetti_fire(host: HostHandle, particles: [switchblade_host.ConfettiParticle], uniforms: [switchblade_host.ConfettiUniforms]) -> bool
     fn upload_image(host: HostHandle, id: u64, rgba: [u8], w: u64, h: u64) -> u64
     fn release_image(host: HostHandle, id: u64)
+    /// True when `spec`'s exact thumbnail is freshly cached or in-flight with a retained staged blob.
+    fn peek_thumb(host: HostHandle, req: ThumbReq, spec: str) -> bool
     fn app_icon_path(slug: str) -> str
 }
 
@@ -126,6 +129,8 @@ pub layer Panel.Live: Panel needs { ui.WindowHost, switchblade_host.DesktopHost 
         // own Mica/Acrylic default; macOS only mirrors the knobs into its native HUD here.
         let ui_knobs: Vec<ui.GlassKnobs> = [to_ui_glass_knobs(knobs[0], PANEL_RADIUS, false)]
         let _ = ui.WindowHost.set_glass(host.raw, ui_knobs.view_of())
+        let presets_tsv = std.bytes.of_str(GlassSlots.encode_knobs_tsv(slots))
+        let _ = switchblade_host.DesktopHost.set_glass_presets(host.raw, presets_tsv.view_of())
         switchblade_host.DesktopHost.set_glass_knobs(host.raw, knobs.view_of()) != 0
     }
 
@@ -134,6 +139,15 @@ pub layer Panel.Live: Panel needs { ui.WindowHost, switchblade_host.DesktopHost 
             let buf: [switchblade_host.SwitchbladeGlassKnobs] = std.slice.new<switchblade_host.SwitchbladeGlassKnobs>(1, switchblade_host.SwitchbladeGlassKnobs.zero())
             let n = switchblade_host.DesktopHost.read_glass_knobs(host.raw, mut buf)
             if n == 1 { GlassConfig.from_knobs(buf[0]) } else { fallback }
+        }
+    }
+
+    fn read_glass_preset_name(host: HostHandle) -> str {
+        if host.raw == 0 { return "" }
+        provide { Arena } {
+            let buf: [u8] = std.slice.new<u8>(256, 0)
+            let n = switchblade_host.DesktopHost.read_glass_preset_name(host.raw, mut buf)
+            host_bytes_to_str(buf, n, false)
         }
     }
 
@@ -220,6 +234,15 @@ pub layer Panel.Live: Panel needs { ui.WindowHost, switchblade_host.DesktopHost 
 
     fn release_image(host: HostHandle, id: u64) {
         if host.raw != 0 && id != 0 { let _ = ui.WindowHost.release_image(host.raw, id) }
+    }
+
+    fn peek_thumb(host: HostHandle, req: ThumbReq, spec: str) -> bool {
+        if host.raw == 0 || spec.len() == 0 { return false }
+        let sb: [u8] = spec
+        switchblade_host.DesktopHost.resolve_thumb(
+            host.raw, req.kind | switchblade_host.THUMB_PEEK, sb,
+            req.w_milli, req.h_milli, req.radius_milli,
+        ) != 0
     }
 
     fn app_icon_path(slug: str) -> str {

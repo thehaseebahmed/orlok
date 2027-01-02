@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include "os_linux_internal.h"
 #include "os_linux_desktop.h"
+#include "os_linux_scope.h"
 
 // ============================================================================
 // URL / App launching & .desktop scanning + /proc processes
@@ -41,15 +42,68 @@ size_t os_lin_parse_desktop_exec_argv(const char *exec_line, char *pool, size_t 
     return os_lin_parse_desktop_exec_argv_ex(exec_line, NULL, NULL, NULL, pool, pool_sz, argv, max_args);
 }
 
-static bool linux_desktop_argv_ok(char *const *argv, size_t argc) {
+static bool linux_desktop_cmd_ok(const char *cmd, const char *cwd,
+                                 bool path_override, const char *path_val) {
+    if (!cmd || !cmd[0]) return false;
+    char buf[4096];
+    if (strchr(cmd, '/') != NULL) {
+        if (cmd[0] == '/' || !cwd || !cwd[0]) return os_lin_has_cmd(cmd);
+        int w = snprintf(buf, sizeof(buf), "%s/%s", cwd, cmd);
+        return w > 0 && (size_t)w < sizeof(buf) && os_lin_file_is_regular_exec(buf);
+    }
+    if (!path_override) return os_lin_has_cmd(cmd);
+    char def_path[256];
+    if (!path_val) {
+        size_t n = confstr(_CS_PATH, def_path, sizeof(def_path));
+        path_val = (n > 0u && n <= sizeof(def_path)) ? def_path : "/bin:/usr/bin";
+    }
+    for (const char *p = path_val; *p; ) {
+        const char *col = strchr(p, ':');
+        size_t l = col ? (size_t)(col - p) : strlen(p);
+        if (l > 0u && l < sizeof(buf)) {
+            int w = (p[0] == '/' || !cwd || !cwd[0])
+                ? snprintf(buf, sizeof(buf), "%.*s/%s", (int)l, p, cmd)
+                : snprintf(buf, sizeof(buf), "%s/%.*s/%s", cwd, (int)l, p, cmd);
+            if (w > 0 && (size_t)w < sizeof(buf) && os_lin_file_is_regular_exec(buf)) return true;
+        }
+        if (!col) break;
+        p = col + 1;
+    }
+    return false;
+}
+
+static bool linux_desktop_argv_ok(char *const *argv, size_t argc, const char *work_dir) {
     if (!argv || argc == 0u || !argv[0] || !argv[0][0]) return false;
+    char cwd[4096] = { 0 };
+    if (work_dir && work_dir[0]) {
+        int w = snprintf(cwd, sizeof(cwd), "%s", work_dir);
+        if (w <= 0 || (size_t)w >= sizeof(cwd)) return false;
+    }
+    bool path_override = false;
+    const char *path_val = NULL;
     size_t i = 0u;
     for (;;) {
-        if (i >= argc || !argv[i] || !argv[i][0] || !os_lin_has_cmd(argv[i])) return false;
+        if (i >= argc || !linux_desktop_cmd_ok(argv[i], cwd, path_override, path_val)) return false;
         const char *sl = strrchr(argv[i], '/');
         const char *base = sl ? sl + 1 : argv[i];
         if (strcmp(base, "env") != 0) return true;
-        if (!os_lin_skip_env_args(argv, argc, &i)) return false;
+        OsLinEnvStep step;
+        if (!os_lin_skip_env_args_ex(argv, argc, &i, &step)) return false;
+        if (step.chdir_to) {
+            if (!step.chdir_to[0]) return false;
+            char next[4096];
+            int w = (step.chdir_to[0] == '/' || !cwd[0])
+                ? snprintf(next, sizeof(next), "%s", step.chdir_to)
+                : snprintf(next, sizeof(next), "%s/%s", cwd, step.chdir_to);
+            if (w <= 0 || (size_t)w >= sizeof(next)) return false;
+            struct stat st;
+            if (stat(next, &st) != 0 || !S_ISDIR(st.st_mode)) return false;
+            memcpy(cwd, next, (size_t)w + 1u);
+        }
+        if (step.path_changed) {
+            path_override = true;
+            path_val = step.path_value;
+        }
     }
 }
 
@@ -119,32 +173,41 @@ static bool linux_is_executable_appimage(const char *p, const struct stat *st) {
 // surviving processes detached with zero zombies. When `exact_path` is non-empty, uses execv so
 // PATH is never searched and ENOEXEC never falls back to /bin/sh.
 static bool linux_spawn_detached_watched(const char *exact_path, char *const argv[],
-                                         const char *work_dir, int watch_ms) {
+                                         const char *work_dir, int watch_ms,
+                                         const char *scope_hint) {
     if (!argv || !argv[0] || !argv[0][0]) return false;
     int status_pipe[2];
     if (pipe2(status_pipe, O_CLOEXEC) != 0) return false;
+    OsLinScopeGate gate;
+    os_lin_scope_gate_open(&gate, scope_hint, argv, 0u, false);
 
     pid_t mid = fork();
     if (mid < 0) {
+        os_lin_scope_gate_close_all(&gate);
         close(status_pipe[0]);
         close(status_pipe[1]);
         return false;
     }
     if (mid == 0) {
         close(status_pipe[0]);
+        os_lin_scope_gate_mid_enter(&gate);
         pid_t watcher = fork();
         if (watcher < 0) {
+            os_lin_scope_gate_mid_report(&gate, -1);
             uint8_t ok = 0;
             os_lin_write_all_fd(status_pipe[1], &ok, 1);
             close(status_pipe[1]);
             _exit(1);
         }
         if (watcher > 0) {
+            os_lin_scope_gate_mid_report(&gate, watcher);
             close(status_pipe[1]);
             _exit(0);
         }
         int sfd = os_lin_move_fd_above_stdio_cloexec(status_pipe[1]);
+        int gfd = os_lin_scope_gate_child_take(&gate);
         os_lin_detach_stdio();
+        os_lin_scope_gate_child_wait(gfd);
 
         int exec_pipe[2];
         if (pipe2(exec_pipe, O_CLOEXEC) != 0) {
@@ -231,8 +294,11 @@ static bool linux_spawn_detached_watched(const char *exact_path, char *const arg
     }
 
     close(status_pipe[1]);
+    os_lin_scope_gate_parent_enter(&gate);
     int mid_st = -1;
     pid_t wr = os_lin_waitpid_nointr(mid, &mid_st, 0);
+    bool mid_ok = (wr == mid && WIFEXITED(mid_st) && WEXITSTATUS(mid_st) == 0);
+    (void)os_lin_scope_gate_parent_finish(&gate, mid_ok);
     uint8_t ok = 0;
     struct pollfd pfd = { .fd = status_pipe[0], .events = POLLIN };
     int poll_timeout = (watch_ms > 0 ? watch_ms : 0) + 150;
@@ -248,8 +314,7 @@ static bool linux_spawn_detached_watched(const char *exact_path, char *const arg
         if (nr != 1) ok = 0;
     }
     close(status_pipe[0]);
-    if (wr != mid || !WIFEXITED(mid_st) || WEXITSTATUS(mid_st) != 0) return false;
-    return ok == 1u;
+    return mid_ok && ok == 1u;
 }
 
 // Match macOS and Windows: reject empty, NUL-containing, truncated-UTF-8, or >=4096-byte URLs
@@ -266,11 +331,11 @@ uint64_t switchblade_mac_open_url(const uint8_t *url, uint64_t url_len) {
     if (os_lin_debug_on()) fprintf(stderr, "[" BRAND_CLI "] open_url: %s\n", u);
     if (os_lin_has_cmd("xdg-open")) {
         char *argv[] = { (char *)"xdg-open", u, NULL };
-        return linux_spawn_detached_watched(NULL, argv, NULL, 350) ? 1u : 0u;
+        return linux_spawn_detached_watched(NULL, argv, NULL, 350, "xdg-open") ? 1u : 0u;
     }
     if (os_lin_has_cmd("gio")) {
         char *argv[] = { (char *)"gio", (char *)"open", u, NULL };
-        return linux_spawn_detached_watched(NULL, argv, NULL, 350) ? 1u : 0u;
+        return linux_spawn_detached_watched(NULL, argv, NULL, 350, "gio-open") ? 1u : 0u;
     }
     return 0u;
 }
@@ -343,24 +408,24 @@ uint64_t switchblade_mac_open_app_url(const uint8_t *path, uint64_t path_len) {
             OsLinExecArgv parsed = { 0 };
             bool ok = os_lin_parse_desktop_exec_argv_alloc(exec_line, app_name, app_icon, p, &parsed);
             free(exec_line);
-            if (!ok || !linux_desktop_argv_ok(parsed.argv, parsed.argc) ||
+            if (!ok || !linux_desktop_argv_ok(parsed.argv, parsed.argc, work_dir) ||
                 (in_terminal && !os_lin_has_terminal())) {
                 os_lin_exec_argv_free(&parsed);
                 return 0u;
             }
-            bool spawned = os_lin_spawn_detached_exec(NULL, parsed.argv, work_dir, in_terminal, parsed.argc);
+            bool spawned = os_lin_spawn_detached_exec_scoped(NULL, parsed.argv, work_dir, in_terminal, parsed.argc, p);
             os_lin_exec_argv_free(&parsed);
             return spawned ? 1u : 0u;
         }
         if (p[0] != '-' && os_lin_has_cmd("gio")) {
             char *gio_argv[] = { (char *)"gio", (char *)"launch", p, NULL };
-            return linux_spawn_detached_watched(NULL, gio_argv, work_dir, 350) ? 1u : 0u;
+            return linux_spawn_detached_watched(NULL, gio_argv, work_dir, 350, p) ? 1u : 0u;
         }
         char dbus_id[256];
         if (dbus_activatable && os_lin_has_cmd("gtk-launch") &&
             os_lin_desktop_path_dbus_id(p, dbus_id, sizeof(dbus_id))) {
             char *gtk_argv[] = { (char *)"gtk-launch", dbus_id, NULL };
-            return linux_spawn_detached_watched(NULL, gtk_argv, work_dir, 350) ? 1u : 0u;
+            return linux_spawn_detached_watched(NULL, gtk_argv, work_dir, 350, p) ? 1u : 0u;
         }
         return 0u;
     }
@@ -373,16 +438,16 @@ uint64_t switchblade_mac_open_app_url(const uint8_t *path, uint64_t path_len) {
         if (stat(p, &st) != 0) return 0u;
         if (linux_is_executable_shebang(p, &st)) {
             char *argv[] = { p, NULL };
-            return os_lin_spawn_detached_exec(p, argv, NULL, false, 1u) ? 1u : 0u;
+            return os_lin_spawn_detached_exec_scoped(p, argv, NULL, false, 1u, p) ? 1u : 0u;
         }
         if (linux_is_executable_appimage(p, &st)) {
             char *argv[] = { p, NULL };
-            return linux_spawn_detached_watched(p, argv, NULL, 350) ? 1u : 0u;
+            return linux_spawn_detached_watched(p, argv, NULL, 350, p) ? 1u : 0u;
         }
     }
     if (!os_lin_has_cmd("xdg-open")) return 0u;
     char *xdg_argv[] = { (char *)"xdg-open", p, NULL };
-    return linux_spawn_detached_watched(NULL, xdg_argv, NULL, 350) ? 1u : 0u;
+    return linux_spawn_detached_watched(NULL, xdg_argv, NULL, 350, "xdg-open") ? 1u : 0u;
 }
 
 static void linux_apps_add_dir(Gui2LinuxAppDir *dirs, int *nd, int max_d,
@@ -578,9 +643,7 @@ static bool scan_app_visit(const char *full, const char *file_id, size_t file_id
     int name_rank = 0, generic_rank = 0, keywords_rank = 0, icon_rank = 0;
     char only_in[256] = { 0 }, not_in[256] = { 0 }, exec_line[512] = { 0 }, wm_class[128] = { 0 };
     bool nodisp = false, has_exec = false, dbus_act = false, has_only_in = false, bad_type = false, in_entry = false;
-    while (fgets(line, sizeof(line), f)) {
-        size_t ll = strlen(line);
-        while (ll > 0 && (line[ll - 1] == '\n' || line[ll - 1] == '\r')) line[--ll] = 0;
+    while (os_lin_desktop_read_line(f, line, sizeof(line))) {
         if (line[0] == '[') { in_entry = (strcmp(line, "[Desktop Entry]") == 0); continue; }
         if (!in_entry) continue;
         const char *key = NULL, *val = NULL;

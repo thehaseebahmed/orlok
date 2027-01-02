@@ -292,13 +292,27 @@ test "Chile, Cuba, Lebanon, Palestine, Nuuk, Azores and Chatham DST transition b
     assert dtz_off("santiago", cl_fall_28 - 1) == Option<i64>.Some(-10800)
     assert dtz_off("santiago", cl_fall_28) == Option<i64>.Some(-14400)
 
-    // Cuba (Havana)
+    // Cuba (Havana): tzdb 2026f skips the 2026-11-01 fall-back and stays on UTC-4 until 2027-11-07.
+    let cu_spring_26: i64 = days_from_civil(2026, 3, 8) * DT_DAY_S + 5 * 3600
+    let cu_skip_26: i64 = days_from_civil(2026, 11, 1) * DT_DAY_S + 5 * 3600
+    let cu_nye_26: i64 = days_from_civil(2026, 12, 31) * DT_DAY_S + 15 * 3600
+    let cu_ny_27: i64 = days_from_civil(2027, 1, 1) * DT_DAY_S + 5 * 3600
     let cu_spring_27: i64 = 1805000400 // 2027-03-14T05:00:00Z
     let cu_fall_27: i64 = 1825563600   // 2027-11-07T05:00:00Z
-    assert dtz_off("havana", cu_spring_27 - 1) == Option<i64>.Some(-18000)
+    let cu_spring_28: i64 = days_from_civil(2028, 3, 12) * DT_DAY_S + 5 * 3600
+    assert dtz_off("havana", cu_spring_26 - 1) == Option<i64>.Some(-18000)
+    assert dtz_off("havana", cu_spring_26) == Option<i64>.Some(-14400)
+    assert dtz_off("havana", cu_skip_26) == Option<i64>.Some(-14400)
+    assert dtz_off("cuba", cu_nye_26) == Option<i64>.Some(-14400)
+    assert dtz_off("santiago de cuba", cu_nye_26) == Option<i64>.Some(-14400)
+    assert dtz_off("havana", cu_ny_27 - 1) == Option<i64>.Some(-14400)
+    assert dtz_off("havana", cu_ny_27) == Option<i64>.Some(-14400)
+    assert dtz_off("havana", cu_spring_27 - 1) == Option<i64>.Some(-14400)
     assert dtz_off("havana", cu_spring_27) == Option<i64>.Some(-14400)
     assert dtz_off("havana", cu_fall_27 - 1) == Option<i64>.Some(-14400)
     assert dtz_off("havana", cu_fall_27) == Option<i64>.Some(-18000)
+    assert dtz_off("havana", cu_spring_28 - 1) == Option<i64>.Some(-18000)
+    assert dtz_off("havana", cu_spring_28) == Option<i64>.Some(-14400)
 
     // Lebanon (Beirut)
     let lb_spring_27: i64 = 1806184800 // 2027-03-27T22:00:00Z

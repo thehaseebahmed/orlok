@@ -279,3 +279,92 @@ test "parse_ext_manifest enforces TOML 1.0 conflicts, syntax, and validation for
         assert !r.ok && ext_test_has_diag(r, "ext.manifest.syntax")
     }
 }
+
+test "manifest TOML accepts floats, signed/radix ints, dates/times, and b/f escapes (#1905)" {
+    let tail = "[[commands]]\nname = \"open\"\ntitle = \"Open\"\nurl = \"https://example.com/\"\n"
+    let valid_vals = [
+        "1.5", "-0.25", "+3.14", "1_000.5_0", "1e10", "2.5e-3", "inf", "+inf", "-inf", "nan",
+        "-5", "+5", "-1_000", "0", "-0", "0x10", "0xdead_beef", "0o755", "0b1010_0101",
+        "2026-12-01", "2024-02-29", "07:32:00", "07:32:00.999",
+        "2026-12-01T07:32:00Z", "2026-12-01t07:32:00.5-07:00", "2026-12-01 07:32:00+02:00",
+        "2026-12-01T07:32:00", "2026-12-01 07:32:00",
+        "[1.5, -2, 2026-12-01]", "{ rate = 0.5, since = 2026-12-01 }",
+        "\"a\\bb\\fc\"",
+    ]
+    for v in valid_vals {
+        let src = "schema = 1\nslug = \"demo\"\nfuture_key = $v\n$tail"
+        let live = parse_ext_manifest(src, false)
+        assert live.ok && !ext_test_has_diag(live, "ext.manifest.syntax")
+        let strict = parse_ext_manifest(src, true)
+        assert !strict.ok && ext_test_has_diag(strict, "ext.manifest.unknown_key")
+        assert !ext_test_has_diag(strict, "ext.manifest.syntax")
+    }
+
+    // Known fields still reject mismatched scalar kinds as type_mismatch, not syntax.
+    let bad_schema = parse_ext_manifest("schema = 1.5\nslug = \"demo\"\n$tail", true)
+    assert !bad_schema.ok && ext_test_has_diag(bad_schema, "ext.manifest.type_mismatch")
+    assert !ext_test_has_diag(bad_schema, "ext.manifest.syntax")
+    let neg_schema = parse_ext_manifest("schema = -1\nslug = \"demo\"\n$tail", true)
+    assert !neg_schema.ok && ext_test_has_diag(neg_schema, "ext.manifest.type_mismatch")
+
+    // Invalid bare TOML values are still rejected with syntax errors.
+    let invalid_vals = [
+        "1.5.2", ".5", "1.", "1e", "01", "01.5", "1__0", "_1", "1_", "0x", "0xGG", "0o8", "0b2",
+        "2026-02-29", "2026-13-01", "2026-12-32", "25:00:00", "07:32:00.",
+        "2026-12-01 25:00:00", "2026-12-01T07:32:00+25:00", "bareword",
+    ]
+    for v in invalid_vals {
+        let src = "schema = 1\nslug = \"demo\"\nfuture_key = $v\n$tail"
+        let live = parse_ext_manifest(src, false)
+        assert !live.ok && ext_test_has_diag(live, "ext.manifest.syntax")
+    }
+}
+
+test "manifest TOML rejects unsupported escapes in multiline basic strings (#2163)" {
+    let head = "schema = 1\nslug = \"esc-pack\"\ntitle = \"Esc\"\n[[commands]]\nname = \"go\"\n"
+    let foot = "url = \"https://example.com/\"\n"
+
+    for bad in [
+        "\"\"\"Alpha\\qBeta\"\"\"",
+        "\"\"\"Alpha\\zBeta\"\"\"",
+        "\"\"\"Alpha\\ Beta\"\"\"",
+        "\"\"\"Alpha\\éBeta\"\"\"",
+        "\"Alpha\\qBeta\"",
+    ] {
+        let res = parse_ext_manifest("${head}title = $bad\n$foot", true)
+        assert !res.ok && ext_test_has_diag(res, "ext.manifest.syntax")
+        let formatted = ext_validate_format(res, "switchblade.toml", true)
+        assert formatted.contains("\"ok\":false") && formatted.contains("ext.manifest.syntax")
+    }
+
+    // Escaped backslashes, literal multiline strings, line continuations, and valid escapes still pass.
+    let esc_bs = parse_ext_manifest("${head}title = \"\"\"Alpha\\\\qBeta\"\"\"\n$foot", true)
+    assert esc_bs.ok && esc_bs.manifest.commands[0].title == "Alpha\\qBeta"
+
+    let lit = parse_ext_manifest("${head}title = '''Alpha\\qBeta'''\n$foot", true)
+    assert lit.ok && lit.manifest.commands[0].title == "Alpha\\qBeta"
+
+    let cont = parse_ext_manifest("${head}title = \"\"\"Alpha\\   \n   Beta\"\"\"\n$foot", true)
+    assert cont.ok && cont.manifest.commands[0].title == "AlphaBeta"
+
+    let uni = parse_ext_manifest("${head}title = \"\"\"\\u0041\\tB\"\"\"\n$foot", true)
+    assert uni.ok && uni.manifest.commands[0].title == "A\tB"
+
+    // Installing a manifest with an invalid multiline escape fails without creating a pack directory.
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        provide { switchblade_host.DesktopHost, Extensions.Live } {
+            let tmp = "${std.sys.temp_dir()}/sb-ext-toml-esc-${std.sys.Process.pid()}-${std.perf.now_ns()}"
+            let _ = std.sys.Fs.remove_tree(tmp) ?? ()
+            defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }
+            let home = resolve_store_home("", "$tmp/store")
+            let ext_root = host_extensions_dir(home)
+            std.sys.Fs.make_dir_all(ext_root)?
+            let src_dir = "$tmp/src"
+            std.sys.Fs.make_dir_all(src_dir)?
+            let bad_src = "${head}title = \"\"\"Alpha\\qBeta\"\"\"\n$foot"
+            std.sys.Fs.write("$src_dir/switchblade.toml", std.bytes.of_str(bad_src))?
+            assert ext_cli_install(["ext", "install", "$src_dir/switchblade.toml", "--yes"], home) == 1
+            assert std.sys.Fs.list(ext_root)?.len() == 0
+        }
+    }
+}

@@ -8,6 +8,7 @@ pub struct DateTimeAnswer {
     pub subtitle: str,
     pub copy_text: str,
     pub category: str,
+    pub card: Option<DateTimeCard> = .None,
 }
 
 @derive(Copy)
@@ -297,7 +298,8 @@ priv fn dt_timestamp_answer_in(raw: i64, millis: bool, now_s: i64, local_offset_
     if t > 253402300799 { return .None }
     let title: str = dt_local_long_in(t + local_offset_s, fmt)
     let subtitle: str = "${dt_utc_text(t)}  ·  ${dt_relative(t, now_s)}"
-    .Some(DateTimeAnswer { title: title.clone(), subtitle: subtitle.clone(), copy_text: dt_iso_z(t, ms), category: "Timestamp" })
+    let card = dt_timestamp_card(raw, millis, t, now_s, local_offset_s, fmt)
+    .Some(DateTimeAnswer { title: title.clone(), subtitle: subtitle.clone(), copy_text: dt_iso_z(t, ms), category: "Timestamp", card: .Some(card) })
 }
 
 priv fn dt_parse_timestamp_raw(q: str) -> Option<(i64, bool)> {
@@ -318,7 +320,7 @@ priv fn dt_parse_timestamp_raw(q: str) -> Option<(i64, bool)> {
 
 priv fn dt_eval_timestamp(q: str, now_s: i64, local_offset_s: i64, fmt: LocaleFormat) -> Option<DateTimeAnswer> {
     if q == "epoch" || q == "unix" || q == "timestamp" {
-        return .Some(DateTimeAnswer { title: "$now_s", subtitle: "${dt_utc_text(now_s)}  ·  Unix timestamp", copy_text: "$now_s", category: "Timestamp" })
+        return .Some(DateTimeAnswer { title: "$now_s", subtitle: "${dt_utc_text(now_s)}  ·  Unix timestamp", copy_text: "$now_s", category: "Timestamp", card: .Some(dt_epoch_now_card(now_s, fmt)) })
     }
     let (raw, millis) = dt_parse_timestamp_raw(q) ?? return .None
     dt_timestamp_answer_in(raw, millis, now_s, local_offset_s, fmt)
@@ -414,15 +416,19 @@ priv fn dt_eval_shift(q: str, now_s: i64, local_offset_s: i64, target_offset_s: 
     if day < dt_min_day() || day > dt_max_day() { return .None }
     let base_word: str = if shift.from_today { "today" } else { "now" }
     let sign: str = if shift.negative { "-" } else { "+" }
-    let expr: str = "$base_word $sign ${shift.count} ${dt_unit_word(shift.unit, shift.count)}"
+    let unit_w: str = dt_unit_word(shift.unit, shift.count)
+    let expr: str = "$base_word $sign ${shift.count} $unit_w"
+    let delta_lbl: str = "$sign${shift.count} $unit_w"
     if shift.from_today {
         let ymd: str = dt_ymd(day)
-        return .Some(DateTimeAnswer { title: dt_long_date_in(day, fmt), subtitle: "$expr  ·  $ymd", copy_text: ymd.clone(), category: "Date" })
+        let card = dt_date_shift_card(base_day, day, "Today", delta_lbl, fmt)
+        return .Some(DateTimeAnswer { title: dt_long_date_in(day, fmt), subtitle: "$expr  ·  $ymd", copy_text: ymd.clone(), category: "Date", card: .Some(card) })
     }
     let tod_s: i64 = dt_floor_mod(result, DT_DAY_S)
     let stamp: str = "${dt_ymd(day)} ${dt_hm24(tod_s)}"
     let title: str = "${dt_long_date_in(day, fmt)} ${dt_clock_in(tod_s / 60, fmt)}"
-    .Some(DateTimeAnswer { title: title.clone(), subtitle: "$expr  ·  $stamp", copy_text: stamp.clone(), category: "Date" })
+    let card = dt_now_shift_card(base_day, tod, day, tod_s, dt_sub_day(shift.unit), delta_lbl, fmt)
+    .Some(DateTimeAnswer { title: title.clone(), subtitle: "$expr  ·  $stamp", copy_text: stamp.clone(), category: "Date", card: .Some(card) })
 }
 
 /// "YYYY-MM-DD", validated.
@@ -521,7 +527,11 @@ priv fn dt_eval_iso_date(q: str, now_s: i64, local_offset_s: i64, fmt: LocaleFor
 @budget(max_heap_allocs: 0)
 priv fn dt_ends_with_time(query: str) -> bool {
     let e = std.text.rskip_bytes(query, query.len(), std.text.is_ascii_space)
-    let end = if e > 0 && query.byte(e - 1) == '?' { e - 1 } else { e }
+    let end = if e > 0 && query.byte(e - 1) == '?' {
+        std.text.rskip_bytes(query, e - 1, std.text.is_ascii_space)
+    } else {
+        e
+    }
     end >= 6 && std.text.is_ascii_space(query.byte(end - 5)) && std.text.eq_ignore_ascii_case(query[(end - 4)..end], "time")
 }
 
@@ -549,18 +559,18 @@ priv fn dt_may_start(query: str) -> bool {
         'a' => if dt_starts_ci(query, i, "apr") || dt_starts_ci(query, i, "aug") { return true },
         'b' => if dt_starts_ci(query, i, "bus") || dt_starts_ci(query, i, "beg") { return true },
         'c' => if dt_starts_ci(query, i, "cu") || dt_starts_ci(query, i, "chri") { return true },
-        'f' => if dt_starts_ci(query, i, "feb") { return true },
+        'f' => if dt_starts_ci(query, i, "feb") || dt_starts_ci(query, i, "fro") { return true },
         'h' => if dt_starts_ci(query, i, "hal") || dt_starts_ci(query, i, "hou") || dt_starts_ci(query, i, "how") { return true },
         'i' => if dt_starts_ci(query, i, "in ") || dt_starts_ci(query, i, "is ") || dt_starts_ci(query, i, "iso") { return true },
         'j' => if dt_starts_ci(query, i, "jan") || dt_starts_ci(query, i, "jun") || dt_starts_ci(query, i, "jul") { return true },
-        'l' => if dt_starts_ci(query, i, "las") || dt_starts_ci(query, i, "lea") { return true },
+        'l' => if dt_starts_ci(query, i, "las") || dt_starts_ci(query, i, "lea") || dt_starts_ci(query, i, "loc") { return true },
         'm' => if dt_starts_ci(query, i, "mar") || dt_starts_ci(query, i, "may") || dt_starts_ci(query, i, "mon") || dt_starts_ci(query, i, "mo ") { return true },
         'o' => if dt_starts_ci(query, i, "oct") { return true },
         'p' => if dt_starts_ci(query, i, "pre") { return true },
         's' => if dt_starts_ci(query, i, "sep") || dt_starts_ci(query, i, "sta") { return true },
         't' => if dt_starts_ci(query, i, "ti") || dt_starts_ci(query, i, "to") || dt_starts_ci(query, i, "ts") || dt_starts_ci(query, i, "th") || dt_starts_ci(query, i, "tm") { return true },
         'v' => if dt_starts_ci(query, i, "val") { return true },
-        'w' => if dt_starts_ci(query, i, "wh") || dt_starts_ci(query, i, "wee") || dt_starts_ci(query, i, "wk") { return true },
+        'w' => if dt_starts_ci(query, i, "wh") || dt_starts_ci(query, i, "wee") || dt_starts_ci(query, i, "wk") || (i + 1 < query.len() && dt_digit(query.byte(i + 1))) { return true },
         'x' => if dt_starts_ci(query, i, "xma") { return true },
         'y' => if dt_starts_ci(query, i, "yes") || dt_starts_ci(query, i, "yea") || dt_starts_ci(query, i, "yr") { return true },
         _ => (),
@@ -632,11 +642,17 @@ priv fn eval_datetime_in(query: str, now_s: i64, local_offset_s: i64, target_off
         }
         if dt_eval_timestamp(q, now_s, target_off, fmt) is .Some(a) { return .Some(a) }
         if dt_eval_convert_zone(q, now_s, local_offset_s, target_off, fmt) is .Some(a) { return .Some(a) }
+        if dt_eval_clock_span(q, fmt) is .Some(a) { return .Some(a) }
+        if dt_eval_iso_week_range(q, fmt) is .Some(a) { return .Some(a) }
         return dt_eval_natural(q, now_s, local_offset_s, fmt)
     }
     if dt_eval_world_clock(q, now_s, local_offset_s, fmt) is .Some(a) { return .Some(a) }
+    if dt_eval_local_world_clock(q, now_s, local_offset_s, fmt) is .Some(a) { return .Some(a) }
+    if dt_eval_time_diff(q, now_s, fmt) is .Some(a) { return .Some(a) }
     if dt_eval_shift(q, now_s, local_offset_s, target_off, fmt) is .Some(a) { return .Some(a) }
     if dt_eval_timestamp(q, now_s, target_off, fmt) is .Some(a) { return .Some(a) }
+    if dt_eval_clock_span(q, fmt) is .Some(a) { return .Some(a) }
+    if dt_eval_iso_week_range(q, fmt) is .Some(a) { return .Some(a) }
     dt_eval_natural(q, now_s, local_offset_s, fmt)
 }
 

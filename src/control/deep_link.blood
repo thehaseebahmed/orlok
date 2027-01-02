@@ -64,6 +64,7 @@ pub enum DeepLink {
         query: str,
         settings_tab: Option<SettingsSection>,
         settings_group: Option<SettingsGroup> = .None,
+        dict_tab: Option<DictTab> = .None,
     },
     /// Reveal the panel and run a view/editor-opening `SystemAction` (`DeepLinkPolicy.Open`).
     OpenCommand {
@@ -118,6 +119,7 @@ pub enum DeepLinkError {
     InvalidTab { tab: str },
     QueryTooLong,
     Blocked { target: str },
+    Disabled { reason: str },
     UnsupportedPlatform { target: str, reason: str },
 }
 
@@ -138,6 +140,7 @@ pub fn deep_link_error_text(err: DeepLinkError) -> str {
         .InvalidTab { tab } => "unknown settings tab '$tab'"
         .QueryTooLong => "query parameter 'q' exceeds $DEEP_LINK_MAX_QUERY_BYTES bytes"
         .Blocked { target } => "'$target' cannot be opened from a URL (use `$BRAND_CLI ctl` instead)"
+        .Disabled { reason } => reason.clone()
         .UnsupportedPlatform { target, reason } => "'$target': $reason"
     }
 }
@@ -221,18 +224,18 @@ pub fn deep_link_action_policy(action: SystemAction) -> DeepLinkPolicy {
         SystemAction.WindowLeftHalf | SystemAction.WindowRightHalf
         | SystemAction.WindowTopHalf | SystemAction.WindowBottomHalf
         | SystemAction.WindowFirstThird | SystemAction.WindowCenterThird | SystemAction.WindowLastThird
-        | SystemAction.WindowFirstTwoThirds | SystemAction.WindowLastTwoThirds
+        | SystemAction.WindowFirstTwoThirds | SystemAction.WindowCenterTwoThirds | SystemAction.WindowLastTwoThirds
         | SystemAction.WindowTopLeftQuarter | SystemAction.WindowTopRightQuarter
         | SystemAction.WindowBottomLeftQuarter | SystemAction.WindowBottomRightQuarter
         | SystemAction.WindowMaximize | SystemAction.WindowAlmostMaximize
         | SystemAction.WindowMaximizeWidth | SystemAction.WindowMaximizeHeight
         | SystemAction.WindowCenter | SystemAction.WindowReasonableSize | SystemAction.WindowRestore
-        | SystemAction.WindowNextDisplay | SystemAction.WindowPreviousDisplay | SystemAction.WindowDisplayBelow
+        | SystemAction.WindowNextDisplay | SystemAction.WindowPreviousDisplay | SystemAction.WindowDisplayAbove | SystemAction.WindowDisplayBelow
         | SystemAction.WindowMakeLarger | SystemAction.WindowMakeSmaller
         | SystemAction.WindowMoveUp | SystemAction.WindowMoveDown
         | SystemAction.WindowMoveLeft | SystemAction.WindowMoveRight
-        | SystemAction.WindowCenterHalf | SystemAction.WindowFirstThreeFourths
-        | SystemAction.WindowCenterThreeFourths | SystemAction.WindowLastThreeFourths | SystemAction.WindowTopCenterSixth
+        | SystemAction.WindowCenterHalf | SystemAction.WindowFirstFourth | SystemAction.WindowSecondFourth | SystemAction.WindowThirdFourth | SystemAction.WindowLastFourth | SystemAction.WindowFirstThreeFourths
+        | SystemAction.WindowCenterThreeFourths | SystemAction.WindowLastThreeFourths | SystemAction.WindowTopLeftSixth | SystemAction.WindowTopCenterSixth | SystemAction.WindowTopRightSixth | SystemAction.WindowBottomLeftSixth | SystemAction.WindowBottomCenterSixth | SystemAction.WindowBottomRightSixth
         | SystemAction.WindowMoveToLeftEdge | SystemAction.WindowMoveToRightEdge
         | SystemAction.WindowMoveToTopEdge | SystemAction.WindowMoveToBottomEdge
         | SystemAction.WindowToggleFullscreen
@@ -491,7 +494,7 @@ pub fn deep_link_parse(raw: str, options: DeepLinkParseOptions) -> Result<DeepLi
                 .Ok(q) => q
                 .Err(e) => return .Err(e)
             }
-            .Ok(DeepLink.OpenView { mode, query: qp.query, settings_tab: qp.tab, settings_group: qp.group })
+            .Ok(DeepLink.OpenView { mode, query: qp.query, settings_tab: qp.tab, settings_group: qp.group, dict_tab: dict_tab_for_mode_alias(view_slug) })
         }
         "command" => {
             let id = seg_opt ?? return .Err(DeepLinkError.Malformed { detail: "missing command id" })
@@ -673,8 +676,16 @@ pub fn app_dispatch_deep_link(
     link: DeepLink,
     now_ns: u64,
 ) -> Result<DeepLinkOutcome, DeepLinkError> needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let needs_oc = match link {
+        DeepLink.OpenView { mode, .. } => mode is ViewMode.Chat
+        DeepLink.OpenCommand { action } | DeepLink.RunCommand { action } | DeepLink.StageCommand { action } => cmd_is_opencode(action)
+    }
+    if needs_oc && !st.overrides.opencode_enabled {
+        app_ai_notify(mut st, host, OC_DISABLED_TOAST, 2500, now_ns)
+        return .Err(DeepLinkError.Disabled { reason: OC_DISABLED_TOAST })
+    }
     match link {
-        DeepLink.OpenView { mode, query, settings_tab, settings_group } => {
+        DeepLink.OpenView { mode, query, settings_tab, settings_group, dict_tab } => {
             if !deep_link_view_support(mode).supports(st.platform) {
                 return .Err(DeepLinkError.UnsupportedPlatform {
                     target: "mode/${ctl_mode_name(mode)}",
@@ -706,8 +717,8 @@ pub fn app_dispatch_deep_link(
                     st.scroll_y = 0.0
                     st.dirty = true
                 }
-            }
-            app_deep_link_apply_query(mut st, mut vs, host, query, now_ns)
+            } else if mode is ViewMode.Dictionary && dict_tab is .Some(tab) { app_dict_select_tab(mut st, tab) }
+            if st.mode == mode { app_deep_link_apply_query(mut st, mut vs, host, query, now_ns) }
             LauncherViewState.settle_motion(mut vs)
             .Ok(DeepLinkOutcome.Opened)
         }
@@ -771,21 +782,4 @@ pub fn app_handle_deep_link_url(
         .Err(e) => return .Err(e)
     }
     app_dispatch_deep_link(mut st, mut vs, host, link, now_ns)
-}
-
-/// Handle a `ControlOp.OpenUrl` request and return its JSON control envelope.
-priv fn ctl_open_url_reply(
-    mut st: LauncherState,
-    mut vs: LauncherViewState,
-    host: HostHandle,
-    raw: str,
-    now_ns: u64,
-) -> str needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
-    match app_handle_deep_link_url(mut st, mut vs, host, raw, now_ns) {
-        .Ok(outcome) => {
-            let mode = ctl_mode_name(st.mode)
-            ctl_ok_json("{\"outcome\":${jstr(outcome.name())},\"mode\":${jstr(mode)},\"visible\":${jbool(st.visible)}}")
-        }
-        .Err(err) => ctl_err_json(deep_link_error_text(err))
-    }
 }

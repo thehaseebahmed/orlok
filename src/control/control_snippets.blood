@@ -1,6 +1,36 @@
 /// Snippet edits from the running launcher and offline commands share the editor's validation.
 namespace switchblade
 
+/// Resolve a snippet selector for removal: prefer a keyword match over a name match so row order
+/// can never delete a differently-keyed snippet whose name matches, prefer exact lowercase before
+/// Unicode case-folding (`idx_lower`), and refuse ambiguous matches instead of deleting the first row.
+priv fn ctl_find_snippet_by_kw(store: SnippetStore, kw: str) -> Result<SnippetId, str> {
+    let trimmed = std.text.trim(kw)
+    let low = std.text.lower(trimmed)
+    let folded = idx_lower(trimmed)
+    for pass: u64 in 0..4 {
+        let hit: Option<SnippetId> = .None
+        let by_kw = pass < 2
+        for s in store.items {
+            let ok = match pass {
+                0 => s.keyword_lower.len() > 0 && s.keyword_lower == low,
+                1 => s.keyword_lower.len() > 0 && snippet_kw_folded(s) == folded,
+                2 => std.text.lower(s.name) == low,
+                _ => s.name_lower == folded,
+            }
+            if ok {
+                if hit is .Some {
+                    let kind = if by_kw { "keyword" } else { "name" }
+                    return .Err("ambiguous snippet $kind: $kw")
+                }
+                hit = .Some(s.id)
+            }
+        }
+        if hit is .Some(id) { return .Ok(id) }
+    }
+    .Err("snippet not found: $kw")
+}
+
 priv struct CtlSnippetMutation {
     ok: bool = false
     reply: str = ""

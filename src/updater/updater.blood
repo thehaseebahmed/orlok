@@ -253,7 +253,13 @@ pub fn UpdateState.off_message(st: UpdateState) -> str {
 }
 
 pub fn UpdateState.summary(st: UpdateState) -> str {
-    if st.status is UpdateStatus.Off { st.off_message() } else { st.status.summary() }
+    if st.status is UpdateStatus.Off {
+        st.off_message()
+    } else if (st.status is UpdateStatus.Idle) && !st.automatic {
+        "Manual only"
+    } else {
+        st.status.summary()
+    }
 }
 
 pub fn UpdateState.pill_label(st: UpdateState) -> str {

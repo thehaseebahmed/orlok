@@ -1,0 +1,521 @@
+/// Unit, locale, property, and seeded fuzz tests for calculator phrases:
+/// exact fractions (#2339), bill tip/discount/split (#2343), nearest increment (#2345),
+/// and compound interest (#2353).
+namespace switchblade
+
+priv fn cp_assert_clean_answer(ans: CalcAnswer) {
+    assert is_finite_f64(ans.raw_value)
+    if ans.raw_value == 0.0 { assert ans.raw_value.to_bits() == 0 }
+    assert ans.formatted.len() > 0
+    assert ans.formatted != "-0"
+    assert ans.formatted != "-0.0"
+    assert ans.formatted != "-0.00"
+    assert !ans.formatted.contains("NaN")
+    assert !ans.formatted.contains("nan")
+    assert !ans.formatted.contains("inf")
+    assert !ans.formatted.contains("Inf")
+}
+
+priv fn cp_parse_frac_parts(s: str) -> Option<(bool, u64, u64)> {
+    let neg = s.len() > 0 && s.byte(0) == '-'
+    let body = if neg { s[1..s.len()] } else { s }
+    if std.text.find_sub_in(body, 0, body.len(), " ") is .Some(sp) {
+        let whole = calc_parse_ascii_u64(body[0..sp]) ?? return .None
+        let rest = body[(sp + 1)..body.len()]
+        let sl = std.text.find_sub_in(rest, 0, rest.len(), "/") ?? return .None
+        let rem = calc_parse_ascii_u64(rest[0..sl]) ?? return .None
+        let den = calc_parse_ascii_u64(rest[(sl + 1)..rest.len()]) ?? return .None
+        if den == 0 || rem == 0 || rem >= den { return .None }
+        if rat_gcd(rem, den) != 1 { return .None }
+        let num = whole * den + rem
+        return .Some((neg, num, den))
+    }
+    if std.text.find_sub_in(body, 0, body.len(), "/") is .Some(sl) {
+        let num = calc_parse_ascii_u64(body[0..sl]) ?? return .None
+        let den = calc_parse_ascii_u64(body[(sl + 1)..body.len()]) ?? return .None
+        if den <= 1 || num == 0 { return .None }
+        if rat_gcd(num, den) != 1 { return .None }
+        return .Some((neg, num, den))
+    }
+    let num = calc_parse_ascii_u64(body) ?? return .None
+    if num == 0 && neg { return .None }
+    .Some((neg, num, 1))
+}
+
+test "reduced fractions, improper fractions, and mixed numbers (#2339)" {
+    let cases: [(str, str); 36] = [
+        ("0.625 as fraction", "5/8"),
+        ("0.625 as a fraction", "5/8"),
+        ("0.625 to fraction", "5/8"),
+        ("0.625 in fraction", "5/8"),
+        ("0.625 AS FRACTION", "5/8"),
+        (".5 as fraction", "1/2"),
+        ("1.375 as improper", "11/8"),
+        ("1.375 as improper fraction", "11/8"),
+        ("1.375 as an improper fraction", "11/8"),
+        ("1.375 to improper", "11/8"),
+        ("1.375 as fraction", "11/8"),
+        ("1.375 as mixed", "1 3/8"),
+        ("11/8 as mixed", "1 3/8"),
+        ("11/8 as mixed number", "1 3/8"),
+        ("11/8 as a mixed number", "1 3/8"),
+        ("11/8 as mixed fraction", "1 3/8"),
+        ("11/8 to mixed", "1 3/8"),
+        ("-11/8 as mixed", "-1 3/8"),
+        ("-1.375 as mixed", "-1 3/8"),
+        ("-1.375 as improper", "-11/8"),
+        ("-0.625 as fraction", "-5/8"),
+        ("-5/8 as mixed", "-5/8"),
+        ("1 3/8 as improper", "11/8"),
+        ("-1 3/8 as improper", "-11/8"),
+        ("1 3/8 + 1/4 as mixed", "1 5/8"),
+        ("3/8 + 1/4 as fraction", "5/8"),
+        ("1/3 + 1/6 as fraction", "1/2"),
+        ("0.1 + 0.2 as fraction", "3/10"),
+        ("(1/2 - 1/3) * 6 as fraction", "1"),
+        ("3/4 × 2/3 as fraction", "1/2"),
+        ("(3/4) ÷ (1/2) as mixed", "1 1/2"),
+        ("8/4 as mixed", "2"),
+        ("-8/4 as improper", "-2"),
+        ("0 as fraction", "0"),
+        ("-0.000000000000000000000 as mixed", "0"),
+        ("1.5000000000000000000000 as fraction", "3/2"),
+    ]
+    for (expr, want) in cases {
+        assert calc_matches(expr, want, expr)
+    }
+
+    // Exact decimal is never falsely rounded to a nearby repeating fraction.
+    assert calc_matches("0.3333 as fraction", "3333/10000", "0.3333 as fraction")
+    assert calc_matches("1/3 as fraction", "1/3", "1/3 as fraction")
+    assert calc_matches("3/4 ÷ 1/2 as fraction", "3/8", "3/4 ÷ 1/2 as fraction")
+    assert calc_matches("  3/8  +  1/4   as   fraction  ", "5/8", "3/8  +  1/4   as   fraction")
+
+    // Plain division stays decimal.
+    assert calc_matches("11/8", "1.375", "11/8")
+    assert calc_matches("3/8 + 1/4", "0.625", "3/8 + 1/4")
+
+    // Negative zero normalizes to +0.0.
+    let nz = eval_calc("-0/7 as fraction") ?? { assert false; return () }
+    assert nz.formatted == "0" && nz.raw_value.to_bits() == 0
+
+    // Locale decimal-comma and grouped literals work; fractions stay untouched in display.
+    let (us, _) = locale_resolve("", LocaleEnv { lang: "en_US.UTF-8" })
+    let (de, _) = locale_resolve("", LocaleEnv { lang: "de_DE.UTF-8" })
+    let (fr, _) = locale_resolve("", LocaleEnv { lang: "fr_FR.UTF-8" })
+    assert eval_calc_in("0,625 as fraction", de) is .Some(CalcAnswer { formatted: "5/8", .. })
+    assert eval_calc_in("1,375 as mixed", de) is .Some(CalcAnswer { formatted: "1 3/8", .. })
+    assert eval_calc_in("1 500 as fraction", fr) is .Some(CalcAnswer { formatted: "1500", .. })
+    assert eval_calc_in("1,000.5 as improper", us) is .Some(CalcAnswer { formatted: "2001/2", .. })
+    assert calc_display_in("1 3/8", de) == "1 3/8"
+    assert calc_display_in("2001/2", us) == "2001/2"
+
+    // Cross-cancellation avoids premature u64 overflow.
+    assert calc_matches("(10000000000 / 3) * (3 / 10000000000) as fraction", "1", "(10000000000 / 3) * (3 / 10000000000) as fraction")
+
+    // Invalid denominators, irrationals, functions, overflow, dates, and incomplete input.
+    for bad in [
+        "1/0 as fraction",
+        "0/0 as mixed",
+        "1 3/0 as improper",
+        "1 / (2 - 2) as fraction",
+        "pi as fraction",
+        "tau as mixed",
+        "e as fraction",
+        "sqrt(2) as fraction",
+        "sin(1) as fraction",
+        "1e-3 as fraction",
+        "1e308 as fraction",
+        "0.1234567890123456789012345 as fraction",
+        "99999999999999999999999999 as fraction",
+        "18446744073709551615 + 1 as fraction",
+        "1/9999999999999999999 + 1/9999999999999999998 as fraction",
+        "2024-01-30 as fraction",
+        "as fraction",
+        " as fraction",
+        "1/ as fraction",
+        "/2 as fraction",
+        "1 2 as fraction",
+        "1.5 1/2 as fraction",
+        "(1/2 as fraction",
+        "0.5 as fraction please",
+    ] {
+        assert calc_is_none(bad)
+    }
+}
+
+test "fractions property checks: reduction, round-trip, and mixed/improper consistency (#2339)" {
+    let seed: u64 = 0x2339_feed_face_0002
+    for i: u64 in 0..600 {
+        let h1 = std.rand.splitmix_mix(seed ^ (i * 2))
+        let h2 = std.rand.splitmix_mix(seed ^ (i * 2 + 1))
+        let p = h1 % 500
+        let q = (h2 % 64) + 1
+        let neg = (h1 >> 63) == 1 && p > 0
+        let sign = if neg { "-" } else { "" }
+        let g = rat_gcd(p, q)
+        let wp = p / g
+        let wq = if p == 0 { 1 } else { q / g }
+
+        let imp = eval_calc("$sign$p/$q as improper") ?? { assert false; return () }
+        let mix = eval_calc("$sign$p/$q as mixed") ?? { assert false; return () }
+        let frc = eval_calc("$sign$p/$q as fraction") ?? { assert false; return () }
+        cp_assert_clean_answer(imp)
+        cp_assert_clean_answer(mix)
+        cp_assert_clean_answer(frc)
+        assert imp.formatted == frc.formatted
+
+        let (in_neg, in_num, in_den) = cp_parse_frac_parts(imp.formatted) ?? { assert false; return () }
+        let (mx_neg, mx_num, mx_den) = cp_parse_frac_parts(mix.formatted) ?? { assert false; return () }
+        assert in_neg == neg && in_num == wp && in_den == wq
+        assert mx_neg == neg && mx_num == wp && mx_den == wq
+
+        // Mixed output round-trips back to the identical improper fraction.
+        let back = eval_calc("${mix.formatted} as improper") ?? { assert false; return () }
+        assert back.formatted == imp.formatted
+    }
+}
+
+test "round to nearest increment and exact decimal ties (#2345)" {
+    let cases: [(str, str); 30] = [
+        ("3.35 to nearest quarter", "3.25"),
+        ("3.35 to the nearest quarter", "3.25"),
+        ("round 3.35 to nearest quarter", "3.25"),
+        ("round(3.35) to nearest quarter", "3"),
+        ("3.375 to nearest quarter", "3.5"),
+        ("-3.375 to nearest quarter", "-3.5"),
+        ("12.34 to nearest 0.05", "12.35"),
+        ("1.025 to nearest 0.05", "1.05"),
+        ("-1.025 to nearest 0.05", "-1.05"),
+        ("1.024999999999 to nearest 0.05", "1"),
+        ("3.32 to nearest 0.05", "3.3"),
+        ("-0.01 to nearest 0.05", "0"),
+        ("0 to nearest 0.25", "0"),
+        ("2.25 to nearest half", "2.5"),
+        ("-2.25 to nearest half", "-2.5"),
+        ("1.19 to nearest eighth", "1.25"),
+        ("0.09 to nearest sixteenth", "0.0625"),
+        ("3.14 to nearest tenth", "3.1"),
+        ("3.145 to nearest hundredth", "3.15"),
+        ("3.1415 to nearest thousandth", "3.142"),
+        ("3.6 to nearest whole", "4"),
+        ("3.6 to nearest integer", "4"),
+        ("467 to nearest ten", "470"),
+        ("467 to nearest hundred", "500"),
+        ("1500 to nearest thousand", "2000"),
+        ("17 to nearest 5", "15"),
+        ("17.5 to nearest 5", "20"),
+        ("3.35 to nearest 1/4", "3.25"),
+        ("1 + 2.35 to nearest quarter", "3.25"),
+        ("pi to nearest quarter", "3.25"),
+    ]
+    for (expr, want) in cases {
+        assert calc_matches(expr, want, expr)
+    }
+
+    assert calc_matches("sqrt(2) to nearest 0.1", "1.4", "sqrt(2) to nearest 0.1")
+    assert calc_matches("12.34 to nearest 1e-1", "12.3", "12.34 to nearest 1e-1")
+    assert calc_matches("1500 to nearest 1k", "2000", "1500 to nearest 1k")
+    assert calc_matches("1e20 to nearest 5", "1e20", "1e20 to nearest 5")
+    assert calc_matches("0.4 to nearest third", "0.3333333333", "0.4 to nearest third")
+    assert calc_matches("1000000000.04 to nearest 0.05", "1000000000.05", "1000000000.04 to nearest 0.05")
+
+    let nz = eval_calc("-0.01 to nearest 0.05") ?? { assert false; return () }
+    assert nz.formatted == "0" && nz.raw_value.to_bits() == 0
+
+    let (de, _) = locale_resolve("", LocaleEnv { lang: "de_DE.UTF-8" })
+    assert eval_calc_in("12,34 to nearest 0,05", de) is .Some(CalcAnswer { formatted: "12.35", .. })
+    assert eval_calc_in("1,025 to nearest 0,05", de) is .Some(CalcAnswer { formatted: "1.05", .. })
+
+    for bad in [
+        "3.35 to nearest 0",
+        "3.35 to nearest -0",
+        "3.35 to nearest -0.25",
+        "3.35 to nearest -5",
+        "3.35 to nearest 0/4",
+        "3.35 to nearest 1/0",
+        "3.35 to nearest 1e309",
+        "1e308 to nearest 1e-308",
+        "3.35 to nearest",
+        "to nearest 0.5",
+        "round to nearest quarter",
+        "3.35 to nearest quarter please",
+        "3.35 to nearest 5 minutes",
+        "3.35 to nearest 10%",
+        "10% to nearest 0.05",
+        "3.35 to nearest e",
+        "3.35 to nearest pi",
+        "3.35 to nearest unknown",
+    ] {
+        assert calc_is_none(bad)
+    }
+
+    // Seeded property checks: |r - x| <= step/2 + eps, idempotence, symmetry, no float dust.
+    let steps: [(str, f64); 8] = [
+        ("0.05", 0.05), ("0.1", 0.1), ("0.25", 0.25), ("0.5", 0.5),
+        ("1", 1.0), ("5", 5.0), ("quarter", 0.25), ("tenth", 0.1),
+    ]
+    let seed: u64 = 0x2345_0123_4567_89ab
+    for i: u64 in 0..500 {
+        let h = std.rand.splitmix_mix(seed ^ i)
+        let (step_s, step_v) = steps[h % 8]
+        let cents = (h >> 8) % 200000
+        let whole = cents / 1000
+        let frac = cents % 1000
+        let fpad = if frac < 10 { "00$frac" } else if frac < 100 { "0$frac" } else { "$frac" }
+        let xs = "$whole.$fpad"
+        let xv = cents.to_f64() / 1000.0
+        let pos = eval_calc("$xs to nearest $step_s") ?? { assert false; return () }
+        let neg = eval_calc("-$xs to nearest $step_s") ?? { assert false; return () }
+        let again = eval_calc("${pos.formatted} to nearest $step_s") ?? { assert false; return () }
+        cp_assert_clean_answer(pos)
+        cp_assert_clean_answer(neg)
+        assert (pos.raw_value - xv).abs() <= step_v * 0.5 + 1e-9
+        assert pos.raw_value == -neg.raw_value
+        assert again.formatted == pos.formatted
+        assert !pos.formatted.contains("000000")
+        assert !pos.formatted.contains("999999")
+    }
+}
+
+test "tip, discount, and bill splitting with currency symbols and remainders (#2343)" {
+    let cases: [(str, str); 24] = [
+        ("18% tip on $60", "$70.80"),
+        ("18% tip on $60 split 3", "$23.60 each"),
+        ("25% off $60 split 3", "$15.00 each"),
+        ("18% tip on $60 split 1", "$70.80"),
+        ("18% tip on $60 split 3 ways", "$23.60 each"),
+        ("18% tip on $60 split by 3", "$23.60 each"),
+        ("18% tip on $60 split between 3", "$23.60 each"),
+        ("18 percent tip on $60", "$70.80"),
+        ("0% tip on $60", "$60.00"),
+        ("0% tip on $60 split 3", "$20.00 each"),
+        ("0% tip on $100 split 3", "$33.33 each (+$0.01 left)"),
+        ("20% tip on $10 split 7", "$1.71 each (+$0.03 left)"),
+        ("18% tip on 60", "70.80"),
+        ("18% tip on 60 split 3", "23.60 each"),
+        ("0% tip on 100 split 3", "33.33 each (+0.01 left)"),
+        ("18% tip on €60", "€70.80"),
+        ("18% tip on £60 split 3", "£23.60 each"),
+        ("18% tip on ¥600 split 3", "¥236.00 each"),
+        ("10% tip on ₹500 split 2", "₹275.00 each"),
+        ("10% tip on ₩1000", "₩1100.00"),
+        ("10% tip on R$100 split 4", "R$27.50 each"),
+        ("25% discount on $60", "$45.00"),
+        ("25% discount on $60 split 3", "$15.00 each"),
+        ("18% on $60 split 3", "$23.60 each"),
+    ]
+    for (expr, want) in cases {
+        assert calc_matches(expr, want, expr)
+    }
+
+    assert calc_matches("100% off $60 split 3", "$0.00 each", "100% off $60 split 3")
+    assert calc_matches("18% tip on $0", "$0.00", "18% tip on $0")
+    assert calc_matches("10% tip on $0.05", "$0.06", "10% tip on $0.05")
+    assert calc_matches("0% tip on $10000000000000", "$10000000000000.00", "0% tip on $10000000000000")
+
+    // Existing bare `off` / `on` expressions stay completely unchanged.
+    assert calc_matches("20% off 150", "120", "20% off 150")
+    assert calc_matches("20% off $1.5m", "1200000", "20% off $1.5m")
+    assert calc_matches("15% on 80", "92", "15% on 80")
+
+    // Display grouping keeps copy text plain and localizes currency answers + remainders.
+    let (us, _) = locale_resolve("", LocaleEnv { lang: "en_US.UTF-8" })
+    let (de, _) = locale_resolve("", LocaleEnv { lang: "de_DE.UTF-8" })
+    let big = eval_calc_in("18% tip on $1,200.50", us) ?? { assert false; return () }
+    assert big.formatted == "$1416.59" && calc_display_in(big.formatted, us) == "$1,416.59"
+    assert calc_display_in("€1234.50 each", de) == "€1.234,50 each"
+    assert calc_display_in("€3333.33 each (+€0.01 left)", de) == "€3.333,33 each (+€0,01 left)"
+    assert calc_display_in("R$1234.50", us) == "R$1,234.50"
+    assert eval_calc_in("18% tip on €60,00 split 3", de) is .Some(CalcAnswer { formatted: "€23.60 each", .. })
+
+    let dollar = "$"
+    for bad in [
+        "18% tip on $60 split 0",
+        "18% tip on $60 split 00",
+        "18% tip on $60 split -2",
+        "18% tip on $60 split 1.5",
+        "18% tip on $60 split 2.0",
+        "18% tip on $60 split 1e2",
+        "18% tip on $60 split abc",
+        "18% tip on $60 split",
+        "18% tip on $60 split 99999999999999999999999",
+        "25% off $60 split 0",
+        "101% off $60 split 2",
+        "150% discount on $60",
+        "-10% tip on $60",
+        "18% tip on -$60",
+        "18% tip on $-60",
+        "18%% tip on $60",
+        "18 tip on $60",
+        "18% tip on $",
+        "18% tip on €",
+        "18% tip on 50%",
+        "100% tip on $1e308",
+    ] {
+        assert calc_is_none(bad)
+    }
+    assert calc_is_none("18% tip on ${dollar}${dollar}60")
+    assert calc_is_none("18% tip on ${dollar}€60")
+
+    // Seeded property checks: 0% tip, split 1 == total, monotonicity in rate and principal.
+    let syms: [str; 4] = ["$", "€", "£", "¥"]
+    let seed: u64 = 0x2343_dead_beef_0003
+    for i: u64 in 0..300 {
+        let h = std.rand.splitmix_mix(seed ^ i)
+        let sym = syms[h % 4]
+        let p1 = ((h >> 4) % 5000) + 1
+        let p2 = p1 + ((h >> 18) % 5000) + 1
+        let r1 = (h >> 32) % 40
+        let r2 = r1 + ((h >> 40) % 40) + 1
+        let ways = ((h >> 48) % 12) + 1
+
+        let z = eval_calc("0% tip on $sym$p1") ?? { assert false; return () }
+        assert z.formatted == "$sym$p1.00" && z.raw_value == p1.to_f64()
+
+        let tot = eval_calc("$r1% tip on $sym$p1") ?? { assert false; return () }
+        let s1 = eval_calc("$r1% tip on $sym$p1 split 1") ?? { assert false; return () }
+        assert tot.formatted == s1.formatted && tot.raw_value == s1.raw_value
+
+        let hi_r = eval_calc("$r2% tip on $sym$p1") ?? { assert false; return () }
+        let hi_p = eval_calc("$r1% tip on $sym$p2") ?? { assert false; return () }
+        assert hi_r.raw_value > tot.raw_value
+        assert hi_p.raw_value > tot.raw_value
+
+        let sp = eval_calc("$r1% tip on $sym$p1 split $ways") ?? { assert false; return () }
+        cp_assert_clean_answer(sp)
+        assert std.text.starts_with(sp.formatted, sym)
+    }
+}
+
+test "compound interest from principal, rate, and term (#2353)" {
+    let cases: [(str, str); 18] = [
+        ("1000 at 5% for 2 years compounded annually", "1102.50"),
+        ("1000 at 12% for 1 year compounded monthly", "1126.83"),
+        ("$1000 at 5% for 2 years compounded annually", "$1102.50"),
+        ("€1,000 at 12% for 1 year compounded monthly", "€1126.83"),
+        ("£1000 at 8% for 1 year compounded quarterly", "£1082.43"),
+        ("¥1000 at 10% for 1 year compounded semiannually", "¥1102.50"),
+        ("1000 at 10% for 1 year compounded semi-annually", "1102.50"),
+        ("1000 at 5% for 2 yrs compounded yearly", "1102.50"),
+        ("1000 at 5% for 2 yr compounded annual", "1102.50"),
+        ("1000 at 5 percent for 2 years compounded annually", "1102.50"),
+        ("1000 at 5.2% for 1 year compounded weekly", "1053.35"),
+        ("1000 at 5% for 1 year compounded daily", "1051.27"),
+        ("1000 at 12% for 0.5 years compounded monthly", "1061.52"),
+        ("1000 at 0% for 10 years compounded monthly", "1000.00"),
+        ("$1000 at 5% for 0 years compounded annually", "$1000.00"),
+        ("$0 at 5% for 10 years compounded daily", "$0.00"),
+        ("$0 at 50% for 100000 years compounded annually", "$0.00"),
+        ("R$1000 at 10% for 2 years compounded annually", "R$1210.00"),
+    ]
+    for (expr, want) in cases {
+        assert calc_matches(expr, want, expr)
+    }
+
+    // Raw value stays unrounded; display groups thousands per locale.
+    let (us, _) = locale_resolve("", LocaleEnv { lang: "en_US.UTF-8" })
+    let (de, _) = locale_resolve("", LocaleEnv { lang: "de_DE.UTF-8" })
+    let a = eval_calc_in("1000 at 5% for 2 years compounded annually", us) ?? { assert false; return () }
+    assert a.formatted == "1102.50" && calc_display_in(a.formatted, us) == "1,102.50"
+    let m = eval_calc_in("1000 at 12% for 1 year compounded monthly", us) ?? { assert false; return () }
+    assert m.formatted == "1126.83" && calc_display_in(m.formatted, us) == "1,126.83"
+    assert (m.raw_value - 1126.8250301319698).abs() < 1e-9
+    let eu = eval_calc_in("€1.000 at 5% for 2 years compounded annually", de) ?? { assert false; return () }
+    assert eu.formatted == "€1102.50" && calc_display_in(eu.formatted, de) == "€1.102,50"
+
+    // Invalid frequencies, fractional periods, negative inputs, overflow, and incomplete phrases.
+    for bad in [
+        "1000 at 5% for 2 years compounded hourly",
+        "1000 at 5% for 2 years compounded continuously",
+        "1000 at 5% for 2 years compounded never",
+        "1000 at 5% for 2 years compounded monthly please",
+        "1000 at 5% for 2 years compounded",
+        "1000 at 5% for 1.5 years compounded annually",
+        "1000 at 5% for 0.1 years compounded monthly",
+        "1000 at 5% for -2 years compounded annually",
+        "1000 at -5% for 2 years compounded annually",
+        "-1000 at 5% for 2 years compounded annually",
+        "1000 at 5 for 2 years compounded annually",
+        "1000 at 5%% for 2 years compounded annually",
+        "1000 at 5% for 2 months compounded monthly",
+        "1000 at 5% for 2 years",
+        "1000 at 50% for 2000 years compounded annually",
+        "1000 at 100% for 2000 years compounded monthly",
+        "1e308 at 50% for 2 years compounded annually",
+        "1000 at 0% for 1e308 years compounded monthly",
+        "1000 at 1e308% for 2 years compounded annually",
+    ] {
+        assert calc_is_none(bad)
+    }
+
+    // Seeded property checks: 0% == principal, monotonicity in r, t, and n.
+    let freqs: [str; 6] = ["annually", "semiannually", "quarterly", "monthly", "weekly", "daily"]
+    let seed: u64 = 0x2353_abcd_ef01_0004
+    for i: u64 in 0..200 {
+        let h = std.rand.splitmix_mix(seed ^ i)
+        let p = ((h % 10000) + 1) * 10
+        let r1 = ((h >> 16) % 15) + 1
+        let r2 = r1 + ((h >> 22) % 10) + 1
+        let t1 = ((h >> 28) % 10) + 1
+        let t2 = t1 + ((h >> 34) % 10) + 1
+
+        let z = eval_calc("$p at 0% for $t1 years compounded monthly") ?? { assert false; return () }
+        assert z.raw_value == p.to_f64() && z.formatted == "$p.00"
+
+        let base = eval_calc("$p at $r1% for $t1 years compounded annually") ?? { assert false; return () }
+        let hi_r = eval_calc("$p at $r2% for $t1 years compounded annually") ?? { assert false; return () }
+        let hi_t = eval_calc("$p at $r1% for $t2 years compounded annually") ?? { assert false; return () }
+        assert hi_r.raw_value > base.raw_value
+        assert hi_t.raw_value > base.raw_value
+
+        let prev = base.raw_value
+        for fi: u64 in 1..6 {
+            let f = freqs[fi]
+            let cur = eval_calc("$p at $r1% for $t1 years compounded $f") ?? { assert false; return () }
+            cp_assert_clean_answer(cur)
+            assert cur.raw_value >= prev
+            prev = cur.raw_value
+        }
+    }
+}
+
+test "seeded fuzz: 3000 malformed, multi-byte UTF-8, and extreme queries never panic or leak NaN/inf/-0" {
+    let atoms: [str; 32] = [
+        "0", "-0", "1", "-1", "0.05", "1.025", "1e308", "1e-308",
+        "99999999999999999999", "18446744073709551615", "/", "+", "-", "*", "(", ")",
+        "$", "€", "£", "¥", "₹", "R$", "×", "÷",
+        "%", " as fraction", " as mixed", " to nearest ", " tip on ", " split ", " at ", " compounded ",
+    ]
+    let tails: [str; 12] = [
+        "", " as fraction", " as improper", " as mixed", " to nearest quarter",
+        " to nearest 0", " to nearest -1", " split 0", " split 3",
+        " for 2 years compounded monthly", " for 9999 years compounded daily", " off €0 split 1",
+    ]
+    let (us, _) = locale_resolve("", LocaleEnv { lang: "en_US.UTF-8" })
+    let (de, _) = locale_resolve("", LocaleEnv { lang: "de_DE.UTF-8" })
+    let seed: u64 = 0x5eed_f00d_2027_0005
+    let hits: u64 = 0
+    let misses: u64 = 0
+    for i: u64 in 0..3000 {
+        let h = std.rand.splitmix_mix(seed ^ i)
+        let parts = (h % 6) + 1
+        let q: str = ""
+        for j: u64 in 0..parts {
+            let hj = std.rand.splitmix_mix(h ^ (j + 17))
+            q.push(atoms[hj % 32])
+            if (hj >> 8) % 3 == 0 { q.push(" ") }
+        }
+        q.push(tails[(h >> 16) % 12])
+        let fmt = if (i & 1) == 0 { us } else { de }
+        if eval_calc_in(q, fmt) is .Some(ans) {
+            hits = hits + 1
+            cp_assert_clean_answer(ans)
+            let shown = calc_display_in(ans.formatted, fmt)
+            assert shown.len() > 0 && !shown.contains("NaN") && !shown.contains("inf")
+        } else {
+            misses = misses + 1
+        }
+    }
+    assert hits > 0 && misses > 0 && hits + misses == 3000
+}
