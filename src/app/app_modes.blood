@@ -725,7 +725,7 @@ priv fn app_sync_live_widgets(mut st: LauncherState, now_s: i64) {
 /// the upcoming-meeting banner stay live without prompting for Calendar permission or IP geolocation.
 priv fn app_prefetch_live_widgets(mut st: LauncherState, host: HostHandle) needs { AppServices, std.sys.Clock } {
     if st.is_live() && !(st.mode is ViewMode.Onboarding) {
-        if st.overrides.opencode_enabled { app_oc_refresh_sessions(mut st, host, std.sys.Clock.now()) }
+        if st.overrides.ai_available() { app_oc_refresh_sessions(mut st, host, std.sys.Clock.now()) }
         let now_s = now_epoch_s()
         app_rates_prefetch_daily(mut st, host, now_s)
         app_refresh_widget_data(mut st, host, now_s, true)

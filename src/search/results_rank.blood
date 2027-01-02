@@ -550,7 +550,7 @@ priv fn res_add_file_suggestion(mut out: Vec<DisplayRow>, idx: SearchIndex, over
 /// True when a built-in command is temporarily omitted from Root without changing user overrides.
 @budget(max_heap_allocs: 0)
 priv fn res_cmd_omitted(action: SystemAction, overrides: OverrideStore, ctx: RootQueryContext) -> bool {
-    if !overrides.opencode_enabled && cmd_is_opencode(action) { return true }
+    if !overrides.ai_available() && cmd_is_opencode(action) { return true }
     action is SystemAction.OpenCalcHistory && !overrides.record_calc_history && !ctx.has_calc_history
 }
 

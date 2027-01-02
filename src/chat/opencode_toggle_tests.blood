@@ -219,7 +219,7 @@ test "disabled OpenCode issues zero HTTP/SSE requests across boot, summon, Setti
         app_set_query_plain(mut st, "hello world")
         app_tr_translate(mut st, host, 9_000_000_000, false)
         assert st.live.translator.status == TrStatus.Failed
-        assert st.live.translator.error.contains("OpenCode is turned off in Settings")
+        assert st.live.translator.error.contains("Pi is turned off in Settings")
         assert HttpSimControl.requests().len() == 0
 
         st.live.translator.opencode_only = false

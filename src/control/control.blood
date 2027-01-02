@@ -409,7 +409,7 @@ priv fn ctl_dispatch_live(
         }
         ControlOp.Inspect => {
             let m_opt = json_trimmed(req, "mode")
-            if !st.overrides.opencode_enabled && ViewMode.parse(m_opt) is .Some(ViewMode.Chat) { return ctl_err_json(OC_DISABLED_TOAST) }
+            if !st.overrides.ai_available() && ViewMode.parse(m_opt) is .Some(ViewMode.Chat) { return ctl_err_json(OC_DISABLED_TOAST) }
             if m_opt.len() > 0 && (ctl_enter_named_mode(mut st, mut vs, host, m_opt, false, now_ns) is .None) {
                 return ctl_err_json("unknown mode: $m_opt")
             }
@@ -480,7 +480,7 @@ priv fn ctl_dispatch_live(
         ControlOp.DevSet => ctl_apply_dev_set(mut st, mut vs, host, req),
         ControlOp.Mode => {
             let mname = json_str(req, "mode")
-            if !st.overrides.opencode_enabled && ViewMode.parse(mname) is .Some(ViewMode.Chat) { return ctl_err_json(OC_DISABLED_TOAST) }
+            if !st.overrides.ai_available() && ViewMode.parse(mname) is .Some(ViewMode.Chat) { return ctl_err_json(OC_DISABLED_TOAST) }
             match ctl_enter_named_mode(mut st, mut vs, host, mname, json_bool(req, "reveal", false), now_ns) {
                 .None => ctl_err_json("unknown mode: $mname")
                 .Some(canonical) => ctl_ok_json("{\"mode\":${jstr(canonical)},\"visible\":${jbool(st.visible)}}")
@@ -515,7 +515,7 @@ priv fn ctl_dispatch_live(
             }
             let resolved: Option<(DisplayRow, str)> = if ctl_find_exact_cmd(st.catalog.cmds, q_target) is .Some((cid, by_slug)) {
                 let c = st.catalog.cmds[cid.raw.to_u64()]
-                if !st.overrides.opencode_enabled && cmd_is_opencode(c.action) { return ctl_err_json(OC_DISABLED_TOAST) }
+                if !st.overrides.ai_available() && cmd_is_opencode(c.action) { return ctl_err_json(OC_DISABLED_TOAST) }
                 let row = row_from_cmd_rc(st.catalog.cmds, cid, OverrideStore.is_pinned(st.overrides, c.slug), RankReceipt {})
                 .Some((row, if by_slug { "" } else { q_target.clone() }))
             } else if audio {
@@ -526,7 +526,7 @@ priv fn ctl_dispatch_live(
                 }
                 return ctl_err_json("unknown command: $q_target")
             } else if ExtRegistry.find_uri(st.catalog.exts, q_target) is .Some(ecmd) {
-                if !st.overrides.opencode_enabled && ext_cmd_is_opencode(ecmd) { return ctl_err_json(OC_DISABLED_TOAST) }
+                if !st.overrides.ai_available() && ext_cmd_is_opencode(ecmd) { return ctl_err_json(OC_DISABLED_TOAST) }
                 if !OverrideStore.ext_allows(st.overrides, q_target) {
                     return ctl_err_json("extension command is disabled: $q_target")
                 }

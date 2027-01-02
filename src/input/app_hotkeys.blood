@@ -160,7 +160,7 @@ priv fn app_run_custom_hotkey(mut st: LauncherState, mut vs: LauncherViewState, 
         } else {
             let found = for c in st.catalog.cmds { if c.slug == key { break Option<SystemAction>.Some(c.action) } } else { Option<SystemAction>.None }
             if found is .Some(act) {
-                if !st.overrides.opencode_enabled && cmd_is_opencode(act) {
+                if !st.overrides.ai_available() && cmd_is_opencode(act) {
                     app_ai_notify(mut st, host, OC_DISABLED_TOAST, 2500, now_ns)
                     return ()
                 }

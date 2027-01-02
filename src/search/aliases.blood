@@ -339,7 +339,7 @@ priv fn alias_target_visible(st: LauncherState, key: str) -> bool {
     if key.starts_with("ext:") {
         let cmd = ExtRegistry.find_uri(st.catalog.exts, key) ?? return false
         return !ext_cmd_is_inline(cmd)
-            && (st.overrides.opencode_enabled || !ext_cmd_is_opencode(cmd))
+            && (st.overrides.ai_available() || !ext_cmd_is_opencode(cmd))
             && OverrideStore.ext_allows(st.overrides, cmd.uri_key)
     }
     if key.starts_with("ql:") {
@@ -397,7 +397,7 @@ priv fn alias_space_cmd_eligible(st: LauncherState, cmd: SystemCmd) -> bool {
         | SystemAction.EditQuicklinks | SystemAction.OpenSettings | SystemAction.SearchFiles => true
         SystemAction.SearchScreenshots => st.platform.is_macos()
         SystemAction.OpenContacts => !st.platform.is_linux()
-        SystemAction.OpenChat => st.overrides.opencode_enabled
+        SystemAction.OpenChat => st.overrides.ai_available()
         SystemAction.CreateEvent => !st.platform.is_linux()
             && !(st.is_live() && st.platform.is_windows() && st.live.schedule.is_confirmed_unavailable(st.platform))
         _ => false
@@ -473,7 +473,7 @@ priv fn app_alias_space_target(st: LauncherState) -> Option<AliasSpaceTarget> {
             if row.ext_id.raw.to_u64() >= st.catalog.exts.items.len() { return .None }
             let cmd = ext_at(st.catalog.exts, row.ext_id)
             if !OverrideStore.ext_allows(st.overrides, cmd.uri_key) { return .None }
-            if !st.overrides.opencode_enabled && ext_cmd_is_opencode(cmd) { return .None }
+            if !st.overrides.ai_available() && ext_cmd_is_opencode(cmd) { return .None }
             if cmd.has_arg {
                 .Some(AliasSpaceTarget.Ext { id: cmd.id, stage_arg: true })
             } else {

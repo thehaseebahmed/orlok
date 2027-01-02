@@ -673,7 +673,7 @@ pub fn app_shutdown(host: HostHandle, mut st: LauncherState, vs: LauncherViewSta
     app_tiling_stop(mut st, host)
     if close_host && st.rt.ctl_started { host_ctl_stop(host) }
     app_oc_shutdown(mut st, host)
-    if st.overrides.opencode_enabled && st.chat.session_created && !ChatState.is_adopted(st.chat) {
+    if st.overrides.ai_available() && st.chat.session_created && !ChatState.is_adopted(st.chat) {
         let sid = ChatState.session_id(st.chat)
         app_oc_delete(mut st, host, sid)
     }

@@ -578,6 +578,7 @@ test "OpenCode deep links return an error when OpenCode is disabled (#1739)" {
         let st = test_launcher(ViewMode.Root, true)
         st.catalog.cmds = builtin_commands()
         st.visible = true
+        st.overrides.ai_engine = AiEngine.OpenCode
         st.overrides.opencode_enabled = false
 
         for url in [

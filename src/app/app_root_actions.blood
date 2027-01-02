@@ -384,7 +384,7 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
             }
         }
         RowActionKind.RunCommand => if rkind is DisplayRowKind.Command && st.rows[row_idx].ask_prompt.len() > 0 {
-            if !st.overrides.opencode_enabled {
+            if !st.overrides.ai_available() {
                 app_set_toast(mut st, OC_DISABLED_TOAST, now_ns)
             } else {
                 let prompt = st.rows[row_idx].ask_prompt.clone()
@@ -498,7 +498,7 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
         RowActionKind.SetAlias => app_open_alias_editor_for_row(mut st, row_idx)
         RowActionKind.OpenWidgets => app_enter_mode(mut st, mut vs, host, ViewMode.Widgets)
         RowActionKind.OcQuickSteer | RowActionKind.OcOpenInOpenCode | RowActionKind.OcApprovePermission | RowActionKind.OcDenyPermission | RowActionKind.OcInterruptSession | RowActionKind.OcCopySessionId => {
-            if !st.overrides.opencode_enabled {
+            if !st.overrides.ai_available() {
                 app_set_toast(mut st, OC_DISABLED_TOAST, now_ns)
             } else if rkind is DisplayRowKind.OpenCodeSession {
                 let sid = st.rows[row_idx].copy_text.clone()
@@ -610,7 +610,7 @@ priv fn app_prepare_root_sources(
         || parse_kill_query(query) is .Some {
         app_ensure_processes(mut st, host, now_ns, ProcFetch.Cached)
     }
-    if st.overrides.opencode_enabled && oc_parse_root_trigger(query) is .Some {
+    if st.overrides.ai_available() && oc_parse_root_trigger(query) is .Some {
         app_oc_refresh_sessions(mut st, host, now_ns)
     }
 }

@@ -533,7 +533,7 @@ priv fn app_base_wait_ms(st: LauncherState, any_active: bool, has_toast: bool, n
     let idle = if st.visible && has_toast { 250 }
         else if st.clipboard.recording { if st.visible { CLIP_POLL_VISIBLE_MS } else { CLIP_POLL_HIDDEN_MS } }
         else if st.visible && st.should_hide_on_blur() { CLIP_POLL_VISIBLE_MS }
-        else if st.overrides.opencode_enabled && st.chat.session_created { 30000 }
+        else if st.overrides.ai_available() && st.chat.session_created { 30000 }
         else { 60000 }
     std.num.min(idle, meeting_wait)
 }
@@ -595,7 +595,7 @@ priv fn app_wait_ms_for(st: LauncherState, activity: WaitActivity, now_s: i64, n
         w1
     }
     let w2 = if sysmon_wants_tick(st) { std.num.min(w_badge, sysmon_wait_ms(st.live.sysmon.last_poll_ns, now_ns)) } else { w_badge }
-    let oc_wait = if st.overrides.opencode_enabled { app_oc_next_wait_ms(st.live.http, now_ns) } else { OC_NO_WAIT_MS }
+    let oc_wait = if st.overrides.ai_available() { app_oc_next_wait_ms(st.live.http, now_ns) } else { OC_NO_WAIT_MS }
     let w3 = if oc_wait < OC_NO_WAIT_MS { std.num.min(w2, oc_wait) } else { w2 }
     if app_plugin_next_wait_ms(st, now_ns) is .Some(pw) {
         w3 = std.num.min(w3, pw)

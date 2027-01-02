@@ -76,9 +76,9 @@ priv fn app_run_system_action(mut st: LauncherState, mut vs: LauncherViewState, 
         SystemAction.JoinNextMeeting => app_join_next_meeting(mut st, mut vs, host, now_ns)
         SystemAction.CreateEvent => app_stage_create_event(mut st, mut vs, host, now_ns)
         SystemAction.OpenContacts => if st.platform.is_linux() { app_set_toast(mut st, "Unavailable on Linux", now_ns) } else { app_enter_mode(mut st, mut vs, host, ViewMode.Contacts) }
-        SystemAction.OpenChat => if st.overrides.opencode_enabled { app_enter_mode(mut st, mut vs, host, ViewMode.Chat) } else { app_set_toast(mut st, OC_DISABLED_TOAST, now_ns) }
+        SystemAction.OpenChat => if st.overrides.ai_available() { app_enter_mode(mut st, mut vs, host, ViewMode.Chat) } else { app_set_toast(mut st, OC_DISABLED_TOAST, now_ns) }
         SystemAction.OpenChatHistory => {
-            if st.overrides.opencode_enabled {
+            if st.overrides.ai_available() {
                 app_enter_mode(mut st, mut vs, host, ViewMode.Chat)
                 app_chat_history_open(mut st)
             } else {
@@ -93,7 +93,7 @@ priv fn app_run_system_action(mut st: LauncherState, mut vs: LauncherViewState, 
         SystemAction.ScreenOcr => app_start_screen_ocr(mut st, host, now_ns)
         SystemAction.OpenSnippets => app_enter_mode(mut st, mut vs, host, ViewMode.Snippets)
         SystemAction.CreateSnippet => app_snippet_from_root(mut st, mut vs, host, .None)
-        SystemAction.EditAiModel => if !st.overrides.opencode_enabled { app_set_toast(mut st, OC_DISABLED_TOAST, now_ns) } else {
+        SystemAction.EditAiModel => if !st.overrides.ai_available() { app_set_toast(mut st, OC_DISABLED_TOAST, now_ns) } else {
             app_return_to_settings(mut st, mut vs, host, SettingRow.AiCommandsModel)
             app_open_ai_model_page(mut st)
         }

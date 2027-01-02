@@ -330,6 +330,7 @@ test "cmd hotkey skips reset ranking, quit, unknown, disabled OpenCode, and unco
         let st = test_launcher(ViewMode.Root, true)
         st.visible = true
         st.catalog.cmds = builtin_commands()
+        st.overrides.ai_engine = AiEngine.OpenCode
         st.overrides.opencode_enabled = false
         OverrideStore.set_hotkey(mut st.overrides, "cmd:reset_all_ranking", 15, MOD_ALT, "⌥R")
         OverrideStore.set_hotkey(mut st.overrides, "cmd:quit", 12, MOD_ALT, "⌥Q")

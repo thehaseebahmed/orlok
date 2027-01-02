@@ -426,6 +426,9 @@ test "reopening macOS Settings defers and coalesces permission refreshes until a
             assert st.panel.ax_trusted && st.dirty && AxInputSimControl.perm_reads() == 0
 
             // Wait deadline wakes right at due_ns, and ticks before due_ns stay quiet.
+            // The scanner and queued Pi session snapshots have independent immediate deadlines.
+            st.rt.idx_stale = false
+            st.live.http.pi.pending_records.clear()
             let mid = due - 40_000_000
             assert app_wait_ms_for(st, WaitActivity {}, 1000, mid) == 40
             app_settings_perm_refresh_tick(mut st, host, due - 1)

@@ -416,6 +416,7 @@ test "ctl inspect --mode chat returns an error when OpenCode is turned off (#213
         let host = HostHandle { raw: 0 }
         let st = test_launcher(ViewMode.Root, true)
         let vs = LauncherViewState.new()
+        st.overrides.ai_engine = AiEngine.OpenCode
         st.overrides.opencode_enabled = false
 
         for alias in ["chat", "opencode", "ask", " CHAT "] {

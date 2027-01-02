@@ -704,7 +704,7 @@ priv fn render_launcher(
             false
         }
         ViewMode.Translate => {
-            render_translator_view(mut vs, st.live.translator, st.query, st.input.query_cursor, st.input.query_anchor, st.overlay.actions.open, st.overrides.opencode_enabled, st.overlay.toast, full_clip)
+            render_translator_view(mut vs, st.live.translator, st.query, st.input.query_cursor, st.input.query_anchor, st.overlay.actions.open, st.overrides.ai_available(), st.overlay.toast, full_clip)
             false
         }
         ViewMode.Scratchpad => {

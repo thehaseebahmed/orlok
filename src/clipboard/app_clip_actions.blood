@@ -158,7 +158,7 @@ priv fn app_clip_ask_id(mut st: LauncherState, mut vs: LauncherViewState, host: 
 /// Ask AI About This Clip: open Ask AI on a fresh thread with clip `ci` attached as clipboard context,
 /// ready for a question. A run in progress or an AI command result is set aside the way New Thread does.
 priv fn app_clip_ask_ai(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, ci: u64, now_ns: u64) needs { AppServices, std.sys.Clock } {
-    if !st.overrides.opencode_enabled { app_set_toast(mut st, OC_DISABLED_TOAST, now_ns); return () }
+    if !st.overrides.ai_available() { app_set_toast(mut st, OC_DISABLED_TOAST, now_ns); return () }
     let ctx_text = clip_ai_context(st.clipboard.items[ci])
     if ctx_text.len() == 0 {
         app_set_toast(mut st, "No text to ask about", now_ns)

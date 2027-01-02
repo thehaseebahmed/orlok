@@ -219,7 +219,7 @@ priv fn app_launch_ext_cmd_sel(
             }
         }
         ExtExec.Prompt { .. } => {
-            if st.overrides.opencode_enabled { app_record_ext_arg(mut st, cmd, arg) }
+            if st.overrides.ai_available() { app_record_ext_arg(mut st, cmd, arg) }
             app_ai_launch(mut st, mut vs, host, cmd, arg, now_ns)
         }
         ExtExec.Wasm { command, no_view, inline } => if !inline && app_launch_wasm_plugin(mut st, mut vs, host, cmd, command, no_view, arg, selection_override, now_ns) {
@@ -263,7 +263,7 @@ priv fn app_run_ext_cmd_with_query(
     } else if id.raw.to_u64() < st.catalog.exts.items.len() {
         let cmd = ext_at(st.catalog.exts, id)
         if !OverrideStore.ext_allows(st.overrides, cmd.uri_key) { return () }
-        if !st.overrides.opencode_enabled && ext_cmd_is_opencode(cmd) {
+        if !st.overrides.ai_available() && ext_cmd_is_opencode(cmd) {
             app_ai_notify(mut st, host, OC_DISABLED_TOAST, 2500, now_ns)
             return ()
         }
@@ -371,7 +371,7 @@ priv fn app_run_ext_hotkey(mut st: LauncherState, mut vs: LauncherViewState, hos
     if !OverrideStore.ext_allows(st.overrides, key) { return () }
     if ExtRegistry.find_uri(st.catalog.exts, key) is .Some(cmd) {
         // A speed-test shortcut must not submit another extension's staged argument.
-        if !st.overrides.opencode_enabled && ext_cmd_is_opencode(cmd) {
+        if !st.overrides.ai_available() && ext_cmd_is_opencode(cmd) {
             app_ai_notify(mut st, host, OC_DISABLED_TOAST, 2500, now_ns)
             return ()
         }

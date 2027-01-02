@@ -283,7 +283,7 @@ priv fn app_refresh_results(mut st: LauncherState, mut vs: LauncherViewState, ho
 }
 
 priv fn app_enter_mode(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, next_mode: ViewMode) needs { AppServices, std.sys.Clock } {
-    if next_mode is ViewMode.Chat && !st.overrides.opencode_enabled { app_set_toast(mut st, OC_DISABLED_TOAST, std.sys.Clock.now()); return () }
+    if next_mode is ViewMode.Chat && !st.overrides.ai_available() { app_set_toast(mut st, OC_DISABLED_TOAST, std.sys.Clock.now()); return () }
     app_discard_query_preedit(mut st, host)
     if st.mode is ViewMode.Translate { app_tr_leave(mut st, host) }
     if st.mode is ViewMode.Scratchpad { app_scratchpad_leave(mut st, host) }
@@ -405,7 +405,7 @@ priv fn app_enter_mode(mut st: LauncherState, mut vs: LauncherViewState, host: H
             st.chat.configured_model = st.overrides.ai_model.clone()
             st.chat.picker = OcModelPicker {}
             st.chat.file_picker = ChatFilePicker {}
-            if st.is_live() && st.overrides.opencode_enabled { st.live.http.oc_pending_probe = true }
+            if st.is_live() && st.overrides.ai_engine is AiEngine.OpenCode && st.overrides.opencode_enabled { st.live.http.oc_pending_probe = true }
             if !st.demo && st.chat.turns.len() > 0 { ChatState.follow(mut st.chat, chat_viewport_h(st.chat)) }
         }
         ViewMode.Contacts => app_contacts_on_enter(mut st, host)

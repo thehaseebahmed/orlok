@@ -398,7 +398,7 @@ priv fn build_active_root_widgets(
     let oc_sum = oc_widget_summary(live.oc_sessions)
     let force_timer = TimersState.primary_index(live.timers) is .Some
     for slot in live.widgets_cfg.slots {
-        if (slot.kind is WidgetKind.OpenCode) && !overrides.opencode_enabled { continue }
+        if (slot.kind is WidgetKind.OpenCode) && !overrides.ai_available() { continue }
         // Background OpenCode sessions never override a disabled slot; only a chat live inside
         // Switchblade surfaces the card uninvited.
         let force_oc = (slot.kind is WidgetKind.OpenCode) && live_chat
@@ -628,7 +628,7 @@ priv fn widget_active_uri(aw: ActiveWidget) -> str {
 }
 
 priv fn widget_slot_visible(slot: WidgetSlot, entries: Vec<PluginWidgetEntry>, overrides: OverrideStore) -> bool {
-    if slot.kind is WidgetKind.OpenCode { return overrides.opencode_enabled }
+    if slot.kind is WidgetKind.OpenCode { return overrides.ai_available() }
     if !(slot.kind is WidgetKind.Plugin) { return true }
     plugin_widget_find_enabled(entries, overrides, slot.plugin_key) is .Some
 }

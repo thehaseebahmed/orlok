@@ -159,7 +159,7 @@ test "offline config set summon_hotkey rejects shortcuts already bound to a comm
     }
 }
 
-test "offline switchblade search respects opencode_enabled and hidden commands (#1907)" {
+test "offline search finds Pi commands with legacy OpenCode off and still respects hidden commands" {
     provide { std.sys.Host, AppTest } {
         provide { switchblade_host.DesktopHost, Store.Live } {
             let td = std.r#test.TempDir.with_prefix("sb-cb3-search")?
@@ -174,20 +174,13 @@ test "offline switchblade search respects opencode_enabled and hidden commands (
             save_override_store(home, ov)
 
             let ask_keys = cb3_reply_keys(ctl_dispatch_offline(home, "{\"op\":\"search\",\"query\":\"ask ai\"}"))
-            assert !ask_keys.contains("cmd:chat")
+            assert ask_keys.contains("cmd:chat")
 
             let fb_reply = ctl_dispatch_offline(home, "{\"op\":\"search\",\"query\":\"zzqqnomatch\"}")
-            assert !fb_reply.contains("Ask AI")
+            assert fb_reply.contains("Ask AI")
 
             let emoji_keys = cb3_reply_keys(ctl_dispatch_offline(home, "{\"op\":\"search\",\"query\":\"emoji\"}"))
             assert !emoji_keys.contains("cmd:emoji")
-
-            // Re-enabling OpenCode restores Ask AI in offline search.
-            let ov_on = load_override_store(home)
-            ov_on.opencode_enabled = true
-            save_override_store(home, ov_on)
-            let ask_on = cb3_reply_keys(ctl_dispatch_offline(home, "{\"op\":\"search\",\"query\":\"ask ai\"}"))
-            assert ask_on.contains("cmd:chat")
         }
     }
 }

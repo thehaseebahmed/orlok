@@ -203,7 +203,7 @@ priv fn app_handle_mode_nav(mut st: LauncherState, mut vs: LauncherViewState, ho
                         }
                     } else if !(st.platform.is_windows() && mods.ctrl) && app_plugin_inline_try_shortcut(mut st, host, key, mods, is_repeat, now_ns) {
                         ()
-                    } else if key == KEY_RETURN && st.overrides.opencode_enabled && !root_has_staged_create_event(st) && chat_has_ask_prefix(st.query) {
+                    } else if key == KEY_RETURN && st.overrides.ai_available() && !root_has_staged_create_event(st) && chat_has_ask_prefix(st.query) {
                         let prompt: str = chat_strip_ask_prefix(st.query)
                         app_enter_mode(mut st, mut vs, host, ViewMode.Chat)
                         if prompt.len() > 0 { app_chat_submit(mut st, host, prompt, now_ns) }

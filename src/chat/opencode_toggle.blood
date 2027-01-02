@@ -3,6 +3,12 @@ namespace switchblade
 
 priv const OC_DISABLED_TOAST: str = "OpenCode is turned off"
 
+/// A saved compatibility switch may disable OpenCode, never Pi.
+@budget(max_heap_allocs: 0)
+pub fn OverrideStore.ai_available(o: OverrideStore) -> bool {
+    o.ai_engine is AiEngine.Pi || o.opencode_enabled
+}
+
 /// True when OpenCode is allowed to issue outbound HTTP/SSE requests or launch sessions.
 @budget(max_heap_allocs: 0)
 priv fn app_oc_can_send(st: LauncherState) -> bool {
@@ -60,6 +66,7 @@ priv fn app_oc_tick_disabled(mut st: LauncherState, host: HostHandle) needs { Ht
 /// Disabling cancels all in-flight OpenCode HTTP/SSE work and clears transient connection state
 /// while preserving the saved URL, default model, password, and extension prompt commands.
 priv fn app_oc_apply_enabled(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+    if st.overrides.ai_engine is AiEngine.Pi { return () }
     if !st.overrides.opencode_enabled {
         st.live.http.oc_enabled = false
         st.live.ai.awaiting = .None

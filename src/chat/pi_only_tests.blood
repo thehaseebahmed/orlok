@@ -65,14 +65,17 @@ test "Interrupt Session stops Pi and never calls OpenCode" {
     } }
 }
 
-test "opening Chat on Pi leaves no OpenCode probe pending" {
+test "Pi Chat opens even with legacy OpenCode disabled and leaves no OpenCode probe pending" {
     provide { std.sys.Host, std.os.Libc, HttpSimStore, AppTest } { provide { Http.Sim, Clipboard.None, Windows.None, Apps.None } {
         let host = HostHandle { raw: 1 }
         let vs = LauncherViewState.new()
         let st = pi_only_launcher(ViewMode.Root)
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("opencode.enabled", "false"), PI_ONLY_NOW_NS))
+        assert !st.overrides.opencode_enabled && st.overrides.ai_available()
         app_enter_mode(mut st, mut vs, host, ViewMode.Chat)
+        assert st.mode is ViewMode.Chat
         app_oc_tick(mut st, host, PI_ONLY_NOW_NS)
-        assert !st.live.http.oc_pending_probe
+        assert !st.live.http.oc_pending_probe && oct_oc_req_count() == 0
     } }
 }
 

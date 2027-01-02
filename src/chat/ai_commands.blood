@@ -310,7 +310,7 @@ priv fn ai_paste_fallback_toast(ax_trusted: bool) -> str {
 /// With text selected and an empty query, list the AI commands that read the selection beneath the
 /// contextual transforms, so the selection palette offers them first.
 priv fn inject_selection_ai_commands(mut out: Vec<DisplayRow>, exts: Vec<ExtCmd>, overrides: OverrideStore, context_sel: str, limit: u64) {
-    if !overrides.opencode_enabled || context_sel.len() == 0 { return () }
+    if !overrides.ai_available() || context_sel.len() == 0 { return () }
     let n: u64 = 0
     for cmd in exts {
         if !ext_cmd_reads_selection(cmd) || (overrides.ext_off.len() > 0 && !OverrideStore.ext_allows(overrides, cmd.uri_key)) || OverrideStore.is_hidden(overrides, cmd.uri_key) { continue }

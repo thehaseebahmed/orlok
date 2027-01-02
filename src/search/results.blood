@@ -509,7 +509,7 @@ priv fn build_root_rows_borrowed(
                 }
             }
         }
-        if overrides.opencode_enabled { catalog_hits = catalog_hits + rank_root_oc_sessions(mut pinned_inline, mut ranked, oc_sessions, usage, query, q_low, terms, min_lex, ctx) }
+        if overrides.ai_available() { catalog_hits = catalog_hits + rank_root_oc_sessions(mut pinned_inline, mut ranked, oc_sessions, usage, query, q_low, terms, min_lex, ctx) }
         catalog_hits = catalog_hits + rank_root_snippets(mut ranked, snippets, usage, overrides, q_trim, q_low, terms, min_lex, ctx)
         catalog_hits = catalog_hits + rank_root_scripts(mut ranked, scripts, usage, overrides, q_low, terms, min_lex, ctx)
         catalog_hits = catalog_hits + rank_root_extensions(mut ranked, exts, usage, overrides, q_low, terms, min_lex, ctx)

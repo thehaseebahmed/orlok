@@ -309,7 +309,7 @@ priv fn fallback_rows(links: Vec<Quicklink>, cmds: Vec<SystemCmd>, keys: Vec<str
 /// Root's fallback rows for `query`, omitting Ask AI when OpenCode is turned off without altering saved keys.
 priv fn fallback_rows_for(links: Vec<Quicklink>, cmds: Vec<SystemCmd>, overrides: OverrideStore, query: str) -> Vec<DisplayRow> {
     let keys = OverrideStore.fallback_keys(overrides)
-    if !overrides.opencode_enabled {
+    if !overrides.ai_available() {
         let ask = fallback_ask_ai_key()
         keys.retain(|k: str| -> bool { k != ask })
     }

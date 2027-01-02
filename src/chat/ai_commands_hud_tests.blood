@@ -141,7 +141,7 @@ test "error, empty answer, and unpasted fallback replace the running HUD" {
             assert !st.live.ai.paste_live && !st.live.ai.paste_hud
             assert AiHudLog.calls() == [
                 AiHudCall { msg: "Fix Grammar", ttl_ms: 0 },
-                AiHudCall { msg: "No answer from OpenCode", ttl_ms: AI_TOAST_ERR_MS },
+                AiHudCall { msg: "No answer from Pi", ttl_ms: AI_TOAST_ERR_MS },
             ]
 
             // Unpasted fallback copies to clipboard and notifies.

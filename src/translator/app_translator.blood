@@ -126,7 +126,7 @@ priv fn app_tr_stage_source(mut st: LauncherState, host: HostHandle, src: str, n
     } else if st.live.translator.awaiting_submit {
         let msg = if st.live.translator.apple_on_device {
             "Press Return to translate · Apple (on-device)"
-        } else if !st.overrides.opencode_enabled {
+        } else if !st.overrides.ai_available() {
             if st.live.translator.opencode_only { "Pi is turned off in Settings" } else { "Press Return to translate · Google Translate" }
         } else if st.live.translator.opencode_only { "Press Return to translate · Pi only" } else { "Press Return to translate · ${st.platform.mod_symbol()}K for Pi only" }
         app_set_toast(mut st, msg, now_ns)
@@ -281,7 +281,7 @@ priv fn app_tr_translate(mut st: LauncherState, host: HostHandle, now_ns: u64, a
         app_tr_apple(mut st, host)
         return ()
     }
-    if !st.overrides.opencode_enabled {
+    if !st.overrides.ai_available() {
         app_tr_google(mut st, host, now_ns)
         return ()
     }
@@ -323,7 +323,7 @@ priv fn app_tr_start_session(mut st: LauncherState, host: HostHandle, sid: str, 
 priv fn app_tr_google(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
     if st.live.translator.opencode_only {
         st.live.translator.status = TrStatus.Failed
-        st.live.translator.error = if !st.overrides.opencode_enabled {
+        st.live.translator.error = if !st.overrides.ai_available() {
             if st.live.translator.prefs_unreadable {
                 "Pi is turned off in Settings. Translate prefs are unreadable, so Google Translate fallback is off."
             } else {
@@ -354,7 +354,7 @@ priv fn app_tr_google(mut st: LauncherState, host: HostHandle, now_ns: u64) need
         st.live.translator.status = TrStatus.Translating
     } else {
         st.live.translator.status = TrStatus.Failed
-        let oc_on = st.overrides.opencode_enabled
+        let oc_on = st.overrides.ai_available()
         let too_long_msg = if oc_on { "Pi isn't reachable, and this text is too long for Google Translate fallback. Shorten it and try again." } else { "This text is too long for Google Translate. Shorten it and try again." }
         let too_long = translate_net_url_too_long(req.text, src_code, dst_code)
         if !st.live.translator.automatic && st.is_live() {
@@ -654,7 +654,7 @@ priv fn app_exec_translator_action(mut st: LauncherState, host: HostHandle, act:
                 && st.live.translator.status is TrStatus.Failed
                 && st.live.translator.error.contains("Google Translate fallback")
             {
-                st.live.translator.error = if !st.overrides.opencode_enabled {
+                st.live.translator.error = if !st.overrides.ai_available() {
                     "Pi is turned off in Settings. Press Return to translate with Google Translate."
                 } else {
                     "Pi couldn’t translate this. Press Return to retry."

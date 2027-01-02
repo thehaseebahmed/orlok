@@ -646,7 +646,7 @@ priv fn rank_root_extensions(
 ) -> u64 {
     let hits: u64 = 0
     for cmd in exts {
-        if ext_cmd_is_inline(cmd) || (!overrides.opencode_enabled && ext_cmd_is_opencode(cmd)) { continue }
+        if ext_cmd_is_inline(cmd) || (!overrides.ai_available() && ext_cmd_is_opencode(cmd)) { continue }
         let uk = cmd.uri_key
         if (overrides.ext_off.len() > 0 && !OverrideStore.ext_allows(overrides, uk)) || OverrideStore.is_hidden(overrides, uk) { continue }
         let alias_tier = OverrideStore.alias_match_tier(overrides, uk, q_low)
@@ -678,7 +678,7 @@ priv fn suggest_root_extensions(
     ctx: RootQueryContext,
 ) {
     for cmd in exts {
-        if ext_cmd_is_inline(cmd) || (!overrides.opencode_enabled && ext_cmd_is_opencode(cmd)) { continue }
+        if ext_cmd_is_inline(cmd) || (!overrides.ai_available() && ext_cmd_is_opencode(cmd)) { continue }
         if overrides.ext_off.len() > 0 && !OverrideStore.ext_allows(overrides, cmd.uri_key) { continue }
         if res_suggestion_receipt(out, usage, overrides, cmd.uri_key, ctx) is .Some(rc) {
             res_insert_ranked(mut out, row_from_ext(cmd, RowBuildFlags { pinned: rc.stratum == 6, has_sel: ctx.context_sel.len() > 0 }, rc), ctx.limit)

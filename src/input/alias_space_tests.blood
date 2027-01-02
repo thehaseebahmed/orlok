@@ -409,6 +409,7 @@ test "alias + Space ignores disabled or unavailable longer alias targets (#2060)
         let st_off = as2030_state(true)
         OverrideStore.set_alias(mut st_off.overrides, "cb", "cmd:clipboard")
         OverrideStore.set_alias(mut st_off.overrides, "cb ai", "cmd:chat")
+        st_off.overrides.ai_engine = AiEngine.OpenCode
         st_off.overrides.opencode_enabled = false
         as2030_type(mut st_off, mut vs, host, "cb note", 200)
         assert st_off.mode is ViewMode.Clipboard && st_off.query == "note"
