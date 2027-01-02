@@ -11,8 +11,8 @@ static inline NSString *switchblade_status_bar_label(bool keep_awake) {
     return keep_awake ? @"" BRAND_NAME " · Keep Awake On" : @"" BRAND_NAME;
 }
 
-// 20x20 pt template image. The diagonal mark runs bottom-left to top-right,
-// leaving the bottom-right corner open for a crisp 4x4 pt Keep Awake badge dot.
+// 20x20 pt template image with a 4x4 pt Keep Awake badge dot in the bottom-right corner.
+// Orlok's mark reaches into that corner, so a 1 pt clear ring is cut around the dot.
 static inline NSImage *switchblade_status_bar_image(bool keep_awake) {
     NSImage *img = [NSImage imageWithSize:NSMakeSize(20.0, 20.0) flipped:NO drawingHandler:^BOOL(NSRect dstRect) {
         CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
@@ -22,13 +22,18 @@ static inline NSImage *switchblade_status_bar_image(bool keep_awake) {
         CGContextSaveGState(ctx);
         CGContextTranslateCTM(ctx, dstRect.origin.x, dstRect.origin.y);
         CGContextSetFillColorWithColor(ctx, NSColor.blackColor.CGColor);
-        switchblade_mark(ctx, w, h);
         if (keep_awake) {
             const CGFloat s = (w < h ? w : h) / 20.0;
             const CGFloat d = 4.0 * s;
             const CGFloat inset = 2.0 * s;
-            CGContextFillEllipseInRect(ctx, CGRectMake(w - inset - d, inset, d, d));
+            const CGRect dot = CGRectMake(w - inset - d, inset, d, d);
+            CGContextFillEllipseInRect(ctx, dot);
+            CGContextBeginPath(ctx);
+            CGContextAddRect(ctx, CGRectMake(0, 0, w, h));
+            CGContextAddEllipseInRect(ctx, CGRectInset(dot, -s, -s));
+            CGContextEOClip(ctx);
         }
+        switchblade_mark(ctx, w, h);
         CGContextRestoreGState(ctx);
         return YES;
     }];

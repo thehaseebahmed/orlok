@@ -223,17 +223,19 @@ static void test_template_image_2x(void) {
     assert(alpha_at_bottom_up(off_px, 32, 8) == 0);
     assert(alpha_at_bottom_up(on_px, 32, 8) == 255);
 
-    // Every pixel outside the dot's padded box must be identical to the original mark.
+    // Orlok's mark fills (27, 8); the clear ring keeps the dot from merging into it.
+    assert(alpha_at_bottom_up(off_px, 27, 8) == 255);
+    assert(alpha_at_bottom_up(on_px, 27, 8) == 0);
+
+    // Every pixel outside the ring's box must match the original mark, give or take the 1/255
+    // that clipping can round an antialiased edge by. The template is black, so alpha is all of it.
     for (int yb = 0; yb < 40; yb++) {
         for (int x = 0; x < 40; x++) {
             bool in_dot_box = (x >= 26 && x <= 38 && yb >= 2 && yb <= 14);
-            if (in_dot_box) {
-                assert(alpha_at_bottom_up(off_px, x, yb) == 0);
-                continue;
-            }
-            int row = 39 - yb;
-            size_t idx = (size_t)(row * 40 + x) * 4;
-            assert(memcmp(off_px + idx, on_px + idx, 4) == 0);
+            if (in_dot_box) continue;
+            int off_a = alpha_at_bottom_up(off_px, x, yb);
+            int on_a = alpha_at_bottom_up(on_px, x, yb);
+            assert(off_a - on_a <= 1 && on_a - off_a <= 1);
         }
     }
 }
