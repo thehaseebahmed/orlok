@@ -409,8 +409,8 @@ priv fn parse_color_rgba_u32(query: str) -> Option<u32> {
     Option<u32>.Some((c.r.to_u32() << 24) | (c.g.to_u32() << 16) | (c.b.to_u32() << 8) | c.a.to_u32())
 }
 
-/// A colour or a two-colour contrast check, or None for anything else (words, paths,
-/// bare numbers, "#12", out-of-range channels).
+/// A colour, a two-colour contrast check, or a single colour operation, or None for anything else
+/// (words, paths, bare numbers, "#12", out-of-range channels).
 priv fn eval_color(query: str) -> Option<ColorAnswer> {
     if !color_may_start(query) { return .None }
     let text = std.text.lower(std.text.trim(query))
@@ -421,6 +421,9 @@ priv fn eval_color(query: str) -> Option<ColorAnswer> {
     if color_parse_pair(text) is .Some(pair) {
         return Option<ColorAnswer>.Some(color_contrast(pair.first, pair.second))
     }
+    if color_eval_op(text) is .Some(c) {
+        return Option<ColorAnswer>.Some(color_from_rgba(c.r, c.g, c.b, c.a))
+    }
     Option<ColorAnswer>.None
 }
 
@@ -430,16 +433,29 @@ priv const COLOR_RAMP_STEP_L: f64 = 0.11
 priv const COLOR_RAMP_STEP_C: f64 = 0.16
 priv const COLOR_DEG_PER_RAD: f64 = 57.29577951308232
 
+/// Shift OKLab lightness by `delta_l` (clamped to 0..=1) and scale chroma by `chroma_scale` while
+/// holding hue and alpha. Shared by the five-stop tonal ramp and `lighten`/`darken`.
+@budget(max_heap_allocs: 0)
+priv fn color_shift_lightness(c: ColorRgba, delta_l: f64, chroma_scale: f64) -> ColorRgba {
+    if delta_l == 0.0 || delta_l != delta_l { return c }
+    let lab = color_oklab(c.r, c.g, c.b)
+    let base_l: f64 = std.num.clamp(lab.l, 0.0, 1.0)
+    let l: f64 = std.num.clamp(base_l + delta_l, 0.0, 1.0)
+    let raw_c: f64 = (lab.a * lab.a + lab.b * lab.b).sqrt()
+    if raw_c < 0.00005 {
+        return color_from_oklch(l, 0.0, 0.0, c.a)
+    }
+    let chroma: f64 = raw_c * std.num.max(chroma_scale, 0.0)
+    let hue: f64 = color_wrap_hue(atan2_f64(lab.b, lab.a) * COLOR_DEG_PER_RAD)
+    color_from_oklch(l, chroma, hue, c.a)
+}
+
 /// Stop `i` of the five-stop tonal ramp around `c`: 0 and 1 its tints, 2 the colour itself, 3 and
 /// 4 its shades, each an even move in OKLab lightness with the hue held. White's tints and black's
 /// shades clamp to white and black.
 @budget(max_heap_allocs: 0)
 priv fn color_tonal_ramp(c: ColorRgba, i: u64) -> ColorRgba {
     if i == 2 { return c }
-    let lab = color_oklab(c.r, c.g, c.b)
     let k: f64 = 2.0 - std.num.min(i, 4).to_f64()
-    let l: f64 = std.num.clamp(lab.l + k * COLOR_RAMP_STEP_L, 0.0, 1.0)
-    let chroma: f64 = (lab.a * lab.a + lab.b * lab.b).sqrt() * std.num.max(1.0 - COLOR_RAMP_STEP_C * k.abs(), 0.0)
-    let hue: f64 = color_wrap_hue(atan2_f64(lab.b, lab.a) * COLOR_DEG_PER_RAD)
-    color_from_oklch(l, chroma, hue, c.a)
+    color_shift_lightness(c, k * COLOR_RAMP_STEP_L, 1.0 - COLOR_RAMP_STEP_C * k.abs())
 }

@@ -4,6 +4,412 @@ static void test_catalog_count_changed(void *ctx, const uint8_t *path, uint32_t 
     (*(uint32_t *)ctx)++;
 }
 
+static NSArray<NSString *> *test_catalog_find_row(NSString *tsv, NSString *app_path) {
+    for (NSString *line in [tsv componentsSeparatedByString:@"\n"]) {
+        if (line.length == 0) continue;
+        NSArray<NSString *> *cols = [line componentsSeparatedByString:@"\t"];
+        if (cols.count >= 11 && [cols[0] isEqualToString:app_path]) return cols;
+    }
+    return nil;
+}
+
+// #1798: preferred localized app titles replace an unrenamed stem while keeping the stem searchable,
+// preserving path/identifier identity, upgrading v2 cache rows, and refreshing on language change.
+static void test_localized_app_titles(NSString *tmp_root) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *root = [tmp_root stringByAppendingPathComponent:@"LocalizedTitles"];
+    NSString *emptyCore = [root stringByAppendingPathComponent:@"CoreServices"];
+    NSString *apps = [root stringByAppendingPathComponent:@"Applications"];
+    NSString *cache = [root stringByAppendingPathComponent:@"catalog.tsv"];
+    const char *cacheC = cache.fileSystemRepresentation;
+    SEC_CHECK([fm createDirectoryAtPath:emptyCore withIntermediateDirectories:YES attributes:nil error:nil]);
+    SEC_CHECK([fm createDirectoryAtPath:apps withIntermediateDirectories:YES attributes:nil error:nil]);
+
+    void (^makeLocApp)(NSString *, NSDictionary *, NSDictionary *) =
+        ^(NSString *appPath, NSDictionary *plist, NSDictionary *loctable) {
+            NSString *res = [appPath stringByAppendingPathComponent:@"Contents/Resources"];
+            SEC_CHECK([fm createDirectoryAtPath:res withIntermediateDirectories:YES attributes:nil error:nil]);
+            SEC_CHECK([plist writeToFile:[appPath stringByAppendingPathComponent:@"Contents/Info.plist"] atomically:YES]);
+            if (loctable) {
+                SEC_CHECK([loctable writeToFile:[res stringByAppendingPathComponent:@"InfoPlist.loctable"] atomically:YES]);
+            }
+        };
+
+    NSString *findMy = [apps stringByAppendingPathComponent:@"FindMy.app"];
+    makeLocApp(findMy, @{
+        @"CFBundleIdentifier": @"com.apple.findmy",
+        @"CFBundleDisplayName": @"FindMy",
+        @"CFBundleName": @"FindMy",
+        @"CFBundleDevelopmentRegion": @"en",
+    }, @{
+        @"LocProvenance": @{@"en": @1},
+        @"en": @{@"CFBundleDisplayName": @"Find My", @"CFBundleName": @"Find My"},
+        @"de": @{@"CFBundleDisplayName": @"Wo ist?"},
+    });
+
+    NSString *renamed = [apps stringByAppendingPathComponent:@"My FindMy.app"];
+    makeLocApp(renamed, @{
+        @"CFBundleIdentifier": @"com.example.findmy-copy",
+        @"CFBundleDisplayName": @"FindMy",
+        @"CFBundleName": @"FindMy",
+    }, @{
+        @"en": @{@"CFBundleDisplayName": @"Find My"},
+        @"de": @{@"CFBundleDisplayName": @"Wo ist?"},
+    });
+
+    NSString *faceTime = [apps stringByAppendingPathComponent:@"FaceTime.app"];
+    makeLocApp(faceTime, @{
+        @"CFBundleIdentifier": @"com.apple.FaceTime",
+        @"CFBundleDisplayName": @"FaceTime",
+    }, @{
+        @"en": @{@"CFBundleDisplayName": @"FaceTime", @"CFBundleName": @"FaceTime"},
+    });
+
+    NSString *nameOnly = [apps stringByAppendingPathComponent:@"NameOnly.app"];
+    makeLocApp(nameOnly, @{
+        @"CFBundleIdentifier": @"com.example.nameonly",
+        @"CFBundleName": @"NameOnly",
+    }, @{
+        @"en": @{@"CFBundleName": @"Name Only"},
+    });
+
+    NSString *settings = [apps stringByAppendingPathComponent:@"System Settings.app"];
+    makeLocApp(settings, @{
+        @"CFBundleIdentifier": @"com.example.settings",
+        @"CFBundleDisplayName": @"System Settings",
+        @"CFBundleName": @"System Settings",
+        @"CFBundleDevelopmentRegion": @"en",
+        @"CFBundleAlternateNames": @[@"Settings"],
+    }, @{
+        @"de": @{@"CFBundleDisplayName": @"System\u00ADeinstellungen"},
+    });
+
+    NSString *notes = [apps stringByAppendingPathComponent:@"Notes.app"];
+    makeLocApp(notes, @{
+        @"CFBundleIdentifier": @"com.example.notes",
+        @"CFBundleName": @"Notes",
+        @"CFBundleDevelopmentRegion": @"en",
+    }, nil);
+    NSString *notesDe = [notes stringByAppendingPathComponent:@"Contents/Resources/de.lproj"];
+    SEC_CHECK([fm createDirectoryAtPath:notesDe withIntermediateDirectories:YES attributes:nil error:nil]);
+    SEC_CHECK([@"\"CFBundleDisplayName\" = \"Notizen\";\n"
+               writeToFile:[notesDe stringByAppendingPathComponent:@"InfoPlist.strings"]
+                atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+
+    char findMyCanon[PATH_MAX];
+    SEC_CHECK(realpath(findMy.fileSystemRepresentation, findMyCanon) != NULL);
+    NSString *findMyCanonStr = [NSString stringWithUTF8String:findMyCanon];
+    NSArray *roots = @[@[apps, @2]];
+    NSString *(^runScan)(NSArray<NSString *> *, uint32_t *) = ^(NSArray<NSString *> *langs, uint32_t *changed) {
+        uint8_t buf[16384];
+        *changed = 0;
+        uint64_t n = scan_app_roots_for_langs(emptyCore, roots, nil, NO, langs,
+                                              (const uint8_t *)cacheC, strlen(cacheC), 0,
+                                              buf, sizeof(buf), test_catalog_count_changed, changed);
+        return [[NSString alloc] initWithBytes:buf length:n encoding:NSUTF8StringEncoding];
+    };
+
+    // Cold scan (en-US) followed by a warm cache hit.
+    for (int pass = 0; pass < 2; pass++) {
+        uint32_t changed = 0;
+        NSString *tsv = runScan(@[@"en-US"], &changed);
+        SEC_CHECK(changed == (pass == 0 ? 6u : 0u));
+        NSArray<NSString *> *fmRow = test_catalog_find_row(tsv, findMy);
+        SEC_CHECK(fmRow != nil);
+        SEC_CHECK([fmRow[1] isEqualToString:findMyCanonStr]);
+        SEC_CHECK([fmRow[3] isEqualToString:@"com.apple.findmy"]);
+        SEC_CHECK([fmRow[4] isEqualToString:@"Find My"]);
+        SEC_CHECK([fmRow[5] isEqualToString:@"FindMy"]);
+
+        NSArray<NSString *> *renRow = test_catalog_find_row(tsv, renamed);
+        SEC_CHECK([renRow[4] isEqualToString:@"My FindMy"]);
+        SEC_CHECK([renRow[5] isEqualToString:@"FindMy|Find My"]);
+
+        NSArray<NSString *> *ftRow = test_catalog_find_row(tsv, faceTime);
+        SEC_CHECK([ftRow[4] isEqualToString:@"FaceTime"]);
+        SEC_CHECK([ftRow[5] isEqualToString:@""]);
+
+        NSArray<NSString *> *noRow = test_catalog_find_row(tsv, nameOnly);
+        SEC_CHECK([noRow[4] isEqualToString:@"Name Only"]);
+        SEC_CHECK([noRow[5] isEqualToString:@"NameOnly"]);
+
+        NSArray<NSString *> *stRow = test_catalog_find_row(tsv, settings);
+        SEC_CHECK([stRow[4] isEqualToString:@"System Settings"]);
+        SEC_CHECK([stRow[5] isEqualToString:@"Settings"]);
+
+        NSArray<NSString *> *ntRow = test_catalog_find_row(tsv, notes);
+        SEC_CHECK([ntRow[4] isEqualToString:@"Notes"]);
+        SEC_CHECK([ntRow[5] isEqualToString:@""]);
+    }
+
+    // Old v2/v3/v4 catalog rows with the exact same fingerprint upgrade automatically without a reset.
+    NSString *v5Cache = [NSString stringWithContentsOfFile:cache encoding:NSUTF8StringEncoding error:nil];
+    SEC_CHECK([v5Cache hasPrefix:@"# switchblade-catalog v5\n"]);
+    for (NSString *oldHdr in @[@"# switchblade-catalog v2\n", @"# switchblade-catalog v3\n", @"# switchblade-catalog v4\n"]) {
+        NSString *stale = [v5Cache stringByReplacingOccurrencesOfString:@"# switchblade-catalog v5\n"
+                                                             withString:oldHdr];
+        stale = [stale stringByReplacingOccurrencesOfString:@"\tcom.apple.findmy\tFind My\tFindMy\t"
+                                                 withString:@"\tcom.apple.findmy\tFindMy\tFind My\t"];
+        SEC_CHECK([stale writeToFile:cache atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+        uint32_t changed = 0;
+        NSString *tsv = runScan(@[@"en-US"], &changed);
+        SEC_CHECK(changed == 6u);
+        NSArray<NSString *> *fmRow = test_catalog_find_row(tsv, findMy);
+        SEC_CHECK([fmRow[4] isEqualToString:@"Find My"]);
+        SEC_CHECK([fmRow[5] isEqualToString:@"FindMy"]);
+        NSString *upgraded = [NSString stringWithContentsOfFile:cache encoding:NSUTF8StringEncoding error:nil];
+        SEC_CHECK([upgraded hasPrefix:@"# switchblade-catalog v5\n"]);
+        SEC_CHECK([upgraded containsString:@"\tcom.apple.findmy\tFind My\tFindMy\t"]);
+    }
+
+    // Bilingual user preferring English first keeps base-language titles when en is absent from the table.
+    {
+        uint32_t changed = 0;
+        NSString *tsv = runScan(@[@"en-US", @"de-DE"], &changed);
+        SEC_CHECK(changed == 6u);
+        NSArray<NSString *> *stRow = test_catalog_find_row(tsv, settings);
+        SEC_CHECK([stRow[4] isEqualToString:@"System Settings"]);
+        SEC_CHECK([stRow[5] isEqualToString:@"Systemeinstellungen|Settings"]);
+        NSArray<NSString *> *ntRow = test_catalog_find_row(tsv, notes);
+        SEC_CHECK([ntRow[4] isEqualToString:@"Notes"]);
+        SEC_CHECK([ntRow[5] isEqualToString:@"Notizen"]);
+    }
+
+    // Language change to German updates localized titles (including soft-hyphen stripping and .lproj),
+    // then hits the cache on the next scan.
+    for (int pass = 0; pass < 2; pass++) {
+        uint32_t changed = 0;
+        NSString *tsv = runScan(@[@"de-DE", @"en-US"], &changed);
+        SEC_CHECK(changed == (pass == 0 ? 6u : 0u));
+        NSArray<NSString *> *fmRow = test_catalog_find_row(tsv, findMy);
+        SEC_CHECK([fmRow[4] isEqualToString:@"Wo ist?"]);
+        SEC_CHECK([fmRow[5] isEqualToString:@"FindMy"]);
+        NSArray<NSString *> *renRow = test_catalog_find_row(tsv, renamed);
+        SEC_CHECK([renRow[4] isEqualToString:@"My FindMy"]);
+        SEC_CHECK([renRow[5] isEqualToString:@"FindMy|Wo ist?"]);
+        NSArray<NSString *> *stRow = test_catalog_find_row(tsv, settings);
+        SEC_CHECK([stRow[4] isEqualToString:@"Systemeinstellungen"]);
+        SEC_CHECK([stRow[5] isEqualToString:@"System Settings|Settings"]);
+        NSArray<NSString *> *ntRow = test_catalog_find_row(tsv, notes);
+        SEC_CHECK([ntRow[4] isEqualToString:@"Notizen"]);
+        SEC_CHECK([ntRow[5] isEqualToString:@"Notes"]);
+    }
+
+    // Unmatched language falls back cleanly to the stem without splitting capitals.
+    {
+        uint32_t changed = 0;
+        NSString *tsv = runScan(@[@"ja-JP"], &changed);
+        SEC_CHECK(changed == 6u);
+        NSArray<NSString *> *fmRow = test_catalog_find_row(tsv, findMy);
+        SEC_CHECK([fmRow[4] isEqualToString:@"FindMy"]);
+        SEC_CHECK([fmRow[5] isEqualToString:@""]);
+        NSArray<NSString *> *ftRow = test_catalog_find_row(tsv, faceTime);
+        SEC_CHECK([ftRow[4] isEqualToString:@"FaceTime"]);
+        SEC_CHECK([ftRow[5] isEqualToString:@""]);
+    }
+}
+
+// #2042: cached scans must refresh titles when a symlink is renamed or localization files change
+// in place, while keeping unchanged sibling apps as cache hits.
+static void test_catalog_title_invalidation(NSString *tmp_root) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *root = [tmp_root stringByAppendingPathComponent:@"TitleInvalidation"];
+    NSString *emptyCore = [root stringByAppendingPathComponent:@"CoreServices"];
+    NSString *apps = [root stringByAppendingPathComponent:@"Applications"];
+    NSString *cache = [root stringByAppendingPathComponent:@"catalog.tsv"];
+    const char *cacheC = cache.fileSystemRepresentation;
+    SEC_CHECK([fm createDirectoryAtPath:emptyCore withIntermediateDirectories:YES attributes:nil error:nil]);
+    SEC_CHECK([fm createDirectoryAtPath:apps withIntermediateDirectories:YES attributes:nil error:nil]);
+
+    // Malformed cached localization dependency tokens must fail closed to a cache miss.
+    uint64_t badFp = 0;
+    SEC_CHECK(!sb_app_loc_deps_fingerprint(apps, true, @"../escape", &badFp));
+    SEC_CHECK(!sb_app_loc_deps_fingerprint(apps, true, @"en/sub", &badFp));
+    SEC_CHECK(!sb_app_loc_deps_fingerprint(apps, true, @".hidden", &badFp));
+    SEC_CHECK(!sb_app_loc_deps_fingerprint(apps, true, @"en|", &badFp));
+
+    void (^writePlist)(NSString *, NSDictionary *, BOOL) = ^(NSString *appPath, NSDictionary *plist, BOOL atomic) {
+        NSString *contents = [appPath stringByAppendingPathComponent:@"Contents"];
+        SEC_CHECK([fm createDirectoryAtPath:contents withIntermediateDirectories:YES attributes:nil error:nil]);
+        SEC_CHECK([plist writeToFile:[contents stringByAppendingPathComponent:@"Info.plist"] atomically:atomic]);
+    };
+
+    // Unchanged sibling verifies warm-scan cache hits when another app is invalidated.
+    NSString *steady = [apps stringByAppendingPathComponent:@"Steady.app"];
+    writePlist(steady, @{@"CFBundleIdentifier": @"com.example.steady", @"CFBundleName": @"Steady"}, YES);
+
+    // Symlink target sits outside Applications so renaming the link leaves canonical metadata intact.
+    NSString *target = [root stringByAppendingPathComponent:@"Target.app"];
+    writePlist(target, @{@"CFBundleIdentifier": @"com.example.target", @"CFBundleName": @"Target"}, YES);
+    NSString *linkAlpha = [apps stringByAppendingPathComponent:@"Alpha.app"];
+    NSString *linkBeta = [apps stringByAppendingPathComponent:@"Beta.app"];
+    SEC_CHECK([fm createSymbolicLinkAtPath:linkAlpha withDestinationPath:@"../Target.app" error:nil]);
+
+    // App with an existing en.lproj/InfoPlist.strings file.
+    NSString *local = [apps stringByAppendingPathComponent:@"Local.app"];
+    writePlist(local, @{@"CFBundleIdentifier": @"com.example.local", @"CFBundleName": @"Local"}, YES);
+    NSString *localEn = [local stringByAppendingPathComponent:@"Contents/Resources/en.lproj"];
+    SEC_CHECK([fm createDirectoryAtPath:localEn withIntermediateDirectories:YES attributes:nil error:nil]);
+    NSString *localStrings = [localEn stringByAppendingPathComponent:@"InfoPlist.strings"];
+    SEC_CHECK([@"\"CFBundleDisplayName\" = \"Start\";\n"
+               writeToFile:localStrings atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+
+    // App with an InfoPlist.loctable file (for in-place edits that keep Resources mtime unchanged).
+    NSString *table = [apps stringByAppendingPathComponent:@"Table.app"];
+    writePlist(table, @{@"CFBundleIdentifier": @"com.example.table", @"CFBundleName": @"Table"}, YES);
+    NSString *tableRes = [table stringByAppendingPathComponent:@"Contents/Resources"];
+    SEC_CHECK([fm createDirectoryAtPath:tableRes withIntermediateDirectories:YES attributes:nil error:nil]);
+    NSString *tableLt = [tableRes stringByAppendingPathComponent:@"InfoPlist.loctable"];
+    SEC_CHECK([(@{@"en": @{@"CFBundleDisplayName": @"One"}}) writeToFile:tableLt atomically:YES]);
+
+    // App with an initially empty en.lproj folder whose InfoPlist.strings appears later.
+    NSString *late = [apps stringByAppendingPathComponent:@"Late.app"];
+    writePlist(late, @{@"CFBundleIdentifier": @"com.example.late", @"CFBundleName": @"Late"}, YES);
+    NSString *lateEn = [late stringByAppendingPathComponent:@"Contents/Resources/en.lproj"];
+    SEC_CHECK([fm createDirectoryAtPath:lateEn withIntermediateDirectories:YES attributes:nil error:nil]);
+    NSString *lateStrings = [lateEn stringByAppendingPathComponent:@"InfoPlist.strings"];
+
+    NSArray *roots = @[@[apps, @3]];
+    NSString *(^scan)(uint64_t, uint32_t *) = ^(uint64_t ignoreCache, uint32_t *changed) {
+        uint8_t buf[16384];
+        *changed = 0;
+        uint64_t n = scan_app_roots_for_langs(emptyCore, roots, nil, NO, @[@"en"],
+                                              (const uint8_t *)cacheC, strlen(cacheC), ignoreCache,
+                                              buf, sizeof(buf), test_catalog_count_changed, changed);
+        return [[NSString alloc] initWithBytes:buf length:n encoding:NSUTF8StringEncoding];
+    };
+
+    // Cold scan populates all 5 rows; immediate rescan hits the cache for every app.
+    for (int pass = 0; pass < 2; pass++) {
+        uint32_t changed = 0;
+        NSString *tsv = scan(0, &changed);
+        SEC_CHECK(changed == (pass == 0 ? 5u : 0u));
+        SEC_CHECK([test_catalog_find_row(tsv, linkAlpha)[4] isEqualToString:@"Alpha"]);
+        SEC_CHECK([test_catalog_find_row(tsv, linkAlpha)[5] isEqualToString:@"Target"]);
+        SEC_CHECK([test_catalog_find_row(tsv, local)[4] isEqualToString:@"Start"]);
+        SEC_CHECK([test_catalog_find_row(tsv, local)[5] isEqualToString:@"Local"]);
+        SEC_CHECK([test_catalog_find_row(tsv, table)[4] isEqualToString:@"One"]);
+        SEC_CHECK([test_catalog_find_row(tsv, late)[4] isEqualToString:@"Late"]);
+    }
+
+    // 1. Renaming a symlink updates the launch path and title while preserving the identifier.
+    SEC_CHECK([fm moveItemAtPath:linkAlpha toPath:linkBeta error:nil]);
+    for (int pass = 0; pass < 3; pass++) {
+        uint32_t changed = 0;
+        NSString *tsv = scan(pass == 1 ? 1u : 0u, &changed);
+        SEC_CHECK(changed == (pass == 0 ? 1u : 0u));
+        SEC_CHECK(test_catalog_find_row(tsv, linkAlpha) == nil);
+        NSArray<NSString *> *row = test_catalog_find_row(tsv, linkBeta);
+        SEC_CHECK([row[3] isEqualToString:@"com.example.target"]);
+        SEC_CHECK([row[4] isEqualToString:@"Beta"]);
+        SEC_CHECK([row[5] isEqualToString:@"Target"]);
+    }
+
+    // 2. Same-length in-place overwrite of en.lproj/InfoPlist.strings refreshes only Local.app.
+    SEC_CHECK([@"\"CFBundleDisplayName\" = \"After\";\n"
+               writeToFile:localStrings atomically:NO encoding:NSUTF8StringEncoding error:nil]);
+    for (int pass = 0; pass < 3; pass++) {
+        uint32_t changed = 0;
+        NSString *tsv = scan(pass == 1 ? 1u : 0u, &changed);
+        SEC_CHECK(changed == (pass == 0 ? 1u : 0u));
+        NSArray<NSString *> *row = test_catalog_find_row(tsv, local);
+        SEC_CHECK([row[3] isEqualToString:@"com.example.local"]);
+        SEC_CHECK([row[4] isEqualToString:@"After"]);
+        SEC_CHECK([row[5] isEqualToString:@"Local"]);
+    }
+
+    // 3. Same-length in-place overwrite of InfoPlist.loctable refreshes only Table.app.
+    SEC_CHECK([(@{@"en": @{@"CFBundleDisplayName": @"Two"}}) writeToFile:tableLt atomically:NO]);
+    for (int pass = 0; pass < 2; pass++) {
+        uint32_t changed = 0;
+        NSString *tsv = scan(0, &changed);
+        SEC_CHECK(changed == (pass == 0 ? 1u : 0u));
+        NSArray<NSString *> *row = test_catalog_find_row(tsv, table);
+        SEC_CHECK([row[4] isEqualToString:@"Two"]);
+        SEC_CHECK([row[5] isEqualToString:@"Table"]);
+    }
+
+    // 4. Adding InfoPlist.strings inside an existing empty en.lproj refreshes only Late.app.
+    SEC_CHECK([@"\"CFBundleDisplayName\" = \"Arrived\";\n"
+               writeToFile:lateStrings atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+    for (int pass = 0; pass < 2; pass++) {
+        uint32_t changed = 0;
+        NSString *tsv = scan(0, &changed);
+        SEC_CHECK(changed == (pass == 0 ? 1u : 0u));
+        NSArray<NSString *> *row = test_catalog_find_row(tsv, late);
+        SEC_CHECK([row[4] isEqualToString:@"Arrived"]);
+        SEC_CHECK([row[5] isEqualToString:@"Late"]);
+    }
+
+    // 5. In-place Info.plist edit refreshes only Steady.app.
+    writePlist(steady, @{
+        @"CFBundleIdentifier": @"com.example.steady",
+        @"CFBundleName": @"Steady",
+        @"CFBundleDisplayName": @"Steady Pro",
+    }, NO);
+    for (int pass = 0; pass < 2; pass++) {
+        uint32_t changed = 0;
+        NSString *tsv = scan(0, &changed);
+        SEC_CHECK(changed == (pass == 0 ? 1u : 0u));
+        NSArray<NSString *> *row = test_catalog_find_row(tsv, steady);
+        SEC_CHECK([row[4] isEqualToString:@"Steady"]);
+        SEC_CHECK([row[5] isEqualToString:@"Steady Pro"]);
+    }
+}
+
+// #2155: cached scans keep renamed app titles longer than 120 UTF-8 bytes and upgrade truncated v4 rows.
+static void test_catalog_long_renamed_title(NSString *tmp_root) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *root = [tmp_root stringByAppendingPathComponent:@"LongTitles"];
+    NSString *emptyCore = [root stringByAppendingPathComponent:@"CoreServices"];
+    NSString *apps = [root stringByAppendingPathComponent:@"Applications"];
+    NSString *cache = [root stringByAppendingPathComponent:@"catalog.tsv"];
+    const char *cacheC = cache.fileSystemRepresentation;
+    SEC_CHECK([fm createDirectoryAtPath:emptyCore withIntermediateDirectories:YES attributes:nil error:nil]);
+    SEC_CHECK([fm createDirectoryAtPath:apps withIntermediateDirectories:YES attributes:nil error:nil]);
+    NSString *stem120 = [[@"" stringByPaddingToLength:38 withString:@"日" startingAtIndex:0] stringByAppendingString:@"Suffix"];
+    NSString *stem132 = [[@"" stringByPaddingToLength:42 withString:@"日" startingAtIndex:0] stringByAppendingString:@"Suffix"];
+    SEC_CHECK([stem120 lengthOfBytesUsingEncoding:NSUTF8StringEncoding] == 120u &&
+              [stem132 lengthOfBytesUsingEncoding:NSUTF8StringEncoding] == 132u);
+    NSString *app120 = [apps stringByAppendingPathComponent:[stem120 stringByAppendingString:@".app"]];
+    NSString *app132 = [apps stringByAppendingPathComponent:[stem132 stringByAppendingString:@".app"]];
+    for (NSArray<NSString *> *spec in @[@[app120, @"com.example.long120"], @[app132, @"com.example.long132"]]) {
+        NSString *contents = [spec[0] stringByAppendingPathComponent:@"Contents"];
+        SEC_CHECK([fm createDirectoryAtPath:contents withIntermediateDirectories:YES attributes:nil error:nil]);
+        NSDictionary *pl = @{@"CFBundleIdentifier": spec[1], @"CFBundleName": @"Helper"};
+        SEC_CHECK([pl writeToFile:[contents stringByAppendingPathComponent:@"Info.plist"] atomically:YES]);
+    }
+
+    NSString *(^scan)(uint64_t, uint32_t *) = ^(uint64_t force, uint32_t *changed) {
+        uint8_t buf[16384];
+        *changed = 0;
+        uint64_t n = scan_app_roots_for_langs(emptyCore, @[@[apps, @3]], nil, NO, @[@"en"],
+                                              (const uint8_t *)cacheC, strlen(cacheC), force,
+                                              buf, sizeof(buf), test_catalog_count_changed, changed);
+        return [[NSString alloc] initWithBytes:buf length:n encoding:NSUTF8StringEncoding];
+    };
+    const uint64_t forces[4] = {0, 0, 1, 0};
+    for (int pass = 0; pass < 4; pass++) {
+        uint32_t changed = 0;
+        NSString *tsv = scan(forces[pass], &changed);
+        SEC_CHECK(changed == (pass == 0 ? 2u : 0u));
+        SEC_CHECK([test_catalog_find_row(tsv, app120)[4] isEqualToString:stem120]);
+        SEC_CHECK([test_catalog_find_row(tsv, app132)[4] isEqualToString:stem132]);
+    }
+    // A stale v4 cache holding a 120-byte truncated title upgrades to v5 and restores the full stem.
+    NSString *stale = [[NSString stringWithContentsOfFile:cache encoding:NSUTF8StringEncoding error:nil]
+        stringByReplacingOccurrencesOfString:@"# switchblade-catalog v5\n" withString:@"# switchblade-catalog v4\n"];
+    stale = [stale stringByReplacingOccurrencesOfString:[NSString stringWithFormat:@"\t%@\t", stem132]
+        withString:[NSString stringWithFormat:@"\t%@\t", g2_tsv_field_ns(stem132, 120)]];
+    SEC_CHECK([stale writeToFile:cache atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+    for (int pass = 0; pass < 2; pass++) {
+        uint32_t changed = 0;
+        NSString *tsv = scan(0, &changed);
+        SEC_CHECK(changed == (pass == 0 ? 2u : 0u));
+        SEC_CHECK([test_catalog_find_row(tsv, app132)[4] isEqualToString:stem132]);
+    }
+}
+
 // Exercise the production scanner without enumerating installed or running applications.
 static void test_finder_catalog(NSString *tmp_root) {
     NSFileManager *fm = NSFileManager.defaultManager;
@@ -383,4 +789,8 @@ static void test_finder_catalog(NSString *tmp_root) {
 
     SEC_CHECK([sb_app_collect_alts(iosApp, iosInfo, @"iPad Reader", @[@"de-DE"])
                isEqualToString:@"Journal iPad|Tagebuch"]);
+
+    test_localized_app_titles(tmp_root);
+    test_catalog_title_invalidation(tmp_root);
+    test_catalog_long_renamed_title(tmp_root);
 }

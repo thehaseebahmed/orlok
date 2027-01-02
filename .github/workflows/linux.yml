@@ -23,9 +23,14 @@ defaults:
 
 jobs:
   check-linux:
-    name: Linux x64 (lint, check, C11 host tests, Blood tests)
+    name: Linux x64 (${{ matrix.part }})
     if: github.event.action != 'closed'
     runs-on: ${{ github.repository == 'anomalyco/switchblade' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
+    # The Blood suite no longer fits one job's time limit, so four share it, as on Windows.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [checks, tests 1/4, tests 2/4, tests 3/4, tests 4/4]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,6 +72,7 @@ jobs:
         run: bash scripts/install-toolchain.sh linux-x86_64
 
       - name: Style lint, Blood check, and dead-code check
+        if: matrix.part == 'checks'
         run: |
           set -euo pipefail
           bash scripts/style-lint.sh
@@ -81,7 +87,11 @@ jobs:
           ln -sfn /usr/local/lib/libwgpu_native.a "$host_libs/libwgpu_native.a"
 
       - name: Standalone Linux C11 host tests
+        if: matrix.part == 'checks'
         run: bash scripts/test-linux-host.sh
 
-      - name: Run Blood test suite
-        run: bash scripts/test.sh
+      - name: Run a share of the Blood test suite
+        if: matrix.part != 'checks'
+        env:
+          PART: ${{ matrix.part }}
+        run: ORLOK_TEST_SHARD="${PART#tests }" bash scripts/test.sh

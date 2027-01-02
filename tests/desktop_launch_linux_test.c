@@ -61,6 +61,9 @@ bool os_lin_spawn_detached_exec(const char *p, char *const argv[], const char *w
     }
     return true;
 }
+bool os_lin_spawn_detached_exec_scoped(const char *p, char *const argv[], const char *wd, bool term, size_t argc, const char *hint) {
+    (void)hint; return os_lin_spawn_detached_exec(p, argv, wd, term, argc);
+}
 size_t gui2_linux_run_child(char *const argv[], const Gui2LinuxChildOpts *opts,
                             char *out, size_t cap, int *out_exit_code) {
     (void)argv; (void)opts; (void)out; (void)cap;
@@ -758,6 +761,7 @@ static void test_sysmon_net_skips_bond_masters(void) {
 }
 
 #include "sysmon_battery_test_cases.h"
+#include "desktop_env_linux_test_cases.h"
 
 int main(void) {
     test_sysmon_battery_capacity_fallback();
@@ -765,6 +769,7 @@ int main(void) {
     test_desktop_escaped_path_and_tryexec();
     test_desktop_exec_many_args();
     test_desktop_env_wrapper_options();
+    test_desktop_env_wrapper_cwd_and_path();
     test_desktop_scan_seen_ids_past_2048();
     test_desktop_escaped_names_and_tsv_safety();
     test_desktop_localized_name_and_exec_c();

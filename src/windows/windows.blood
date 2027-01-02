@@ -23,6 +23,28 @@ priv const WINDOWS_MAX_ITEMS: u64 = 256
 /// First synthetic window ID assigned by `windows_mac.m` when macOS reports no CGWindowID.
 priv const WIN_SYNTHETIC_WID_BASE: u64 = 0x8000_0000
 
+/// Sentinel `same_app_pid` meaning "filter to the frontmost app once a fresh scan arrives"
+/// (also kept when the active app has no listed windows so other apps never leak through).
+priv const WINDOWS_SAME_APP_PENDING: u64 = 1
+
+/// Positive `i32` tag space (`1..=INT32_MAX`) carried by `MENU_WINDOWS_READY`'s `ev.b`.
+priv const WINDOWS_SEQ_TAG_MAX: u64 = 0x7fff_ffff
+priv const WINDOWS_SEQ_TAG_HALF: u64 = 0x3fff_ffff
+
+/// Squared 8 pt resting-cursor deadzone (8.0 * 8.0) before held-switcher hover engages.
+priv const SWITCHER_HOVER_DEADZONE_SQ: f32 = 64.0
+
+/// Resting-cursor deadzone state for deliberate hover-to-select during a held app-switcher gesture.
+@derive(Copy)
+pub enum SwitcherHover {
+    /// Waiting for the first pointer move of the session to record the resting anchor.
+    Unanchored,
+    /// Anchored at `(x, y)`; hover stays disengaged until travel reaches 8 pt.
+    Anchored { x: f32, y: f32 },
+    /// Pointer traveled at least 8 pt from the anchor; hovering a row updates selection.
+    Armed,
+}
+
 pub struct OpenWindow {
     pub wid: u64 = 0
     pub pid: u64 = 0
@@ -48,12 +70,24 @@ pub struct WindowsState {
     /// True while the user is holding Cmd (macOS) or Alt (Windows) during an opt-in app-switcher
     /// gesture: releasing it focuses the selected window and hides the panel unless pinned open.
     pub cmd_tab_hold: bool = false
+    /// Resting-cursor deadzone for deliberate hover-to-select while `cmd_tab_hold` is active.
+    pub hover: SwitcherHover = SwitcherHover.Unanchored
     /// When non-zero, filters to windows belonging to this process (Cmd+` same-app switcher).
     pub same_app_pid: u64 = 0
     /// Deferred selection step for an ultra-fast Cmd+Tab before the first enumeration lands.
-    pub pending_step: i64 = 0
+    /// `.Some(0)` means steps cancelled back to row 0 of the fresh scan, distinct from `.None`
+    /// (preserve the highlighted window across a background refresh).
+    pub pending_step: Option<i64> = .None
     /// Deferred commit if Cmd was already released before the first enumeration finished.
     pub commit_on_ready: bool = false
+    /// Completed switcher gesture steps released while the same enumeration was still in flight,
+    /// replayed in MRU order before `pending_step`.
+    pub committed_steps: Vec<i64> = []
+    /// True while a live `host_windows_request` is in flight awaiting `MENU_WINDOWS_READY`.
+    pub refresh_pending: bool = false
+    /// Latest host scan sequence tag (`1..=0x7fff_ffff`) requested or accepted, or 0 before any
+    /// tagged live scan. Older `MENU_WINDOWS_READY` replies are ignored.
+    pub request_seq: u64 = 0
     /// Pending live macOS/Windows Close/Quit request awaiting confirmation from the next `WINS_V1` snapshot.
     pub pending_action: PendingWindowAction = PendingWindowAction.None
     /// Save-layout naming editor over the Switch Window list (macOS ⌘K).
@@ -65,7 +99,15 @@ pub struct WindowsState {
 pub enum PendingWindowAction {
     None,
     Close { wid: u64, pid: u64 },
-    Quit { pid: u64, app: str },
+    /// `frame_wid` is non-zero when quitting a minimized Windows Store frame sharing
+    /// `ApplicationFrameHost.exe`'s PID, so sibling minimized Store apps do not look like a refusal.
+    Quit { pid: u64, app: str, frame_wid: u64 },
+}
+
+/// True when `app_path` names Windows' shared `ApplicationFrameHost.exe` host process.
+priv fn windows_is_shared_app_frame(app_path: str) -> bool {
+    if app_path.len() == 0 { return false }
+    std.text.eq_ignore_ascii_case(path_basename(app_path, Platform.Windows), "ApplicationFrameHost.exe")
 }
 
 /// Resolve a pending Close/Quit request against a fresh window snapshot, returning the toast to show.
@@ -74,13 +116,14 @@ priv fn windows_pending_action_toast(pending: PendingWindowAction, items: Vec<Op
         PendingWindowAction.None => Option<str>.None
         PendingWindowAction.Close { wid, pid } => {
             let open = for it in items {
-                if it.wid == wid && it.pid == pid { break true }
+                if it.wid == wid && (it.pid == pid || (wid != 0 && windows_is_shared_app_frame(it.app_path))) { break true }
             } else { false }
             Option<str>.Some(if open { "Window is still open" } else { "Closed window" })
         }
-        PendingWindowAction.Quit { pid, app } => {
+        PendingWindowAction.Quit { pid, app, frame_wid } => {
             let open = for it in items {
-                if it.pid == pid { break true }
+                let matched = if frame_wid != 0 { it.wid == frame_wid } else { it.pid == pid }
+                if matched { break true }
             } else { false }
             Option<str>.Some(if open { "${app} is still open" } else { "Quit ${app}" })
         }
@@ -191,6 +234,7 @@ priv fn windows_match_score(it: OpenWindow, terms: Vec<str>) -> i64 {
 /// Filter and rank `items` by `query` (and optional `same_app_pid` when `!= 0`).
 /// When `query` is blank, exact MRU order from `items` is preserved.
 priv fn windows_filter(items: Vec<OpenWindow>, query: str, same_app_pid: u64) -> Vec<u64> {
+    if same_app_pid == WINDOWS_SAME_APP_PENDING { return [] }
     let trimmed = std.text.trim(query)
     if trimmed.len() == 0 {
         let out: Vec<u64> = []
@@ -225,6 +269,7 @@ priv fn windows_filter(items: Vec<OpenWindow>, query: str, same_app_pid: u64) ->
 }
 
 /// Cyclic selection step used by Cmd+Tab (+1) and Cmd+Shift+Tab (-1).
+@budget(max_heap_allocs: 0)
 priv fn windows_step_index(cur: u64, count: u64, delta: i64) -> u64 {
     if count == 0 { return 0 }
     let n = count.to_i64()
@@ -232,12 +277,131 @@ priv fn windows_step_index(cur: u64, count: u64, delta: i64) -> u64 {
     rem.to_u64()
 }
 
-/// The frontmost external process PID in `items` (for Cmd+` same-app filtering), or 0 if empty.
+/// True when row 0 is a visible on-screen window of the active app.
+@budget(max_heap_allocs: 0)
+priv fn windows_first_is_active(items: Vec<OpenWindow>, filtered: Vec<u64>) -> bool {
+    if filtered.len() == 0 { return false }
+    let idx = filtered[0]
+    if idx >= items.len() { return false }
+    let top = items[idx]
+    top.frontmost_app && top.on_screen && !top.minimized && !top.hidden_app
+}
+
+/// Initial selection for a Cmd+Tab / Alt+Tab gesture (or a deferred `pending_step` once a fresh
+/// scan lands). When the active app has no on-screen window at row 0, row 0 is already the most
+/// recent window to switch to, so the first forward step selects row 0 instead of skipping it.
+@budget(max_heap_allocs: 0)
+priv fn windows_initial_step_index(items: Vec<OpenWindow>, filtered: Vec<u64>, delta: i64) -> u64 {
+    let count = filtered.len()
+    if count == 0 { return 0 }
+    let adj = if delta > 0 && !windows_first_is_active(items, filtered) { delta - 1 } else { delta }
+    windows_step_index(0, count, adj)
+}
+
+/// Reset all held Cmd+Tab / Alt+Tab gesture state, including deferred steps and commits.
+priv fn windows_clear_hold(mut w: WindowsState) {
+    w.cmd_tab_hold = false
+    w.hover = SwitcherHover.Unanchored
+    w.pending_step = .None
+    w.commit_on_ready = false
+    w.committed_steps = []
+}
+
+/// Advance the held-switcher hover deadzone for a pointer move to `(px, py)`.
+/// Returns true once hover-to-select is armed.
+@budget(max_heap_allocs: 0)
+priv fn switcher_hover_move(mut hover: SwitcherHover, px: f32, py: f32) -> bool {
+    match hover {
+        SwitcherHover.Unanchored => {
+            hover = SwitcherHover.Anchored { x: px, y: py }
+            false
+        }
+        SwitcherHover.Anchored { x, y } => {
+            let dx = px - x
+            let dy = py - y
+            if dx * dx + dy * dy >= SWITCHER_HOVER_DEADZONE_SQ {
+                hover = SwitcherHover.Armed
+                true
+            } else {
+                false
+            }
+        }
+        SwitcherHover.Armed => true
+    }
+}
+
+/// Disengage held-switcher hover-to-select and re-anchor at the current pointer when inside the
+/// panel. Keeps `Unanchored` untouched so stale pre-hide coordinates cannot seed a new session.
+@budget(max_heap_allocs: 0)
+priv fn switcher_hover_reanchor(mut hover: SwitcherHover, ptr_in: bool, px: f32, py: f32) {
+    if hover is SwitcherHover.Unanchored { return () }
+    hover = if ptr_in { SwitcherHover.Anchored { x: px, y: py } } else { SwitcherHover.Unanchored }
+}
+
+/// Normalize a non-zero host scan sequence into the positive `i32` `HostEvent.b` tag range
+/// (`1..=0x7fff_ffff`), returning 0 for 0.
+@budget(max_heap_allocs: 0)
+priv fn windows_seq_tag(seq: u64) -> u64 {
+    if seq == 0 { return 0 }
+    ((seq - 1) % WINDOWS_SEQ_TAG_MAX) + 1
+}
+
+/// Return true and advance `w.request_seq` when a `MENU_WINDOWS_READY` tag is at least as new as
+/// the latest requested or accepted scan (wrap-safe across `1..=0x7fff_ffff`). Rejects non-positive
+/// and superseded tags, as well as any reply arriving after a rejected refresh until a new scan is
+/// queued, so an older overlapping scan cannot consume `pending_step` or restore stale rows.
+@budget(max_heap_allocs: 0)
+priv fn windows_accept_ready_seq(mut w: WindowsState, seq: i32) -> bool {
+    if seq <= 0 || (w.status is WindowsStatus.Unsupported) { return false }
+    let reply = seq.to_u64()
+    let expected = windows_seq_tag(w.request_seq)
+    if expected != 0 {
+        let forward = if reply >= expected {
+            reply - expected
+        } else {
+            WINDOWS_SEQ_TAG_MAX - (expected - reply)
+        }
+        if forward > WINDOWS_SEQ_TAG_HALF { return false }
+    }
+    w.request_seq = reply
+    true
+}
+
+/// Resolve `delta` after replaying any earlier `committed` switcher gestures that completed while
+/// the same enumeration was in flight. Each completed gesture promotes its chosen row to the front
+/// of the MRU order and makes row 0 active for the next gesture.
+priv fn windows_replay_steps(items: Vec<OpenWindow>, filtered: Vec<u64>, committed: Vec<i64>, delta: i64) -> u64 {
+    let count = filtered.len()
+    if count == 0 { return 0 }
+    if committed.len() == 0 { return windows_initial_step_index(items, filtered, delta) }
+    let order: Vec<u64> = Vec.with_capacity(count)
+    for i: u64 in 0..count { order.push(i) }
+    let first_active = windows_first_is_active(items, filtered)
+    for step in committed {
+        let adj = if step > 0 && !first_active { step - 1 } else { step }
+        let pick = windows_step_index(0, count, adj)
+        if pick > 0 {
+            let chosen = order[pick]
+            let j = pick
+            while j > 0 {
+                order[j] = order[j - 1]
+                j = j - 1
+            }
+            order[0] = chosen
+        }
+        first_active = true
+    }
+    let adj = if delta > 0 && !first_active { delta - 1 } else { delta }
+    order[windows_step_index(0, count, adj)]
+}
+
+/// The frontmost external process PID in `items` (for Cmd+` same-app filtering), or 0 when no
+/// listed window belongs to the frontmost app.
 priv fn windows_frontmost_pid(items: Vec<OpenWindow>) -> u64 {
     for it in items {
         if it.frontmost_app && it.pid != 0 { return it.pid }
     }
-    if items.len() > 0 { items[0].pid } else { 0 }
+    0
 }
 
 /// Drop matching windows from `items`, remap `filtered` indices in place, and clamp `selected`.

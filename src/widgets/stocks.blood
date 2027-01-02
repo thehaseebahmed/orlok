@@ -251,9 +251,6 @@ priv fn stock_fmt_price_in(val: i64, decimals: u8, ccy: str, fmt: LocaleFormat) 
     "${sign}${stock_currency_prefix(ccy)}${amt}"
 }
 
-priv fn stock_fmt_amount(val: i64, decimals: u8) -> str {
-    stock_fmt_amount_in(val, decimals, NumberStyle.CommaDot)
-}
 
 priv fn stock_fmt_amount_in(val: i64, decimals: u8, style: NumberStyle) -> str {
     let d: u8 = std.num.clamp(decimals, 2, STOCK_MAX_DECIMALS)

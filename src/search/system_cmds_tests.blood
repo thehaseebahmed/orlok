@@ -776,3 +776,24 @@ test "macOS-only system commands refuse politely on Linux while mic mute still w
         }
     }
 }
+
+test "menu bar Turn Off Keep Awake syncs Root state so the next toggle turns it back on" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = sys_test_launcher(sys_test_catalog())
+            app_set_query_plain(mut st, "keep awake"); app_refresh_results(mut st, mut vs, host)
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 1000)
+            assert st.live.sys_cmds.keep_awake && row_primary_label(st.rows[0]) == "Allow Sleep"
+            let off_ev = ui.HostEvent { kind: 9, a: MENU_STATUS_KEEP_AWAKE_OFF, ..host_event_zero() }
+            app_handle_menu(mut st, mut vs, host, off_ev, 2000)
+            assert !st.live.sys_cmds.keep_awake && st.overlay.toast == "Your Mac can sleep again"
+            assert st.rows[0].subtitle == "Your Mac can sleep when idle" && row_primary_label(st.rows[0]) == "Prevent Sleep"
+            app_clear_toast(mut st); app_handle_menu(mut st, mut vs, host, off_ev, 2500)
+            assert !st.live.sys_cmds.keep_awake && st.overlay.toast == ""
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 3000)
+            assert st.live.sys_cmds.keep_awake && st.overlay.toast == "Your Mac will stay awake"
+        }
+    }
+}

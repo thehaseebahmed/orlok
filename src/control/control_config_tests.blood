@@ -187,6 +187,7 @@ test "offline ctl config round-trips, validates strictly, locks, preserves user 
             assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("clipboard.ignore_secrets", "\"false\"")))
             assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("search.files", "false")))
             assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("hyperkey.enabled", "true")))
+            assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("hyperkey.key", "\"rshift\""))) && load_override_store(home).hyperkey.key == HyperkeyKey.RightShift
             let want_quick = if Platform.detect().is_windows() {
                 assert !ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("hyperkey.quick_press", "\"summon\"")))
                 assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("hyperkey.quick_press", "\"escape\"")))

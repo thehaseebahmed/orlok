@@ -232,7 +232,7 @@ test "rank_root_snippets clamps tie-breaker when snippet id exceeds 30000" {
     let st = SnippetStore { next_id: 30001 }
     let _ = SnippetStore.add(mut st, SnippetInput { keyword: ";big", name: "Big Id", symbol: "", content: "ok" })
     let ranked: Vec<DisplayRow> = []
-    let hits = rank_root_snippets(mut ranked, st.items, UsageStore.new(), OverrideStore.new(), ";big", [";big"], 0, RootQueryContext { now_s: snip_test_now(), tz_offset_s: 0, limit: 12 })
+    let hits = rank_root_snippets(mut ranked, st.items, UsageStore.new(), OverrideStore.new(), ";big", ";big", [";big"], 0, RootQueryContext { now_s: snip_test_now(), tz_offset_s: 0, limit: 12 })
     assert hits == 1 && ranked.len() == 1 && ranked[0].uri_key == "snip:;big"
 }
 
@@ -568,4 +568,73 @@ test "snippet date patterns expand narrow and short month and weekday widths" {
     assert snippet_expand(tpl, ctx) == "J T Th"
     assert snippet_expand("{date format=\"MMMMM EEEEE EEEEEE\"}", snip_at(2026, 9, 20, 12, 0)) == "S S Su"
     assert snippet_expand("{date format=\"MMMMM EEEEE EEEEEE\"}", snip_at(2026, 12, 22, 12, 0)) == "D T Tu"
+}
+
+test "snippet keyword ranking prefers exact lowercase spelling over folded sibling (#2137)" {
+    let ctx = RootQueryContext { now_s: snip_test_now(), tz_offset_s: 0, limit: 12 }
+    let micro_kw = ";\u{00b5}t"
+    let mu_kw = ";\u{03bc}t"
+    for rev in [false, true] {
+        let st = SnippetStore.new()
+        let micro = SnippetInput { keyword: micro_kw.clone(), name: "Micro", symbol: "", content: "first" }
+        let mu = SnippetInput { keyword: mu_kw.clone(), name: "Mu", symbol: "", content: "second" }
+        if rev {
+            let _ = SnippetStore.add(mut st, mu)
+            let _ = SnippetStore.add(mut st, micro)
+        } else {
+            let _ = SnippetStore.add(mut st, micro)
+            let _ = SnippetStore.add(mut st, mu)
+        }
+        let _ = SnippetStore.add(mut st, SnippetInput { keyword: ";mt", name: "Latin", symbol: "", content: "third" })
+
+        for (q, want_key, other_key) in [
+            (micro_kw.clone(), "snip:;\u{00b5}t", "snip:;\u{03bc}t"),
+            (mu_kw.clone(), "snip:;\u{03bc}t", "snip:;\u{00b5}t"),
+        ] {
+            let rows = build_root_rows(
+                CatalogIndex.new(), SearchIndex.from_entries([]), builtin_commands(), [], [], st.items, [], [],
+                UsageStore.new(), OverrideStore.new(), q, SearchScope.Root, ctx,
+            )
+            assert rows.len() >= 2
+            assert rows[0].uri_key == want_key && rows[1].uri_key == other_key
+
+            // Heavy usage on the fold-equivalent sibling must not outrank the exact saved keyword.
+            let usage = UsageStore.new()
+            for _: u64 in 0..10 {
+                UsageStore.record_launch(mut usage, other_key, q, ctx.now_s - 60)
+            }
+            let used_rows = build_root_rows(
+                CatalogIndex.new(), SearchIndex.from_entries([]), builtin_commands(), [], [], st.items, [], [],
+                usage, OverrideStore.new(), q, SearchScope.Root, ctx,
+            )
+            assert used_rows.len() >= 2 && used_rows[0].uri_key == want_key
+
+            let filtered = SnippetStore.filter(st, q)
+            assert filtered.len() >= 2 && snippet_key(st.items[filtered[0]]) == want_key
+        }
+
+        // Hiding the exact match lets the visible fold-equivalent sibling take the exact tier.
+        let ov = OverrideStore.new()
+        assert OverrideStore.hide(mut ov, "snip:;\u{03bc}t")
+        let hidden_rows = build_root_rows(
+            CatalogIndex.new(), SearchIndex.from_entries([]), builtin_commands(), [], [], st.items, [], [],
+            UsageStore.new(), ov, mu_kw, SearchScope.Root, ctx,
+        )
+        assert hidden_rows.len() >= 1 && hidden_rows[0].uri_key == "snip:;\u{00b5}t" && hidden_rows[0].receipt.stratum == 6
+
+        let ascii_rows = build_root_rows(
+            CatalogIndex.new(), SearchIndex.from_entries([]), builtin_commands(), [], [], st.items, [], [],
+            UsageStore.new(), OverrideStore.new(), ";mt", SearchScope.Root, ctx,
+        )
+        assert ascii_rows.len() >= 1 && ascii_rows[0].uri_key == "snip:;mt"
+    }
+
+    // A solo snippet still matches a fold-equivalent query as an exact keyword.
+    let solo = SnippetStore.new()
+    let _ = SnippetStore.add(mut solo, SnippetInput { keyword: micro_kw.clone(), name: "Micro", symbol: "", content: "only" })
+    let solo_rows = build_root_rows(
+        CatalogIndex.new(), SearchIndex.from_entries([]), builtin_commands(), [], [], solo.items, [], [],
+        UsageStore.new(), OverrideStore.new(), mu_kw, SearchScope.Root, ctx,
+    )
+    assert solo_rows.len() >= 1 && solo_rows[0].uri_key == "snip:;\u{00b5}t" && solo_rows[0].receipt.stratum == 6
 }

@@ -20,7 +20,7 @@ priv fn app_settings_set_accent(mut st: LauncherState, host: HostHandle, acc: Ac
 
 priv fn app_settings_set_app_icon(mut st: LauncherState, host: HostHandle, raw_slug: str, now_ns: u64) needs { AppServices } {
     let slug = normalize_app_icon(raw_slug)
-    let msg = "App Icon · ${app_icon_toast_label(slug, st.overrides.app_icon_blood)}"
+    let msg = "${app_icon_picker_title(st.platform)} · ${app_icon_toast_label(slug, st.overrides.app_icon_blood)}"
     if slug != st.overrides.app_icon {
         st.overrides.app_icon = slug.clone()
         let _ = host_apply_app_icon(slug, st.overrides.app_icon_blood)
@@ -37,7 +37,7 @@ priv fn app_toggle_app_icon_blood(mut st: LauncherState, host: HostHandle, now_n
     st.overrides.app_icon_blood = !st.overrides.app_icon_blood
     let _ = host_apply_app_icon(st.overrides.app_icon, st.overrides.app_icon_blood)
     host_haptic(host, HapticKind.Alignment)
-    app_save_overrides_toast(mut st, "App Icon · ${app_icon_toast_label(st.overrides.app_icon, st.overrides.app_icon_blood)}", now_ns)
+    app_save_overrides_toast(mut st, "${app_icon_picker_title(st.platform)} · ${app_icon_toast_label(st.overrides.app_icon, st.overrides.app_icon_blood)}", now_ns)
     st.dirty = true
 }
 
@@ -181,6 +181,10 @@ priv fn app_settings_step(mut st: LauncherState, host: HostHandle, forward: bool
         app_step_almost_maximize_size(mut st, host, forward, now_ns)
     } else if row == SettingRow.WindowCycling {
         app_step_window_cycling(mut st, host, forward, now_ns)
+    } else if row == SettingRow.MenuBarMeetingLead {
+        app_step_menu_bar_meeting_lead(mut st, host, forward, now_ns)
+    } else if row == SettingRow.MenuBarMeetingHideAfter {
+        app_step_menu_bar_meeting_hide_after(mut st, host, forward, now_ns)
     }
 }
 
@@ -191,6 +195,9 @@ priv fn app_settings_activate(mut st: LauncherState, mut vs: LauncherViewState, 
     let row = settings_selected_row(st) ?? return ()
     if row.as_group() is .Some(group) {
         app_open_settings_group(mut st, group, 0)
+        if group is SettingsGroup.Permissions && st.platform.is_macos() {
+            media_request_refresh(host, st.home, st.run_mode())
+        }
         return ()
     }
     match row {
@@ -200,9 +207,11 @@ priv fn app_settings_activate(mut st: LauncherState, mut vs: LauncherViewState, 
         SettingRow.GlassKnobs => if st.platform.is_windows() { app_settings_step_backdrop(mut st, host, true, now_ns) } else { st.panel.knobs_open = host_toggle_knobs(host, 2); st.dirty = true }
         SettingRow.SummonHotkey => app_open_summon_recorder(mut st, host)
         SettingRow.CmdTabSwitcher => app_toggle_cmd_tab_switcher(mut st, host, now_ns)
+        SettingRow.CmdGraveSwitcher => app_toggle_cmd_grave_switcher(mut st, host, now_ns)
         SettingRow.Hyperkey => app_open_hyperkey_page(mut st)
         SettingRow.HotkeyToggleVisibility => app_toggle_hotkey_visibility(mut st, host, now_ns)
         SettingRow.Applications => app_open_apps_page(mut st)
+        SettingRow.Commands => app_open_cmds_page(mut st)
         SettingRow.Aliases => app_open_aliases_page(mut st)
         SettingRow.FallbackCommands => app_open_fallbacks_page(mut st)
         SettingRow.ImportLauncher => if !st.is_live() { app_set_toast(mut st, "Import disabled in demo", now_ns) } else { app_import(mut st, mut vs, host, false, now_ns) }
@@ -210,6 +219,10 @@ priv fn app_settings_activate(mut st: LauncherState, mut vs: LauncherViewState, 
         SettingRow.DockIcon => app_toggle_dock_icon(mut st, host, now_ns)
         SettingRow.MenuBarIcon => app_toggle_menu_bar_icon(mut st, host, now_ns)
         SettingRow.MeetingNotifications => app_toggle_meeting_notifications(mut st, host, now_ns)
+        SettingRow.MenuBarMeeting => app_toggle_menu_bar_meeting(mut st, host, now_ns)
+        SettingRow.MenuBarMeetingLead | SettingRow.MenuBarMeetingHideAfter => app_settings_step(mut st, host, true, now_ns)
+        SettingRow.MenuBarMeetingHideTitles => app_toggle_menu_bar_meeting_hide_titles(mut st, host, now_ns)
+        SettingRow.MenuBarMeetingLinksOnly => app_toggle_menu_bar_meeting_links_only(mut st, host, now_ns)
         SettingRow.SnippetsAutoExpand => app_toggle_snippets_auto_expand(mut st, host, now_ns)
         SettingRow.ClipboardHistory => app_toggle_clip_history(mut st, host, now_ns)
         SettingRow.ClipRetention | SettingRow.ClipMaxItems | SettingRow.ClipMaxBytes | SettingRow.ClipEnterAction => app_settings_step(mut st, host, true, now_ns)
@@ -223,6 +236,7 @@ priv fn app_settings_activate(mut st: LauncherState, mut vs: LauncherViewState, 
         SettingRow.FileIncludeFolders => app_open_file_include_folders_page(mut st)
         SettingRow.FileIgnorePatterns => app_open_file_ignore_patterns_page(mut st)
         SettingRow.ScriptsScanPath => app_toggle_scripts_scan_path(mut st, host, now_ns)
+        SettingRow.RecordCalcHistory => app_toggle_record_calc_history(mut st, host, now_ns)
         SettingRow.DefaultCurrency => app_open_currency_page(mut st)
         SettingRow.ExtensionsFolder => app_open_extensions_folder(mut st, host, now_ns)
         SettingRow.PiSetup => app_open_pi_setup_page(mut st)
@@ -252,9 +266,10 @@ priv fn app_settings_activate(mut st: LauncherState, mut vs: LauncherViewState, 
                 app_set_toast(mut st, "Can’t verify access. Check Privacy & Security › Contacts.", now_ns)
             }
         }
+        SettingRow.NowPlaying => app_request_now_playing_perm(mut st, host, now_ns)
         SettingRow.LabsHideRowTypes => app_toggle_labs_hide_row_types(mut st, host, now_ns)
         SettingRow.LabsInlineGhost => app_toggle_labs_inline_ghost(mut st, host, now_ns)
-        SettingRow.GroupWindowManagement | SettingRow.GroupPermissions | SettingRow.GroupUpdates | SettingRow.GroupMore | SettingRow.GroupIndexing | SettingRow.GroupLimits | SettingRow.GroupGlassMotion => ()
+        SettingRow.GroupMeetings | SettingRow.GroupWindowManagement | SettingRow.GroupPermissions | SettingRow.GroupUpdates | SettingRow.GroupMore | SettingRow.GroupIndexing | SettingRow.GroupLimits | SettingRow.GroupGlassMotion => ()
     }
 }
 

@@ -1,0 +1,517 @@
+/// Unit, edge-case, locale, property, and deterministic fuzz tests for quantity percentage
+/// comparisons (#2340) and unit-bearing variadic aggregates (#2346).
+namespace switchblade
+
+priv fn agg_ans(q: str) -> ConvertAnswer {
+    eval_convert(q) ?? ConvertAnswer { title: "none", subtitle: "none", copy_text: "none", category: "none" }
+}
+
+priv fn agg_ans_in(q: str, style: NumberStyle) -> ConvertAnswer {
+    let fmt = LocaleFormat { numbers: style }
+    eval_convert_in(q, RateTable.offline(), DEFAULT_CURRENCY, fmt)
+        ?? ConvertAnswer { title: "none", subtitle: "none", copy_text: "none", category: "none" }
+}
+
+priv fn agg_next_u64(mut state: u64) -> u64 {
+    state = state.wrapping_add(0x9e37_79b9_7f4a_7c15)
+    std.rand.splitmix_mix(state)
+}
+
+priv fn agg_parse_num(s: str) -> Option<f64> {
+    parse_f64(s)
+}
+
+priv fn agg_has_bad_token(s: str) -> bool {
+    let lo = std.text.lower(s)
+    if lo.contains("nan") || lo.contains("inf") { return true }
+    if s == "-0" || s == "-0%" || s.starts_with("-0 ") || s.starts_with("-0.") || s.starts_with("-0,") {
+        // Allow genuine negative fractions like `-0.5` or `-0,5`; reject bare `-0`, `-0.0`, `-0%`.
+        if s == "-0" || s == "-0%" || s.starts_with("-0 ") { return true }
+        let i: u64 = 3
+        let saw_nonzero = false
+        while i < s.len() && std.text.is_ascii_digit(s.byte(i)) {
+            if s.byte(i) != '0' { saw_nonzero = true }
+            i = i + 1
+        }
+        if !saw_nonzero { return true }
+    }
+    false
+}
+
+priv fn agg_check_clean(ans: ConvertAnswer) -> bool {
+    !agg_has_bad_token(ans.title) && !agg_has_bad_token(ans.copy_text)
+}
+
+priv fn agg_approx_eq(a: f64, b: f64, rel_tol: f64, abs_tol: f64) -> bool {
+    let diff = (a - b).abs()
+    let scale = std.num.max(a.abs(), b.abs())
+    diff <= abs_tol || diff <= scale * rel_tol
+}
+
+priv fn agg_join_call(name: str, items: Vec<str>, suffix: str) -> str {
+    let out: str = "$name("
+    for i in 0..items.len() {
+        if i > 0 { out.push(", ") }
+        out.push(items[i])
+    }
+    out.push(")")
+    if suffix.len() > 0 {
+        out.push(" ")
+        out.push(suffix)
+    }
+    out
+}
+
+test "quantity percentage comparisons across phrasings and dimensions (#2340)" {
+    let cases: [(str, str); 34] = [
+        ("400 m as % of 1.6 km", "25%"),
+        ("16 GiB as % of 64 GiB", "25%"),
+        ("400 m is what % of 1.6 km", "25%"),
+        ("400 m is what % of 1.6 km?", "25%"),
+        ("400 m is what % of 1.6 km ?", "25%"),
+        ("400 m is what percent of 1.6 km", "25%"),
+        ("400 m is what percentage of 1.6 km", "25%"),
+        ("400 m as percent of 1.6 km", "25%"),
+        ("400 m as percentage of 1.6 km", "25%"),
+        ("400 m as a % of 1.6 km", "25%"),
+        ("400 m as a percent of 1.6 km", "25%"),
+        ("400 m as a percentage of 1.6 km", "25%"),
+        ("400 m AS % OF 1.6 km", "25%"),
+        ("400 m   as   a   percentage   of   1.6 km", "25%"),
+        ("2 km as % of 1 km", "200%"),
+        ("1.6 km as % of 400 m", "400%"),
+        ("0 m as % of 1 km", "0%"),
+        ("-0 m as % of 1 km", "0%"),
+        ("0 m as % of -1 km", "0%"),
+        ("-400 m as % of 1.6 km", "-25%"),
+        ("400 m as % of -1.6 km", "-25%"),
+        ("250 g as % of 1 kg", "25%"),
+        ("30 min as % of 2 h", "25%"),
+        ("1 h as % of 30 m", "200%"),
+        ("1h 30m as % of 3 h", "50%"),
+        ("6 mo as % of 1 yr", "50%"),
+        ("1 yr as % of 6 mo", "200%"),
+        ("500 mL as % of 2 L", "25%"),
+        ("12 pt as % of 16 px", "100%"),
+        ("16 px as % of 12 pt", "100%"),
+        ("1 pt as % of 2 cup", "100%"),
+        ("500 m2 as % of 1 km2", "0.05%"),
+        ("90 degrees as % of 360 degrees", "25%"),
+        ("sum(100 m, 300 m) as % of 1.6 km", "25%"),
+    ]
+    for (q, want) in cases {
+        let a = agg_ans(q)
+        assert a.title == want && a.copy_text == want && a.subtitle == q && a.category == "Convert"
+        assert eval_calc(q) is .None
+    }
+
+    // Short `deg`/`rad` angle tokens belong to `eval_convert` so Root search shows one row.
+    assert agg_ans("90 deg as % of 360 deg").title == "25%"
+    assert eval_calc("90 deg as % of 360 deg") is .None
+
+    // Trimmed whitespace and trailing-precision parity with `eval_calc`.
+    let padded = agg_ans("  400 m as % of 1.6 km  ")
+    assert padded.title == "25%" && padded.subtitle == "400 m as % of 1.6 km"
+    let third = agg_ans("1 m as % of 3 m")
+    let calc_third = eval_calc("1 is what % of 3") ?? { assert false; return () }
+    assert third.copy_text == calc_third.formatted
+
+    // Case-sensitive Data, DataRate, and Energy units (including extra internal spacing).
+    assert agg_ans("100 Mb as % of 100 MB").title == "12.5%"
+    assert agg_ans("100  Mb   as  %  of   100  MB").title == "12.5%"
+    assert agg_ans("100 MB as % of 100 Mb").title == "800%"
+    assert agg_ans("100 Mb/s as % of 100 MB/s").title == "12.5%"
+    assert agg_ans("100 Mbps as % of 100 MBps").title == "12.5%"
+    assert agg_ans("512 MiB as % of 1 GiB").title == "50%"
+    assert agg_ans("500 kJ as % of 1 MJ").title == "50%"
+    assert eval_convert("500 mJ as % of 1 J") is .None
+    assert eval_convert("1 J as % of 500 mJ") is .None
+    assert eval_convert("500 kJ as % of 1 mJ") is .None
+
+    // Large same-scale values do not overflow intermediate base conversion.
+    assert agg_ans("1e308 km as % of 1e308 km").title == "100%"
+    assert agg_ans("1e308 m as % of 1e308 km").title == "0.1%"
+    assert agg_ans("1e308 yr as % of 1e308 mo").title == "1200%"
+    assert agg_ans("1e-308 km as % of 1e-308 m").title == "100000%"
+    assert agg_ans("1e-308 m as % of 1e308 m").title == "0%"
+
+    // Regional decimal-comma display keeps dot-decimal copy_text.
+    let de_pct = agg_ans_in("100 Mb as % of 100 MB", NumberStyle.DotComma)
+    assert de_pct.title == "12,5%" && de_pct.copy_text == "12.5%"
+    let de_in = agg_ans_in("400 m as % of 1,6 km", NumberStyle.DotComma)
+    assert de_in.title == "25%" && de_in.copy_text == "25%"
+    let fr_in = agg_ans_in("1 250 m as % of 10 km", NumberStyle.SpaceComma)
+    assert fr_in.title == "12,5%" && fr_in.copy_text == "12.5%"
+}
+
+test "quantity percentage rejects invalid, affine, currency, and unitless queries (#2340)" {
+    let demo = RateTable.demo()
+    for bad in [
+        // Zero denominators
+        "400 m as % of 0 km",
+        "400 m as % of -0 m",
+        "0 m as % of 0 m",
+        "10 min as % of 0 h",
+        // Incompatible dimensions and ambiguous leading bare `m`
+        "400 m as % of 2 kg",
+        "16 GiB as % of 64 s",
+        "10 m as % of 5 s",
+        "30m as % of 1h",
+        "12 pt as % of 1 km",
+        // Affine temperatures
+        "20 C as % of 100 C",
+        "20 °C as % of 100 °C",
+        "32 F as % of 212 F",
+        "100 K as % of 200 K",
+        // Currencies and crypto
+        "50 USD as % of 200 USD",
+        "50 USD as % of 200 EUR",
+        "$50 as % of $200",
+        "1 BTC as % of 2 BTC",
+        // Overflow / non-finite
+        "1e308 m as % of 1 m",
+        "1e307 m as % of 1 m",
+        "1e308 km as % of 1 mm",
+        "1 m as % of 1e-308 m",
+        // Unitless and partially unitless (plain % stays in eval_calc)
+        "400 as % of 1600",
+        "400 is what % of 1600",
+        "400 m as % of 1600",
+        "400 as % of 1.6 km",
+        "3/16",
+        // All-attached calculator magnitude suffixes stay owned by eval_calc
+        "5m as % of 10m",
+        "1b as % of 4b",
+        "2t as % of 4t",
+        // Malformed connectors and trailing garbage
+        "400 m as % of",
+        "as % of 1.6 km",
+        "400 m as% of 1.6 km",
+        "400 m as %of 1.6 km",
+        "400 m as percents of 1.6 km",
+        "400 m as %% of 1.6 km",
+        "400 m as % of 1.6 km??",
+        "400 m as % of 1.6 km extra",
+        "400 m is % of 1.6 km",
+        "400 m as a a % of 1.6 km",
+    ] {
+        assert eval_convert_with(bad, demo, DEFAULT_CURRENCY) is .None
+    }
+
+    // Ordinary percentage expressions and attached magnitude suffixes remain in eval_calc.
+    assert eval_calc("400 is what % of 1600") is .Some(a) && a.formatted == "25%"
+    assert eval_calc("25 as % of 200") is .Some(b) && b.formatted == "12.5%"
+    assert eval_calc("5m as % of 10m") is .Some(c) && c.formatted == "50%"
+    assert eval_calc("1b as % of 4b") is .Some(d) && d.formatted == "25%"
+    assert eval_calc("2t as % of 4t") is .Some(e) && e.formatted == "50%"
+    // Mixed attached magnitude + explicit unit still resolves as a unit comparison.
+    assert agg_ans("500m as % of 1 km").title == "50%"
+    assert agg_ans("5 m as % of 10 m").title == "50%"
+}
+
+test "unit aggregates sum, avg/average/mean, median, min, and max (#2346)" {
+    let cases: [(str, str, str); 36] = [
+        // Issue #2346 examples
+        ("avg(45 min, 1 h)", "52.5 min", "52.5"),
+        ("max(500 m, 1 km)", "1000 m", "1000"),
+        ("sum(1 km, 200 m)", "1.2 km", "1.2"),
+        ("median(90 min, 1 h, 2 h)", "90 min", "90"),
+        // Aliases and casing
+        ("average(45 min, 1 h)", "52.5 min", "52.5"),
+        ("mean(45 min, 1 h)", "52.5 min", "52.5"),
+        ("AVG(45 min, 1 h)", "52.5 min", "52.5"),
+        ("Average(45 min, 1 h)", "52.5 min", "52.5"),
+        ("MEAN(45 min, 1 h)", "52.5 min", "52.5"),
+        ("SUM(1 km, 200 m)", "1.2 km", "1.2"),
+        ("MEDIAN(90 min, 1 h, 2 h)", "90 min", "90"),
+        ("MIN(1 km, 500 m)", "0.5 km", "0.5"),
+        ("MAX(1 km, 500 m)", "1 km", "1"),
+        // Spacing and tight commas (including area units ending in `2`)
+        ("avg ( 45 min , 1 h )", "52.5 min", "52.5"),
+        ("sum(1km,200m)", "1.2 km", "1.2"),
+        ("avg(10 m2,20 m2)", "15 m²", "15"),
+        ("avg(10 m²,20 m²)", "15 m²", "15"),
+        ("avg(1 fl oz, 3 fl oz)", "2 fl oz", "2"),
+        // Single-argument arity for sum/avg/median
+        ("sum(5 m)", "5 m", "5"),
+        ("avg(5 m)", "5 m", "5"),
+        ("average(2.5 kg)", "2.5 kg", "2.5"),
+        ("mean(0 s)", "0 s", "0"),
+        ("median(7 km)", "7 km", "7"),
+        // Even-length median, negatives, and cancellation to clean zero
+        ("median(1 km, 500 m, 2 km, 1500 m)", "1.25 km", "1.25"),
+        ("sum(0.1 km, 0.2 km, -0.3 km)", "0 km", "0"),
+        ("avg(0.1 km, 0.2 km, -0.3 km)", "0 km", "0"),
+        ("min(-5 m, 0 m, 5 m)", "-5 m", "-5"),
+        ("max(-0 m, 0 m)", "0 m", "0"),
+        ("min(-0 m, 0 m)", "0 m", "0"),
+        // Compound durations, bare `m` in time context, and exact yr/mo
+        ("avg(1h 30m, 30m)", "1 hr", "1"),
+        ("avg(45 min, 1h 30m)", "67.5 min", "67.5"),
+        ("sum(1h 15m, 45m)", "2 hr", "2"),
+        ("sum(1 yr, 6 mo)", "1.5 yr", "1.5"),
+        ("sum(6 mo, 1 yr)", "18 mo", "18"),
+        // Nested unit aggregates and `pt` disambiguation
+        ("sum(min(500 m, 1 km), max(200 m, 0.5 km))", "1000 m", "1000"),
+        ("avg(sum(10 min, 20 min), 1 h)", "45 min", "45"),
+    ]
+    for (q, title, copy) in cases {
+        let a = agg_ans(q)
+        assert a.title == title && a.copy_text == copy && a.subtitle == q && a.category == "Convert"
+        assert eval_calc(q) is .None
+    }
+
+    // `pt` defaults to pints and retries as CSS points when paired with CSS units.
+    assert agg_ans("avg(12 pt, 16 px)").title == "12 pt"
+    assert agg_ans("avg(16 px, 12 pt)").title == "16 px"
+    assert agg_ans("avg(min(12 pt, 24 pt), 16 px)").title == "12 pt"
+    assert agg_ans("avg(12 pt + 4 px, 16 px)").title == "13.5 pt"
+    assert agg_ans("avg(1 pt, 1 cup)").title == "0.75 pt"
+
+    // Case-sensitive Data, DataRate, and Energy units.
+    assert agg_ans("sum(100 MB, 800 Mb)").title == "200 MB"
+    assert agg_ans("sum(800 Mb, 100 MB)").title == "1600 Mbit"
+    assert agg_ans("avg(10 MB/s, 80 Mb/s)").title == "10 MB/s"
+    assert agg_ans("sum(500 kJ, 1 MJ)").title == "1500 kJ"
+    assert eval_convert("sum(500 mJ, 1 J)") is .None
+    assert eval_convert("sum(1 kJ, 1 kJ) to mJ") is .None
+
+    // Optional trailing target unit.
+    assert agg_ans("avg(45 min, 1 h) in s").title == "3150 s"
+    assert agg_ans("sum(1 km, 200 m) to m").title == "1200 m"
+    assert agg_ans("max(500 m, 1 km) -> km").title == "1 km"
+    assert agg_ans("avg(10 MB/s, 10 MB/s) to Mb/s").title == "80 Mbit/s"
+    assert agg_ans("sum(1000 kJ, 1000 kJ) to MJ").title == "2 MJ"
+    assert agg_ans("avg(30m, 1h) in min").title == "45 min"
+    assert agg_ans("avg(12 pt, 16 px) in px").title == "16 px"
+    assert agg_ans("avg(12 pt, 16 px) in pt").title == "12 pt"
+    assert agg_ans("sum(5m, 2m) to cm").title == "700 cm"
+
+    // Even-length median midpoint does not overflow near the f64 ceiling.
+    assert agg_ans("median(1e308 m, 1e308 m)").title == "1e308 m"
+    assert agg_ans("median(-1e308 m, 1e308 m)").title == "0 m"
+    assert agg_ans("median(1e308 km, 1e308 km)").title == "1e308 km"
+    assert agg_ans("min(1e308 m, -1e308 m)").title == "-1e308 m"
+    assert agg_ans("max(1e308 m, -1e308 m)").title == "1e308 m"
+    // Intermediate base overflow fallback when converting 1e308 km -> mi.
+    let big_mi = agg_ans("max(1e307 mi, 1e308 km)")
+    assert big_mi.title != "none" && agg_check_clean(big_mi)
+}
+
+test "unit aggregates honor locale decimal commas and grouping (#2346)" {
+    let de = NumberStyle.DotComma
+    let fr = NumberStyle.SpaceComma
+    let us = NumberStyle.CommaDot
+    let ch = NumberStyle.ApostropheDot
+
+    // Decimal comma vs argument separator.
+    let a = agg_ans_in("avg(1,5 km, 500 m)", de)
+    assert a.title == "1 km" && a.copy_text == "1"
+    let b = agg_ans_in("avg(1,5 km, 1 km)", de)
+    assert b.title == "1,25 km" && b.copy_text == "1.25"
+    let c = agg_ans_in("avg(1 km, 500 m)", de)
+    assert c.title == "0,75 km" && c.copy_text == "0.75"
+    let d = agg_ans_in("sum(1,5 km + 0,5 km, 500 m)", de)
+    assert d.title == "2,5 km" && d.copy_text == "2.5"
+    let e = agg_ans_in("avg(1,5 km, 500 m)", us)
+    assert e.title == "1 km" && e.copy_text == "1"
+
+    // Grouping separators per locale.
+    assert agg_ans_in("avg(1,000 m, 500 m)", us).title == "750 m"
+    assert agg_ans_in("avg(1.500 m, 500 m)", de).title == "1000 m"
+    assert agg_ans_in("avg(1,000 m, 2,000 m)", de).title == "1,5 m"
+    assert agg_ans_in("avg(1 000 m, 2 000 m)", fr).title == "1500 m"
+    assert agg_ans_in("avg(1'000 m, 2'000 m)", ch).title == "1500 m"
+
+    // Space after comma is always an argument separator, never a decimal comma.
+    let de_fmt = LocaleFormat { numbers: de }
+    assert eval_convert_in("avg(1, 500 m)", RateTable.offline(), DEFAULT_CURRENCY, de_fmt) is .None
+    assert eval_convert_in("avg(1, 5 km, 500 m)", RateTable.offline(), DEFAULT_CURRENCY, de_fmt) is .None
+    assert eval_convert_in("avg(1,2,3 km)", RateTable.offline(), DEFAULT_CURRENCY, de_fmt) is .None
+}
+
+test "unit aggregates reject invalid, unitless, mixed, affine, and currency calls (#2346)" {
+    let demo = RateTable.demo()
+    for bad in [
+        // Empty and single-arg min/max
+        "sum()", "avg()", "average()", "mean()", "median()", "min()", "max()",
+        "sum(   )", "min(5 m)", "max(5 m)", "min(1,5 km)",
+        // Unitless-only (left to eval_calc)
+        "avg(45, 60)", "sum(1, 2, 3)", "median(1, 2, 3)", "min(1, 2)", "max(1, 2)",
+        "sum(5)", "avg(1,2)", "sum(min(5, 2), max(3, 7))",
+        // Partially unitless
+        "avg(1 km, 5)", "avg(5, 1 km)", "sum(1 km, 2, 3 km)", "max(500 m, 1000)",
+        "min(1, 500 m)", "median(1 h, 2, 3 h)",
+        // Incompatible dimensions and bare `m` without clear time context
+        "sum(1 km, 2 kg)", "avg(45 min, 1 km)", "max(10 MB, 10 MB/s)",
+        "avg(10 m, 5 s)", "avg(30m, 1h)", "avg(10 m, 20 m) in s",
+        "avg(12 pt, 1 cup, 16 px)", "sum(1 km, 200 m) in kg",
+        // Affine temperatures
+        "avg(20 C, 30 C)", "min(0 C, 32 F)", "max(100 K, 200 K)", "sum(10 C, 20 C)",
+        "median(10 °C, 20 °C, 30 °C)",
+        // Currencies and crypto
+        "sum(10 USD, 20 USD)", "avg($10, $20)", "max(10€, 20€)", "sum(1 BTC, 2 BTC)",
+        // Overflow
+        "sum(1e308 m, 1e308 m)", "avg(1e308 m, 1e308 m)",
+        "sum(1e308 m, 1e308 m, -1e308 m)", "max(1 m, 1e308 km)",
+        // Stray commas, unclosed parens, trailing text, partial targets, bare words
+        "sum(1 m,)", "sum(, 1 m)", "sum(1 m,, 2 m)", "sum(1 m, 2 m",
+        "sum(1 m, 2 m))", "sum(1 m, 2 m) extra", "sum(1 m, 2 m) in",
+        "sum(1 m, 2 m) to", "sum 1 m, 2 m", "avg", "summary(1 m, 2 m)",
+        "avg(1 m foo, 2 m)", "sum(1 m + , 2 m)",
+        // All-attached calculator magnitude suffixes stay owned by eval_calc
+        "sum(5m, 2m)", "avg(1b, 3b)", "max(2t, 3t)", "sum(5m)",
+        "sum(min(5m, 2m), 3m)",
+    ] {
+        assert eval_convert_with(bad, demo, DEFAULT_CURRENCY) is .None
+    }
+
+    // Deeply nested calls beyond CONV_AGG_MAX_DEPTH return .None without overflowing the stack.
+    let deep: str = ""
+    for _ in 0..24 { deep.push("sum(") }
+    deep.push("1 m")
+    for _ in 0..24 { deep.push(")") }
+    assert eval_convert(deep) is .None
+
+    // Numeric list calls and attached magnitude suffixes remain owned by eval_calc.
+    assert eval_calc("avg(45, 60)") is .Some(a) && a.formatted == "52.5"
+    assert eval_calc("sum(5m, 2m)") is .Some(b) && b.formatted == "7000000"
+    assert eval_calc("avg(1b, 3b)") is .Some(c) && c.formatted == "2000000000"
+    assert eval_calc("max(2t, 3t)") is .Some(d) && d.formatted == "3000000000000"
+    assert eval_convert_crypto_status("avg(1 btc, 2 btc)", RateTable.offline(), true, DEFAULT_CURRENCY) is .None
+}
+
+test "seeded property tests: ordering, permutation invariance, sum parity, and percentages" {
+    let seed: u64 = 0x2340_2346_cafe_babe
+    for trial in 0..600 {
+        let fam = trial % 5
+        let (units, target): ([str; 4], str) = match fam {
+            0 => (["mm", "cm", "m", "km"], "m")
+            1 => (["mg", "g", "kg", "lb"], "g")
+            2 => (["ms", "s", "min", "hr"], "s")
+            3 => (["B", "KB", "MB", "Mb"], "B")
+            _ => (["B/s", "KB/s", "MB/s", "Mb/s"], "B/s")
+        }
+        let count: u64 = 2 + (agg_next_u64(mut seed) % 5)
+        let items: Vec<str> = []
+        for _ in 0..count {
+            let whole = 1 + (agg_next_u64(mut seed) % 500)
+            let frac = agg_next_u64(mut seed) % 10
+            let u = units[agg_next_u64(mut seed) % 4]
+            let item = if frac == 0 { "$whole $u" } else { "$whole.$frac $u" }
+            items.push(item)
+        }
+
+        // 1. min <= avg <= max and min <= median <= max (all in the first argument's unit).
+        let q_min = agg_join_call("min", items, "")
+        let q_avg = agg_join_call("avg", items, "")
+        let q_med = agg_join_call("median", items, "")
+        let q_max = agg_join_call("max", items, "")
+        let a_min = eval_convert(q_min) ?? { assert false; return () }
+        let a_avg = eval_convert(q_avg) ?? { assert false; return () }
+        let a_med = eval_convert(q_med) ?? { assert false; return () }
+        let a_max = eval_convert(q_max) ?? { assert false; return () }
+        assert agg_check_clean(a_min) && agg_check_clean(a_avg) && agg_check_clean(a_med) && agg_check_clean(a_max)
+        let v_min = agg_parse_num(a_min.copy_text) ?? { assert false; return () }
+        let v_avg = agg_parse_num(a_avg.copy_text) ?? { assert false; return () }
+        let v_med = agg_parse_num(a_med.copy_text) ?? { assert false; return () }
+        let v_max = agg_parse_num(a_max.copy_text) ?? { assert false; return () }
+        assert v_min <= v_avg && v_avg <= v_max
+        assert v_min <= v_med && v_med <= v_max
+
+        // 2. Permutation invariance when converted to a common target unit.
+        if trial < 250 {
+            let perm: Vec<str> = items.clone()
+            let i = perm.len()
+            while i > 1 {
+                i = i - 1
+                let j = agg_next_u64(mut seed) % (i + 1)
+                let tmp = perm[i].clone()
+                perm[i] = perm[j].clone()
+                perm[j] = tmp
+            }
+            let tail = "in $target"
+            for fn_name in ["sum", "avg", "median", "min", "max"] {
+                let r1 = eval_convert(agg_join_call(fn_name, items, tail)) ?? { assert false; return () }
+                let r2 = eval_convert(agg_join_call(fn_name, perm, tail)) ?? { assert false; return () }
+                let n1 = agg_parse_num(r1.copy_text) ?? { assert false; return () }
+                let n2 = agg_parse_num(r2.copy_text) ?? { assert false; return () }
+                assert agg_approx_eq(n1, n2, 0.0005, 0.0002)
+            }
+        }
+
+        // 3. sum(a, b) matches implicit `a + b` for non-time families (time mixes format as Xh Ym).
+        if fam != 2 && trial < 250 {
+            let a0 = items[0]
+            let a1 = items[1]
+            let s_ans = eval_convert("sum($a0, $a1)") ?? { assert false; return () }
+            let p_ans = eval_convert("$a0 + $a1") ?? { assert false; return () }
+            let sv = agg_parse_num(s_ans.copy_text) ?? { assert false; return () }
+            let pv = agg_parse_num(p_ans.copy_text) ?? { assert false; return () }
+            assert agg_approx_eq(sv, pv, 0.0005, 0.0002)
+        }
+
+        // 4. Percentage identities: x as % of x == 100%, (k*x) as % of x == k*100%, 0 denom rejected.
+        if trial < 200 {
+            let x = 1 + (agg_next_u64(mut seed) % 1000)
+            let k = 1 + (agg_next_u64(mut seed) % 12)
+            let u = units[agg_next_u64(mut seed) % 4]
+            assert agg_ans("$x $u as % of $x $u").title == "100%"
+            let kx = k * x
+            let want_k = k * 100
+            assert agg_ans("$kx $u as % of $x $u").title == "${want_k}%"
+            assert agg_ans("0 $u as % of $x $u").title == "0%"
+            assert eval_convert("$x $u as % of 0 $u") is .None
+        }
+    }
+}
+
+test "seeded fuzz: 2500 malformed, multi-byte UTF-8, nested, and extreme queries" {
+    let frags: [str; 36] = [
+        "sum(", "avg(", "average(", "mean(", "median(", "min(", "max(",
+        "SUM(", ")", "((", "))", ",", ", ", ",,", " ", "  ",
+        "0", "-0", "1", "-1", "1,5", "1.5", "1e308", "-1e308", "1e-308", "1e999",
+        "m", "km", "Mb", "MB", "mJ", "MJ", "m2", "m²", "min", "h",
+    ]
+    let weird: [str; 16] = [
+        " as % of ", " is what % of ", " as a percentage of ", " in ", " to ",
+        "?", "??", "+", "-", "İ", "ß", "€", "°", "→", "日本語", "🔥",
+    ]
+    let styles: [NumberStyle; 3] = [NumberStyle.CommaDot, NumberStyle.DotComma, NumberStyle.SpaceComma]
+    let rates = RateTable.demo()
+    let seed: u64 = 0xdead_beef_0028_2346
+
+    let checked: u64 = 0
+    for iter in 0..2500 {
+        let parts = 1 + (agg_next_u64(mut seed) % 9)
+        let q: str = ""
+        for _ in 0..parts {
+            let pick = agg_next_u64(mut seed)
+            if pick % 4 == 0 {
+                q.push(weird[(pick >> 8) % 16])
+            } else {
+                q.push(frags[(pick >> 8) % 36])
+            }
+        }
+        let fmt = LocaleFormat { numbers: styles[iter % 3] }
+        if eval_convert_in(q, rates, DEFAULT_CURRENCY, fmt) is .Some(ans) {
+            assert agg_check_clean(ans)
+        }
+        checked = checked + 1
+    }
+    assert checked == 2500
+
+    // Explicit UTF-8 length-changing case-fold inputs (e.g. U+0130 `İ` expands when lowercased).
+    for bad_utf8 in [
+        "İ 400 m as % of 1.6 km",
+        "400 m as % of 1.6 km İ",
+        "avg(100 Mb, 100 MB) İ",
+        "avg(İ, 1 km)",
+        "100 Mb İ as % of 100 MB",
+    ] {
+        assert eval_convert(bad_utf8) is .None
+    }
+    assert agg_ans("sum(1 m², 2 m², 3 m²)").title == "6 m²"
+    assert agg_ans("1 m² as % of 4 m²").title == "25%"
+    assert agg_ans("avg(10 m, 20 m) → cm").title == "1500 cm"
+}

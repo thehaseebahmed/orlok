@@ -18,6 +18,9 @@
 #include <string.h>
 #include <wchar.h>
 
+#define SB_APPS_WIN_CORE_TEST_EMBED
+#include "apps_win_core_test.c"
+
 // Stubs for libs/ui/win/shell_win.c and libs/switchblade_host/win/icons_win.c.
 uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b) {
     (void)host; (void)kind; (void)mods; (void)a; (void)b;
@@ -86,14 +89,20 @@ extern void     sb_apps_win_test_normalize_slashes(wchar_t *p);
 extern bool     sb_apps_win_test_link_is_junk(const wchar_t *lnk, const wchar_t *target, const wchar_t *args);
 extern bool     sb_apps_win_test_squirrel_extract(const wchar_t *args, wchar_t *out, size_t cap);
 extern bool     sb_apps_win_test_squirrel_resolve(const wchar_t *update_exe, const wchar_t *proc_exe, wchar_t *out, size_t cap);
-extern void     sb_apps_win_test_compute_bid(const wchar_t *target, const wchar_t *args, const wchar_t *aumid, wchar_t *out, size_t cap);
+extern void     sb_apps_win_test_compute_bid(const wchar_t *target, const wchar_t *args, const wchar_t *workdir, const wchar_t *aumid, wchar_t *out, size_t cap);
 extern bool     sb_apps_win_test_is_game_url(const wchar_t *url);
 extern bool     sb_apps_win_test_is_crisp_alt(const wchar_t *s, const wchar_t *title);
 extern bool     sb_apps_win_test_is_generic_host(const wchar_t *exe);
 extern const wchar_t *sb_apps_win_test_match_sys_tool_title(const wchar_t *target, const wchar_t *args, const wchar_t *aumid);
 extern bool     sb_apps_win_test_is_protected_proc(const wchar_t *exe);
 extern bool     sb_apps_win_test_is_runas_allowed(const wchar_t *path);
+extern bool     sb_apps_win_test_resolve_appsfolder_alias(const wchar_t *win_apps_dir, const wchar_t *target, wchar_t *out, size_t cap);
 extern bool     sb_apps_win_test_split_uninstall_cmd(const wchar_t *cmd, wchar_t *exe, size_t ecap, wchar_t *params, size_t pcap);
+extern bool     sb_apps_win_test_cat_cache_write(const wchar_t *cpath, uint64_t fp,
+                                                 const wchar_t *guard_target, bool guard_is_msi,
+                                                 bool guard_exists, const char *body_tsv);
+extern bool     sb_apps_win_test_cat_cache_read(const wchar_t *cpath, uint64_t want_fp,
+                                                char *out, size_t out_cap, size_t *out_len);
 extern uint32_t sb_apps_win_test_cpu_delta(DWORD pid, uint64_t cur100, uint64_t wall100);
 extern size_t   sb_apps_win_test_cpu_count(void);
 extern void     sb_apps_win_test_hidden_add(HWND h);
@@ -267,18 +276,22 @@ static void test_junk_and_squirrel(const wchar_t *tmp) {
 
 static void test_bid_urls_alts_hosts(void) {
     wchar_t bid[512];
-    sb_apps_win_test_compute_bid(L"C:\\Chrome\\chrome_proxy.exe", L"--app-id=AAA", L"Chrome._crx_AAA", bid, 512);
+    sb_apps_win_test_compute_bid(L"C:\\Chrome\\chrome_proxy.exe", L"--app-id=AAA", L"", L"Chrome._crx_AAA", bid, 512);
     assert(wcscmp(bid, L"chrome._crx_aaa") == 0);
 
-    sb_apps_win_test_compute_bid(L"C:\\Chrome\\chrome_proxy.exe", L"  --app-id=AAA  ", L"", bid, 512);
+    sb_apps_win_test_compute_bid(L"C:\\Chrome\\chrome_proxy.exe", L"  --app-id=AAA  ", L"", L"", bid, 512);
     assert(wcscmp(bid, L"c:\\chrome\\chrome_proxy.exe|--app-id=aaa") == 0);
 
     wchar_t bid2[512];
-    sb_apps_win_test_compute_bid(L"C:\\Chrome\\chrome_proxy.exe", L"--app-id=BBB", L"", bid2, 512);
+    sb_apps_win_test_compute_bid(L"C:\\Chrome\\chrome_proxy.exe", L"--app-id=BBB", L"", L"", bid2, 512);
     assert(wcscmp(bid, bid2) != 0);
 
-    sb_apps_win_test_compute_bid(L"C:\\Windows\\Notepad.exe", L"   ", L"", bid, 512);
+    sb_apps_win_test_compute_bid(L"C:\\Windows\\Notepad.exe", L"   ", L"C:\\Windows\\", L"", bid, 512);
     assert(wcscmp(bid, L"c:\\windows\\notepad.exe") == 0);
+
+    sb_apps_win_test_compute_bid(L"C:\\Windows\\System32\\cmd.exe", L"/d /k cd", L"C:\\Work\\One", L"", bid, 512);
+    sb_apps_win_test_compute_bid(L"C:\\Windows\\System32\\cmd.exe", L"/d /k cd", L"C:\\Work\\Two", L"", bid2, 512);
+    assert(wcscmp(bid, bid2) != 0);
 
     // Game .url allowlist.
     assert(sb_apps_win_test_is_game_url(L"steam://rungameid/730"));
@@ -376,6 +389,18 @@ static void test_lifecycle_denylist_and_runas(void) {
     assert(!sb_apps_win_test_is_runas_allowed(L"C:\\Windows\\win.ini:evil.exe"));
     assert(!sb_apps_win_test_is_runas_allowed(L"C:\\Windows\\System32\\notepad.exe:stream.exe"));
     assert(!sb_apps_win_test_is_runas_allowed(L"C:\\Windows\\System32\\definitely_missing_sb.exe"));
+    assert(!sb_apps_win_test_is_runas_allowed(L"shell:AppsFolder\\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"));
+
+    // Packaged runas is never allowed from open_url, and missing/malformed AUMIDs fail closed
+    // without launching anything unelevated.
+    const char *pkg_runas = "switchblade-runas:shell:AppsFolder\\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App";
+    assert(switchblade_mac_open_url((const uint8_t *)pkg_runas, strlen(pkg_runas)) == 0u);
+    const char *missing_pkg_runas = "switchblade-runas:shell:AppsFolder\\Switchblade.Missing_0000000000000!App";
+    assert(switchblade_mac_open_app_url((const uint8_t *)missing_pkg_runas, strlen(missing_pkg_runas)) == 0u);
+    const char *trav_pkg_runas = "switchblade-runas:shell:AppsFolder\\..\\..\\Windows\\System32\\cmd.exe";
+    assert(switchblade_mac_open_app_url((const uint8_t *)trav_pkg_runas, strlen(trav_pkg_runas)) == 0u);
+    const char *clsid_runas = "switchblade-runas:shell:::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
+    assert(switchblade_mac_open_app_url((const uint8_t *)clsid_runas, strlen(clsid_runas)) == 0u);
 
     // reveal_file rejects shell:AppsFolder\... cleanly without opening Explorer.
     const char *aumid = "shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App";
@@ -528,6 +553,55 @@ static void test_cpu_delta_and_hidden_and_assoc(const wchar_t *tmp) {
     DeleteFileW(f);
 }
 
+static void test_cat_cache_target_guards(const wchar_t *tmp) {
+    wchar_t cpath[MAX_PATH], probe[MAX_PATH];
+    swprintf(cpath, MAX_PATH, L"%ls\\guard-catalog.tsv", tmp);
+    swprintf(probe, MAX_PATH, L"%ls\\probe.exe", tmp);
+    const uint64_t fp = 0x0123456789abcdefull;
+    const char *row_both =
+        "C:\\Temp\\Probe.lnk\tc:\\temp\\probe.exe\tC:\\Temp\tc:\\temp\\probe.exe\tProbe\t\t\t3\t1\t0\t123\n"
+        "C:\\Temp\\Keep.lnk\tc:\\temp\\keep.exe\tC:\\Temp\tc:\\temp\\keep.exe\tKeep\t\t\t3\t1\t0\t124\n";
+    const char *row_keep =
+        "C:\\Temp\\Keep.lnk\tc:\\temp\\keep.exe\tC:\\Temp\tc:\\temp\\keep.exe\tKeep\t\t\t3\t1\t0\t124\n";
+    char out[1024];
+    size_t out_len = 0u;
+
+    // Existing target hits and strips the header and `#T` guard line.
+    touch_file(probe);
+    assert(sb_apps_win_test_cat_cache_write(cpath, fp, probe, false, true, row_both));
+    assert(sb_apps_win_test_cat_cache_read(cpath, fp, out, sizeof(out), &out_len));
+    assert(out_len == strlen(row_both) && strcmp(out, row_both) == 0);
+
+    // Deleting the target invalidates the cached catalog without changing the fingerprint.
+    assert(DeleteFileW(probe));
+    assert(!sb_apps_win_test_cat_cache_read(cpath, fp, out, sizeof(out), &out_len));
+
+    // A rewritten cache recording the missing target hits while it remains absent.
+    assert(sb_apps_win_test_cat_cache_write(cpath, fp, probe, false, false, row_keep));
+    assert(sb_apps_win_test_cat_cache_read(cpath, fp, out, sizeof(out), &out_len));
+    assert(out_len == strlen(row_keep) && strcmp(out, row_keep) == 0);
+
+    // Restoring the target invalidates the cache so the shortcut returns on the next scan.
+    touch_file(probe);
+    assert(!sb_apps_win_test_cat_cache_read(cpath, fp, out, sizeof(out), &out_len));
+
+    // MSI advertised, shell/AUMID, and UNC targets are not guarded.
+    assert(sb_apps_win_test_cat_cache_write(cpath, fp, probe, true, true, row_both));
+    assert(DeleteFileW(probe));
+    assert(sb_apps_win_test_cat_cache_read(cpath, fp, out, sizeof(out), &out_len));
+    assert(out_len == strlen(row_both) && strcmp(out, row_both) == 0);
+
+    assert(sb_apps_win_test_cat_cache_write(
+        cpath, fp, L"shell:AppsFolder\\Demo.Pkg_8wekyb3d8bbwe!App", false, true, row_keep));
+    assert(sb_apps_win_test_cat_cache_read(cpath, fp, out, sizeof(out), &out_len));
+
+    assert(sb_apps_win_test_cat_cache_write(
+        cpath, fp, L"\\\\server\\share\\probe.exe", false, true, row_keep));
+    assert(sb_apps_win_test_cat_cache_read(cpath, fp, out, sizeof(out), &out_len));
+
+    DeleteFileW(cpath);
+}
+
 static void test_scan_apps_contract(const wchar_t *tmp) {
     wchar_t cpath_w[MAX_PATH];
     swprintf(cpath_w, MAX_PATH, L"%ls\\catalog.tsv", tmp);
@@ -548,7 +622,7 @@ static void test_scan_apps_contract(const wchar_t *tmp) {
     {
         HANDLE hf = CreateFileW(cpath_w, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
         assert(hf != INVALID_HANDLE_VALUE);
-        const char *stale = "#SB_WIN_CAT_V1\t0000000000000000\nbad\n";
+        const char *stale = "#SB_WIN_CAT_V4\t0000000000000000\nbad\n";
         DWORD wr = 0u;
         assert(WriteFile(hf, stale, (DWORD)strlen(stale), &wr, NULL));
         CloseHandle(hf);
@@ -572,19 +646,24 @@ static void test_scan_apps_contract(const wchar_t *tmp) {
         char *nl = strchr(line, '\n');
         assert(nl != NULL);
         *nl = 0;
-        // Count 11 tab-separated columns and inspect bid (col 3) + title (col 4).
+        // Count 11 tab-separated columns (or 12 when optional can_runas=1 is present on a
+        // packaged AppsFolder row) and inspect bid (col 3) + title (col 4).
         int col = 0;
         char *p = line;
-        char *cols[11] = {0};
+        char *cols[12] = {0};
         cols[0] = p;
         for (; *p; p++) {
             if (*p == '\t') {
                 *p = 0;
                 col++;
-                if (col < 11) cols[col] = p + 1;
+                if (col < 12) cols[col] = p + 1;
             }
         }
-        assert(col == 10);
+        assert(col == 10 || col == 11);
+        if (col == 11) {
+            assert(strcmp(cols[11], "1") == 0);
+            assert(_strnicmp(cols[0], "shell:AppsFolder\\", 17) == 0);
+        }
         for (const char *q = cols[3]; *q; q++) {
             assert(!(*q >= 'A' && *q <= 'Z'));
         }
@@ -976,6 +1055,31 @@ int main(void) {
     swprintf(tmp, MAX_PATH, L"%lssb-apps-win-test-%lu", base, (unsigned long)GetCurrentProcessId());
     assert(CreateDirectoryW(tmp, NULL));
 
+    run_apps_win_core_tests();
+    {
+        // Plain (non-APPEXECLINK) .exe files and directories under WindowsApps\<PFN>\ must never
+        // be accepted as packaged runas aliases.
+        wchar_t wa[MAX_PATH], pfn[MAX_PATH], fake_exe[MAX_PATH], fake_dir[MAX_PATH], out[MAX_PATH];
+        swprintf(wa, MAX_PATH, L"%ls\\WindowsApps", tmp);
+        swprintf(pfn, MAX_PATH, L"%ls\\Demo.Pkg_8wekyb3d8bbwe", wa);
+        swprintf(fake_exe, MAX_PATH, L"%ls\\demo.exe", pfn);
+        swprintf(fake_dir, MAX_PATH, L"%ls\\dir.exe", pfn);
+        assert(CreateDirectoryW(wa, NULL));
+        assert(CreateDirectoryW(pfn, NULL));
+        touch_file(fake_exe);
+        assert(CreateDirectoryW(fake_dir, NULL));
+        assert(!sb_apps_win_test_resolve_appsfolder_alias(
+            wa, L"shell:AppsFolder\\Demo.Pkg_8wekyb3d8bbwe!App", out, MAX_PATH));
+        assert(out[0] == 0);
+        assert(!sb_apps_win_test_resolve_appsfolder_alias(
+            wa, L"shell:AppsFolder\\..\\Demo.Pkg_8wekyb3d8bbwe!App", out, MAX_PATH));
+        assert(!sb_apps_win_test_resolve_appsfolder_alias(
+            L"\\\\server\\share\\WindowsApps", L"shell:AppsFolder\\Demo.Pkg_8wekyb3d8bbwe!App", out, MAX_PATH));
+        RemoveDirectoryW(fake_dir);
+        DeleteFileW(fake_exe);
+        RemoveDirectoryW(pfn);
+        RemoveDirectoryW(wa);
+    }
     test_normalize_slashes();
     test_junk_and_squirrel(tmp);
     test_bid_urls_alts_hosts();
@@ -984,6 +1088,7 @@ int main(void) {
     test_app_paths_resolve(tmp);
     test_cpu_delta_and_hidden_and_assoc(tmp);
     test_running_apps_queries_only_windowed_pids();
+    test_cat_cache_target_guards(tmp);
     test_scan_apps_contract(tmp);
     test_watch_win(tmp);
 

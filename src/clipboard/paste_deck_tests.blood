@@ -228,6 +228,9 @@ test "Paste Deck reconciles paste_stack when enforce_limits or prune_expired evi
     assert eh.paste_stack.len() == 1
     assert eh.paste_stack[0] == fresh_id
     assert paste_deck_visible_entries(eh, DECK_MAX_VISIBLE).len() == 1
+    let vis_idxs = paste_deck_visible_indices(eh, DECK_MAX_VISIBLE)
+    assert vis_idxs.len() == 1 && eh.items[vis_idxs[0]].id == fresh_id
+    assert paste_deck_visible_indices(eh, 0).len() == 0
 }
 
 priv fn pd_ref_label(els: Vec<UiElement>, want: str) -> str {
@@ -714,5 +717,39 @@ test "Paste Deck clears an active drag when keyboard input removes or cycles the
         pd_check_key_cancels_drag(300, KEY_LEFT, 3)
         pd_check_key_cancels_drag(450, KEY_RIGHT, 3)
         pd_check_key_cancels_drag(300, KEY_DOWN, 4)
+    }
+}
+
+test "Paste Deck ignores held Return repeats after queuing or opening Paste Together (#2068)" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = pd_test_state(true)
+        app_open_paste_deck_inline(mut st, false, PD_TEST_T0_NS)
+        app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_CMD, PD_TEST_T0_NS + 10)
+        assert st.clipboard.paste_stack.len() == 0
+
+        let ret = ui.HostEvent { kind: ui.EV_KEY, a: KEY_RETURN.to_i32(), ..host_event_zero() }
+        app_dispatch_event(mut st, mut vs, host, ret, PD_TEST_T0_NS + 20)
+        assert st.clipboard.paste_stack.len() == 5
+        let top = st.clipboard.paste_stack[0]
+        app_dispatch_event(mut st, mut vs, host, ui.HostEvent { mods: MOD_REPEAT, ..ret }, PD_TEST_T0_NS + 400_000_000)
+        assert st.clipboard.paste_stack.len() == 5 && st.clipboard.paste_stack[0] == top
+        // A fresh Return still pastes the front card.
+        app_dispatch_event(mut st, mut vs, host, ret, PD_TEST_T0_NS + 800_000_000)
+        assert st.clipboard.paste_stack.len() == 4
+
+        let st2 = pd_test_state(true)
+        let vs2 = LauncherViewState.new()
+        app_open_paste_deck_inline(mut st2, false, PD_TEST_T0_NS)
+        let cmd_ret = ui.HostEvent { mods: MOD_CMD, ..ret }
+        app_dispatch_event(mut st2, mut vs2, host, cmd_ret, PD_TEST_T0_NS + 20)
+        assert st2.overlay.paste_deck.together_open && st2.clipboard.paste_stack.len() == 4
+        app_dispatch_event(mut st2, mut vs2, host, ui.HostEvent { mods: MOD_CMD | MOD_REPEAT, ..ret }, PD_TEST_T0_NS + 400_000_000)
+        app_dispatch_event(mut st2, mut vs2, host, ui.HostEvent { mods: MOD_REPEAT, ..ret }, PD_TEST_T0_NS + 500_000_000)
+        assert st2.overlay.paste_deck.together_open && st2.clipboard.paste_stack.len() == 4
+        // A fresh Return confirms Paste Together.
+        app_dispatch_event(mut st2, mut vs2, host, ret, PD_TEST_T0_NS + 800_000_000)
+        assert !st2.overlay.paste_deck.together_open && st2.clipboard.paste_stack.len() == 0
     }
 }

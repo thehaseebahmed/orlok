@@ -6,6 +6,7 @@ namespace switchblade
 @budget(max_heap_allocs: 0)
 priv fn app_oc_next_wait_ms(http: HttpRouter, now_ns: u64) -> u64 {
     let pi_w = pi_net_next_wait_ms(http.pi)
+    if !http.oc_enabled { return pi_w }
     if http.oc_pending_launches.len() > 0 || http.oc.pending_records.len() > 0 || http.oc_pending_start || http.oc_pending_probe { return 1 }
     let w = oc_net_next_wait_ms(http.oc, now_ns)
     let w2 = if http.oc_reprobe_at_ns > 0 { std.num.min(w, occ_due_ms(http.oc_reprobe_at_ns, now_ns)) } else { w }
@@ -24,9 +25,7 @@ priv fn app_oc_shutdown(mut st: LauncherState, host: HostHandle) needs { Http } 
     let _ = pi_net_shutdown(mut st.live.http.pi)
     let effs = oc_net_shutdown(mut st.live.http.oc)
     let _ = app_oc_run_effects(mut st.live.http, host, move effs)
-    let _ = oc_net_drain(mut st.live.http.oc)
-    st.live.http.oc_pending_launches.clear()
-    st.live.http.oc_warm_synced = false
+    app_oc_clear_pending(mut st.live.http)
 }
 
 priv fn app_oc_list_sessions(mut st: LauncherState, host: HostHandle) -> bool needs { Http } {
@@ -35,7 +34,7 @@ priv fn app_oc_list_sessions(mut st: LauncherState, host: HostHandle) -> bool ne
         st.live.http.pi.pending_records.push(OcEvent.SessionSnapshot { rows, reset: true })
         return true
     }
-    if host.raw == 0 { return false }
+    if host.raw == 0 || !app_oc_can_send(st) { return false }
     let env = app_oc_env_for(st)
     let effs = oc_net_list_sessions(mut st.live.http.oc, env)
     effs.len() > 0 && app_oc_run_effects(mut st.live.http, host, move effs)
@@ -46,7 +45,7 @@ priv fn app_oc_interrupt(mut st: LauncherState, host: HostHandle, sid: str) need
         let _ = pi_net_interrupt(mut st.live.http.pi)
         return ()
     }
-    if host.raw == 0 || sid.len() == 0 { return () }
+    if host.raw == 0 || !app_oc_can_send(st) || sid.len() == 0 { return () }
     let env = app_oc_env_for(st)
     let effs = oc_net_interrupt(mut st.live.http.oc, sid, env)
     let _ = app_oc_run_effects(mut st.live.http, host, move effs)

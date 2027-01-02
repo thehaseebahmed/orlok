@@ -89,7 +89,7 @@ test "keyboard reveal lands at the bottommost crisp slot and clears the top fade
     assert !set_fit.overflows() && set_fit.page_rows() == 9
     assert step_list_index(8, 9, 0, set_fit.page_rows(), KEY_DOWN, KeyMods {}) == 8
     let set_over = settings_list_viewport(10)
-    assert set_over.overflows() && set_over.page_rows() == 8
+    assert set_over.overflows() && set_over.page_rows() == 9
 }
 
 test "one key decoder names every navigation chord: ⌘↑/⌘↓ ends, ⌥↑/⌥↓ pages, arrows and ⌃P/⌃N rows" {

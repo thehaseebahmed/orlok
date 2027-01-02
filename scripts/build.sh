@@ -115,6 +115,7 @@ BUNDLE_BUILD="${ORLOK_BUILD_NUMBER:-${SWITCHBLADE_BUILD_NUMBER:-1}}"
 "$ROOT/scripts/write-build-info.sh" "$BUNDLE_VER" "$BUNDLE_CHANNEL" "$URL_SCHEME"
 
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
+bash "$ROOT/scripts/build-translate-mac.sh"
 # The pinned Blood toolchain synchronizes changed sources during build and test.
 
 if [ "$FAST_MODE" != "1" ] && [ "$RUN_TESTS" = "1" ]; then
@@ -151,7 +152,7 @@ fi
 # Evict cached FFI C/ObjC objects when native host sources or headers change.
 C_STAMP="$DB/objs/.c-stamp"
 if [ -d "$DB/objs" ]; then
-  if [ ! -f "$C_STAMP" ] || [ -n "$(find "$ROOT/libs/ui" "$ROOT/libs/switchblade_host/mac" -type f \( -name '*.m' -o -name '*.c' -o -name '*.h' -o -name '*.inc' -o -name '*.metallib' \) -newer "$C_STAMP" -print -quit 2>/dev/null)" ]; then
+  if [ ! -f "$C_STAMP" ] || [ -n "$(find "$ROOT/libs/ui" "$ROOT/libs/switchblade_host/mac" -type f \( -name '*.m' -o -name '*.c' -o -name '*.h' -o -name '*.inc' -o -name '*.swift' -o -name '*.metallib' \) -newer "$C_STAMP" -print -quit 2>/dev/null)" ]; then
     rm -f "$DB/objs/"c*.o
   fi
 fi
@@ -195,7 +196,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSCalendarsFullAccessUsageDescription</key><string>$BRAND_NAME displays and creates calendar events and opens meeting links locally.</string>
   <key>NSCalendarsUsageDescription</key><string>$BRAND_NAME displays and creates calendar events and opens meeting links locally.</string>
   <key>NSCameraUsageDescription</key><string>$BRAND_NAME previews your camera locally in Camera Mirror mode.</string>
-  <key>NSAppleEventsUsageDescription</key><string>$BRAND_NAME uses Automation to list or switch your open browser tabs, save the current page, and run system or media commands you trigger.</string>
+  <key>NSAppleEventsUsageDescription</key><string>$BRAND_NAME uses Automation to show Now Playing info from music apps and browsers, list or switch your open browser tabs, save the current page, and run system or media commands you trigger.</string>
   <key>NSBluetoothAlwaysUsageDescription</key><string>$BRAND_NAME lists your paired Bluetooth devices and connects or disconnects them locally.</string>
   <key>NSBluetoothPeripheralUsageDescription</key><string>$BRAND_NAME lists your paired Bluetooth devices and connects or disconnects them locally.</string>
   <key>NSContactsUsageDescription</key><string>$BRAND_NAME searches your contacts and shows upcoming birthdays locally in memory.</string>

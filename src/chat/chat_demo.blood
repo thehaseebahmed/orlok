@@ -1,0 +1,36 @@
+namespace switchblade
+
+/// A fixed --demo conversation: a Brave selection, a rich answer with inline code and an
+/// Objective-C fence. Synthetic content only.
+pub fn ChatState.demo() -> ChatState {
+    let st = ChatState.new(1)
+    st.session_created = true
+    st.ctx = ContextAttachment {
+        status: AxStatus.Ready,
+        app_name: "Brave",
+        bundle_id: "com.brave.Browser",
+        window_title: "Crash on window close - Developer Forums",
+        doc_path: "",
+        selected_text: "Thread 1: EXC_BAD_ACCESS (code=1, address=0x10) in -[AppDelegate tick:] right after the main window closes and the repeating timer fires.",
+        attached: true,
+        from_clipboard: false,
+    }
+    let _sent: str = ChatState.begin_turn(mut st, "Why does this crash when the window closes?", 1000000000)
+    let md: str = "The crash is a **use-after-free**: `NSWindow` tears down its controller on close, but the repeating `NSTimer` still targets it and calls `-tick:`.\n\n## Fix\n\n- Invalidate the timer in `windowWillClose:` before the window goes away.\n- Capture `self` weakly in block-based timers so the run loop never retains it.\n\n```objc\n- (void)windowWillClose:(NSNotification *)note {\n    [self.timer invalidate];\n    self.timer = nil;\n}\n```\n\nRe-run with **Zombies** enabled in Instruments to confirm no messages reach deallocated instances."
+    st.server.conn = OcConnState.Connected
+    let _r: bool = ChatState.apply_event(mut st, OcEvent.Reasoning, 1412000000)
+    let demo_tools: Vec<OcEvent> = [
+        OcEvent.Tool { state: ToolState.Running, call_id: "c1", name: "bash" },
+        OcEvent.Tool { state: ToolState.Done, call_id: "c1", name: "bash" },
+        OcEvent.Tool { state: ToolState.Running, call_id: "c2", name: "websearch" },
+        OcEvent.Tool { state: ToolState.Done, call_id: "c2", name: "websearch" },
+        OcEvent.Tool { state: ToolState.Running, call_id: "c3", name: "websearch" },
+        OcEvent.Tool { state: ToolState.Done, call_id: "c3", name: "websearch" },
+    ]
+    for ev in demo_tools { let _t: bool = ChatState.apply_event(mut st, ev, 1500000000) }
+    let _f: bool = ChatState.apply_event(mut st, OcEvent.TextEnded { msg_id: "msg_demo", ordinal: 0, text: md }, 2600000000)
+    let _e: bool = ChatState.apply_event(mut st, OcEvent.Idle, 2610000000)
+    st.ctx.attached = true
+    chat_relayout(mut st)
+    st
+}

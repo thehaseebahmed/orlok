@@ -1,0 +1,511 @@
+/// Unit, locale, property, and seeded fuzz tests for numeric base conversions (2..=36, #2349)
+/// and exact 64-bit unsigned bitwise operations and shifts (#2360).
+namespace switchblade
+
+priv fn cb_assert_clean(ans: CalcAnswer) {
+    assert is_finite_f64(ans.raw_value)
+    if ans.raw_value == 0.0 { assert ans.raw_value.to_bits() == 0 }
+    assert ans.formatted.len() > 0
+    assert ans.formatted != "-0"
+    assert ans.formatted != "-0.0"
+    assert ans.formatted != "-0x0"
+    assert ans.formatted != "-0b0"
+    assert ans.formatted != "-0o0"
+    assert !ans.formatted.contains("NaN")
+    assert !ans.formatted.contains("nan")
+    assert !ans.formatted.contains("inf")
+    assert !ans.formatted.contains("Inf")
+}
+
+priv fn cb_expect(query: str, want: str) {
+    let ans = eval_calc(query) ?? { assert false; return () }
+    cb_assert_clean(ans)
+    assert ans.formatted == want
+}
+
+priv fn cb_eval_u64(query: str) -> u64 {
+    let ans = eval_calc(query) ?? { assert false; return 0 }
+    cb_assert_clean(ans)
+    std.num.parse_u64(ans.formatted) ?? { assert false; return 0 }
+}
+
+/// Parse back a formatted radix string produced by `calc_format_radix_u64`, strictly verifying
+/// its sign, canonical prefix (`0b`/`0o`/`0x` or empty), uppercase digits, and no leading zeros.
+priv fn cb_parse_back(formatted: str, radix: u8) -> Option<(bool, u64)> {
+    if formatted.len() == 0 || radix < 2 || radix > 36 { return .None }
+    let i: u64 = 0
+    let neg = false
+    if formatted.byte(0) == '-' {
+        neg = true
+        i = 1
+    }
+    let pfx: str = if radix == 16 { "0x" } else if radix == 2 { "0b" } else if radix == 8 { "0o" } else { "" }
+    if pfx.len() > 0 {
+        if i + pfx.len() > formatted.len() { return .None }
+        if formatted[i..(i + pfx.len())] != pfx { return .None }
+        i = i + pfx.len()
+    }
+    if i >= formatted.len() { return .None }
+    if formatted.len() - i > 1 && formatted.byte(i) == '0' { return .None }
+    let r = radix.to_u64()
+    let acc: u64 = 0
+    while i < formatted.len() {
+        let c = formatted.byte(i)
+        let dv: u64 = if c >= '0' && c <= '9' {
+            (c - '0').to_u64()
+        } else if c >= 'A' && c <= 'Z' {
+            (c - 'A').to_u64() + 10
+        } else {
+            return .None
+        }
+        if dv >= r { return .None }
+        if acc > (std.u64.MAX - dv) / r { return .None }
+        acc = acc * r + dv
+        i = i + 1
+    }
+    if neg && acc == 0 { return .None }
+    .Some((neg, acc))
+}
+
+priv fn cb_root_calc_row(query: str, fmt: LocaleFormat) -> DisplayRow {
+    let ctx = RootQueryContext {
+        now_s: days_from_civil(2026, 11, 25) * DT_DAY_S + 12 * 3600,
+        tz_offset_s: 0,
+        locale: fmt,
+        limit: 8,
+    }
+    let rows = build_root_rows_borrowed(
+        CatalogIndex.new(), SearchIndex.from_entries([]), [], [], [], [], [], [], [], [], [],
+        RateTable.demo(), UsageStore.new(), OverrideStore.new(), query, SearchScope.Root, ctx,
+    )
+    assert rows.len() >= 1 && rows[0].kind is DisplayRowKind.Calc
+    rows[0].clone()
+}
+
+test "numeric base conversions cover 2..=36, prefixes, signs, expressions, and exact 64-bit values (#2349)" {
+    let cases: [(str, str); 30] = [
+        ("255 to base 7", "513"),
+        ("35 to base 36", "Z"),
+        ("10 to base 3", "101"),
+        ("255 to hex", "0xFF"),
+        ("255 to binary", "0b11111111"),
+        ("255 to octal", "0o377"),
+        ("255 in base 16", "0xFF"),
+        ("255 to base 2", "0b11111111"),
+        ("255 to base 8", "0o377"),
+        ("255 to base 10", "255"),
+        ("255 as base 36", "73"),
+        ("255 TO BASE 7", "513"),
+        ("255 In Base 16", "0xFF"),
+        ("255 AS BASE 36", "73"),
+        ("0xFF to base 7", "513"),
+        ("0b1010 to base 3", "101"),
+        ("0o377 to base 7", "513"),
+        ("-42 to base 2", "-0b101010"),
+        ("-42 to base 7", "-60"),
+        ("-35 to base 36", "-Z"),
+        ("0 to base 2", "0b0"),
+        ("0 to base 7", "0"),
+        ("0 to base 8", "0o0"),
+        ("0 to base 16", "0x0"),
+        ("0 to base 36", "0"),
+        ("-0 to base 7", "0"),
+        ("-0 to base 2", "0b0"),
+        ("0 * -5 to base 7", "0"),
+        ("(10 + 5) to base 2", "0b1111"),
+        ("(10 + 5) to base 10", "15"),
+    ]
+    for (q, want) in cases {
+        cb_expect(q, want)
+    }
+
+    // Exact 64-bit boundaries beyond binary64's 2^53 safe integer range, including i64::MIN.
+    cb_expect("9007199254740993 to base 16", "0x20000000000001")
+    cb_expect("9007199254740993 to base 10", "9007199254740993")
+    cb_expect("9223372036854775807 to base 16", "0x7FFFFFFFFFFFFFFF")
+    cb_expect("-9223372036854775808 to base 16", "-0x8000000000000000")
+    cb_expect("-9223372036854775808 to base 36", "-1Y2P0IJ32E8E8")
+    cb_expect("18446744073709551615 to base 36", "3W5E11264SGSF")
+    cb_expect("-18446744073709551615 to base 36", "-3W5E11264SGSF")
+    cb_expect("0xFFFFFFFFFFFFFFFF to base 10", "18446744073709551615")
+    cb_expect("1_000 to base 12", "6B4")
+    cb_expect("  255 to base 7  ", "513")
+}
+
+test "numeric base conversions reject invalid bases, non-integers, overflow, and malformed suffixes (#2349)" {
+    let bad: [str; 26] = [
+        "255 to base 0",
+        "255 to base 1",
+        "255 to base 37",
+        "255 to base 99",
+        "255 to base 100",
+        "255 to base 99999999999999999999",
+        "255 to base -2",
+        "255 to base +2",
+        "255 to base 2.5",
+        "255 to base 02",
+        "255 to base 00",
+        "255 to base",
+        "255 to base7",
+        "255 to  base 7",
+        "255 to base  7",
+        "255 to mybase 7",
+        "255 at base 7",
+        "to base 7",
+        "in base 16",
+        "3.5 to base 7",
+        "3.5 to base 10",
+        "1/2 to base 3",
+        "18446744073709551616 to base 7",
+        "18446744073709551616 to base 10",
+        "0x10000000000000000 to base 36",
+        "(0x20000000000000 + 1) to base 7",
+    ]
+    for q in bad {
+        assert eval_calc(q) is .None
+    }
+    // Named decimal conversion keeps existing behavior for fractional expressions.
+    cb_expect("1/2 to decimal", "0.5")
+}
+
+test "non-decimal base answers never gain locale thousands separators in display (#2349)" {
+    let (us, _) = locale_resolve("", LocaleEnv { lang: "en_US.UTF-8" })
+    let (de, _) = locale_resolve("", LocaleEnv { lang: "de_DE.UTF-8" })
+    let (fr, _) = locale_resolve("", LocaleEnv { lang: "fr_FR.UTF-8" })
+
+    // 360 = 1*343 + 0*49 + 2*7 + 3 -> "1023" in base 7 (all ASCII digits, 4 chars).
+    // 46656 = 36^3 -> "1000" in base 36 (all ASCII digits, 4 chars).
+    // 71 = 1*36 + 35 -> "1Z" in base 36.
+    let ungrouped: [(str, str); 7] = [
+        ("360 to base 7", "1023"),
+        ("-360 to base 7", "-1023"),
+        ("46656 to base 36", "1000"),
+        ("71 to base 36", "1Z"),
+        ("4096 to base 16", "0x1000"),
+        ("1024 to base 7", "2662"),
+        ("1 << 10 to base 7", "2662"),
+    ]
+    for fmt in [us, de, fr] {
+        for (q, want) in ungrouped {
+            let ans = eval_calc_in(q, fmt) ?? { assert false; return () }
+            assert ans.formatted == want
+            assert calc_display_answer_in(ans, fmt) == want
+            let row = cb_root_calc_row(q, fmt)
+            assert row.title == want && row.copy_text == want
+        }
+        for raw in ["1Z", "0x1000", "0b10000000", "0o10000", "3W5E11264SGSF"] {
+            assert calc_display_in(raw, fmt) == raw
+        }
+    }
+
+    // Base-10 conversions and standalone bitwise results still group for display and stay plain to copy.
+    for (fmt, want_dec, want_shl) in [
+        (us, "4,096", "1,024"),
+        (de, "4.096", "1.024"),
+        (fr, "4 096", "1 024"),
+    ] {
+        let dec_row = cb_root_calc_row("0x1000 to base 10", fmt)
+        assert dec_row.title == want_dec && dec_row.copy_text == "4096"
+        let shl_row = cb_root_calc_row("1 << 10", fmt)
+        assert shl_row.title == want_shl && shl_row.copy_text == "1024"
+    }
+
+    // Onboarding preview also leaves unprefixed non-decimal answers ungrouped.
+    let onb = onb_eval_memo("360 to base 7", [], UsageStore.new(), 0, 0, DevToolMemo {})
+    assert onb.kind == "Calculator" && onb.title == "1023"
+}
+
+test "bitwise operations, shifts, precedence, mixed bases, and radix chaining (#2360)" {
+    let cases: [(str, str); 34] = [
+        ("1 << 10", "1024"),
+        ("1024 >> 3", "128"),
+        ("4 xor 5", "1"),
+        ("10 and 3", "2"),
+        ("5 or 3", "7"),
+        ("10 AND 3", "2"),
+        ("5 Or 3", "7"),
+        ("4 XOR 5", "1"),
+        ("1<<10", "1024"),
+        ("1024>>3", "128"),
+        ("10&3", "2"),
+        ("5|3", "7"),
+        ("0xFF & 0x0F", "15"),
+        ("0XFF&0X0F", "15"),
+        ("0b1010 | 0b0101", "15"),
+        ("0B1010 xor 0b1100", "6"),
+        ("0o77 & 0x0F", "15"),
+        ("0O10 | 0b11", "11"),
+        ("0xFF_00 & 0x0F_00", "3840"),
+        ("1_024 >> 3", "128"),
+        ("1,024 >> 3", "128"),
+        // Precedence: shift > and > xor > or, all left-associative.
+        ("1 | 2 & 4", "1"),
+        ("(1 | 2) & 4", "0"),
+        ("1 | 2 xor 3", "1"),
+        ("6 xor 3 & 5", "7"),
+        ("1 << 2 | 1 << 4", "20"),
+        ("0xFF & 1 << 4", "16"),
+        ("1 << 2 << 3", "32"),
+        ("64 >> 2 >> 1", "8"),
+        ("(10)and(3)", "2"),
+        // Chaining with named and numeric radix tails.
+        ("0xFF & 0x0F to hex", "0xF"),
+        ("1 << 8 to hex", "0x100"),
+        ("0b1010 | 0b0101 to binary", "0b1111"),
+        ("(0b1010 | 0b0101) xor 0b1100 to base 3", "10"),
+    ]
+    for (q, want) in cases {
+        cb_expect(q, want)
+    }
+
+    // Exact 64-bit values beyond binary64's 2^53 safe range (no scientific notation or rounding).
+    cb_expect("1 << 63", "9223372036854775808")
+    cb_expect("1 << 63 to hex", "0x8000000000000000")
+    cb_expect("0 << 63", "0")
+    cb_expect("0 >> 63", "0")
+    cb_expect("18446744073709551615 << 0", "18446744073709551615")
+    cb_expect("18446744073709551615 >> 63", "1")
+    cb_expect("0x7FFFFFFFFFFFFFFF << 1", "18446744073709551614")
+    cb_expect("0x20000000000000 | 1", "9007199254740993")
+    cb_expect("0x20000000000000 | 1 to dec", "9007199254740993")
+    cb_expect("0x20000000000001 xor 1", "9007199254740992")
+    cb_expect("0xFFFFFFFFFFFFFFFF & 0x0F to hex", "0xF")
+    cb_expect("0xFFFFFFFFFFFFFFFF | 0 to base 36", "3W5E11264SGSF")
+
+    // `^` stays exponentiation, and bare/arithmetic queries stay on the main calculator path.
+    cb_expect("2 ^ 10", "1024")
+    cb_expect("2^10", "1024")
+    cb_expect("4 ^ 5", "1024")
+    cb_expect("1 + 2", "3")
+    cb_expect("(42)", "42")
+    assert eval_calc("42") is .None
+    assert eval_calc("0xFF") is .None
+    assert eval_calc("0b1010") is .None
+    assert eval_calc("0o77") is .None
+}
+
+test "bitwise rejects bad shifts, overflow, negatives, fractions, plain English, and deep nesting (#2360)" {
+    let bad: [str; 42] = [
+        "1 << 64",
+        "0 << 64",
+        "1 << 65",
+        "1 >> 64",
+        "0 >> 64",
+        "1 >> 65",
+        "1 << -1",
+        "1 >> -1",
+        "1 << 99999999999999999999",
+        "1 >> 99999999999999999999",
+        "2 << 63",
+        "0x8000000000000000 << 1",
+        "0xFFFFFFFFFFFFFFFF << 1",
+        "18446744073709551616 & 1",
+        "-1 & 3",
+        "3 & -1",
+        "-5 or 3",
+        "1.5 & 1",
+        "1 & 1.5",
+        "1. & 1",
+        "1,5 & 1",
+        "1e3 & 1",
+        "1k & 1",
+        "0x_FF & 1",
+        "0xFF_ & 1",
+        "1_ & 1",
+        "1 && 2",
+        "1 || 2",
+        "1 <<< 2",
+        "1 >>> 2",
+        "1 < 2",
+        "1 > 2",
+        "10and3",
+        "5or3",
+        "4xor5",
+        "10 and",
+        "and 3",
+        "cats and dogs",
+        "10 and dogs",
+        "cats or 3",
+        "1 and 2 apples",
+        "AT&T",
+    ]
+    for q in bad {
+        assert eval_calc(q) is .None
+    }
+
+    // Decimal-comma locale treats `1,024` as a fraction, not 1024.
+    let (de, _) = locale_resolve("", LocaleEnv { lang: "de_DE.UTF-8" })
+    assert eval_calc_in("1,024 >> 3", de) is .None
+    assert eval_calc_in("1,234 to base 7", de) is .None
+
+    // Deeply nested parentheses hit MAX_CALC_DEPTH cleanly without overflowing the stack.
+    let deep = std.text.repeat("(", 140).concat("1 & 1").concat(std.text.repeat(")", 140))
+    assert eval_calc(deep) is .None
+    let ok_nest = std.text.repeat("(", 16).concat("0xFF & 0x0F").concat(std.text.repeat(")", 16))
+    cb_expect(ok_nest, "15")
+}
+
+test "seeded property: base 2..=36 round-trips 1024+ exact integers including boundaries (#2349)" {
+    let edges: [u64; 10] = [
+        0,
+        1,
+        2,
+        35,
+        36,
+        255,
+        4294967295,
+        9007199254740993,
+        9223372036854775807,
+        std.u64.MAX,
+    ]
+    let (us, _) = locale_resolve("", LocaleEnv { lang: "en_US.UTF-8" })
+    let (de, _) = locale_resolve("", LocaleEnv { lang: "de_DE.UTF-8" })
+    let (fr, _) = locale_resolve("", LocaleEnv { lang: "fr_FR.UTF-8" })
+
+    // Every boundary value (positive and negative) across every base 2..=36 via eval_calc.
+    for mag in edges {
+        for r: u8 in 2..=36 {
+            let pos = eval_calc("$mag to base $r") ?? { assert false; return () }
+            cb_assert_clean(pos)
+            assert cb_parse_back(pos.formatted, r) == .Some((false, mag))
+            if r != 10 {
+                assert calc_display_answer_in(pos, us) == pos.formatted
+                assert calc_display_answer_in(pos, de) == pos.formatted
+                assert calc_display_answer_in(pos, fr) == pos.formatted
+            }
+            let neg = eval_calc("-$mag to base $r") ?? { assert false; return () }
+            cb_assert_clean(neg)
+            assert cb_parse_back(neg.formatted, r) == .Some((mag > 0, mag))
+            if r != 10 {
+                assert calc_display_answer_in(neg, us) == neg.formatted
+                assert calc_display_answer_in(neg, de) == neg.formatted
+                assert calc_display_answer_in(neg, fr) == neg.formatted
+            }
+        }
+    }
+
+    // 1,024 seeded 64-bit integers across every base 2..=36 (35,840 round-trips).
+    let seed: u64 = 0xba5e_2349_2027_0001
+    for i: u64 in 0..1024 {
+        let h = std.rand.splitmix_mix(seed ^ i)
+        let neg = (h & 1) == 1 && h > 0
+        let mag = if (i & 3) == 0 { h & 0xFFFF } else if (i & 3) == 1 { h & 0xFFFF_FFFF } else { h }
+        for r: u8 in 2..=36 {
+            let fmt = calc_format_radix_u64(neg, mag, r)
+            assert cb_parse_back(fmt, r) == .Some((neg && mag > 0, mag))
+        }
+        // Also exercise the full eval_calc_in + display path on a rotating base and preposition.
+        let r: u8 = ((i % 35) + 2).to_u8()
+        let prep = if i % 3 == 0 { "to" } else if i % 3 == 1 { "in" } else { "as" }
+        let sign = if neg { "-" } else { "" }
+        let ans = eval_calc("$sign$mag $prep base $r") ?? { assert false; return () }
+        cb_assert_clean(ans)
+        assert cb_parse_back(ans.formatted, r) == .Some((neg && mag > 0, mag))
+        if r != 10 {
+            let loc = if i % 3 == 0 { us } else if i % 3 == 1 { de } else { fr }
+            assert calc_display_answer_in(ans, loc) == ans.formatted
+        }
+    }
+}
+
+test "seeded property: bitwise algebraic laws and shift round-trips across 1024 triples (#2360)" {
+    let seed: u64 = 0xb175_2360_2027_0002
+    for i: u64 in 0..1024 {
+        let a = std.rand.splitmix_mix(seed ^ (i * 3))
+        let b = std.rand.splitmix_mix(seed ^ (i * 3 + 1))
+        let c = std.rand.splitmix_mix(seed ^ (i * 3 + 2))
+
+        // Commutativity and symbol/word parity.
+        let ab_and = cb_eval_u64("$a & $b")
+        assert ab_and == (a & b)
+        assert cb_eval_u64("$b and $a") == ab_and
+
+        let ab_or = cb_eval_u64("$a | $b")
+        assert ab_or == (a | b)
+        assert cb_eval_u64("$b or $a") == ab_or
+
+        let ab_xor = cb_eval_u64("$a xor $b")
+        assert ab_xor == (a ^ b)
+        assert cb_eval_u64("$b xor $a") == ab_xor
+
+        // Associativity.
+        assert cb_eval_u64("($a & $b) & $c") == cb_eval_u64("$a & ($b & $c)")
+        assert cb_eval_u64("($a | $b) | $c") == cb_eval_u64("$a | ($b | $c)")
+        assert cb_eval_u64("($a xor $b) xor $c") == cb_eval_u64("$a xor ($b xor $c)")
+
+        // Distributivity.
+        assert cb_eval_u64("$a & ($b | $c)") == cb_eval_u64("($a & $b) | ($a & $c)")
+        assert cb_eval_u64("$a | ($b & $c)") == cb_eval_u64("($a | $b) & ($a | $c)")
+
+        // Identities and self-inverse.
+        assert cb_eval_u64("$a xor $a") == 0
+        assert cb_eval_u64("($a xor $b) xor $b") == a
+        assert cb_eval_u64("$a & 0") == 0
+        assert cb_eval_u64("$a | 0") == a
+
+        // Shift round-trip when no high bits are lost; overflow rejection otherwise.
+        let k = c & 63
+        let safe = a >> k
+        assert cb_eval_u64("($safe << $k) >> $k") == safe
+        if k > 0 && a > (std.u64.MAX >> k) {
+            assert eval_calc("$a << $k") is .None
+        }
+
+        // Mixed-base chaining into a rotating output base 2..=36.
+        if (i & 7) == 0 {
+            let r: u8 = ((i % 35) + 2).to_u8()
+            let ah = calc_format_radix_u64(false, a, 16)
+            let bb = calc_format_radix_u64(false, b, 2)
+            let ans = eval_calc("$ah xor $bb to base $r") ?? { assert false; return () }
+            cb_assert_clean(ans)
+            assert cb_parse_back(ans.formatted, r) == .Some((false, a ^ b))
+        }
+    }
+}
+
+test "seeded fuzz: 3000 malformed, UTF-8, nested, and extreme queries never panic or leak NaN/inf/-0" {
+    let atoms: [str; 32] = [
+        "0", "-0", "1", "-1", "63", "64", "65", "255",
+        "0xFF", "0b1010", "0o77", "0x", "0x_", "1.5", "1_000", "18446744073709551615",
+        "99999999999999999999", "&", "|", "<<", ">>", "<", ">", "^",
+        "and", "or", "xor", "(", ")", "é", "日本語", "🔥",
+    ]
+    let tails: [str; 12] = [
+        "", " to base 0", " to base 1", " to base 2", " to base 7", " in base 16",
+        " as base 36", " to base 37", " to base -2", " to base 2.5", " to hex", " to binary",
+    ]
+    let (us, _) = locale_resolve("", LocaleEnv { lang: "en_US.UTF-8" })
+    let (de, _) = locale_resolve("", LocaleEnv { lang: "de_DE.UTF-8" })
+    let (fr, _) = locale_resolve("", LocaleEnv { lang: "fr_FR.UTF-8" })
+    let seed: u64 = 0xf00d_b175_2027_0003
+    let hits: u64 = 0
+    let misses: u64 = 0
+    for i: u64 in 0..3000 {
+        let h = std.rand.splitmix_mix(seed ^ i)
+        let q: str = ""
+        if i % 50 == 0 {
+            let depth = (h % 160) + 1
+            q.push(std.text.repeat("(", depth))
+            q.push(if (h & 1) == 0 { "1 << 3" } else { "0xFF & 7" })
+            q.push(std.text.repeat(")", depth))
+        } else {
+            let parts = (h % 6) + 1
+            for j: u64 in 0..parts {
+                let hj = std.rand.splitmix_mix(h ^ (j + 31))
+                q.push(atoms[hj % 32])
+                if (hj >> 8) % 2 == 0 { q.push(" ") }
+            }
+        }
+        q.push(tails[(h >> 16) % 12])
+        let fmt = if i % 3 == 0 { us } else if i % 3 == 1 { de } else { fr }
+        if eval_calc_in(q, fmt) is .Some(ans) {
+            hits = hits + 1
+            cb_assert_clean(ans)
+            let shown = calc_display_answer_in(ans, fmt)
+            assert shown.len() > 0 && !shown.contains("NaN") && !shown.contains("inf")
+        } else {
+            misses = misses + 1
+        }
+    }
+    assert hits > 0 && misses > 0 && hits + misses == 3000
+}

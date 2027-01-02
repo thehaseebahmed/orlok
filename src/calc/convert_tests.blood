@@ -151,7 +151,7 @@ test "degree signs are accepted on either side of a temperature query" {
     assert c.subtitle == "-40 °F"
 }
 
-test "exponent notation and malformed comma groups are not parsed as numbers" {
+test "overflowing exponent notation and malformed comma groups are rejected" {
     assert eval_convert("1e308 km to mm") is .None
     assert eval_convert("1,000,23 km to m") is .None
     assert conv_rejects("1e308 km to mm")
@@ -737,7 +737,7 @@ test "currency and crypto conversions accept calculator magnitude suffixes and u
     assert fx_title("10btc to usd", t, "USD") == "$1,000,000.00"
     assert fx_title("10 thb to usd", t, "USD") != "none"
     assert fx_title("35 try to usd", t, "USD") == "$1.00"
-    for bad in ["10 k usd", "10kusd", "10_ usd", "10k + $20", "$10k + $20", "$10k€", "10k km to m", "10 kwh", "10 kr"] {
+    for bad in ["10 k usd", "10kusd", "10_ usd", "10k + $20", "$10k + $20", "$10k€", "10k km to m", "10 kwh to usd", "10 kr"] {
         assert fx_title(bad, t, "USD") == "none"
     }
 }
@@ -767,7 +767,7 @@ test "slashed speed units convert as source, target, and partial target prefix w
         "60 mph to km//h", "36 km//h to m/s", "60 mph to km/h/s",
         "60 mph to /", "60 mph to /h", "60 mph to km/ h", "60 mph to km / h",
         "36 km/ to mph", "36 km/", "10 m/", "60 mph to km/2",
-        "10 Mb/s", "10 MB to Mb/s", "100 usd/eur",
+        "10 MB to Mb/s", "100 usd/eur",
         "10/2", "100 / 4", "10 km / 2", "10 km/2", "12/29",
     ] {
         assert conv_rejects(bad)

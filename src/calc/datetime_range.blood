@@ -1,0 +1,327 @@
+/// Elapsed wall-clock spans, ISO week-number date ranges, time differences between two places,
+/// and "local time" world-clock phrasing.
+namespace switchblade
+
+priv const DT_DAY_MIN: i64 = 1440
+
+/// Strip one trailing ASCII `?` and trim surrounding whitespace.
+priv fn dt_strip_question(q: str) -> str {
+    if q.len() > 0 && q.byte(q.len() - 1) == '?' {
+        std.text.trim(q[0..(q.len() - 1)])
+    } else {
+        q.clone()
+    }
+}
+
+/// Parse an entire trimmed string as a single undated, unzoned clock with a colon or meridiem.
+priv fn dt_parse_whole_clock(raw: str) -> Option<i64> {
+    let s = std.text.trim(raw)
+    if s.len() == 0 { return .None }
+    let c = dt_parse_clock(s) ?? return .None
+    if c.end != s.len() { return .None }
+    .Some(c.minutes)
+}
+
+/// Elapsed minutes from `start_min` to `end_min` (both in `0..1440`), wrapping once past midnight
+/// when `end_min < start_min`. Equal clocks return 0.
+@budget(max_heap_allocs: 0)
+priv fn dt_clock_elapsed_min(start_min: i64, end_min: i64) -> i64 {
+    if end_min < start_min { end_min + DT_DAY_MIN - start_min } else { end_min - start_min }
+}
+
+priv fn dt_split_clock_pair_on(s: str, sep: str) -> Option<(i64, i64)> {
+    let pos = std.text.find_sub_in(s, 0, s.len(), sep) ?? return .None
+    let start_min = dt_parse_whole_clock(s[0..pos]) ?? return .None
+    let end_min = dt_parse_whole_clock(s[(pos + sep.len())..s.len()]) ?? return .None
+    .Some((start_min, end_min))
+}
+
+/// Extract `(start_min, end_min)` from an undated, unzoned clock-range query such as
+/// `"9:10am to 11:35am"`, `"22:40 to 01:10"`, `"from 9am to 5pm"`, or `"time between 9am and 5pm"`.
+priv fn dt_parse_clock_span(q: str) -> Option<(i64, i64)> {
+    let clean = dt_strip_question(q)
+    if dt_suffix(clean, "time between ") is .Some(rest) {
+        return dt_split_clock_pair_on(rest, " and ")
+    }
+    if dt_suffix(clean, "hours between ") is .Some(rest) {
+        return dt_split_clock_pair_on(rest, " and ")
+    }
+    if dt_suffix(clean, "from ") is .Some(rest) {
+        let from_seps: [str; 3] = [" to ", " until ", " till "]
+        for sep in from_seps {
+            if dt_split_clock_pair_on(rest, sep) is .Some(pair) { return .Some(pair) }
+        }
+        return .None
+    }
+    let seps: [str; 5] = [" to ", " until ", " till ", "->", "–"]
+    for sep in seps {
+        if dt_split_clock_pair_on(clean, sep) is .Some(pair) { return .Some(pair) }
+    }
+    .None
+}
+
+/// Elapsed wall-clock duration between two explicit clocks, crossing midnight when the end is earlier.
+priv fn dt_eval_clock_span(q: str, fmt: LocaleFormat) -> Option<DateTimeAnswer> {
+    let (start_min, end_min) = dt_parse_clock_span(q) ?? return .None
+    let overnight = end_min < start_min
+    let elapsed = dt_clock_elapsed_min(start_min, end_min)
+    let title = if elapsed == 0 { "0m" } else { dt_duration_hm(elapsed * 60) }
+    let from_lbl = dt_clock_in(start_min, fmt)
+    let to_lbl = dt_clock_in(end_min, fmt)
+    let mins_lbl = dt_plural(elapsed, "minute", "minutes")
+    let subtitle = if elapsed == 0 {
+        "Same time  ·  $from_lbl"
+    } else if overnight {
+        "$from_lbl → $to_lbl  ·  next day  ·  $mins_lbl"
+    } else {
+        "$from_lbl → $to_lbl  ·  $mins_lbl"
+    }
+    let card = DateTimeCard {
+        left: from_lbl,
+        left_caption: if overnight { "to $to_lbl · next day" } else { "to $to_lbl" },
+        right: title.clone(),
+        right_caption: if elapsed == 0 { "Same time" } else { mins_lbl },
+        right_badge: if overnight { "+1d" } else { "" },
+    }
+    .Some(DateTimeAnswer {
+        title: title.clone(),
+        subtitle,
+        copy_text: title,
+        category: "Duration",
+        card: .Some(card),
+    })
+}
+
+/// Parse a 1- or 2-digit ISO week number in `1..=53`.
+priv fn dt_parse_week_num(s: str) -> Option<i64> {
+    let num = dt_whole_number(s) ?? return .None
+    if num.digits > 2 || num.value < 1 || num.value > 53 { return .None }
+    .Some(num.value)
+}
+
+/// Parse a `w<1..53>` token such as `"w1"`, `"w01"`, or `"w44"`.
+priv fn dt_parse_w_token(s: str) -> Option<i64> {
+    if s.len() < 2 || s.byte(0) != 'w' { return .None }
+    dt_parse_week_num(s[1..s.len()])
+}
+
+/// Parse `<week> <year>`, `<week>, <year>`, or `<week> of <year>` into `(iso_year, week)`.
+priv fn dt_parse_week_then_year(rest: str) -> Option<(i64, i64)> {
+    let words = dt_split_words(rest)
+    if words.len() == 2 {
+        let w0 = words[0]
+        let w_tok = if w0.len() > 1 && w0.byte(w0.len() - 1) == ',' { w0[0..(w0.len() - 1)] } else { w0 }
+        let wk = dt_parse_week_num(w_tok) ?? return .None
+        let yr = dt_parse_year4(words[1]) ?? return .None
+        return .Some((yr, wk))
+    }
+    if words.len() == 3 && words[1] == "of" {
+        let wk = dt_parse_week_num(words[0]) ?? return .None
+        let yr = dt_parse_year4(words[2]) ?? return .None
+        return .Some((yr, wk))
+    }
+    .None
+}
+
+/// Parse an explicit ISO week query (`"week 1 2026"`, `"week 1 of 2026"`, `"iso week 44 2026"`,
+/// `"wk 44 2026"`, `"w44 2026"`, `"2026-w01"`, `"2026 w01"`, `"2026 week 1"`) into `(iso_year, week)`.
+priv fn dt_parse_iso_week_query(q: str) -> Option<(i64, i64)> {
+    let clean = dt_strip_question(q)
+    if (clean.len() == 7 || clean.len() == 8) && clean.byte(4) == '-' && clean.byte(5) == 'w' {
+        let yr = dt_parse_year4(clean[0..4]) ?? return .None
+        let wk = dt_parse_week_num(clean[6..clean.len()]) ?? return .None
+        return .Some((yr, wk))
+    }
+    let pfxs: [str; 3] = ["iso week ", "week ", "wk "]
+    for pfx in pfxs {
+        if dt_suffix(clean, pfx) is .Some(rest) {
+            return dt_parse_week_then_year(rest)
+        }
+    }
+    let words = dt_split_words(clean)
+    if words.len() == 2 {
+        if dt_parse_w_token(words[0]) is .Some(wk) {
+            let yr = dt_parse_year4(words[1]) ?? return .None
+            return .Some((yr, wk))
+        }
+        if dt_parse_year4(words[0]) is .Some(yr) {
+            let wk = dt_parse_w_token(words[1]) ?? return .None
+            return .Some((yr, wk))
+        }
+    }
+    if words.len() == 3 && words[1] == "week" {
+        let yr = dt_parse_year4(words[0]) ?? return .None
+        let wk = dt_parse_week_num(words[2]) ?? return .None
+        return .Some((yr, wk))
+    }
+    .None
+}
+
+/// Monday and Sunday (days since 1970-01-01) for ISO 8601 `(iso_year, week)`, validated against
+/// `dt_iso_year_week` so week 53 is accepted only in genuine 53-week ISO years.
+priv fn dt_iso_week_bounds(iso_year: i64, week: i64) -> Option<(i64, i64)> {
+    if iso_year < 1 || iso_year > 9999 || week < 1 || week > 53 { return .None }
+    let week1_mon = dt_week_start(days_from_civil(iso_year, 1, 4))
+    let mon = week1_mon + (week - 1) * 7
+    let sun = mon + 6
+    if mon < dt_min_day() || sun > dt_max_day() { return .None }
+    let (got_y, got_w) = dt_iso_year_week(mon)
+    if got_y != iso_year || got_w != week { return .None }
+    .Some((mon, sun))
+}
+
+/// Format a Monday..Sunday ISO week span using the active locale date order, e.g.
+/// `"Dec 29, 2025 – Jan 4, 2026"` across years or `"Oct 26 – Nov 1, 2026"` within one year.
+priv fn dt_format_week_range(mon: i64, sun: i64, fmt: LocaleFormat) -> str {
+    let (y1, m1, d1) = civil_from_days(mon)
+    let (y2, m2, d2) = civil_from_days(sun)
+    if y1 != y2 {
+        return "${dt_card_mdy_in(mon, fmt)} – ${dt_card_mdy_in(sun, fmt)}"
+    }
+    let mn1 = month_name(m1)
+    let mn2 = month_name(m2)
+    match fmt.date_order {
+        DateOrder.Mdy => "$mn1 $d1 – $mn2 $d2, $y1"
+        DateOrder.Dmy => "$d1 $mn1 – $d2 $mn2 $y1"
+        DateOrder.Ymd => "$y1 $mn1 $d1 – $mn2 $d2"
+    }
+}
+
+/// Look up the Monday-through-Sunday date range of an ISO week number.
+priv fn dt_eval_iso_week_range(q: str, fmt: LocaleFormat) -> Option<DateTimeAnswer> {
+    let (iso_y, wk) = dt_parse_iso_week_query(q) ?? return .None
+    let (mon, sun) = dt_iso_week_bounds(iso_y, wk) ?? return .None
+    let title = dt_format_week_range(mon, sun, fmt)
+    let mon_ymd = dt_ymd(mon)
+    let sun_ymd = dt_ymd(sun)
+    let code = "${dt_pad4(iso_y)}-W${fmt_pad2(wk.to_u64())}"
+    let subtitle = "ISO week $wk of $iso_y  ·  $mon_ymd → $sun_ymd"
+    let card = DateTimeCard {
+        left: dt_card_short_date_in(mon, fmt),
+        left_caption: "$mon_ymd · $code",
+        right: dt_card_short_date_in(sun, fmt),
+        right_caption: "$sun_ymd · 7 days",
+    }
+    .Some(DateTimeAnswer {
+        title: title.clone(),
+        subtitle,
+        copy_text: title,
+        category: "Date",
+        card: .Some(card),
+    })
+}
+
+/// Split `rest` on the first occurrence of `sep` where both sides resolve to a known zone.
+/// Scanning every occurrence handles place names that contain `" and "` (e.g. Trinidad and Tobago).
+priv fn dt_split_zone_pair_on(rest: str, sep: str) -> Option<(DtZone, DtZone)> {
+    let at: u64 = 0
+    while at < rest.len() {
+        let pos = std.text.find_sub_in(rest, at, rest.len(), sep) ?? return .None
+        let lhs = std.text.trim(rest[0..pos])
+        let rhs = std.text.trim(rest[(pos + sep.len())..rest.len()])
+        if lhs.len() > 0 && rhs.len() > 0 {
+            if dt_zone(lhs) is .Some(a) {
+                if dt_zone(rhs) is .Some(b) {
+                    return .Some((a, b))
+                }
+            }
+        }
+        at = pos + sep.len()
+    }
+    .None
+}
+
+/// Parse `"time difference between <A> and <B>"` (and concise variants) into `(zone_a, zone_b)`.
+priv fn dt_parse_time_diff_zones(q: str) -> Option<(DtZone, DtZone)> {
+    let clean = dt_strip_question(q)
+    let between_pfxs: [str; 6] = [
+        "time difference between ",
+        "time diff between ",
+        "what is the time difference between ",
+        "what's the time difference between ",
+        "what’s the time difference between ",
+        "whats the time difference between ",
+    ]
+    for pfx in between_pfxs {
+        if dt_suffix(clean, pfx) is .Some(rest) {
+            return dt_split_zone_pair_on(rest, " and ")
+        }
+    }
+    if dt_suffix(clean, "time difference from ") is .Some(rest) {
+        return dt_split_zone_pair_on(rest, " to ")
+    }
+    if dt_suffix(clean, "time diff from ") is .Some(rest) {
+        return dt_split_zone_pair_on(rest, " to ")
+    }
+    let bare_pfxs: [str; 2] = ["time difference ", "time diff "]
+    let bare_seps: [str; 3] = [" and ", " vs ", " to "]
+    for pfx in bare_pfxs {
+        if dt_suffix(clean, pfx) is .Some(rest) {
+            for sep in bare_seps {
+                if dt_split_zone_pair_on(rest, sep) is .Some(pair) { return .Some(pair) }
+            }
+            return .None
+        }
+    }
+    .None
+}
+
+/// Current signed time difference between two places at `now_s`, honoring each zone's DST rule.
+priv fn dt_eval_time_diff(q: str, now_s: i64, fmt: LocaleFormat) -> Option<DateTimeAnswer> {
+    let (a, b) = dt_parse_time_diff_zones(q) ?? return .None
+    let a_off = dt_offset_at(a, now_s)
+    let b_off = dt_offset_at(b, now_s)
+    let gap = a_off - b_off
+    let title = if gap > 0 {
+        "${a.name} is ${dt_duration_hm(gap)} ahead of ${b.name}"
+    } else if gap < 0 {
+        "${a.name} is ${dt_duration_hm(gap)} behind ${b.name}"
+    } else if a.name == b.name {
+        "Same time in ${a.name}"
+    } else {
+        "${a.name} and ${b.name} are on the same time"
+    }
+    let a_clock = dt_clock_in(dt_floor_mod(now_s + a_off, DT_DAY_S) / 60, fmt)
+    let b_clock = dt_clock_in(dt_floor_mod(now_s + b_off, DT_DAY_S) / 60, fmt)
+    let subtitle = "${a.name} $a_clock (${dt_utc_label(a_off)})  ·  ${b.name} $b_clock (${dt_utc_label(b_off)})"
+    .Some(DateTimeAnswer {
+        title: title.clone(),
+        subtitle,
+        copy_text: title,
+        category: "Time Zone",
+    })
+}
+
+/// Extract the place name from `"<place> local time"`, `"local time in <place>"`, and
+/// `"current local time in <place>"` queries.
+priv fn dt_local_world_clock_place(q: str) -> Option<str> {
+    let clean = dt_strip_question(q)
+    let pfxs: [str; 6] = [
+        "local time in ",
+        "current local time in ",
+        "what is the local time in ",
+        "what's the local time in ",
+        "what’s the local time in ",
+        "whats the local time in ",
+    ]
+    for pfx in pfxs {
+        if dt_suffix(clean, pfx) is .Some(rest) {
+            let p = std.text.trim(rest)
+            if p.len() > 0 && p.byte(p.len() - 1) != '?' { return .Some(p) }
+            return .None
+        }
+    }
+    let sfx = " local time"
+    if clean.len() > sfx.len() && std.text.ends_with(clean, sfx) {
+        let p = std.text.trim(clean[0..(clean.len() - sfx.len())])
+        if p.len() > 0 && p.byte(p.len() - 1) != '?' { return .Some(p) }
+    }
+    .None
+}
+
+/// Delegate `"local time"` world-clock queries to `dt_eval_world_clock` so they stay identical to
+/// `"time in <place>"`.
+priv fn dt_eval_local_world_clock(q: str, now_s: i64, local_offset_s: i64, fmt: LocaleFormat) -> Option<DateTimeAnswer> {
+    let place = dt_local_world_clock_place(q) ?? return .None
+    dt_eval_world_clock("time in $place", now_s, local_offset_s, fmt)
+}

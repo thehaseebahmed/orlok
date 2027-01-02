@@ -1,0 +1,329 @@
+/// Function lookup, unary evaluation, bounded `round(value, places)`, `hypot(x, y)`, `gcd(...)`,
+/// and variadic aggregate functions (`min`, `max`, `sum`, `avg`/`average`/`mean`, `median`)
+/// for the inline calculator.
+namespace switchblade
+
+/// Maximum decimal places accepted by two-argument `round(value, places)`, matching
+/// `format_calc_number`'s fractional display cap.
+priv const CALC_MAX_ROUND_PLACES: f64 = 10.0
+
+/// Smallest binary64 magnitude (2^52) where every finite value is already an exact integer.
+priv const CALC_F64_INT_MIN: f64 = 4503599627370496.0
+
+/// Threshold (2^28) above which `asinh`/`acosh` switch to `ln(x) + ln(2)` without squaring overflow.
+priv const CALC_HYP_BIG: f64 = 268435456.0
+
+/// Threshold (2^-28) below which `asinh(x)` and `atanh(x)` equal `x` to better than half a ULP.
+priv const CALC_HYP_TINY: f64 = 3.7252902984619140625e-9
+
+/// True for variadic aggregate functions shared with unit-bearing aggregates in `convert_agg.blood`.
+/// Keep `Gcd` and `Hypot` out of this predicate so `convert_agg` never treats them as unit sums.
+@budget(max_heap_allocs: 0)
+priv fn calc_fn_is_variadic(kind: CalcFn) -> bool {
+    kind is CalcFn.Min | CalcFn.Max | CalcFn.Sum | CalcFn.Avg | CalcFn.Median
+}
+
+/// True for functions whose top-level commas always separate arguments rather than decimals.
+/// `Round` stays excluded so single-argument decimal commas like `round(3,5)` keep parsing as `3.5`.
+@budget(max_heap_allocs: 0)
+priv fn calc_fn_uses_arg_commas(kind: CalcFn) -> bool {
+    calc_fn_is_variadic(kind) || kind is CalcFn.Gcd | CalcFn.Hypot
+}
+
+@budget(max_heap_allocs: 0)
+priv fn calc_fn_from_word(w: str) -> Option<CalcFn> {
+    if w.eq_ignore_ascii_case("sqrt") { .Some(CalcFn.Sqrt) }
+    else if w.eq_ignore_ascii_case("cbrt") { .Some(CalcFn.Cbrt) }
+    else if w.eq_ignore_ascii_case("abs") { .Some(CalcFn.Abs) }
+    else if w.eq_ignore_ascii_case("sin") { .Some(CalcFn.Sin) }
+    else if w.eq_ignore_ascii_case("cos") { .Some(CalcFn.Cos) }
+    else if w.eq_ignore_ascii_case("tan") { .Some(CalcFn.Tan) }
+    else if w.eq_ignore_ascii_case("asin") { .Some(CalcFn.Asin) }
+    else if w.eq_ignore_ascii_case("acos") { .Some(CalcFn.Acos) }
+    else if w.eq_ignore_ascii_case("atan") { .Some(CalcFn.Atan) }
+    else if w.eq_ignore_ascii_case("sinh") { .Some(CalcFn.Sinh) }
+    else if w.eq_ignore_ascii_case("cosh") { .Some(CalcFn.Cosh) }
+    else if w.eq_ignore_ascii_case("tanh") { .Some(CalcFn.Tanh) }
+    else if w.eq_ignore_ascii_case("asinh") { .Some(CalcFn.Asinh) }
+    else if w.eq_ignore_ascii_case("acosh") { .Some(CalcFn.Acosh) }
+    else if w.eq_ignore_ascii_case("atanh") { .Some(CalcFn.Atanh) }
+    else if w.eq_ignore_ascii_case("log") || w.eq_ignore_ascii_case("log10") { .Some(CalcFn.Log10) }
+    else if w.eq_ignore_ascii_case("log2") { .Some(CalcFn.Log2) }
+    else if w.eq_ignore_ascii_case("ln") { .Some(CalcFn.Ln) }
+    else if w.eq_ignore_ascii_case("exp") { .Some(CalcFn.Exp) }
+    else if w.eq_ignore_ascii_case("floor") { .Some(CalcFn.Floor) }
+    else if w.eq_ignore_ascii_case("ceil") { .Some(CalcFn.Ceil) }
+    else if w.eq_ignore_ascii_case("round") { .Some(CalcFn.Round) }
+    else if w.eq_ignore_ascii_case("fact") { .Some(CalcFn.Fact) }
+    else if w.eq_ignore_ascii_case("min") { .Some(CalcFn.Min) }
+    else if w.eq_ignore_ascii_case("max") { .Some(CalcFn.Max) }
+    else if w.eq_ignore_ascii_case("sum") { .Some(CalcFn.Sum) }
+    else if w.eq_ignore_ascii_case("avg") || w.eq_ignore_ascii_case("average") || w.eq_ignore_ascii_case("mean") { .Some(CalcFn.Avg) }
+    else if w.eq_ignore_ascii_case("median") { .Some(CalcFn.Median) }
+    else if w.eq_ignore_ascii_case("gcd") { .Some(CalcFn.Gcd) }
+    else if w.eq_ignore_ascii_case("hypot") { .Some(CalcFn.Hypot) }
+    else { .None }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn calc_apply_fn(kind: CalcFn, x: f64) -> Option<f64> {
+    if !is_finite_f64(x) { return .None }
+    let out: f64 = match kind {
+        CalcFn.Sqrt => if x < 0.0 { return .None } else { x.sqrt() },
+        CalcFn.Cbrt => std.f64.cbrt(x),
+        CalcFn.Abs => x.abs(),
+        CalcFn.Sin => calc_snap_zero(std.f64.sin(x), std.num.min(x.abs(), 1000000.0)),
+        CalcFn.Cos => calc_snap_zero(std.f64.cos(x), std.num.min(x.abs(), 1000000.0)),
+        CalcFn.Tan => {
+            let sc = std.num.min(x.abs(), 1000000.0)
+            let c = calc_snap_zero(std.f64.cos(x), sc)
+            if c == 0.0 { return .None }
+            let s = calc_snap_zero(std.f64.sin(x), sc)
+            if s == 0.0 { 0.0 } else { s / c }
+        },
+        CalcFn.Asin => if x < -1.0 || x > 1.0 { return .None } else { std.f64.atan2(x, ((1.0 - x) * (1.0 + x)).sqrt()) },
+        CalcFn.Acos => if x < -1.0 || x > 1.0 { return .None } else { std.f64.atan2(((1.0 - x) * (1.0 + x)).sqrt(), x) },
+        CalcFn.Atan => std.f64.atan2(x, 1.0),
+        CalcFn.Sinh => std.f64.sinh(x),
+        CalcFn.Cosh => std.f64.cosh(x),
+        CalcFn.Tanh => std.f64.tanh(x),
+        CalcFn.Asinh => calc_asinh(x),
+        CalcFn.Acosh => calc_acosh(x) ?? return .None,
+        CalcFn.Atanh => calc_atanh(x) ?? return .None,
+        CalcFn.Deg => x * (180.0 / CALC_PI),
+        CalcFn.Rad => x * (CALC_PI / 180.0),
+        CalcFn.Ln => if x <= 0.0 { return .None } else { std.f64.ln(x) },
+        CalcFn.Log2 => {
+            if x <= 0.0 { return .None }
+            let bits = x.to_bits()
+            let exp_bits = (bits >> 52) & 2047
+            if exp_bits > 0 && (bits & 0x000f_ffff_ffff_ffff) == 0 { (exp_bits.to_i64() - 1023).to_f64() }
+            else { std.f64.ln(x) / CALC_LN2 }
+        },
+        CalcFn.Log10 => {
+            if x <= 0.0 { return .None }
+            let raw = std.f64.ln(x) / CALC_LN10
+            let r = std.f64.round(raw)
+            if r >= -22.0 && r <= 22.0 && pow_f64(10.0, r) == x { r } else { raw }
+        },
+        CalcFn.Exp => std.f64.exp(x),
+        CalcFn.Floor => std.f64.floor(x),
+        CalcFn.Ceil => std.f64.ceil(x),
+        CalcFn.Round => std.f64.round(x),
+        CalcFn.Fact => calc_factorial(x) ?? return .None,
+        CalcFn.Min | CalcFn.Max | CalcFn.Sum | CalcFn.Avg | CalcFn.Median | CalcFn.Gcd | CalcFn.Hypot => return .None,
+    }
+    if is_finite_f64(out) { .Some(calc_clean_zero(out)) } else { .None }
+}
+
+/// Inverse hyperbolic sine, avoiding cancellation for negative or tiny `x` and overflow for huge `x`.
+@budget(max_heap_allocs: 0)
+priv fn calc_asinh(x: f64) -> f64 {
+    let ax = x.abs()
+    let y = if ax < CALC_HYP_TINY {
+        ax
+    } else if ax <= 2.0 {
+        let t = ax * ax
+        std.f64.log1p(ax + t / (1.0 + (1.0 + t).sqrt()))
+    } else if ax < CALC_HYP_BIG {
+        std.f64.ln(2.0 * ax + 1.0 / ((ax * ax + 1.0).sqrt() + ax))
+    } else {
+        std.f64.ln(ax) + CALC_LN2
+    }
+    if x < 0.0 { -y } else { y }
+}
+
+/// Inverse hyperbolic cosine on `[1, inf)`, avoiding cancellation near `1` and overflow for huge `x`.
+@budget(max_heap_allocs: 0)
+priv fn calc_acosh(x: f64) -> Option<f64> {
+    if x < 1.0 { return .None }
+    if x == 1.0 { return .Some(0.0) }
+    let y = if x <= 2.0 {
+        let t = x - 1.0
+        std.f64.log1p(t + (2.0 * t + t * t).sqrt())
+    } else if x < CALC_HYP_BIG {
+        std.f64.ln(2.0 * x - 1.0 / (x + (x * x - 1.0).sqrt()))
+    } else {
+        std.f64.ln(x) + CALC_LN2
+    }
+    .Some(y)
+}
+
+/// Inverse hyperbolic tangent on `(-1, 1)`, avoiding cancellation near `0`.
+@budget(max_heap_allocs: 0)
+priv fn calc_atanh(x: f64) -> Option<f64> {
+    let ax = x.abs()
+    if ax >= 1.0 { return .None }
+    let y = if ax < CALC_HYP_TINY {
+        ax
+    } else if ax < 0.5 {
+        let t = ax + ax
+        0.5 * std.f64.log1p(t + t * ax / (1.0 - ax))
+    } else {
+        0.5 * std.f64.log1p((ax + ax) / (1.0 - ax))
+    }
+    .Some(if x < 0.0 { -y } else { y })
+}
+
+/// Overflow- and underflow-safe Euclidean distance `sqrt(x^2 + y^2)` via `std.f64.hypot`.
+@budget(max_heap_allocs: 0)
+priv fn calc_hypot(x: f64, y: f64) -> Option<f64> {
+    if !is_finite_f64(x) || !is_finite_f64(y) { return .None }
+    let out = std.f64.hypot(x, y)
+    if is_finite_f64(out) { .Some(calc_clean_zero(out)) } else { .None }
+}
+
+/// Extract `|v|` as `u64` only when `v` is a finite integer inside binary64's exact consecutive
+/// range (`|v| <= 2^53 - 1`), so rounded literals like `2^53 + 1` are never accepted silently.
+@budget(max_heap_allocs: 0)
+priv fn calc_exact_int_mag(v: f64) -> Option<u64> {
+    if !is_finite_f64(v) || v != trunc_f64(v) || v.abs() > CALC_MAX_SAFE_INT_F64 { return .None }
+    .Some(v.abs().to_u64())
+}
+
+/// Parse two or more exact-integer arguments and closing `)` for `gcd(...)`, reducing magnitudes
+/// with `rat_gcd`. `p.pos` must point right after the opening `(`.
+priv fn calc_parse_gcd(mut p: CalcParser) -> Option<f64> {
+    let first = parse_expr(mut p) ?? return .None
+    let acc = calc_exact_int_mag(first) ?? return .None
+    let count: u64 = 1
+    while p.pos < p.tokens.len() && p.tokens[p.pos] is CalcTok.Comma {
+        p.pos = p.pos + 1
+        let nxt = parse_expr(mut p) ?? return .None
+        let mag = calc_exact_int_mag(nxt) ?? return .None
+        acc = rat_gcd(acc, mag)
+        count = count + 1
+    }
+    if count < 2 || p.pos >= p.tokens.len() || !(p.tokens[p.pos] is CalcTok.Close) { return .None }
+    p.pos = p.pos + 1
+    .Some(acc.to_f64())
+}
+
+/// Round `x` to an integer number of decimal `places` in `-10..=10`, keeping `std.f64.round`'s
+/// half-away-from-zero tie rule. Negative `places` round to tens, hundreds, and so on by dividing
+/// by `10^|places|`, rounding, and multiplying back without overflowing near the binary64 ceiling.
+@budget(max_heap_allocs: 0)
+priv fn calc_round_places(x: f64, places: f64) -> Option<f64> {
+    if !is_finite_f64(x) || !is_finite_f64(places) { return .None }
+    if places != trunc_f64(places) || places < -CALC_MAX_ROUND_PLACES || places > CALC_MAX_ROUND_PLACES { return .None }
+    if places == 0.0 {
+        let r = std.f64.round(x)
+        return if is_finite_f64(r) { .Some(if r == 0.0 { 0.0 } else { r }) } else { .None }
+    }
+    if places < 0.0 {
+        let k = (-places).to_u64()
+        let factor = pow_u64(10.0, k)
+        // Once |x| / 10^k >= 2^52, rounding the quotient is a no-op; returning x avoids 1-ULP drift and overflow.
+        if x.abs() >= CALC_F64_INT_MIN * factor { return .Some(x) }
+        let out = std.f64.round(x / factor) * factor
+        if !is_finite_f64(out) { return .None }
+        return .Some(if out == 0.0 { 0.0 } else { out })
+    }
+    let k = places.to_u64()
+    if x.abs() >= CALC_F64_INT_MIN { return .Some(x) }
+    let factor = pow_u64(10.0, k)
+    let scaled = x * factor
+    if !is_finite_f64(scaled) { return .None }
+    let rounded = calc_round_half_up_nonneg(scaled.abs())
+    let out = (if scaled < 0.0 { -rounded } else { rounded }) / factor
+    if !is_finite_f64(out) { return .None }
+    .Some(if out == 0.0 { 0.0 } else { out })
+}
+
+/// Median of a non-empty slice of finite values, sorting in place and averaging the middle pair
+/// for even counts without overflowing near the binary64 ceiling.
+priv fn calc_median(mut vals: Vec<f64>) -> Option<f64> {
+    let n = vals.len()
+    if n == 0 { return .None }
+    vals.sort_by(|a: f64, b: f64| -> Ordering {
+        if a < b { Ordering.Less } else if a > b { Ordering.Greater } else { Ordering.Equal }
+    })
+    let mid = n / 2
+    if n % 2 == 1 {
+        let v = vals[mid]
+        return .Some(if v == 0.0 { 0.0 } else { v })
+    }
+    let lo = vals[mid - 1]
+    let hi = vals[mid]
+    let pair = lo + hi
+    let out = if is_finite_f64(pair) { pair * 0.5 } else { lo * 0.5 + hi * 0.5 }
+    if is_finite_f64(out) { .Some(if out == 0.0 { 0.0 } else { out }) } else { .None }
+}
+
+/// Parse the comma-separated argument list and closing `)` for a variadic calculator function.
+/// `p.pos` must point right after the opening `(`.
+priv fn calc_parse_variadic(mut p: CalcParser, fk: CalcFn) -> Option<f64> {
+    let first: f64 = parse_expr(mut p) ?? return .None
+    if !is_finite_f64(first) { return .None }
+    let is_median = fk is CalcFn.Median
+    let vals: Vec<f64> = []
+    if is_median { vals.push(first) }
+    let acc: f64 = first
+    let scale: f64 = first.abs()
+    let count: u64 = 1
+    while p.pos < p.tokens.len() && p.tokens[p.pos] is CalcTok.Comma {
+        p.pos = p.pos + 1
+        let nxt: f64 = parse_expr(mut p) ?? return .None
+        if !is_finite_f64(nxt) { return .None }
+        if is_median {
+            vals.push(nxt)
+        } else if fk is CalcFn.Min {
+            acc = std.num.min(acc, nxt)
+        } else if fk is CalcFn.Max {
+            acc = std.num.max(acc, nxt)
+        } else {
+            scale = std.num.max(scale, nxt.abs())
+            let next = acc + nxt
+            if !is_finite_f64(next) { return .None }
+            acc = calc_snap_zero(next, scale)
+            if acc == 0.0 { scale = 0.0 }
+        }
+        count = count + 1
+    }
+    let min_args: u64 = if fk is CalcFn.Min || fk is CalcFn.Max { 2 } else { 1 }
+    if count < min_args || p.pos >= p.tokens.len() || !(p.tokens[p.pos] is CalcTok.Close) { return .None }
+    p.pos = p.pos + 1
+    if is_median { return calc_median(mut vals) }
+    if fk is CalcFn.Avg {
+        let out = acc / count.to_f64()
+        return if is_finite_f64(out) { .Some(if out == 0.0 { 0.0 } else { out }) } else { .None }
+    }
+    .Some(if acc == 0.0 { 0.0 } else { acc })
+}
+
+/// Parse a parenthesized function call starting at the `CalcTok.Func` token.
+priv fn calc_parse_fn_call(mut p: CalcParser, fk: CalcFn) -> Option<CalcVal> {
+    p.pos = p.pos + 2
+    if fk is CalcFn.Gcd {
+        let out = calc_parse_gcd(mut p) ?? return .None
+        return .Some(CalcVal { value: out, from_pct: false })
+    }
+    if calc_fn_is_variadic(fk) {
+        let out = calc_parse_variadic(mut p, fk) ?? return .None
+        return .Some(CalcVal { value: out, from_pct: false })
+    }
+    let arg: f64 = parse_expr(mut p) ?? return .None
+    if fk is CalcFn.Hypot {
+        if p.pos >= p.tokens.len() || !(p.tokens[p.pos] is CalcTok.Comma) { return .None }
+        p.pos = p.pos + 1
+        let rhs: f64 = parse_expr(mut p) ?? return .None
+        if p.pos >= p.tokens.len() || !(p.tokens[p.pos] is CalcTok.Close) { return .None }
+        p.pos = p.pos + 1
+        let out = calc_hypot(arg, rhs) ?? return .None
+        return .Some(CalcVal { value: out, from_pct: false })
+    }
+    if fk is CalcFn.Round && p.pos < p.tokens.len() && p.tokens[p.pos] is CalcTok.Comma {
+        p.pos = p.pos + 1
+        let places: f64 = parse_expr(mut p) ?? return .None
+        if p.pos >= p.tokens.len() || !(p.tokens[p.pos] is CalcTok.Close) { return .None }
+        p.pos = p.pos + 1
+        let out = calc_round_places(arg, places) ?? return .None
+        return .Some(CalcVal { value: out, from_pct: false })
+    }
+    if p.pos < p.tokens.len() && p.tokens[p.pos] is CalcTok.Close {
+        p.pos = p.pos + 1
+        let out = calc_apply_fn(fk, arg) ?? return .None
+        return .Some(CalcVal { value: out, from_pct: false })
+    }
+    .None
+}

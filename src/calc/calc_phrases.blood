@@ -1,0 +1,426 @@
+/// Phrase evaluators for the inline calculator: exact fractions and mixed numbers, rounding to the
+/// nearest increment, tip/discount bill splitting, and compound interest.
+namespace switchblade
+
+/// Largest non-negative amount whose rounded cent count (`amount * 100`) stays strictly inside
+/// binary64's exact consecutive-integer range (`2^53 - 1`).
+priv const CALC_MAX_EXACT_CENTS_AMOUNT: f64 = 90_000_000_000_000.0
+
+
+
+@derive(Eq, Copy)
+priv enum CalcFracMode { Fraction, Improper, Mixed }
+
+/// Normalize `-0.0` to `+0.0` so callers never observe a negative-zero `raw_value`.
+@budget(max_heap_allocs: 0)
+priv fn calc_clean_zero(v: f64) -> f64 {
+    if v == 0.0 { 0.0 } else { v }
+}
+
+/// Round a non-negative finite `x < 2^52` half-away-from-zero, snapping values within a few ULPs
+/// below a `.5` boundary up so decimal ties like `1.005 * 100` do not round down.
+@budget(max_heap_allocs: 0)
+priv fn calc_round_half_up_nonneg(x: f64) -> f64 {
+    if x >= CALC_F64_INT_MIN { return x }
+    let fl = std.f64.floor(x)
+    let frac = x - fl
+    let tol = std.num.max(1.0, x) * CALC_ZERO_EPS
+    if frac >= 0.5 || (tol < 0.001 && frac + tol >= 0.5) { fl + 1.0 } else { fl }
+}
+
+/// Find the last occurrence of an ASCII-leading `needle` in `s`.
+priv fn calc_find_last_sub(s: str, needle: str) -> Option<u64> {
+    let found: Option<u64> = .None
+    let at: u64 = 0
+    while std.text.find_sub_in(s, at, s.len(), needle) is .Some(pos) {
+        found = .Some(pos)
+        at = pos + 1
+    }
+    found
+}
+
+/// Match a leading currency symbol (ASCII case-insensitive), returning `(canonical_symbol, byte_len)`.
+/// Every multi-byte symbol is matched with `starts_with` so slicing at `byte_len` stays UTF-8 aligned.
+@budget(max_heap_allocs: 0)
+priv fn calc_match_currency_prefix(s: str) -> Option<(str, u64)> {
+    if s.len() == 0 { return .None }
+    let b0 = s.byte(0)
+    if b0 == '$' { return .Some(("$", 1)) }
+    if (b0 == 'r' || b0 == 'R') && s.len() >= 2 && s.byte(1) == '$' { return .Some(("R$", 2)) }
+    if b0 < 0x80 { return .None }
+    if std.text.starts_with(s, "€") { .Some(("€", 3)) }
+    else if std.text.starts_with(s, "£") { .Some(("£", 2)) }
+    else if std.text.starts_with(s, "¥") { .Some(("¥", 2)) }
+    else if std.text.starts_with(s, "₹") { .Some(("₹", 3)) }
+    else if std.text.starts_with(s, "₩") { .Some(("₩", 3)) }
+    else if std.text.starts_with(s, "₦") { .Some(("₦", 3)) }
+    else { .None }
+}
+
+/// Parse a non-negative amount with an optional single leading currency symbol (no FX lookup).
+/// Rejects doubled symbols (`$$60`, `$€60`), percentages, negative values, and non-finite inputs.
+priv fn calc_parse_money(raw: str, style: NumberStyle) -> Option<(str, f64)> {
+    let s = std.text.trim(raw)
+    if s.len() == 0 { return .None }
+    let (sym, start): (str, u64) = match calc_match_currency_prefix(s) {
+        .Some((disp, n)) => (disp, n),
+        .None => ("", 0),
+    }
+    let rest = std.text.trim(s[start..s.len()])
+    if rest.len() == 0 || calc_match_currency_prefix(rest) is .Some { return .None }
+    let cv = calc_eval_sub(rest, true, style) ?? return .None
+    if cv.from_pct || cv.from_angle || !is_finite_f64(cv.value) || cv.value < 0.0 { return .None }
+    .Some((sym, calc_clean_zero(cv.value)))
+}
+
+/// Parse a non-negative percentage rate ending with `%`, ` percent`, or ` percentage`.
+priv fn calc_parse_pct_rate(raw: str, style: NumberStyle) -> Option<f64> {
+    let s = std.text.trim(raw)
+    let end = calc_strip_pct_suffix(s, s.len()) ?? return .None
+    let cv = calc_eval_sub(s[0..end], true, style) ?? return .None
+    if cv.from_pct || cv.from_angle || !is_finite_f64(cv.value) || cv.value < 0.0 { return .None }
+    .Some(calc_clean_zero(cv.value))
+}
+
+/// Parse a strict ASCII unsigned integer (digits only, no sign, dot, or grouping), returning `None`
+/// on empty input, non-digits, or `u64` overflow.
+@budget(max_heap_allocs: 0)
+priv fn calc_parse_ascii_u64(s: str) -> Option<u64> {
+    if s.len() == 0 { return .None }
+    let acc: u64 = 0
+    for i: u64 in 0..s.len() {
+        let b = s.byte(i)
+        if !std.text.is_ascii_digit(b) { return .None }
+        let d = (b - '0').to_u64()
+        if acc > (std.u64.MAX - d) / 10 { return .None }
+        acc = acc * 10 + d
+    }
+    .Some(acc)
+}
+
+/// Format an exact integer cent count as a plain ungrouped 2-decimal string (`7080` -> `"70.80"`).
+priv fn calc_format_cents(sym: str, cents: u64) -> str {
+    let whole = cents / 100
+    let rem = cents % 100
+    "$sym$whole.${fmt_pad2(rem)}"
+}
+
+/// Format a non-negative finite money value with 2 decimal places when exact in cents, falling back
+/// to `format_calc_number` above `CALC_MAX_EXACT_CENTS_AMOUNT`.
+priv fn calc_format_money(sym: str, value: f64) -> str {
+    let v = calc_clean_zero(value)
+    if v <= CALC_MAX_EXACT_CENTS_AMOUNT {
+        let cents = calc_round_half_up_nonneg(v * 100.0).to_u64()
+        return calc_format_cents(sym, cents)
+    }
+    "$sym${format_calc_number(v)}"
+}
+
+/// Format a currency-prefixed or `each`-suffixed calculator answer using `style`'s separators,
+/// leaving every other string untouched.
+priv fn calc_display_money_in(formatted: str, style: NumberStyle) -> str {
+    let (sym, start): (str, u64) = match calc_match_currency_prefix(formatted) {
+        .Some((disp, n)) => (disp, n),
+        .None => ("", 0),
+    }
+    let body = formatted[start..formatted.len()]
+    let each_at = std.text.find_sub_in(body, 0, body.len(), " each")
+    let num_end = match each_at {
+        .Some(pos) => pos,
+        .None => body.len(),
+    }
+    if sym.len() == 0 && each_at is .None { return formatted.clone() }
+    let num = body[0..num_end]
+    if !calc_is_plain_decimal(num) { return formatted.clone() }
+    let grouped = locale_group_number(num, style)
+    let tail = body[num_end..body.len()]
+    if tail.len() == 0 { return "$sym$grouped" }
+    if tail == " each" { return "$sym$grouped each" }
+    if tail.len() > 14 && std.text.starts_with(tail, " each (+") && tail.ends_with(" left)") {
+        let inner = tail[8..(tail.len() - 6)]
+        let (rsym, rstart): (str, u64) = match calc_match_currency_prefix(inner) {
+            .Some((disp, n)) => (disp, n),
+            .None => ("", 0),
+        }
+        let rnum = inner[rstart..inner.len()]
+        if calc_is_plain_decimal(rnum) {
+            return "$sym$grouped each (+$rsym${locale_group_number(rnum, style)} left)"
+        }
+    }
+    formatted.clone()
+}
+
+// --- #2339: Fractions, improper fractions, and mixed numbers -----------------------------------
+
+priv const CALC_FRAC_SUFFIXES: [(str, CalcFracMode); 17] = [
+    (" as an improper fraction", CalcFracMode.Improper),
+    (" as improper fraction", CalcFracMode.Improper),
+    (" to improper fraction", CalcFracMode.Improper),
+    (" as a mixed fraction", CalcFracMode.Mixed),
+    (" as mixed fraction", CalcFracMode.Mixed),
+    (" to mixed fraction", CalcFracMode.Mixed),
+    (" as a mixed number", CalcFracMode.Mixed),
+    (" as mixed number", CalcFracMode.Mixed),
+    (" to mixed number", CalcFracMode.Mixed),
+    (" as a fraction", CalcFracMode.Fraction),
+    (" as fraction", CalcFracMode.Fraction),
+    (" to fraction", CalcFracMode.Fraction),
+    (" in fraction", CalcFracMode.Fraction),
+    (" as improper", CalcFracMode.Improper),
+    (" to improper", CalcFracMode.Improper),
+    (" as mixed", CalcFracMode.Mixed),
+    (" to mixed", CalcFracMode.Mixed),
+]
+
+priv fn calc_format_rat(r: CalcRat, mode: CalcFracMode) -> str {
+    if r.num == 0 { return "0" }
+    let sign = if r.neg { "-" } else { "" }
+    if r.den == 1 { return "$sign${r.num}" }
+    if mode is CalcFracMode.Mixed && r.num > r.den {
+        let whole = r.num / r.den
+        let rem = r.num % r.den
+        return "$sign$whole $rem/${r.den}"
+    }
+    "$sign${r.num}/${r.den}"
+}
+
+priv fn calc_eval_fraction(trimmed: str, sq: str, style: NumberStyle) -> Option<CalcAnswer> {
+    if sq.len() < 10 { return .None }
+    let last = sq.byte(sq.len() - 1)
+    if last != 'n' && last != 'r' && last != 'd' { return .None }
+    for (sfx, mode) in CALC_FRAC_SUFFIXES {
+        if sq.len() > sfx.len() && sq.ends_with(sfx) {
+            let lhs = sq[0..(sq.len() - sfx.len())]
+            let r = calc_eval_rat(lhs, style) ?? return .None
+            return .Some(CalcAnswer { expr: trimmed.clone(), formatted: calc_format_rat(r, mode), raw_value: rat_to_f64(r) })
+        }
+    }
+    .None
+}
+
+// --- #2345: Round to the nearest increment -----------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn calc_named_step(word: str) -> Option<CalcRat> {
+    match word {
+        "half" => .Some(CalcRat { neg: false, num: 1, den: 2 }),
+        "quarter" => .Some(CalcRat { neg: false, num: 1, den: 4 }),
+        "third" => .Some(CalcRat { neg: false, num: 1, den: 3 }),
+        "eighth" => .Some(CalcRat { neg: false, num: 1, den: 8 }),
+        "sixteenth" => .Some(CalcRat { neg: false, num: 1, den: 16 }),
+        "tenth" => .Some(CalcRat { neg: false, num: 1, den: 10 }),
+        "hundredth" => .Some(CalcRat { neg: false, num: 1, den: 100 }),
+        "thousandth" => .Some(CalcRat { neg: false, num: 1, den: 1000 }),
+        "whole" | "integer" | "one" => .Some(CalcRat { neg: false, num: 1, den: 1 }),
+        "ten" => .Some(CalcRat { neg: false, num: 10, den: 1 }),
+        "hundred" => .Some(CalcRat { neg: false, num: 100, den: 1 }),
+        "thousand" => .Some(CalcRat { neg: false, num: 1000, den: 1 }),
+        _ => .None,
+    }
+}
+
+/// Parse a standalone positive finite numeric literal (with optional exponent or magnitude suffix).
+priv fn calc_parse_pos_literal(s: str, style: NumberStyle) -> Option<f64> {
+    let sub = std.text.trim(s)
+    if sub.len() == 0 { return .None }
+    let start: u64 = if sub.byte(0) == '+' { 1 } else { 0 }
+    let span = calc_scan_decimal_in(sub, start, true, true, style) ?? return .None
+    let exp_end = calc_scan_exp(sub, span.end)
+    let (exp10, end): (u64, u64) = if exp_end > span.end { (0, exp_end) } else { calc_scan_mag_suffix(sub, span.end) }
+    if end != sub.len() { return .None }
+    let v = calc_parse_span(sub, start, span, exp_end, exp10) ?? return .None
+    if is_finite_f64(v) && v > 0.0 { .Some(v) } else { .None }
+}
+
+/// Round exact rational `x` to the nearest multiple of positive exact rational `step`,
+/// breaking ties half-away-from-zero with zero floating-point drift.
+@budget(max_heap_allocs: 0)
+priv fn rat_round_to_step(x: CalcRat, step: CalcRat) -> Option<CalcRat> {
+    if step.neg || step.num == 0 { return .None }
+    let q = rat_div(x, step) ?? return .None
+    let whole = q.num / q.den
+    let rem = q.num % q.den
+    // `rem >= q.den - rem` tests `2 * rem >= q.den` without overflowing `u64`.
+    let rounded = if rem >= q.den - rem { rat_add_u64(whole, 1) ?? return .None } else { whole }
+    if rounded == 0 { return .Some(CalcRat { neg: false, num: 0, den: 1 }) }
+    rat_mul(CalcRat { neg: q.neg, num: rounded, den: 1 }, step)
+}
+
+priv fn calc_eval_nearest(trimmed: str, sq: str, style: NumberStyle) -> Option<CalcAnswer> {
+    let (lhs_end, rhs_start): (u64, u64) = match (calc_find_last_sub(sq, " to the nearest "), calc_find_last_sub(sq, " to nearest ")) {
+        (.Some(a), .Some(b)) => if a >= b { (a, a + 16) } else { (b, b + 12) },
+        (.Some(a), .None) => (a, a + 16),
+        (.None, .Some(b)) => (b, b + 12),
+        (.None, .None) => return .None,
+    }
+    let lhs_raw = sq[0..lhs_end]
+    // Strip an optional leading `round ` verb (keeping `round(...)` intact as a function call).
+    let lhs = if std.text.starts_with(lhs_raw, "round ") { lhs_raw[6..lhs_raw.len()] } else { lhs_raw }
+    let rhs = std.text.trim(sq[rhs_start..sq.len()])
+    if lhs.len() == 0 || rhs.len() == 0 { return .None }
+
+    let step_rat: Option<CalcRat> = match calc_named_step(rhs) {
+        .Some(r) => .Some(r),
+        .None => match calc_eval_rat(rhs, style) {
+            .Some(r) => if r.neg || r.num == 0 { return .None } else { .Some(r) },
+            .None => .None,
+        },
+    }
+    if step_rat is .Some(sr) {
+        if calc_eval_rat(lhs, style) is .Some(xr) {
+            if rat_round_to_step(xr, sr) is .Some(res) {
+                let raw = rat_to_f64(res)
+                return .Some(CalcAnswer { expr: trimmed.clone(), formatted: rat_format_decimal(res, raw), raw_value: raw })
+            }
+        }
+    }
+
+    let step = match step_rat {
+        .Some(sr) => rat_to_f64(sr),
+        .None => calc_parse_pos_literal(rhs, style) ?? return .None,
+    }
+    if !is_finite_f64(step) || step <= 0.0 { return .None }
+    let x_cv = calc_eval_sub(lhs, true, style) ?? return .None
+    if x_cv.from_pct || x_cv.from_angle { return .None }
+    let x = x_cv.value
+    let q = x / step
+    if !is_finite_f64(q) { return .None }
+    let aq = q.abs()
+    let out = if aq >= CALC_F64_INT_MIN {
+        x
+    } else {
+        let rq = calc_round_half_up_nonneg(aq)
+        (if q < 0.0 { -rq } else { rq }) * step
+    }
+    if !is_finite_f64(out) { return .None }
+    let clean = calc_clean_zero(out)
+    .Some(CalcAnswer { expr: trimmed.clone(), formatted: format_calc_number(clean), raw_value: clean })
+}
+
+// --- #2343: Tip / discount and bill splitting ---------------------------------------------------
+
+/// Strip an optional trailing `split [by|between] <positive int> [way|ways]` clause.
+/// Returns `Some((body_end, ways, has_split))`, or `None` when a `split` clause is malformed.
+priv fn calc_parse_split_tail(sq: str) -> Option<(u64, u64, bool)> {
+    let pos = match calc_find_last_sub(sq, " split ") {
+        .Some(p) => p,
+        .None => return .Some((sq.len(), 1, false)),
+    }
+    let tail = sq[(pos + 7)..sq.len()]
+    if std.text.starts_with(tail, "by ") { tail = tail[3..tail.len()] }
+    else if std.text.starts_with(tail, "between ") { tail = tail[8..tail.len()] }
+    if tail.ends_with(" ways") { tail = tail[0..(tail.len() - 5)] }
+    else if tail.ends_with(" way") { tail = tail[0..(tail.len() - 4)] }
+    let ways = calc_parse_ascii_u64(tail) ?? return .None
+    if ways == 0 { return .None }
+    .Some((pos, ways, true))
+}
+
+/// Match `<rate><pct> (tip on | discount on | off | on) <amount>`, requiring `has_split` for bare
+/// `off` / `on` so existing expressions like `20% off $1.5m` -> `1200000` stay unchanged.
+priv fn calc_find_bill_sep(body: str, has_split: bool) -> Option<(u64, u64, bool)> {
+    if std.text.find_sub_in(body, 0, body.len(), " tip on ") is .Some(p) { return .Some((p, p + 8, false)) }
+    if std.text.find_sub_in(body, 0, body.len(), " discount on ") is .Some(p) { return .Some((p, p + 13, true)) }
+    if has_split {
+        if std.text.find_sub_in(body, 0, body.len(), " off ") is .Some(p) { return .Some((p, p + 5, true)) }
+        if std.text.find_sub_in(body, 0, body.len(), " on ") is .Some(p) { return .Some((p, p + 4, false)) }
+    }
+    .None
+}
+
+priv fn calc_eval_bill(trimmed: str, sq: str, style: NumberStyle) -> Option<CalcAnswer> {
+    if !sq.contains(" tip on ") && !sq.contains(" discount on ") && !sq.contains(" split ") { return .None }
+    let (body_end, ways, has_split) = calc_parse_split_tail(sq) ?? return .None
+    let body = sq[0..body_end]
+    let (rate_end, amt_start, is_discount) = calc_find_bill_sep(body, has_split) ?? return .None
+    let rate = calc_parse_pct_rate(body[0..rate_end], style) ?? return .None
+    if is_discount && rate > 100.0 { return .None }
+    let (sym, amount) = calc_parse_money(body[amt_start..body.len()], style) ?? return .None
+    let factor = if is_discount { 1.0 - rate / 100.0 } else { 1.0 + rate / 100.0 }
+    let total = calc_clean_zero(amount * factor)
+    if !is_finite_f64(total) || total < 0.0 { return .None }
+    if ways == 1 {
+        return .Some(CalcAnswer { expr: trimmed.clone(), formatted: calc_format_money(sym, total), raw_value: total })
+    }
+    let share = calc_clean_zero(total / ways.to_f64())
+    if !is_finite_f64(share) { return .None }
+    if total <= CALC_MAX_EXACT_CENTS_AMOUNT {
+        let total_cents = calc_round_half_up_nonneg(total * 100.0).to_u64()
+        let share_cents = total_cents / ways
+        let rem_cents = total_cents % ways
+        let base = "${calc_format_cents(sym, share_cents)} each"
+        let fmt = if rem_cents == 0 { base } else { "$base (+${calc_format_cents(sym, rem_cents)} left)" }
+        return .Some(CalcAnswer { expr: trimmed.clone(), formatted: fmt, raw_value: share })
+    }
+    .Some(CalcAnswer { expr: trimmed.clone(), formatted: "$sym${format_calc_number(share)} each", raw_value: share })
+}
+
+// --- #2353: Compound interest ------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn calc_compound_freq(word: str) -> Option<u64> {
+    match word {
+        "annually" | "annual" | "yearly" => .Some(1),
+        "semiannually" | "semi-annually" | "biannually" => .Some(2),
+        "quarterly" => .Some(4),
+        "monthly" => .Some(12),
+        "weekly" => .Some(52),
+        "daily" => .Some(365),
+        _ => .None,
+    }
+}
+
+priv fn calc_strip_year_unit(s: str) -> Option<u64> {
+    for unit in [" years", " year", " yrs", " yr"] {
+        if s.len() > unit.len() && s.ends_with(unit) { return .Some(s.len() - unit.len()) }
+    }
+    .None
+}
+
+/// Evaluate `<principal> at <rate><pct> for <years> year(s) compounded <freq>` using nominal
+/// annual rate `r = rate / 100` and `P * (1 + r / n)^(n * years)` for whole compounding periods.
+priv fn calc_eval_compound(trimmed: str, sq: str, style: NumberStyle) -> Option<CalcAnswer> {
+    let comp_pos = calc_find_last_sub(sq, " compounded ") ?? return .None
+    let n = calc_compound_freq(sq[(comp_pos + 12)..sq.len()]) ?? return .None
+    let before_comp = sq[0..comp_pos]
+    let for_pos = calc_find_last_sub(before_comp, " for ") ?? return .None
+    let before_for = before_comp[0..for_pos]
+    let at_pos = calc_find_last_sub(before_for, " at ") ?? return .None
+
+    let (sym, principal) = calc_parse_money(before_for[0..at_pos], style) ?? return .None
+    let rate = calc_parse_pct_rate(before_for[(at_pos + 4)..before_for.len()], style) ?? return .None
+    let term_raw = before_comp[(for_pos + 5)..before_comp.len()]
+    let term_end = calc_strip_year_unit(term_raw) ?? return .None
+    let years_cv = calc_eval_sub(term_raw[0..term_end], true, style) ?? return .None
+    if years_cv.from_pct || years_cv.from_angle || !is_finite_f64(years_cv.value) || years_cv.value < 0.0 { return .None }
+
+    let nf = n.to_f64()
+    let periods = nf * years_cv.value
+    if !is_finite_f64(periods) || periods != trunc_f64(periods) { return .None }
+    let r = rate / 100.0
+    if !is_finite_f64(r) { return .None }
+
+    let balance = if principal == 0.0 {
+        0.0
+    } else if r == 0.0 || periods == 0.0 {
+        principal
+    } else {
+        let base = 1.0 + r / nf
+        if !is_finite_f64(base) { return .None }
+        let growth = pow_f64(base, periods)
+        if !is_finite_f64(growth) { return .None }
+        let out = principal * growth
+        if !is_finite_f64(out) { return .None }
+        out
+    }
+    let clean = calc_clean_zero(balance)
+    .Some(CalcAnswer { expr: trimmed.clone(), formatted: calc_format_money(sym, clean), raw_value: clean })
+}
+
+/// Dispatch explicit calculator phrases from `calc_eval_special` against the squashed query `sq`.
+priv fn calc_eval_phrase(trimmed: str, sq: str, style: NumberStyle) -> Option<CalcAnswer> {
+    if calc_eval_fraction(trimmed, sq, style) is .Some(ans) { return .Some(ans) }
+    if calc_eval_nearest(trimmed, sq, style) is .Some(ans) { return .Some(ans) }
+    if calc_eval_compound(trimmed, sq, style) is .Some(ans) { return .Some(ans) }
+    calc_eval_bill(trimmed, sq, style)
+}

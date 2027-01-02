@@ -43,7 +43,7 @@ pub enum ScriptReply {
 /// What submitting the template form will execute.
 pub enum TemplateTarget {
     None,
-    Snippet { usage_key: str, name: str, symbol: str, keyword: str, content: str, copy_only: bool },
+    Snippet { usage_key: str, name: str, symbol: str, keyword: str, content: str, copy_only: bool, learn_query: str },
     Quicklink { ql: Quicklink, query: str, copy_only: bool },
     Script { sc: ScriptCmd, stdin_text: str, mode: ScriptMode, reply: ScriptReply },
 }
@@ -166,6 +166,27 @@ priv fn tpl_has_args(content: str) -> bool {
     false
 }
 
+/// True when `url` holds a `{query}` token outside any valid `{argument ...}` placeholder,
+/// matching the single-pass scan in [[tpl_expand_quicklink]].
+priv fn tpl_has_query(url: str) -> bool {
+    if !std.text.contains(url, QUICKLINK_QUERY_TOKEN) { return false }
+    let i: u64 = 0
+    while i < url.len() {
+        if url.byte(i) == '{' {
+            if snip_tag_at(url, i, QUICKLINK_QUERY_TOKEN) {
+                return true
+            } else if tpl_parse_arg(url, i) is .Some(a) {
+                i = a.end
+            } else {
+                i = i + 1
+            }
+        } else {
+            i = i + 1
+        }
+    }
+    false
+}
+
 /// Collect up to `TPL_MAX_FIELDS` distinct named fields in first-appearance order.
 /// Repeated names share one slot (inheriting a later `default` or explicit `optional`/`required`
 /// when earlier occurrences omitted it). Distinct names past `TPL_MAX_FIELDS` set `overflow`.
@@ -235,20 +256,16 @@ priv fn tpl_expand_quicklink(url: str, query: str, fields: Vec<TemplateField>, v
                 buf.push_str(q_enc[0..q_enc.len()])
                 i = i + 7
                 run = i
-            } else if fields.len() > 0 {
-                if tpl_parse_arg(url, i) is .Some(a) {
-                    if tpl_find_field(fields, a.name) is .Some(k) && k < values.len() {
-                        if i > run { buf.push_str(url[run..i]) }
-                        let v_trim = std.text.trim(values[k])
-                        let enc: str = if encode { quicklink_percent_encode(v_trim) } else { v_trim }
-                        buf.push_str(enc[0..enc.len()])
-                        i = a.end
-                        run = i
-                    } else {
-                        i = a.end
-                    }
+            } else if tpl_parse_arg(url, i) is .Some(a) {
+                if fields.len() > 0 && tpl_find_field(fields, a.name) is .Some(k) && k < values.len() {
+                    if i > run { buf.push_str(url[run..i]) }
+                    let v_trim = std.text.trim(values[k])
+                    let enc: str = if encode { quicklink_percent_encode(v_trim) } else { v_trim }
+                    buf.push_str(enc[0..enc.len()])
+                    i = a.end
+                    run = i
                 } else {
-                    i = i + 1
+                    i = a.end
                 }
             } else {
                 i = i + 1
@@ -281,7 +298,7 @@ priv fn tpl_open_spec(mut form: TemplateFormState, move target: TemplateTarget, 
 }
 
 /// Open the form for `spec` targeting snippet `s`.
-pub fn TemplateFormState.open_snippet(mut form: TemplateFormState, s: Snippet, copy_only: bool, move spec: TemplateSpec) {
+pub fn TemplateFormState.open_snippet(mut form: TemplateFormState, s: Snippet, copy_only: bool, learn_query: str, move spec: TemplateSpec) {
     let target = TemplateTarget.Snippet {
         usage_key: snippet_key(s),
         name: s.name.clone(),
@@ -289,6 +306,7 @@ pub fn TemplateFormState.open_snippet(mut form: TemplateFormState, s: Snippet, c
         keyword: s.keyword.clone(),
         content: s.content.clone(),
         copy_only,
+        learn_query: learn_query.clone(),
     }
     tpl_open_spec(mut form, move target, move spec)
 }
@@ -348,7 +366,7 @@ pub fn TemplateFormState.insert_text(mut form: TemplateFormState, ins: str) {
     let i = form.active
     if i >= form.inputs.len() { return () }
     let f = form.inputs[i].clone()
-    let clean = std.text.replace(std.text.replace(std.text.replace(ins, "\r\n", " "), "\n", " "), "\r", " ")
+    let clean = clip_flatten_line(ins)
     let (s, c, a) = ti_replace_sel(f.text, f.cursor, f.anchor, clean)
     TemplateFormState.set_active(mut form, s, c, a)
 }

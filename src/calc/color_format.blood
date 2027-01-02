@@ -15,8 +15,10 @@ priv const COLOR_SQRT3: f64 = 1.7320508075688772
 priv const COLOR_TAN_PI_12: f64 = 0.2679491924311227
 priv const COLOR_CBRT_MAGIC: u64 = 0x2a9f_7893_782d_a1ce
 
-/// Round half up to a byte, clamping to 0..=255 first.
+/// Round half up to a byte, clamping to 0..=255 first (NaN maps to 0).
+@budget(max_heap_allocs: 0)
 priv fn color_round_u8(x: f64) -> u8 {
+    if x != x { return 0 }
     (std.num.clamp(x, 0.0, 255.0) + 0.5).to_i64().to_u8()
 }
 
@@ -306,18 +308,18 @@ priv fn color_rgb_text(r: u8, g: u8, b: u8, a: u8) -> str {
     out
 }
 
-/// hsl(H, S%, L%) with whole-number components, or hsla(...) when translucent.
-priv fn color_hsl_text(r: u8, g: u8, b: u8, a: u8) -> str {
+/// sRGB bytes to HSL: hue in [0, 360), saturation and lightness in 0..=100.
+@budget(max_heap_allocs: 0)
+priv fn color_to_hsl(r: u8, g: u8, b: u8) -> (f64, f64, f64) {
     let rf: f64 = r.to_f64() / 255.0
     let gf: f64 = g.to_f64() / 255.0
     let bf: f64 = b.to_f64() / 255.0
-    let hi: f64 = if rf > gf { rf } else { gf }
-    hi = if bf > hi { bf } else { hi }
-    let lo: f64 = if rf < gf { rf } else { gf }
-    lo = if bf < lo { bf } else { lo }
+    let hi: f64 = std.num.max(rf, std.num.max(gf, bf))
+    let lo: f64 = std.num.min(rf, std.num.min(gf, bf))
     let d: f64 = hi - lo
     let l: f64 = (hi + lo) / 2.0
-    let s: f64 = if d == 0.0 { 0.0 } else { d / (1.0 - (2.0 * l - 1.0).abs()) }
+    let denom: f64 = 1.0 - (2.0 * l - 1.0).abs()
+    let s: f64 = if d == 0.0 || denom <= 0.0 { 0.0 } else { std.num.clamp(d / denom, 0.0, 1.0) }
     let h: f64 = 0.0
     if d > 0.0 {
         if hi == rf {
@@ -328,15 +330,20 @@ priv fn color_hsl_text(r: u8, g: u8, b: u8, a: u8) -> str {
             h = 60.0 * ((rf - gf) / d + 4.0)
         }
     }
-    if h < 0.0 { h = h + 360.0 }
+    (color_wrap_hue(h), s * 100.0, l * 100.0)
+}
+
+/// hsl(H, S%, L%) with whole-number components, or hsla(...) when translucent.
+priv fn color_hsl_text(r: u8, g: u8, b: u8, a: u8) -> str {
+    let (h, s, l) = color_to_hsl(r, g, b)
     let hr: i64 = (h + 0.5).to_i64()
     if hr >= 360 { hr = 0 }
     let out: str = if a < 255 { "hsla(" } else { "hsl(" }
     std.text.push_i64(mut out, hr)
     out.push(", ")
-    std.text.push_i64(mut out, (s * 100.0 + 0.5).to_i64())
+    std.text.push_i64(mut out, (s + 0.5).to_i64())
     out.push("%, ")
-    std.text.push_i64(mut out, (l * 100.0 + 0.5).to_i64())
+    std.text.push_i64(mut out, (l + 0.5).to_i64())
     out.push("%")
     if a < 255 {
         out.push(", ")

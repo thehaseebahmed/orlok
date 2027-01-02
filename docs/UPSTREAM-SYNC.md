@@ -94,6 +94,7 @@ Orlok's Windows check runs Switchblade's tests, and Switchblade doesn't run its 
    git checkout -b sync/upstream-dev dev
    git merge upstream/dev
    ```
+   If an earlier sync was squash-merged, first identify the exact upstream commit it integrated. Verify that commit is an ancestor of the new `upstream/dev`, then record it with `git merge -s ours <verified-previous-upstream-commit>` on the sync branch before the real merge. This records the already-integrated history without replaying it. Use a merge commit (not squash) for the sync PR when possible so that the next sync can use Git's normal merge base.
 3. Resolve any conflicts by keeping upstream logic intact and routing user-facing names, env vars, deep links, and copy through `src/brand.blood`, `libs/switchblade_host/mac/brand.h`, or `scripts/brand.sh`.
 4. Watch for newly added user-facing literals (UI strings, CLI help, `std.os.env("SWITCHBLADE_...")`, `getenv("SWITCHBLADE_...")`, `switchblade://`, or `"Switchblade"` user-agents) and wrap them via the brand helpers while keeping legacy fallbacks where appropriate.
 5. Note `libs/switchblade_host/mac/update_mac.m` verbatim assertions in `src/updater/updater_tests.blood` and the `website/src/data/{install,progress}.ts` checks against `README.md`.

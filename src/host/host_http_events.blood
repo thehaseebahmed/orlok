@@ -50,7 +50,7 @@ priv fn app_http_on_ready(mut st: LauncherState, mut vs: LauncherViewState, host
                         lp_recs.push(rec)
                     }
                 }
-                HttpOwner.OpenCode { op_id } => {
+                HttpOwner.OpenCode { op_id } => if app_oc_can_send(st) {
                     let env = app_oc_env_for(st)
                     let effs = oc_net_on_http(mut st.live.http.oc, op_id, events[i], env, now_ns)
                     let _ = app_oc_run_effects(mut st.live.http, host, move effs)

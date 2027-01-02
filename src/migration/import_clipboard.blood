@@ -8,7 +8,7 @@
 /// `text/uri-list` file entries are skipped with clear reasons.
 namespace switchblade
 
-/// Matches `CLIP_DECODE_MAX_ROWS` so a single backup cannot blow past the history reload cap.
+/// Matches `CLIP_DECODE_MAX_ROWS` to keep a single imported backup bounded.
 priv const RAYCONFIG_MAX_CLIP_ENTRIES: u64 = 20_000
 /// Matches `CLIP_IMG_MAX_*` in `libs/switchblade_host/mac/sys_media_mac.m`.
 priv const CLIP_IMPORT_MAX_IMAGE_BYTES: u64 = 16_777_216

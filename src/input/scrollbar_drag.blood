@@ -135,7 +135,8 @@ priv fn settings_page_kind(page: SettingsPage) -> u8 {
         SettingsPage.PiOAuth { .. } => 15
         SettingsPage.PiLocalModels { .. } => 16
         SettingsPage.PiMcpConsent { .. } => 17
-        SettingsPage.Group { .. } => 18
+        SettingsPage.Commands { .. } => 18
+        SettingsPage.Group { .. } => 19
     }
 }
 

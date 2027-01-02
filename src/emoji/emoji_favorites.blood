@@ -316,8 +316,13 @@ priv fn emoji_grid_move_sectioned(cur: u64, count: u64, fav_count: u64, dx: i64,
 /// Keyboard stepping for the Emoji grid, respecting a partial `Favorites` section when present.
 @budget(max_heap_allocs: 0)
 priv fn step_emoji_index_sectioned(cur: u64, count: u64, fav_count: u64, top_row: u64, page: u64, key: u32, mods: KeyMods) -> u64 {
+    step_emoji_index_sectioned_on(cur, count, fav_count, top_row, page, key, mods, Platform.MacOS)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn step_emoji_index_sectioned_on(cur: u64, count: u64, fav_count: u64, top_row: u64, page: u64, key: u32, mods: KeyMods, platform: Platform) -> u64 {
     let fav = std.num.min(fav_count, count)
-    if fav == 0 { return step_emoji_index(cur, count, top_row, page, key, mods) }
+    if fav == 0 { return step_emoji_index_on(cur, count, top_row, page, key, mods, platform) }
     let total_rows = emoji_grid_row_count(count, fav)
     let (sel_row, _) = emoji_tile_row_col(std.num.min(cur, count - 1), fav)
     let off_screen = sel_row < top_row || sel_row >= top_row + page
@@ -328,7 +333,7 @@ priv fn step_emoji_index_sectioned(cur: u64, count: u64, fav_count: u64, top_row
     let (_, vis_last_end) = emoji_row_bounds(last_vis_row, count, fav)
     let vis_last = if vis_last_end > 0 { vis_last_end - 1 } else { 0 }
     let base = if off_screen { vis_first } else { cur }
-    let hkey = emoji_horiz_key(key, mods)
+    let hkey = emoji_horiz_key(key, mods, platform)
     if hkey == KEY_LEFT {
         if off_screen { vis_first } else { emoji_grid_move_sectioned(cur, count, fav, -1, 0) }
     } else if hkey == KEY_RIGHT {

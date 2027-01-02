@@ -15,16 +15,35 @@ pub struct ToastFeedback {
 }
 
 priv fn app_clear_toast(mut st: LauncherState) {
+    st.chat.defer_stop_toast = false
     st.overlay.feedback = ToastFeedback { generation: st.overlay.feedback.generation + 1 }
     st.overlay.toast = ""
     st.overlay.toast_until_ns = 0
 }
 
 pub fn app_set_toast(mut st: LauncherState, msg: str, now_ns: u64) {
+    if st.chat.defer_stop_toast {
+        st.chat.defer_stop_toast = false
+        if msg == "Stopped" { return () }
+    }
     app_clear_toast(mut st)
     st.overlay.toast = msg.clone()
     st.overlay.toast_until_ns = if msg.len() > 0 { now_ns + TOAST_TTL_NS } else { 0 }
     st.dirty = true
+}
+
+/// Record a successful clipboard write and show its confirmation in the footer toast.
+priv fn app_set_copy_toast(mut st: LauncherState, msg: str, now_ns: u64) {
+    app_set_toast(mut st, msg, now_ns)
+    st.overlay.copy_seq = st.overlay.copy_seq + 1
+}
+
+/// Post a non-empty timed floating HUD toast and clear AI's persistent-HUD ownership flag because
+/// the new pill replaces it on screen.
+priv fn app_post_hud_toast(mut st: LauncherState, host: HostHandle, msg: str, ttl_ms: u64) needs { Notify } {
+    if msg.len() == 0 { return () }
+    st.live.ai.paste_hud = false
+    host_ai_toast(host, msg, ttl_ms)
 }
 
 /// Show feedback in the footer toast; on live runs also pop a non-activating floating HUD toast
@@ -33,7 +52,7 @@ priv fn app_notify_hud(mut st: LauncherState, host: HostHandle, msg: str, ttl_ms
     if msg.len() == 0 { return () }
     app_set_toast(mut st, msg, now_ns)
     if audio_feedback_target(st.visible, st.run_mode()) is AudioFeedbackTarget.FloatingToast {
-        host_ai_toast(host, msg, ttl_ms)
+        app_post_hud_toast(mut st, host, msg, ttl_ms)
     }
     host_announce(host, msg)
 }

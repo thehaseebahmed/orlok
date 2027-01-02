@@ -1,0 +1,376 @@
+/// Bounded, newest-first per-command argument history for extension and script commands.
+/// Persisted at mode 0600 in `~/.local/share/switchblade/arg-history.tsv` (local-only, never synced).
+namespace switchblade
+
+priv const ARG_HISTORY_FILE: str = "arg-history.tsv"
+priv const ARG_HISTORY_HEADER: str = "SWITCHBLADE_ARG_HISTORY_V1"
+priv const ARG_HISTORY_HEADER_PREFIX: str = "SWITCHBLADE_ARG_HISTORY_"
+priv const ARG_HISTORY_MAX_TOTAL: u64 = 500
+priv const ARG_HISTORY_MAX_PER_CMD: u64 = 50
+priv const ARG_HISTORY_MAX_ARG_BYTES: u64 = 512
+priv const ARG_HISTORY_MAX_KEY_BYTES: u64 = 256
+
+@derive(Eq)
+pub struct ArgHistoryEntry {
+    pub key: str
+    pub arg: str
+}
+
+pub struct ArgHistory {
+    pub items: Vec<ArgHistoryEntry> = []
+    /// True when an existing `arg-history.tsv` could not be read or had an unknown version
+    /// (blocks saves until reloaded).
+    pub read_failed: bool = false
+}
+
+/// Transient shell-style Up/Down recall cursor for the active staged Root argument chip.
+pub struct ArgRecallState {
+    /// Command URI key owning the active recall session (empty when inactive).
+    pub key: str = ""
+    /// In-progress draft captured when stepping up from the live input line.
+    pub draft: str = ""
+    /// 0-based index into newest-first prefix matches for `key` and `draft`, or `.None` on the draft line.
+    pub index: Option<u64> = .None
+}
+
+pub fn ArgHistory.new() -> ArgHistory {
+    ArgHistory {}
+}
+
+pub fn ArgRecallState.reset(mut r: ArgRecallState) {
+    if r.key.len() > 0 || r.draft.len() > 0 || r.index is .Some {
+        r.key = ""
+        r.draft = ""
+        r.index = .None
+    }
+}
+
+/// True when `s` contains any ASCII control byte (0x00..0x1f, including NUL/tab/LF/CR) or DEL (0x7f).
+@budget(max_heap_allocs: 0)
+priv fn arg_history_has_control(s: str) -> bool {
+    for i: u64 in 0..s.len() {
+        let b = s.byte(i)
+        if b < ' ' || b == 0x7f { return true }
+    }
+    false
+}
+
+/// Validate a command URI key: non-empty, no outer whitespace, no control bytes, bounded length.
+priv fn arg_history_clean_key(raw: str) -> Option<str> {
+    if raw.len() == 0 || raw.len() > ARG_HISTORY_MAX_KEY_BYTES { return .None }
+    if arg_history_has_control(raw) { return .None }
+    let trimmed = std.text.trim(raw)
+    if trimmed.len() != raw.len() { return .None }
+    .Some(trimmed)
+}
+
+/// Trim and validate a single-line argument. Oversized arguments are skipped rather than truncated
+/// so recalled shell commands and URLs are never cut into partial inputs.
+priv fn arg_history_clean_arg(raw: str) -> Option<str> {
+    let trimmed = std.text.trim(raw)
+    if trimmed.len() == 0 || trimmed.len() > ARG_HISTORY_MAX_ARG_BYTES { return .None }
+    if arg_history_has_control(trimmed) { return .None }
+    .Some(trimmed)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn arg_history_contains(h: ArgHistory, key: str, arg: str) -> bool {
+    for i: u64 in 0..h.items.len() {
+        if h.items[i].key == key && h.items[i].arg == arg { return true }
+    }
+    false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn arg_history_count_key(h: ArgHistory, key: str) -> u64 {
+    let n: u64 = 0
+    for i: u64 in 0..h.items.len() {
+        if h.items[i].key == key { n += 1 }
+    }
+    n
+}
+
+@budget(max_heap_allocs: 0)
+priv fn arg_history_matches_prefix(entry: ArgHistoryEntry, key: str, prefix: str) -> bool {
+    entry.key == key && entry.arg.len() > prefix.len() && entry.arg.starts_with(prefix)
+}
+
+/// Record `raw_arg` for `raw_key` newest-first, deduplicating repeats (move-to-front) and enforcing
+/// per-command and global caps. Returns true when the store contents changed.
+pub fn ArgHistory.record(mut h: ArgHistory, raw_key: str, raw_arg: str) -> bool {
+    let key = arg_history_clean_key(raw_key) ?? return false
+    let arg = arg_history_clean_arg(raw_arg) ?? return false
+    if h.items.len() > 0 && h.items[0].key == key && h.items[0].arg == arg {
+        return false
+    }
+    let i: u64 = 0
+    while i < h.items.len() {
+        if h.items[i].key == key && h.items[i].arg == arg {
+            let _ = (try h.items.remove(i)).ok()
+        } else {
+            i += 1
+        }
+    }
+    let _ = (try h.items.insert(0, ArgHistoryEntry { key: key.clone(), arg })).ok()
+    let seen: u64 = 0
+    let j: u64 = 0
+    while j < h.items.len() {
+        if h.items[j].key == key {
+            seen += 1
+            if seen > ARG_HISTORY_MAX_PER_CMD {
+                let _ = (try h.items.remove(j)).ok()
+                continue
+            }
+        }
+        j += 1
+    }
+    if h.items.len() > ARG_HISTORY_MAX_TOTAL {
+        h.items.truncate(ARG_HISTORY_MAX_TOTAL)
+    }
+    true
+}
+
+/// Remove every stored argument for `key`. Returns true when at least one entry was removed.
+pub fn ArgHistory.remove_key(mut h: ArgHistory, key: str) -> bool {
+    if key.len() == 0 { return false }
+    let removed = false
+    let i: u64 = 0
+    while i < h.items.len() {
+        if h.items[i].key == key {
+            let _ = (try h.items.remove(i)).ok()
+            removed = true
+        } else {
+            i += 1
+        }
+    }
+    removed
+}
+
+/// Clear all stored arguments. Returns true when the store was non-empty.
+pub fn ArgHistory.clear(mut h: ArgHistory) -> bool {
+    if h.items.len() == 0 { return false }
+    h.items.clear()
+    true
+}
+
+/// Return the `target`-th (0 = newest) stored argument for `key` strictly extending `prefix`.
+pub fn ArgHistory.match_at(h: ArgHistory, key: str, prefix: str, target: u64) -> Option<str> {
+    if key.len() == 0 { return .None }
+    let seen: u64 = 0
+    for i: u64 in 0..h.items.len() {
+        if arg_history_matches_prefix(h.items[i], key, prefix) {
+            if seen == target { return .Some(h.items[i].arg.clone()) }
+            seen += 1
+        }
+    }
+    .None
+}
+
+/// Remaining suffix of the newest stored argument for `key` strictly extending a non-empty `prefix`,
+/// or `""` when none matches.
+pub fn ArgHistory.ghost_suffix(h: ArgHistory, key: str, prefix: str) -> str {
+    if key.len() == 0 || prefix.len() == 0 { return "" }
+    for i: u64 in 0..h.items.len() {
+        if arg_history_matches_prefix(h.items[i], key, prefix) {
+            let arg = h.items[i].arg
+            if !std.text.is_char_boundary(arg, prefix.len()) { return "" }
+            return arg[prefix.len()..arg.len()].clone()
+        }
+    }
+    ""
+}
+
+/// Encode as `SWITCHBLADE_ARG_HISTORY_V1` TSV (`key\targ`, newest-first, backslash-escaped).
+pub fn ArgHistory.encode_tsv(h: ArgHistory) -> str {
+    let buf = std.bytes.Bytes.with_capacity(64 + h.items.len() * 64)
+    buf.push_str(ARG_HISTORY_HEADER)
+    buf.push_byte('\n')
+    let written: u64 = 0
+    for it in h.items {
+        if written >= ARG_HISTORY_MAX_TOTAL { break () }
+        let .Some(key) = arg_history_clean_key(it.key) else { continue }
+        let .Some(arg) = arg_history_clean_arg(it.arg) else { continue }
+        tsv_push_escaped(mut buf, key)
+        buf.push_byte('\t')
+        tsv_push_escaped(mut buf, arg)
+        buf.push_byte('\n')
+        written += 1
+    }
+    bytes_into_str(buf)
+}
+
+/// Decode `SWITCHBLADE_ARG_HISTORY_V1` TSV, skipping malformed, control-bearing, duplicate, or
+/// over-cap rows. An unknown `SWITCHBLADE_ARG_HISTORY_*` header fails closed with `read_failed`.
+pub fn ArgHistory.decode_tsv(raw: str) -> ArgHistory {
+    let h = ArgHistory.new()
+    let seen_first = false
+    for line in std.text.split(raw, "\n") {
+        let l = strip_cr(line)
+        if l.len() == 0 { continue }
+        if !seen_first {
+            seen_first = true
+            if l.starts_with(ARG_HISTORY_HEADER_PREFIX) {
+                if l != ARG_HISTORY_HEADER { return ArgHistory { read_failed: true } }
+                continue
+            }
+        }
+        if l == ARG_HISTORY_HEADER { continue }
+        if h.items.len() >= ARG_HISTORY_MAX_TOTAL { break () }
+        let cols = std.text.split(l, "\t")
+        if cols.len() != 2 { continue }
+        let .Some(key) = arg_history_clean_key(tsv_unescape(cols[0])) else { continue }
+        let .Some(arg) = arg_history_clean_arg(tsv_unescape(cols[1])) else { continue }
+        if arg_history_contains(h, key, arg) { continue }
+        if arg_history_count_key(h, key) >= ARG_HISTORY_MAX_PER_CMD { continue }
+        h.items.push(ArgHistoryEntry { key, arg })
+    }
+    h
+}
+
+/// True when `cmd` or its owning pack is marked `sensitive = true`.
+@budget(max_heap_allocs: 0)
+priv fn ext_cmd_is_sensitive(reg: ExtRegistry, cmd: ExtCmd) -> bool {
+    if cmd.sensitive { return true }
+    let pi = cmd.pack_id.to_u64()
+    pi < reg.packs.len() && reg.packs[pi].wasm_grants.sensitive
+}
+
+/// True when any declared argument on `sc` is a password field.
+@budget(max_heap_allocs: 0)
+priv fn script_has_password_arg(sc: ScriptCmd) -> bool {
+    for i: u64 in 0..sc.args.len() {
+        if sc.args[i].password { return true }
+    }
+    false
+}
+
+/// Extract the literal user-typed argument for a single-argument script launch (before any
+/// `percent_encoded` rewrite). Multi-field/password form submissions return `""`.
+priv fn script_history_arg(sc: ScriptCmd, was_staged: bool, query: str, args: Vec<str>) -> str {
+    if !sc.takes_arg || script_has_password_arg(sc) { return "" }
+    if was_staged { return std.text.trim(query) }
+    if !script_uses_arg_form(sc) && args.len() == 1 && !(sc.args.len() == 1 && sc.args[0].percent_encoded) {
+        return args[0].clone()
+    }
+    ""
+}
+
+/// Persist argument history in live runs only; demo and headless runs never write to disk.
+priv fn app_save_arg_history(st: LauncherState) -> bool needs { Store } {
+    if !st.is_live() { return true }
+    save_arg_history(st.home, st.catalog.arg_history)
+}
+
+/// Record a launched extension or WASM command argument in live runs when eligible.
+priv fn app_record_ext_arg(mut st: LauncherState, cmd: ExtCmd, arg: str) needs { Store } {
+    if !st.is_live() || !cmd.has_arg || ext_cmd_is_sensitive(st.catalog.exts, cmd) { return () }
+    if ArgHistory.record(mut st.catalog.arg_history, cmd.uri_key, arg) {
+        let _ = app_save_arg_history(st)
+    }
+}
+
+/// Record a launched Script Command argument in live runs when eligible.
+priv fn app_record_script_arg(mut st: LauncherState, sc: ScriptCmd, arg: str) needs { Store } {
+    if !st.is_live() || !sc.takes_arg || script_has_password_arg(sc) { return () }
+    if ArgHistory.record(mut st.catalog.arg_history, script_key(sc), arg) {
+        let _ = app_save_arg_history(st)
+    }
+}
+
+/// Clear stored argument history for one command URI key and persist in live runs.
+priv fn app_clear_item_arg_history(mut st: LauncherState, key: str) -> bool needs { Store } {
+    if st.input.arg_recall.key == key { ArgRecallState.reset(mut st.input.arg_recall) }
+    if !ArgHistory.remove_key(mut st.catalog.arg_history, key) { return false }
+    let _ = app_save_arg_history(st)
+    true
+}
+
+/// Clear all stored argument history and persist in live runs.
+priv fn app_clear_all_arg_history(mut st: LauncherState) needs { Store } {
+    ArgRecallState.reset(mut st.input.arg_recall)
+    if ArgHistory.clear(mut st.catalog.arg_history) {
+        let _ = app_save_arg_history(st)
+    }
+}
+
+/// URI key of the active staged Root argument chip when eligible for argument history recall.
+/// Sensitive extension/WASM commands and password script commands always return `.None`.
+priv fn app_staged_arg_history_key(st: LauncherState) -> Option<str> {
+    if !(st.mode is ViewMode.Root) || !(st.scope is SearchScope.Root) { return .None }
+    match st.input.active_arg {
+        .Some(StagedRootArg.Ext { cmd }) => {
+            if !cmd.has_arg || ext_cmd_is_sensitive(st.catalog.exts, cmd) { .None }
+            else { .Some(cmd.uri_key.clone()) }
+        }
+        .Some(StagedRootArg.Script { sc }) => {
+            if !sc.takes_arg || script_has_password_arg(sc) { .None }
+            else { .Some(script_key(sc)) }
+        }
+        _ => .None
+    }
+}
+
+/// Inline ghost suffix for the active staged extension/script argument chip, or `""`.
+/// Suppressed while actively cycling Up/Down so the recalled value reads cleanly.
+priv fn app_staged_arg_ghost_suffix(st: LauncherState, query: str) -> str {
+    if st.input.arg_recall.index is .Some { return "" }
+    let key = app_staged_arg_history_key(st) ?? return ""
+    ArgHistory.ghost_suffix(st.catalog.arg_history, key, query)
+}
+
+priv fn app_apply_arg_recall_text(
+    mut st: LauncherState,
+    mut vs: LauncherViewState,
+    host: HostHandle,
+    text: str,
+    move next_recall: ArgRecallState,
+) needs { AppServices, std.sys.Clock } {
+    app_set_query_plain(mut st, text)
+    st.input.arg_recall = next_recall
+    let _ = app_clear_system_confirm(mut st)
+    app_clear_toast(mut st)
+    app_refresh_results(mut st, mut vs, host)
+}
+
+/// Handle plain Up/Down shell-style recall inside an active staged extension or script argument chip.
+/// Returns true when the key was consumed.
+priv fn app_try_arg_history_nav(
+    mut st: LauncherState,
+    mut vs: LauncherViewState,
+    host: HostHandle,
+    key: u32,
+    mods: KeyMods,
+) -> bool needs { AppServices, std.sys.Clock } {
+    if (key != KEY_UP && key != KEY_DOWN) || mods.cmd || mods.ctrl || mods.alt || mods.shift { return false }
+    if st.overlay.actions.open || !(st.overlay.card is PanelCard.None) || st.overlay.dev_inspect.open { return false }
+    if template_form_open(st) || script_output_open(st) || whats_new_open(st) || screenshots_is_active(st) { return false }
+    if st.rows.len() > 1 { return false }
+    let cmd_key = app_staged_arg_history_key(st) ?? return false
+    if st.input.arg_recall.key != cmd_key {
+        ArgRecallState.reset(mut st.input.arg_recall)
+    }
+    if key == KEY_UP {
+        let draft = if st.input.arg_recall.index is .Some { st.input.arg_recall.draft.clone() } else { st.query.clone() }
+        let next_idx: u64 = match st.input.arg_recall.index {
+            .Some(i) => i + 1
+            .None => 0
+        }
+        let .Some(val) = ArgHistory.match_at(st.catalog.arg_history, cmd_key, draft, next_idx) else {
+            return st.input.arg_recall.index is .Some
+        }
+        app_apply_arg_recall_text(mut st, mut vs, host, val, ArgRecallState { key: cmd_key, draft, index: .Some(next_idx) })
+        return true
+    }
+    let .Some(cur) = st.input.arg_recall.index else { return false }
+    let draft = st.input.arg_recall.draft.clone()
+    if cur == 0 {
+        app_apply_arg_recall_text(mut st, mut vs, host, draft, ArgRecallState {})
+        return true
+    }
+    let prev_idx = cur - 1
+    match ArgHistory.match_at(st.catalog.arg_history, cmd_key, draft, prev_idx) {
+        .Some(val) => app_apply_arg_recall_text(mut st, mut vs, host, val, ArgRecallState { key: cmd_key, draft, index: .Some(prev_idx) })
+        .None => app_apply_arg_recall_text(mut st, mut vs, host, draft, ArgRecallState {})
+    }
+    true
+}

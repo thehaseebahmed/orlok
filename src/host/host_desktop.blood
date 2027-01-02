@@ -29,7 +29,7 @@ priv fn host_resolve_custom_roots(raw_roots: Vec<str>) -> Vec<str> needs { std.s
         if raw.len() == 0 { continue }
         resolved.push(host_resolve_custom_root(raw))
     }
-    idx_normalize_roots(resolved)
+    idx_normalize_roots_fs(resolved)
 }
 
 /// Encode zero or more custom roots for the native `watch_start` ABI: empty for default home,
@@ -137,8 +137,12 @@ priv fn host_open_app_url(path: str) needs { Apps, std.sys.Fs } {
 /// Only the explicit `RowActionKind.RunAsAdmin` action calls this; `app_url_path_allowed` and
 /// `open_url_allowed` continue to reject `switchblade-runas:` for all other callers.
 priv fn host_open_app_runas_ok(path: str) -> bool needs { Apps, std.sys.Fs } {
-    if !std.os.windows() || !is_win_runas_target(path) { return false }
-    if !(std.sys.Fs.exists(path) ?? false) { return false }
+    if !std.os.windows() { return false }
+    if is_win_runas_target(path) {
+        if !(std.sys.Fs.exists(path) ?? false) { return false }
+    } else if !is_win_appsfolder_runas_spec(path) {
+        return false
+    }
     Apps.open_url("switchblade-runas:$path")
 }
 
@@ -215,6 +219,11 @@ priv fn host_set_menu_bar_title(host: HostHandle, title: str) needs { Notify } {
 /// Push the next meeting's menu bar status line ("" clears it) onto the dedicated status buffer.
 priv fn host_set_menu_bar_meeting(host: HostHandle, line: str) needs { Notify } {
     Notify.set_menu_bar_meeting(host, line)
+}
+
+/// Show, update, or hide the optional always-on-top floating timer pill (macOS).
+priv fn host_set_floating_timer(host: HostHandle, snap: FloatingTimerSnapshot) needs { Notify } {
+    Notify.set_floating_timer(host, snap)
 }
 
 /// Read the active live camera QR/barcode scan TSV (`<kind>\t<payload>\t<x>\t<y>\t<w>\t<h>`), or empty when none.
@@ -461,7 +470,7 @@ priv fn host_clipboard_watch(host: HostHandle, enabled: bool) needs { Clipboard 
 }
 
 priv fn host_read_paste_line(host: HostHandle) -> str needs { Clipboard } {
-    Clipboard.read_paste_line(host)
+    clip_flatten_line(Clipboard.read_paste_line(host))
 }
 
 /// Read multi-line clipboard text for an explicit user paste into a Switchblade field.

@@ -29,9 +29,36 @@ priv fn app_clamp_clip_selection(mut st: LauncherState) {
     }
 }
 
-priv fn app_toggle_clip_pin(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
-    let ci = clip_selected_item_idx(st) ?? return ()
-    let cid = st.clipboard.items[ci].id
+priv fn app_exec_clip_pin(mut st: LauncherState, host: HostHandle, cid: ClipId, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    if st.overlay.confirm_clear_clips is .Some {
+        let _ = app_clear_system_confirm(mut st)
+    }
+    if clip_find_id(st.clipboard.items, cid) is .None { return () }
+    let prev = st.clipboard.clone()
+    if !ClipboardHistory.toggle_pin(mut st.clipboard, cid) { return () }
+    let now_pin = ClipboardHistory.is_pinned(st.clipboard, cid)
+    let evicted = if !now_pin { ClipboardHistory.enforce_limits(mut st.clipboard) } else { 0 }
+    if !app_save_clipboard(st) {
+        st.clipboard = prev
+        app_set_toast(mut st, CLIP_SAVE_FAILED_TOAST, now_ns)
+        return ()
+    }
+    if evicted > 0 {
+        app_unlink_evicted_clip_files(mut st)
+        paste_deck_sync_stack(mut st.overlay.paste_deck, st.clipboard.paste_stack)
+    }
+    host_haptic(host, HapticKind.Alignment)
+    if !now_pin && (st.input.clip_filter == ClipFilter.Pinned || clip_find_id(st.clipboard.items, cid) is .None) {
+        app_refresh_clip_keep(mut st, .None)
+        app_clamp_clip_selection(mut st)
+    } else {
+        app_refresh_clip_keep(mut st, .Some(cid))
+    }
+    app_set_toast(mut st, if now_pin { "Pinned" } else { "Unpinned" }, now_ns)
+}
+
+priv fn app_toggle_clip_pin_id(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, cid: ClipId, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    let ci = clip_find_id(st.clipboard.items, cid) ?? return ()
     let was_pin = st.clipboard.items[ci].pinned
     let animate = !st.panel.reduced_motion
     let snap = if animate {
@@ -39,7 +66,7 @@ priv fn app_toggle_clip_pin(mut st: LauncherState, mut vs: LauncherViewState, ho
     } else {
         FlipSnapshot {}
     }
-    app_exec_clip_action(mut st, host, RowActionKind.PinClip, now_ns)
+    app_exec_clip_pin(mut st, host, cid, now_ns)
     if ClipboardHistory.is_pinned(st.clipboard, cid) == was_pin { return () }
     if animate {
         let hero = clip_flip_hero(st.clipboard, st.input.clip_indices, cid)
@@ -49,10 +76,30 @@ priv fn app_toggle_clip_pin(mut st: LauncherState, mut vs: LauncherViewState, ho
     }
 }
 
+priv fn app_toggle_clip_pin(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    let ci = clip_selected_item_idx(st) ?? return ()
+    app_toggle_clip_pin_id(mut st, mut vs, host, st.clipboard.items[ci].id, now_ns)
+}
+
 priv fn app_exec_clip_action(mut st: LauncherState, host: HostHandle, action: RowActionKind, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    app_exec_clip_action_for(mut st, host, action, .None, now_ns)
+}
+
+priv fn app_exec_clip_action_for(mut st: LauncherState, host: HostHandle, action: RowActionKind, target: Option<ClipId>, now_ns: u64) needs { AppServices, std.sys.Clock } {
     let live_io = st.is_live()
+    if !(action is RowActionKind.ClearClips) && (st.overlay.confirm_clear_clips is .Some) {
+        let _ = app_clear_system_confirm(mut st)
+    }
     match action {
         RowActionKind.ClearClips => {
+            let unpinned = ClipboardHistory.unpinned_count(st.clipboard)
+            if unpinned == 0 {
+                let _ = app_clear_system_confirm(mut st)
+                app_set_toast(mut st, "No unpinned clips to clear", now_ns)
+                return ()
+            }
+            let fp = ClipboardHistory.unpinned_fingerprint(st.clipboard)
+            if app_try_arm_clear_clips_confirm(mut st, unpinned, fp, now_ns) { return () }
             let prev = st.clipboard.clone()
             ClipboardHistory.clear_unpinned(mut st.clipboard)
             if !app_save_clipboard(st) {
@@ -77,7 +124,10 @@ priv fn app_exec_clip_action(mut st: LauncherState, host: HostHandle, action: Ro
         }
         _ => ()
     }
-    let ci = clip_selected_item_idx(st) ?? return ()
+    let ci = match target {
+        .Some(tid) => clip_find_id(st.clipboard.items, tid) ?? return ()
+        .None => clip_selected_item_idx(st) ?? return ()
+    }
     let cid = st.clipboard.items[ci].id
     let ckind = st.clipboard.items[ci].kind
     match action {
@@ -88,25 +138,11 @@ priv fn app_exec_clip_action(mut st: LauncherState, host: HostHandle, action: Ro
             if app_paste_clip(mut st, host, ci, style, if plain { "plain text" } else { "clip" }, now_ns) {
                 host_haptic(host, HapticKind.Alignment)
                 app_after_clip_used(mut st, cid, "", now_ns)
-            } else {
+            } else if ckind is ClipKind.Image && !(st.overlay.card is PanelCard.AxPrimer { .. }) {
                 app_set_toast(mut st, "Image file missing", now_ns)
             }
         }
-        RowActionKind.CopyResult => {
-            let is_img = ckind is ClipKind.Image
-            let ok = if is_img {
-                let ipath = st.clipboard.items[ci].image_path.clone()
-                app_clip_ensure_image_staged(st, ipath) && host_write_clipboard_image(host, ipath)
-            } else {
-                app_copy_clip_text(st, host, ci)
-            }
-            if ok {
-                host_haptic(host, HapticKind.Alignment)
-                app_after_clip_used(mut st, cid, if is_img { "Copied image" } else { "Copied clip" }, now_ns)
-            } else {
-                app_set_toast(mut st, if is_img { "Image file missing" } else { "Couldn’t copy to clipboard" }, now_ns)
-            }
-        }
+        RowActionKind.CopyResult => app_copy_clip(mut st, host, ci, false, now_ns)
         RowActionKind.QuickLook => {
             if live_io && (ckind is ClipKind.Image) {
                 if clip_encrypt_active(st) {
@@ -133,35 +169,19 @@ priv fn app_exec_clip_action(mut st: LauncherState, host: HostHandle, action: Ro
         RowActionKind.CopyMarkdownLink => if ckind is ClipKind.Link {
             let clip = st.clipboard.items[ci]
             let clean_u = clip_strip_tracking_url(clip.text) ?? std.text.trim(clip.text)
-            let md = link_format_markdown(clean_u, clip.link_meta)
+            let md = link_format_markdown(clean_u, clip_link_meta_or(clip, CLIP_NO_LINK_META))
             app_copy_to_clipboard(mut st, host, md, "Copied Markdown link", now_ns)
             host_haptic(host, HapticKind.Alignment)
         }
         RowActionKind.CopyLinkBody => if ckind is ClipKind.Link {
-            let meta = st.clipboard.items[ci].link_meta
+            let meta = clip_link_meta_or(st.clipboard.items[ci], CLIP_NO_LINK_META)
             let txt = if meta.body.len() > 0 { meta.body.clone() } else { meta.title.clone() }
             if txt.len() > 0 {
                 app_copy_to_clipboard(mut st, host, txt, "Copied preview text", now_ns)
                 host_haptic(host, HapticKind.Alignment)
             }
         }
-        RowActionKind.PinClip => {
-            if !ClipboardHistory.toggle_pin(mut st.clipboard, cid) { return () }
-            if !app_save_clipboard(st) {
-                let _ = ClipboardHistory.toggle_pin(mut st.clipboard, cid)
-                app_set_toast(mut st, CLIP_SAVE_FAILED_TOAST, now_ns)
-                return ()
-            }
-            let now_pin = ClipboardHistory.is_pinned(st.clipboard, cid)
-            host_haptic(host, HapticKind.Alignment)
-            if !now_pin && st.input.clip_filter == ClipFilter.Pinned {
-                app_refresh_clip_keep(mut st, .None)
-                app_clamp_clip_selection(mut st)
-            } else {
-                app_refresh_clip_keep(mut st, .Some(cid))
-            }
-            app_set_toast(mut st, if now_pin { "Pinned" } else { "Unpinned" }, now_ns)
-        }
+        RowActionKind.PinClip => app_exec_clip_pin(mut st, host, cid, now_ns)
         RowActionKind.DeleteClip => {
             let prev = st.clipboard.clone()
             if !ClipboardHistory.delete(mut st.clipboard, cid) { return () }
@@ -431,7 +451,7 @@ priv fn app_camera_copy_scan(mut st: LauncherState, host: HostHandle, now_ns: u6
     }
     st.live.cam.scan_last_copied = payload.clone()
     host_haptic(host, HapticKind.Generic)
-    app_set_toast(mut st, "Copied $kind", now_ns)
+    app_set_copy_toast(mut st, "Copied $kind", now_ns)
     st.dirty = true
 }
 
@@ -489,7 +509,7 @@ priv fn app_weather_select_city(mut st: LauncherState, host: HostHandle, city: s
     st.scenery.hour = 0
     st.scenery.gpu.dirty = true
     app_request_weather(mut st, host, city)
-    save_weather_prefs(st.home, st.weather)
+    let _ = save_weather_prefs(st.home, st.weather)
 }
 
 priv fn app_exec_weather_action(mut st: LauncherState, host: HostHandle, act_kind: RowActionKind, now_ns: u64) needs { AppServices, std.sys.Clock } {
@@ -497,9 +517,10 @@ priv fn app_exec_weather_action(mut st: LauncherState, host: HostHandle, act_kin
         RowActionKind.WeatherToggleUnits => {
             WeatherState.convert_units(mut st.weather)
             st.weather.units_picked = true
-            save_weather_prefs(st.home, st.weather)
+            let saved = !st.is_live() || save_weather_prefs(st.home, st.weather)
             st.dirty = true
-            app_set_toast(mut st, if st.weather.units is WeatherUnits.Imperial { "Switched to °F" } else { "Switched to °C" }, now_ns)
+            let ok_msg = if st.weather.units is WeatherUnits.Imperial { "Switched to °F" } else { "Switched to °C" }
+            app_set_toast(mut st, if saved { ok_msg } else { "Couldn't save settings" }, now_ns)
         }
         RowActionKind.WeatherUseCurrentLocation => {
             app_weather_select_city(mut st, host, "")
@@ -570,19 +591,21 @@ priv fn app_toggle_widget(mut st: LauncherState, idx: u64, now_ns: u64) needs { 
     let slot_i = widget_visible_slot_at(st, idx) ?? return ()
     let now_on = WidgetConfig.toggle(mut st.live.widgets_cfg, slot_i)
     st.live.widget_checked_s = 0
-    if st.is_live() {
-        save_widget_config(st.home, st.live.widgets_cfg)
-        if st.live.widgets_cfg.slots[slot_i].kind is WidgetKind.Price {
-            st.live.price.loading = false
-            if now_on && widgets_follow_stock(st.live.widgets_cfg) && st.live.price.symbol != st.live.widgets_cfg.price_symbol {
-                st.live.price = load_price_cache(st.home, st.live.widgets_cfg.price_symbol)
-            }
+    let saved = !st.is_live() || save_widget_config(st.home, st.live.widgets_cfg)
+    if st.is_live() && st.live.widgets_cfg.slots[slot_i].kind is WidgetKind.Price {
+        st.live.price.loading = false
+        if now_on && widgets_follow_stock(st.live.widgets_cfg) && st.live.price.symbol != st.live.widgets_cfg.price_symbol {
+            st.live.price = load_price_cache(st.home, st.live.widgets_cfg.price_symbol)
         }
     }
     app_sync_live_widgets(mut st, now_epoch_s())
     let name = widget_slot_title(st, slot_i)
-    let msg = if !now_on {
+    let msg = if !saved {
+        "Couldn't save settings"
+    } else if !now_on {
         "Hidden $name widget"
+    } else if st.live.widgets_cfg.slots[slot_i].kind is WidgetKind.NowPlaying && now_playing_needs_perm_hint(st) {
+        "Enabled $name · Allow in Settings › Permissions"
     } else if widget_slot_overflowed(st, slot_i) {
         "Enabled $name · Move up to show"
     } else {
@@ -599,10 +622,10 @@ priv fn app_move_widget(mut st: LauncherState, idx: u64, up: bool, now_ns: u64) 
     WidgetConfig.swap_slots(mut st.live.widgets_cfg, vis[idx], vis[next])
     st.selected = next
     st.scroll_y = widgets_list_viewport(vis.len()).reveal(st.scroll_y, next)
-    if st.is_live() { save_widget_config(st.home, st.live.widgets_cfg) }
+    let saved = !st.is_live() || save_widget_config(st.home, st.live.widgets_cfg)
     app_sync_live_widgets(mut st, now_epoch_s())
     let name = widget_slot_title(st, vis[next])
-    app_set_toast(mut st, "Moved $name", now_ns)
+    app_set_toast(mut st, if saved { "Moved $name" } else { "Couldn't save settings" }, now_ns)
 }
 
 priv fn app_ensure_processes(mut st: LauncherState, host: HostHandle, now_ns: u64, fetch: ProcFetch) needs { System } {
@@ -702,7 +725,7 @@ priv fn app_sync_live_widgets(mut st: LauncherState, now_s: i64) {
 /// the upcoming-meeting banner stay live without prompting for Calendar permission or IP geolocation.
 priv fn app_prefetch_live_widgets(mut st: LauncherState, host: HostHandle) needs { AppServices, std.sys.Clock } {
     if st.is_live() && !(st.mode is ViewMode.Onboarding) {
-        app_oc_refresh_sessions(mut st, host, std.sys.Clock.now())
+        if st.overrides.ai_available() { app_oc_refresh_sessions(mut st, host, std.sys.Clock.now()) }
         let now_s = now_epoch_s()
         app_rates_prefetch_daily(mut st, host, now_s)
         app_refresh_widget_data(mut st, host, now_s, true)
@@ -724,6 +747,7 @@ priv fn app_request_schedule(mut st: LauncherState, host: HostHandle, options: S
         st.live.schedule = app_demo_schedule(st, now_s)
         app_merge_contacts_birthdays(mut st, now_s)
     } else {
+        ScheduleState.note_request(mut st.live.schedule, options.allow_launch)
         if !(st.live.schedule.status is ScheduleStatus.Ready) {
             st.live.schedule.status = ScheduleStatus.Loading
         }
@@ -741,6 +765,7 @@ priv fn app_maybe_extend_schedule(mut st: LauncherState, host: HostHandle) needs
     let lv = sched_viewport(st.live.schedule)
     if !ScheduleState.should_extend(st.live.schedule, st.scroll_y, lv.max_scroll(), st.selected) { return () }
     if ScheduleState.next_horizon_days(st.live.schedule) is .Some(next_days) {
+        ScheduleState.note_request(mut st.live.schedule, true)
         st.live.schedule.horizon_days = next_days
         st.live.schedule.extending = true
         st.live.schedule.preserve_pos = true

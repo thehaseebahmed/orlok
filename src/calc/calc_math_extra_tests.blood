@@ -1,0 +1,557 @@
+/// Unit, locale, property, and seeded fuzz tests for `gcd` (#2348), hyperbolic functions (#2351),
+/// `√` and `square root of` (#2357), `**` and `power` (#2358), `hypot` (#2359), and `fact` (#2362).
+namespace switchblade
+
+priv fn cme_approx(a: f64, b: f64, tol: f64) -> bool {
+    is_finite_f64(a) && is_finite_f64(b) && (a - b).abs() <= tol
+}
+
+priv fn cme_assert_same(lhs: str, rhs: str) {
+    match (eval_calc(lhs), eval_calc(rhs)) {
+        (.Some(a), .Some(b)) => {
+            assert a.formatted == b.formatted
+            assert a.raw_value.to_bits() == b.raw_value.to_bits()
+        },
+        (.None, .None) => {},
+        _ => { assert false },
+    }
+}
+
+priv fn cme_assert_clean_fmt(ans: CalcAnswer) {
+    assert is_finite_f64(ans.raw_value)
+    assert ans.formatted.len() > 0
+    assert ans.formatted != "-0"
+    assert ans.formatted != "-0.0"
+    assert ans.formatted != "-0.00"
+    assert !ans.formatted.contains("NaN")
+    assert !ans.formatted.contains("nan")
+    assert !ans.formatted.contains("inf")
+    assert !ans.formatted.contains("Inf")
+}
+
+test "gcd computes exact integer greatest common divisors and rejects unsafe inputs (#2348)" {
+    let cases: [(str, str); 22] = [
+        ("gcd(84, 30)", "6"),
+        ("gcd(48,18)", "6"),
+        ("gcd(84, 30, 12)", "6"),
+        ("gcd(12,18,24,36)", "6"),
+        ("GCD(84, 30)", "6"),
+        ("Gcd( 48 , 18 )", "6"),
+        ("gcd(0, 0)", "0"),
+        ("gcd(-0, 0)", "0"),
+        ("gcd(-0, -0)", "0"),
+        ("gcd(0, 5)", "5"),
+        ("gcd(5, 0)", "5"),
+        ("gcd(0, -5)", "5"),
+        ("gcd(-84, 30)", "6"),
+        ("gcd(84, -30)", "6"),
+        ("gcd(-84, -30)", "6"),
+        ("gcd(-12, -18, 24)", "6"),
+        ("gcd(17, 13)", "1"),
+        ("gcd(100, 100)", "100"),
+        ("gcd(40 + 44, 5 * 6)", "6"),
+        ("gcd(84, 30) * 2", "12"),
+        ("gcd(9007199254740990, 2)", "2"),
+        ("gcd(9007199254740991, 1)", "1"),
+    ]
+    for (expr, want) in cases {
+        assert calc_matches(expr, want, expr)
+    }
+
+    // Boundary 2^53 - 1 stays exact and zero results are positive zero.
+    let max_safe = eval_calc("gcd(9007199254740991, 0)") ?? { assert false; return () }
+    assert max_safe.raw_value == 9007199254740991.0
+    let max_neg = eval_calc("gcd(-9007199254740991, 9007199254740991)") ?? { assert false; return () }
+    assert max_neg.raw_value == 9007199254740991.0
+    let z = eval_calc("gcd(-0, -0)") ?? { assert false; return () }
+    assert z.raw_value.to_bits() == 0
+
+    // Locale comma styles: top-level comma always separates arguments; non-comma grouping stays intact.
+    let (de, _) = locale_resolve("", LocaleEnv { lang: "de_DE.UTF-8" })
+    let (fr, _) = locale_resolve("", LocaleEnv { lang: "fr_FR.UTF-8" })
+    assert eval_calc_in("gcd(48,18)", de) is .Some(CalcAnswer { formatted: "6", .. })
+    assert eval_calc_in("gcd(1.500, 200)", de) is .Some(CalcAnswer { formatted: "100", .. })
+    assert eval_calc_in("gcd(1 000, 250)", fr) is .Some(CalcAnswer { formatted: "250", .. })
+
+    // Reject missing args, malformed lists, fractions, > 2^53 - 1, non-finite values, and bare words.
+    for bad in [
+        "gcd()", "gcd(6)", "gcd(0)", "gcd(-12)",
+        "gcd(12,)", "gcd(,12)", "gcd(12,,18)", "gcd(12, 18",
+        "gcd(1.5, 3)", "gcd(3, 1.5)", "gcd(1, 1.5)", "gcd(12, 18, 0.5)",
+        "gcd(9007199254740992, 2)", "gcd(9007199254740993, 2)",
+        "gcd(-9007199254740992, 2)", "gcd(2, 9007199254740994)",
+        "gcd(1, 1e30)", "gcd(1e308, 2)", "gcd(1 / 0, 2)", "gcd(10^309, 2)",
+        "gcd", "gcd 6", "gcd 6 3", "gcd of 6 and 3", "gcda(2, 4)",
+    ] {
+        assert calc_is_none(bad)
+    }
+
+    // Unit-bearing aggregates in convert_agg must not claim gcd, hypot, hyperbolic, or fact calls.
+    for unit_q in [
+        "gcd(1 km, 2 km)", "gcd(12 m, 18 m)", "hypot(3 km, 4 km)",
+        "sinh(1 m)", "asinh(1 m)", "fact(5 m)",
+    ] {
+        assert eval_convert(unit_q) is .None
+    }
+}
+
+test "gcd seeded properties: commutativity, associativity, divisibility, scaling, and bounds (#2348)" {
+    let seed: u64 = 0x2348_0001_dead_beef
+    for i: u64 in 0..300 {
+        let h1 = std.rand.splitmix_mix(seed ^ i)
+        let h2 = std.rand.splitmix_mix(h1 ^ 0x9e37_79b9)
+        let h3 = std.rand.splitmix_mix(h2 ^ 0x7f4a_7c15)
+        let a = h1 % 1_000_000
+        let b = h2 % 1_000_000
+        let c = h3 % 1_000_000
+        let k = (h3 >> 24) % 999 + 1
+
+        let ab = eval_calc("gcd($a, $b)") ?? { assert false; return () }
+        let ba = eval_calc("gcd($b, $a)") ?? { assert false; return () }
+        let nab = eval_calc("gcd(-$a, $b)") ?? { assert false; return () }
+        let az = eval_calc("gcd($a, 0)") ?? { assert false; return () }
+        let g = ab.raw_value.to_u64()
+        assert ab.raw_value == ba.raw_value
+        assert ab.raw_value == nab.raw_value
+        assert az.raw_value == a.to_f64()
+        if g == 0 {
+            assert a == 0 && b == 0 && ab.raw_value.to_bits() == 0
+        } else {
+            assert a % g == 0 && b % g == 0
+        }
+
+        let abc = eval_calc("gcd($a, $b, $c)") ?? { assert false; return () }
+        let l_assoc = eval_calc("gcd(gcd($a, $b), $c)") ?? { assert false; return () }
+        let r_assoc = eval_calc("gcd($a, gcd($b, $c))") ?? { assert false; return () }
+        assert abc.raw_value == l_assoc.raw_value && abc.raw_value == r_assoc.raw_value
+
+        let ka = k * a
+        let kb = k * b
+        let scaled = eval_calc("gcd($ka, $kb)") ?? { assert false; return () }
+        assert scaled.raw_value == (k * g).to_f64()
+
+        // Fractional and out-of-safe-range inputs are always rejected.
+        assert calc_exact_int_mag(a.to_f64() + 0.5) is .None
+        assert calc_exact_int_mag(9007199254740992.0 + (a % 1000).to_f64() * 2.0) is .None
+    }
+}
+
+test "hyperbolic functions and inverses are accurate, stable, and domain-checked (#2351)" {
+    let cases: [(str, str); 18] = [
+        ("sinh(0)", "0"),
+        ("cosh(0)", "1"),
+        ("tanh(0)", "0"),
+        ("asinh(0)", "0"),
+        ("acosh(1)", "0"),
+        ("atanh(0)", "0"),
+        ("sinh(2)", "3.6268604078"),
+        ("tanh(1000)", "1"),
+        ("tanh(-1000)", "-1"),
+        ("tanh(1e300)", "1"),
+        ("tanh(-1e300)", "-1"),
+        ("SINH(0)", "0"),
+        ("COSH(0)", "1"),
+        ("TANH(100)", "1"),
+        ("ASINH(0)", "0"),
+        ("ACOSH(1)", "0"),
+        ("ATANH(0)", "0"),
+        ("cosh(0) + 4", "5"),
+    ]
+    for (expr, want) in cases {
+        assert calc_matches(expr, want, expr)
+    }
+
+    // Match the explicit exponential control from #2351 and preserve unary decimal commas.
+    let s2 = eval_calc("sinh(2)") ?? { assert false; return () }
+    let ctrl = eval_calc("(exp(2) - exp(-2)) / 2") ?? { assert false; return () }
+    assert s2.formatted == ctrl.formatted
+    assert cme_approx(s2.raw_value, ctrl.raw_value, 1e-14)
+    cme_assert_same("atanh(0,5)", "atanh(0.5)")
+    cme_assert_same("sinh(1,5)", "sinh(1.5)")
+
+    // Negative zero normalizes to +0.0.
+    for expr in ["sinh(-0)", "tanh(-0)", "asinh(-0)", "atanh(-0)", "acosh(1)"] {
+        let ans = eval_calc(expr) ?? { assert false; return () }
+        assert ans.formatted == "0" && ans.raw_value.to_bits() == 0
+    }
+
+    // Overflow threshold for sinh/cosh (finite at 710, overflows at 711).
+    assert eval_calc("sinh(710)") is .Some(_)
+    assert eval_calc("sinh(-710)") is .Some(_)
+    assert eval_calc("cosh(710)") is .Some(_)
+    assert eval_calc("cosh(-710)") is .Some(_)
+
+    // Extreme tiny and huge inputs for inverse hyperbolics avoid cancellation and overflow.
+    let tiny_s = calc_apply_fn(CalcFn.Asinh, 1e-12) ?? { assert false; return () }
+    let tiny_sn = calc_apply_fn(CalcFn.Asinh, -1e-12) ?? { assert false; return () }
+    let tiny_t = calc_apply_fn(CalcFn.Atanh, 1e-12) ?? { assert false; return () }
+    let tiny_tn = calc_apply_fn(CalcFn.Atanh, -1e-12) ?? { assert false; return () }
+    assert cme_approx(tiny_s, 1e-12, 1e-26) && tiny_sn == -tiny_s
+    assert cme_approx(tiny_t, 1e-12, 1e-26) && tiny_tn == -tiny_t
+
+    let sub_s = calc_apply_fn(CalcFn.Asinh, 1e-300) ?? { assert false; return () }
+    let sub_t = calc_apply_fn(CalcFn.Atanh, -1e-300) ?? { assert false; return () }
+    assert sub_s == 1e-300 && sub_t == -1e-300
+
+    let huge_want = std.f64.ln(1e300) + CALC_LN2
+    let huge_s = calc_apply_fn(CalcFn.Asinh, 1e300) ?? { assert false; return () }
+    let huge_sn = calc_apply_fn(CalcFn.Asinh, -1e300) ?? { assert false; return () }
+    let huge_c = calc_apply_fn(CalcFn.Acosh, 1e300) ?? { assert false; return () }
+    assert cme_approx(huge_s, huge_want, 1e-12) && huge_sn == -huge_s
+    assert cme_approx(huge_c, huge_want, 1e-12)
+
+    let max_s = calc_apply_fn(CalcFn.Asinh, std.f64.MAX) ?? { assert false; return () }
+    let max_c = calc_apply_fn(CalcFn.Acosh, std.f64.MAX) ?? { assert false; return () }
+    assert is_finite_f64(max_s) && is_finite_f64(max_c) && cme_approx(max_s, max_c, 1e-12)
+
+    // Near x = 1+ for acosh: acosh(1 + 1e-12) ~= sqrt(2e-12) without catastrophic cancellation.
+    let near_one = calc_apply_fn(CalcFn.Acosh, 1.0 + 1e-12) ?? { assert false; return () }
+    assert cme_approx(near_one, std.f64.sqrt(2e-12), 1e-9)
+
+    // Near |x| = 1- for atanh: finite and symmetric.
+    let near_edge = 1.0 - 1e-12
+    let at_hi = calc_apply_fn(CalcFn.Atanh, near_edge) ?? { assert false; return () }
+    let at_lo = calc_apply_fn(CalcFn.Atanh, -near_edge) ?? { assert false; return () }
+    assert is_finite_f64(at_hi) && at_hi > 13.0 && at_lo == -at_hi
+
+    // Domain errors, overflow, invalid arity, and bare words.
+    for bad in [
+        "sinh(711)", "sinh(-711)", "cosh(711)", "cosh(-711)",
+        "sinh(1000)", "sinh(-1000)", "cosh(1000)", "cosh(-1000)",
+        "sinh(1e300)", "cosh(1e300)",
+        "acosh(0.999)", "acosh(0.5)", "acosh(0)", "acosh(-1)", "acosh(-1e300)",
+        "atanh(1)", "atanh(-1)", "atanh(1.001)", "atanh(-1.001)", "atanh(1e300)",
+        "sinh()", "cosh()", "tanh()", "asinh()", "acosh()", "atanh()",
+        "sinh(1, 2)", "cosh(1, 2)", "tanh(1, 2)", "asinh(1, 2)", "acosh(2, 3)", "atanh(0.1, 0.2)",
+        "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
+    ] {
+        assert calc_is_none(bad)
+    }
+}
+
+test "hyperbolic seeded identities across tiny, moderate, and large ranges (#2351)" {
+    let seed: u64 = 0x2351_cafe_0002_beef
+    for i: u64 in 0..400 {
+        let h = std.rand.splitmix_mix(seed ^ i)
+        let u = (h % 1_000_000).to_f64() / 1_000_000.0
+        let sign = if (h >> 32) % 2 == 0 { 1.0 } else { -1.0 }
+        let x = match i % 5 {
+            0 => sign * u * 1e-10,
+            1 => sign * u * 0.5,
+            2 => sign * (0.5 + u * 4.5),
+            3 => sign * (5.0 + u * 5.0),
+            _ => sign * (10.0 + u * 690.0),
+        }
+        let s = calc_apply_fn(CalcFn.Sinh, x) ?? { assert false; return () }
+        let sn = calc_apply_fn(CalcFn.Sinh, -x) ?? { assert false; return () }
+        let c = calc_apply_fn(CalcFn.Cosh, x) ?? { assert false; return () }
+        let cn = calc_apply_fn(CalcFn.Cosh, -x) ?? { assert false; return () }
+        let t = calc_apply_fn(CalcFn.Tanh, x) ?? { assert false; return () }
+        let tn = calc_apply_fn(CalcFn.Tanh, -x) ?? { assert false; return () }
+
+        assert sn == -s && cn == c && tn == -t
+        assert cme_approx(t, s / c, 1e-14)
+
+        let ax = x.abs()
+        let rtol = std.num.max(ax, 1.0) * 1e-13
+        let inv_s = calc_apply_fn(CalcFn.Asinh, s) ?? { assert false; return () }
+        let inv_sn = calc_apply_fn(CalcFn.Asinh, -s) ?? { assert false; return () }
+        assert inv_sn == -inv_s
+        assert cme_approx(inv_s, x, if ax < 1.0 { std.num.max(ax * 1e-13, 1e-300) } else { rtol })
+
+        let inv_c = calc_apply_fn(CalcFn.Acosh, c) ?? { assert false; return () }
+        // For tiny |x|, cosh(x) = 1 + x^2/2 loses precision near 1 (rounds to 1 below 2^-27).
+        if ax >= 1e-3 {
+            assert cme_approx(inv_c, ax, std.num.max(ax * 1e-10, 1e-10))
+        } else {
+            assert inv_c >= 0.0 && inv_c < 2e-3
+        }
+
+        if ax <= 5.0 {
+            assert cme_approx(c * c - s * s, 1.0, 1e-13 * c * c)
+        }
+        if ax <= 10.0 {
+            let inv_t = calc_apply_fn(CalcFn.Atanh, t) ?? { assert false; return () }
+            let inv_tn = calc_apply_fn(CalcFn.Atanh, -t) ?? { assert false; return () }
+            assert inv_tn == -inv_t
+            // Near |x| = 10, 1 - tanh(x) ~= 4e-9 amplifies 1-ULP tanh rounding by ~1e9.
+            let ttol = if ax <= 3.0 { std.num.max(ax * 1e-12, 1e-300) } else { 1e-6 }
+            assert cme_approx(inv_t, x, ttol)
+        }
+    }
+}
+
+test "hypot computes two-argument Euclidean distance without overflow or underflow (#2359)" {
+    let cases: [(str, str); 16] = [
+        ("hypot(3, 4)", "5"),
+        ("hypot(5,12)", "13"),
+        ("hypot(-3, 4)", "5"),
+        ("hypot(3, -4)", "5"),
+        ("hypot(-3, -4)", "5"),
+        ("hypot(0, 0)", "0"),
+        ("hypot(-0, -0)", "0"),
+        ("hypot(0, -7)", "7"),
+        ("hypot(-9, 0)", "9"),
+        ("hypot(3e200, 4e200)", "5e200"),
+        ("hypot(3e-200, 4e-200)", "5e-200"),
+        ("HYPOT(8, 15)", "17"),
+        ("hypot(1 + 2, 2 * 2)", "5"),
+        ("hypot(3, 4) + 1", "6"),
+        ("hypot((1,5), (2,0))", "2.5"),
+        ("hypot( 6 , 8 )", "10"),
+    ]
+    for (expr, want) in cases {
+        assert calc_matches(expr, want, expr)
+    }
+
+    let z = eval_calc("hypot(-0, -0)") ?? { assert false; return () }
+    assert z.raw_value.to_bits() == 0
+    assert eval_calc("hypot(1e308, 1e308)") is .Some(_)
+
+    let (de, _) = locale_resolve("", LocaleEnv { lang: "de_DE.UTF-8" })
+    assert eval_calc_in("hypot(5,12)", de) is .Some(CalcAnswer { formatted: "13", .. })
+    assert eval_calc_in("hypot(3.000, 4.000)", de) is .Some(CalcAnswer { formatted: "5000", .. })
+
+    for bad in [
+        "hypot()", "hypot(3)", "hypot(3, 4, 5)", "hypot(1, 2, 3, 4)",
+        "hypot(3,)", "hypot(,4)", "hypot(3,,4)", "hypot(3, 4",
+        "hypot(1.5e308, 1.5e308)", "hypot(1e308 * 2, 1)", "hypot(1 / 0, 1)", "hypot(1, 10^309)",
+        "hypot", "hypot 3", "hypot 3 4", "hypothesis",
+    ] {
+        assert calc_is_none(bad)
+    }
+
+    // Scaling across 1e-200..1e200 plus seeded symmetry and overflow checks.
+    for e: i64 in -200..=200 {
+        let k = std.f64.pow(10.0, e.to_f64())
+        let r = calc_hypot(3.0 * k, 4.0 * k) ?? { assert false; return () }
+        assert cme_approx(r, 5.0 * k, 5.0 * k * 1e-14)
+    }
+    let seed: u64 = 0x2359_0003_abcd_ef01
+    for i: u64 in 0..250 {
+        let h1 = std.rand.splitmix_mix(seed ^ i)
+        let h2 = std.rand.splitmix_mix(h1 ^ 0x1234_5678)
+        let e1 = ((h1 % 401).to_i64() - 200).to_f64()
+        let e2 = ((h2 % 401).to_i64() - 200).to_f64()
+        let a = ((h1 >> 16) % 10000).to_f64() * 0.001 * std.f64.pow(10.0, e1)
+        let b = ((h2 >> 16) % 10000).to_f64() * 0.001 * std.f64.pow(10.0, e2)
+        let ab = calc_hypot(a, b) ?? { assert false; return () }
+        let ba = calc_hypot(b, a) ?? { assert false; return () }
+        let neg = calc_hypot(-a, -b) ?? { assert false; return () }
+        let az = calc_hypot(a, 0.0) ?? { assert false; return () }
+        assert ab == ba && ab == neg && az == a.abs()
+        assert ab >= std.num.max(a.abs(), b.abs())
+    }
+    assert calc_hypot(std.f64.MAX, std.f64.MAX) is .None
+    assert calc_hypot(std.f64.INFINITY, 1.0) is .None
+    assert calc_hypot(std.f64.NAN, 1.0) is .None
+}
+
+test "fact(n) matches postfix n! across 0..=170 and requires parentheses (#2362)" {
+    let cases: [(str, str); 9] = [
+        ("fact(0)", "1"),
+        ("fact(-0)", "1"),
+        ("fact(1)", "1"),
+        ("fact(6)", "720"),
+        ("fact(5) + 2", "122"),
+        ("fact(2 + 3)", "120"),
+        ("fact(fact(3))", "720"),
+        ("FACT(4)", "24"),
+        ("fact (5)", "120"),
+    ]
+    for (expr, want) in cases {
+        assert calc_matches(expr, want, expr)
+    }
+
+    for n: u64 in 0..=170 {
+        let f = eval_calc("fact($n)") ?? { assert false; return () }
+        let b = eval_calc("$n!") ?? { assert false; return () }
+        assert f.formatted == b.formatted && f.raw_value.to_bits() == b.raw_value.to_bits()
+    }
+
+    for bad in [
+        "fact(171)", "fact(1000)", "fact(1e308)",
+        "fact(-1)", "fact(-0.5)", "fact(1.5)", "fact(1,5)", "fact(1, 2)",
+        "fact()", "fact(5", "fact(5,)", "fact(1 / 0)",
+        "fact 5", "fact 0", "fact", "facts", "factor", "factorial(5)", "fact check",
+    ] {
+        assert calc_is_none(bad)
+    }
+}
+
+test "square root symbol and phrase map cleanly to sqrt with strict UTF-8 handling (#2357)" {
+    let cases: [(str, str); 24] = [
+        ("√144", "12"),
+        ("√16", "4"),
+        ("√0", "0"),
+        ("√-0", "0"),
+        ("√(9+7)", "4"),
+        ("√(9 + 16)", "5"),
+        ("√9 + √16", "7"),
+        ("√9 + 1", "4"),
+        ("2 * √9", "6"),
+        ("-√16", "-4"),
+        ("√√16", "2"),
+        ("√((2 + 2) * (3 + 1))", "4"),
+        ("√(9 + 7)^2", "16"),
+        ("√ 81", "9"),
+        ("square root of 144", "12"),
+        ("square root of 16", "4"),
+        ("square root of 0", "0"),
+        ("square root of (9 + 7)", "4"),
+        ("square root of(9 + 7)", "4"),
+        ("square root of 9 + 1", "4"),
+        ("square root of 9 + square root of 16", "7"),
+        ("2 * square root of 9", "6"),
+        ("SQUARE   ROOT   OF   49", "7"),
+        ("square root of 144 in hex", "0xC"),
+    ]
+    for (expr, want) in cases {
+        assert calc_matches(expr, want, expr)
+    }
+    assert calc_matches("  √25  ", "5", "√25")
+    cme_assert_same("√2", "sqrt(2)")
+    cme_assert_same("√pi", "sqrt(pi)")
+    cme_assert_same("square root of pi", "sqrt(pi)")
+    cme_assert_same("square root of e", "sqrt(e)")
+
+    let z = eval_calc("√-0") ?? { assert false; return () }
+    assert z.raw_value.to_bits() == 0
+
+    for bad in [
+        "√", "√()", "√-4", "√(-4)", "√(1 - 5)", "√(9", "√abc", "√√",
+        "∛8", "€16", "−4", "2√9",
+        "square root", "square root of", "square root 144",
+        "square root of -4", "square root of (-4)", "square root of evil",
+        "square roots of 4", "square root2 of 4", "square root of2",
+        "root", "root 16", "root directory", "square 4", "cube root of 8",
+    ] {
+        assert calc_is_none(bad)
+    }
+}
+
+test "double asterisk and power match caret precedence and right associativity (#2358)" {
+    let cases: [(str, str); 22] = [
+        ("3**4", "81"),
+        ("2 ** 10", "1024"),
+        ("2**3**2", "512"),
+        ("2**-3", "0.125"),
+        ("-2**2", "-4"),
+        ("(-2)**2", "4"),
+        ("3*4", "12"),
+        ("-2^2", "-4"),
+        ("2**0", "1"),
+        ("0**0", "1"),
+        ("9**0.5", "3"),
+        ("(1 + 1)**(2 + 3)", "32"),
+        ("2 * 3**2", "18"),
+        ("2**3 * 4", "32"),
+        ("2 power 10", "1024"),
+        ("2 POWER 10", "1024"),
+        ("2 power 3 power 2", "512"),
+        ("2 power -3", "0.125"),
+        ("-2 power 2", "-4"),
+        ("(-2) power 2", "4"),
+        ("2 power (3 + 1)", "16"),
+        ("50% power 2", "0.25"),
+    ]
+    for (expr, want) in cases {
+        assert calc_matches(expr, want, expr)
+    }
+    assert calc_matches("2 power(3 + 1)", "16", "2 power(3 + 1)")
+    cme_assert_same("e power 2", "e^2")
+    cme_assert_same("pi power 2", "pi^2")
+
+    let (us, _) = locale_resolve("", LocaleEnv { lang: "en_US.UTF-8" })
+    let p10 = eval_calc_in("2 power 10", us) ?? { assert false; return () }
+    assert p10.formatted == "1024" && calc_display_in(p10.formatted, us) == "1,024"
+
+    for bad in [
+        "2 *** 3", "2***3", "2 **** 3", "2 * * 3", "2 **", "** 2", "**", "***",
+        "0**-1", "(-2)**0.5", "10**309",
+        "power", "power 10", "2 power", "2 power ", "2 + power 3",
+        "2 power of 10", "2 power supply", "power(2, 10)",
+        "2power 10", "2 power10", "high power mode",
+    ] {
+        assert calc_is_none(bad)
+    }
+}
+
+test "seeded parity: √ and square root of match sqrt, ** and power match ^ (#2357, #2358)" {
+    let seed: u64 = 0x2357_2358_0004_f00d
+    for i: u64 in 0..350 {
+        let h1 = std.rand.splitmix_mix(seed ^ i)
+        let h2 = std.rand.splitmix_mix(h1 ^ 0x517c_c1b7)
+        let h3 = std.rand.splitmix_mix(h2 ^ 0x94d0_49bb)
+        let a = (h1 % 11).to_i64() - 4
+        let b = (h2 % 7).to_i64() - 2
+        let c = (h3 % 5).to_i64()
+        let op = match h1 % 3 { 0 => "+", 1 => "-", _ => "*" }
+
+        cme_assert_same("√($a $op $b)", "sqrt($a $op $b)")
+        cme_assert_same("square root of ($a $op $b)", "sqrt($a $op $b)")
+        let ua = h1 % 500
+        cme_assert_same("√$ua $op $c", "sqrt($ua) $op $c")
+
+        cme_assert_same("$a**$b", "$a^$b")
+        cme_assert_same("$a ** $b", "$a ^ $b")
+        cme_assert_same("$a power $b", "$a ^ $b")
+        cme_assert_same("($a)**$b", "($a)^$b")
+        let ba = (h1 % 4) + 1
+        let bb = (h2 % 3) + 1
+        let bc = (h3 % 3) + 1
+        cme_assert_same("$ba**$bb**$bc", "$ba^$bb^$bc")
+        cme_assert_same("$ba power $bb power $bc", "$ba ^ $bb ^ $bc")
+    }
+}
+
+test "seeded fuzz: 3000 malformed, multi-byte UTF-8, and extreme math queries stay clean" {
+    let atoms: [str; 36] = [
+        "0", "-0", "1", "-1", "2", "0.5", "170", "171", "1e200", "1e-200", "1e308", "1e-308",
+        "9007199254740991", "9007199254740992", "99999999999999999999",
+        "gcd(", "hypot(", "fact(", "sinh(", "cosh(", "tanh(", "asinh(", "acosh(", "atanh(",
+        "√", "∛", "−", "€", "π", "×", "÷", "日",
+        "**", "***", " power ", "square root of ",
+    ]
+    let punct: [str; 8] = ["", ")", ",", ", ", " + ", " - ", "*", " "]
+    let (us, _) = locale_resolve("", LocaleEnv { lang: "en_US.UTF-8" })
+    let (de, _) = locale_resolve("", LocaleEnv { lang: "de_DE.UTF-8" })
+    let seed: u64 = 0x5eed_2362_2027_0007
+    let hits: u64 = 0
+    let misses: u64 = 0
+    for i: u64 in 0..3000 {
+        let h = std.rand.splitmix_mix(seed ^ i)
+        let parts = (h % 6) + 1
+        let q: str = ""
+        for j: u64 in 0..parts {
+            let hj = std.rand.splitmix_mix(h ^ (j + 31))
+            q.push(atoms[hj % 36])
+            q.push(punct[(hj >> 8) % 8])
+        }
+        let fmt = if (i & 1) == 0 { us } else { de }
+        if eval_calc_in(q, fmt) is .Some(ans) {
+            hits = hits + 1
+            cme_assert_clean_fmt(ans)
+            let shown = calc_display_in(ans.formatted, fmt)
+            assert shown.len() > 0 && shown != "-0" && !shown.contains("NaN") && !shown.contains("inf")
+        } else {
+            misses = misses + 1
+        }
+    }
+    assert hits > 0 && misses > 0 && hits + misses == 3000
+
+    // Direct function-call fuzz: every zero returned by a new function is strictly +0.0.
+    let fns: [str; 9] = ["sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "fact", "gcd", "hypot"]
+    let vals: [str; 10] = ["0", "-0", "1", "-1", "0.5", "-0.5", "1e-300", "-1e-300", "1e200", "-1e200"]
+    for i: u64 in 0..500 {
+        let h = std.rand.splitmix_mix(seed ^ (i + 10_000))
+        let fi = h % 9
+        let v1 = vals[(h >> 8) % 10]
+        let v2 = vals[(h >> 16) % 10]
+        let fn_name = fns[fi]
+        let q = if fi >= 7 { "$fn_name($v1, $v2)" } else { "$fn_name($v1)" }
+        if eval_calc(q) is .Some(ans) {
+            cp_assert_clean_answer(ans)
+        }
+    }
+}

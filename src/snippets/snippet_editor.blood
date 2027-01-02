@@ -134,11 +134,18 @@ priv fn snip_ed_insert_in(f: SnipEdField, clean: str) -> (str, u64, u64) {
     ti_replace_sel(f.text, f.cursor, f.anchor, clean)
 }
 
+/// End byte of the line containing `from`, stopping before a trailing `\r\n` or `\n`.
+priv fn snip_ed_line_end(text: str, from: u64) -> u64 {
+    match find_byte_at(text, '\n', from) {
+        .Some(nl) => if nl > 0 && text.byte(nl - 1) == '\r' { nl - 1 } else { nl }
+        .None => text.len()
+    }
+}
+
 priv fn snip_ed_line_bounds(text: str, pos: u64) -> (u64, u64) {
     let c = ti_clamp(text, pos)
     let (_, start) = snip_line_of(text, c)
-    let end = find_byte_at(text, '\n', c) ?? text.len()
-    (start, end)
+    (start, snip_ed_line_end(text, c))
 }
 
 priv fn snip_ed_backspace_in(f: SnipEdField, mods: KeyMods, win: bool) -> (str, u64, u64) {
@@ -173,7 +180,7 @@ priv fn snip_ed_cut_in(f: SnipEdField) -> Option<(str, str, u64, u64)> {
 
 /// Type or paste `ins` over the selection; metadata fields stay one line (line breaks become spaces).
 pub fn SnippetEditorState.insert_text(mut ed: SnippetEditorState, ins: str) {
-    let clean = if ed.field is SnippetField.Content { ins.clone() } else { std.text.replace(std.text.replace(std.text.replace(ins, "\r\n", " "), "\n", " "), "\r", " ") }
+    let clean = if ed.field is SnippetField.Content { ins.clone() } else { clip_flatten_line(ins) }
     let (s, c, a) = match ed.field {
         SnippetField.Name => snip_ed_insert_in(ed.name, clean),
         SnippetField.Keyword => snip_ed_insert_in(ed.keyword, clean),
@@ -313,23 +320,25 @@ priv fn snippet_edit_verdict(store: SnippetStore, ed: SnippetEditorState) -> Sni
     }
 }
 
-/// Move through the template without crossing a UTF-8 boundary or jumping out of the field.
+/// Move through the template without crossing a UTF-8 boundary, splitting CRLF, or jumping out of the field.
 pub fn SnippetEditorState.move_line(mut ed: SnippetEditorState, down: bool, mods: KeyMods) {
-    let cursor = ed.content.cursor
+    let cursor = ti_clamp(ed.content.text, ed.content.cursor)
     let anchor = ed.content.anchor
-    let (_, start) = snip_line_of(ed.content.text, cursor)
+    let (start, cur_end) = snip_ed_line_bounds(ed.content.text, cursor)
     let target = if down {
-        let end = find_byte_at(ed.content.text, '\n', cursor) ?? return ()
-        end + 1
+        let nl = find_byte_at(ed.content.text, '\n', cursor) ?? return ()
+        nl + 1
     } else {
         if start == 0 { return () }
         let (_, prev) = snip_line_of(ed.content.text, start - 1)
         prev
     }
+    let target_end = snip_ed_line_end(ed.content.text, target)
     let pos = target
-    let column = std.text.char_count(ed.content.text[start..cursor])
+    let col_end = std.num.min(cursor, cur_end)
+    let column = std.text.grapheme_count(ed.content.text[start..col_end])
     for _ in 0..column {
-        if pos == ed.content.text.len() || ed.content.text.byte(pos) == '\n' { break () }
+        if pos >= target_end { break () }
         pos = ti_next_char(ed.content.text, pos)
     }
     SnippetEditorState.set_selection(mut ed, pos, if mods.shift { anchor } else { pos })

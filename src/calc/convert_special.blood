@@ -1,0 +1,456 @@
+/// Specialized offline conversions: mixed duration breakdown, ideal data transfer time,
+/// running pace and speed, physical length and pixels at an explicit PPI/DPI, and
+/// twelve-tone equal-temperament musical note frequencies (A4 = 440 Hz).
+namespace switchblade
+
+/// Upper bound on exact integer-second durations in `f64`, matching `conv_expr_format_duration`.
+priv const CONV_MAX_DURATION_S: f64 = 4_500_000_000_000_000.0
+
+/// Exact international inch in metres.
+priv const CONV_METERS_PER_INCH: f64 = 0.0254
+
+/// Entry point for queries whose first non-space byte cannot start a standard numeric conversion
+/// (`transfer <size> at <rate>` and `<note><octave> to Hz`). Rejects ordinary search words without
+/// allocating.
+priv fn conv_eval_special_word(query: str, lead: u64, rates: RateTable, style: NumberStyle) -> Option<ConvertAnswer> {
+    let lo = std.text.ascii_lower(query.byte(lead))
+    if lo == 't' {
+        if !conv_starts_with_transfer(query, lead) { return .None }
+        let text = std.text.trim(query)
+        let lower = std.text.lower(text)
+        return conv_eval_transfer(text, lower, skip_spaces(lower, 8), rates, style)
+    }
+    if lo >= 'a' && lo <= 'g' && lead + 1 < query.len() {
+        let b1 = query.byte(lead + 1)
+        if !std.text.is_ascii_digit(b1) && b1 != '-' && b1 != '#' && b1 != 'b' && b1 != 0xE2 {
+            return .None
+        }
+        let text = std.text.trim(query)
+        let lower = std.text.lower(text)
+        return conv_eval_note_hz(text, lower, style)
+    }
+    .None
+}
+
+/// Entry point for numeric-leading specialized conversions, run after `conv_parse_query` returns
+/// `.None` so ordinary single-unit conversions pay zero extra work.
+priv fn conv_eval_special_num(raw: str, lower: str, rates: RateTable, style: NumberStyle) -> Option<ConvertAnswer> {
+    if conv_eval_pace(lower, rates, style) is .Some(a) { return .Some(a) }
+    if conv_eval_duration_mixed(lower, rates, style) is .Some(a) { return .Some(a) }
+    if conv_eval_transfer(raw, lower, 0, rates, style) is .Some(a) { return .Some(a) }
+    conv_eval_ppi(lower, rates, style)
+}
+
+/// True when `query[lead..]` begins with ASCII case-insensitive `"transfer"` followed by whitespace.
+@budget(max_heap_allocs: 0)
+priv fn conv_starts_with_transfer(query: str, lead: u64) -> bool {
+    let kw = "transfer"
+    let end = lead + kw.len()
+    if end >= query.len() { return false }
+    for i: u64 in 0..kw.len() {
+        if std.text.ascii_lower(query.byte(lead + i)) != kw.byte(i) { return false }
+    }
+    std.text.is_ascii_space(query.byte(end))
+}
+
+/// Read a non-empty ASCII-letter word at `at` without skipping a leading `°` sign.
+priv fn conv_parse_alpha_word(s: str, at: u64) -> Option<ConvToken> {
+    if at >= s.len() || !std.text.is_ascii_alpha(s.byte(at)) { return .None }
+    let end = std.text.skip_bytes(s, at, std.text.is_ascii_alpha)
+    .Some(ConvToken { text: s[at..end].clone(), end })
+}
+
+/// Parse a conversion separator after `prev_end` and return the byte offset of the following token.
+/// Word connectors (`to`, `in`, `as`, `into`) require surrounding ASCII whitespace; symbol
+/// connectors (`->`, `→`, `=`) may sit tight against either side.
+priv fn conv_parse_sep_spaced(lower: str, prev_end: u64) -> Option<u64> {
+    let at = skip_spaces(lower, prev_end)
+    if at >= lower.len() || lower.byte(at) == 0xC2 { return .None }
+    let end = conv_sep_end(lower, at) ?? return .None
+    let next = skip_spaces(lower, end)
+    if std.text.is_ascii_alpha(lower.byte(at)) && (at == prev_end || next == end) {
+        return .None
+    }
+    .Some(next)
+}
+
+/// Parse a unit token starting with an ASCII letter and resolve it with `conv_lookup_with`.
+priv fn conv_parse_alpha_unit(lower: str, at: u64, rates: RateTable) -> Option<(ConvUnit, u64)> {
+    if at >= lower.len() || !std.text.is_ascii_alpha(lower.byte(at)) { return .None }
+    let tk = conv_parse_unit_token(lower, at) ?? return .None
+    let unit = conv_lookup_with(tk.text, rates) ?? return .None
+    .Some((unit, tk.end))
+}
+
+/// Parse a case-sensitive data or data-rate unit token, preserving `Mb` vs `MB` and `MBps` vs `Mbps`.
+priv fn conv_parse_case_unit(raw: str, lower: str, at: u64, rates: RateTable) -> Option<(ConvUnit, u64)> {
+    if at >= lower.len() || !std.text.is_ascii_alpha(lower.byte(at)) { return .None }
+    let tk = conv_parse_unit_token(lower, at) ?? return .None
+    let raw_tk = conv_raw_token_text(raw, lower, at)
+    let name = conv_case_bit_unit(raw_tk) ?? tk.text
+    let unit = conv_lookup_with(name, rates) ?? return .None
+    .Some((unit, tk.end))
+}
+
+/// Format a signed duration in seconds as `(display, copy_text)` compact `Xd Yh Zm Ws`, reusing
+/// `conv_expr_format_duration` (and `timer_format_duration`) for whole seconds and carrying any
+/// rounded fractional second so `60s` and `-0s` are never emitted.
+priv fn conv_format_duration_compact(base_s: f64, has_day: bool, frac_digits: u8, style: NumberStyle) -> Option<(str, str)> {
+    if !is_finite_f64(base_s) { return .None }
+    let abs_f = base_s.abs()
+    if abs_f > CONV_MAX_DURATION_S { return .None }
+    if (base_s == 0.0 || abs_f >= 0.5) && conv_expr_format_duration(base_s, has_day) is .Some(whole) {
+        return .Some((whole.clone(), whole))
+    }
+    let neg = base_s < 0.0
+    let digits: u8 = if abs_f < 1.0 && frac_digits < 4 { 4 } else { frac_digits }
+    let scale = pow_u64(10.0, digits.to_u64())
+    let whole_f = std.f64.floor(abs_f)
+    let whole_i = whole_f.to_i64()
+    let frac_units = std.f64.round((abs_f - whole_f) * scale)
+    if frac_units >= scale {
+        whole_i = whole_i + 1
+        frac_units = 0.0
+    }
+    if frac_units == 0.0 {
+        if whole_i > 0 {
+            let signed = if neg { -(whole_i.to_f64()) } else { whole_i.to_f64() }
+            let carried = conv_expr_format_duration(signed, has_day) ?? return .None
+            return .Some((carried.clone(), carried))
+        }
+        let tiny = conv_format(abs_f)
+        if tiny == "0" { return .Some(("0s", "0s")) }
+        let tiny_s = if neg { "-${tiny}s" } else { "${tiny}s" }
+        let tiny_d = conv_display_num(tiny, style)
+        let disp_s = if neg { "-${tiny_d}s" } else { "${tiny_d}s" }
+        return .Some((disp_s, tiny_s))
+    }
+    let sec_whole = whole_i % 60
+    let head_s = whole_i - sec_whole
+    let sec_copy = fmt_decimal_trimmed(sec_whole.to_f64() + frac_units / scale, digits)
+    let sec_disp = conv_display_num(sec_copy, style)
+    let (body_disp, body_copy) = if head_s == 0 {
+        ("${sec_disp}s", "${sec_copy}s")
+    } else {
+        let head = conv_expr_format_duration(head_s.to_f64(), has_day) ?? return .None
+        ("$head ${sec_disp}s", "$head ${sec_copy}s")
+    }
+    if neg {
+        .Some(("-$body_disp", "-$body_copy"))
+    } else {
+        .Some((body_disp, body_copy))
+    }
+}
+
+/// Break a single duration into compact days, hours, minutes, and seconds for explicit
+/// `mixed`, `timespan`, `dhms`, or `hms` targets (e.g. `135 min to mixed` -> `2h 15m`).
+priv fn conv_eval_duration_mixed(lower: str, rates: RateTable, style: NumberStyle) -> Option<ConvertAnswer> {
+    let num = conv_parse_number_in(lower, 0, style) ?? return .None
+    let (from_unit, src_end) = conv_parse_alpha_unit(lower, skip_spaces(lower, num.end), rates) ?? return .None
+    if !(from_unit.kind is ConvKind.Time) { return .None }
+    let dst_at = conv_parse_sep_spaced(lower, src_end) ?? return .None
+    let dst = conv_parse_alpha_word(lower, dst_at) ?? return .None
+    if skip_spaces(lower, dst.end) != lower.len() { return .None }
+    let has_day = match dst.text {
+        "mixed" | "timespan" | "dhms" => true
+        "hms" => false
+        _ => return .None
+    }
+    let base_s = num.value * from_unit.scale
+    let (title, copy_text) = conv_format_duration_compact(base_s, has_day, 4, style) ?? return .None
+    let subtitle = "${conv_display_num(conv_format(num.value), style)} ${from_unit.label}"
+    .Some(ConvertAnswer { title, subtitle, copy_text, category: "Convert", note: "" })
+}
+
+/// Estimate ideal transfer time from `<size> <Data> (at | /) <rate> <DataRate>`, optionally
+/// preceded by `transfer `. Rejects negative sizes, zero or negative rates, and overflow.
+priv fn conv_eval_transfer(raw: str, lower: str, start: u64, rates: RateTable, style: NumberStyle) -> Option<ConvertAnswer> {
+    let sz_num = conv_parse_number_in(lower, start, style) ?? return .None
+    let (sz_unit, sz_end) = conv_parse_case_unit(raw, lower, skip_spaces(lower, sz_num.end), rates) ?? return .None
+    if !(sz_unit.kind is ConvKind.Data) { return .None }
+    let op_at = skip_spaces(lower, sz_end)
+    if op_at >= lower.len() { return .None }
+    let rt_start = if lower.byte(op_at) == '/' {
+        skip_spaces(lower, op_at + 1)
+    } else {
+        let kw = conv_parse_alpha_word(lower, op_at) ?? return .None
+        if kw.text != "at" || op_at == sz_end { return .None }
+        let after = skip_spaces(lower, kw.end)
+        if after == kw.end { return .None }
+        after
+    }
+    let rt_num = conv_parse_number_in(lower, rt_start, style) ?? return .None
+    let (rt_unit, rt_end) = conv_parse_case_unit(raw, lower, skip_spaces(lower, rt_num.end), rates) ?? return .None
+    if !(rt_unit.kind is ConvKind.DataRate) { return .None }
+    if skip_spaces(lower, rt_end) != lower.len() { return .None }
+    if !is_finite_f64(sz_num.value) || !is_finite_f64(rt_num.value) { return .None }
+    if sz_num.value < 0.0 || !(rt_num.value > 0.0) { return .None }
+    let bytes = sz_num.value * sz_unit.scale
+    let bps = rt_num.value * rt_unit.scale
+    let secs = if is_finite_f64(bytes) && is_finite_f64(bps) && bps > 0.0 {
+        bytes / bps
+    } else {
+        (sz_num.value / rt_num.value) * (sz_unit.scale / rt_unit.scale)
+    }
+    if !is_finite_f64(secs) || secs < 0.0 { return .None }
+    let (title, copy_text) = conv_format_duration_compact(secs, true, 2, style) ?? return .None
+    let sz_disp = conv_display_num(conv_format(sz_num.value), style)
+    let rt_disp = conv_display_num(conv_format(rt_num.value), style)
+    let subtitle = "$sz_disp ${sz_unit.label} at $rt_disp ${rt_unit.label}"
+    .Some(ConvertAnswer { title, subtitle, copy_text, category: "Convert", note: "Ideal estimate" })
+}
+
+/// Match a lowercase running pace unit to `(metres, canonical_label)`.
+@budget(max_heap_allocs: 0)
+priv fn conv_match_pace_unit(name: str) -> Option<(f64, str)> {
+    match name {
+        "min/km" | "mins/km" | "minute/km" | "minutes/km"
+        | "min/kilometer" | "min/kilometre" => .Some((1_000.0, "min/km"))
+        "min/mi" | "mins/mi" | "minute/mi" | "minutes/mi"
+        | "min/mile" | "mins/mile" | "minute/mile" | "minutes/mile" => .Some((1_609.344, "min/mi"))
+        _ => .None
+    }
+}
+
+/// Parse a running pace unit at `at`, optionally accepting `/km`, `/mi`, or `/mile` after `m:ss`.
+priv fn conv_parse_pace_unit(lower: str, at: u64, allow_slash_short: bool) -> Option<(f64, str, u64)> {
+    if at >= lower.len() { return .None }
+    if allow_slash_short && lower.byte(at) == '/' {
+        let den = conv_parse_alpha_word(lower, at + 1) ?? return .None
+        return match den.text {
+            "km" | "kilometer" | "kilometre" => .Some((1_000.0, "min/km", den.end))
+            "mi" | "mile" => .Some((1_609.344, "min/mi", den.end))
+            _ => .None
+        }
+    }
+    if !std.text.is_ascii_alpha(lower.byte(at)) { return .None }
+    let tk = conv_parse_unit_word(lower, at) ?? return .None
+    let (dist_m, label) = conv_match_pace_unit(tk.text) ?? return .None
+    .Some((dist_m, label, tk.end))
+}
+
+/// Parse a positive `m:ss` (or `m:ss.f`) pace literal at `at`, rejecting signs, non-two-digit
+/// seconds, `ss >= 60`, and zero durations. Returns `(total_seconds, end_offset, display_text)`.
+priv fn conv_parse_pace_clock(lower: str, at: u64, style: NumberStyle) -> Option<(f64, u64, str)> {
+    let m_end = std.text.skip_bytes(lower, at, std.text.is_ascii_digit)
+    if m_end == at || m_end >= lower.len() || lower.byte(m_end) != ':' { return .None }
+    let s_start = m_end + 1
+    let s_end = std.text.skip_bytes(lower, s_start, std.text.is_ascii_digit)
+    if s_end - s_start != 2 { return .None }
+    let mins = parse_u64(lower[at..m_end]) ?? return .None
+    let secs = parse_u64(lower[s_start..s_end]) ?? return .None
+    if secs >= 60 || mins > 75_000_000_000_000 { return .None }
+    let (_, dec) = locale_number_seps(style)
+    let end: u64 = s_end
+    let frac: f64 = 0.0
+    let disp = "$mins:${fmt_pad2(secs)}"
+    if s_end < lower.len() && (lower.byte(s_end) == '.' || lower.byte(s_end) == dec) {
+        let f_start = s_end + 1
+        let f_end = std.text.skip_bytes(lower, f_start, std.text.is_ascii_digit)
+        if f_end == f_start { return .None }
+        let frac_str = "0.${lower[f_start..f_end]}"
+        let parsed: Option<f64> = try std.num.parse_f64(frac_str)
+        frac = parsed ?? return .None
+        if !is_finite_f64(frac) || frac < 0.0 || frac >= 1.0 { return .None }
+        let sep_s = if dec == ',' { "," } else { "." }
+        disp = "$disp$sep_s${lower[f_start..f_end]}"
+        end = f_end
+    }
+    let total_s = mins.to_f64() * 60.0 + secs.to_f64() + frac
+    if !is_finite_f64(total_s) || !(total_s > 0.0) { return .None }
+    .Some((total_s, end, disp))
+}
+
+/// Format elapsed seconds per unit distance as `m:ss`, rounding total seconds before splitting so
+/// a carry never produces `:60`. Rejects non-finite, overflowing, or zero-rounded paces.
+priv fn conv_format_pace(total_s: f64) -> Option<str> {
+    if !is_finite_f64(total_s) || !(total_s > 0.0) || total_s > CONV_MAX_DURATION_S {
+        return .None
+    }
+    let rounded = std.f64.round(total_s).to_u64()
+    if rounded == 0 { return .None }
+    let mins = rounded / 60
+    let secs = rounded % 60
+    .Some("$mins:${fmt_pad2(secs)}")
+}
+
+/// Convert a parsed pace `(total_s, src_dist)` to either another pace unit or a `ConvKind.Speed` unit.
+priv fn conv_finish_pace_from(
+    total_s: f64, src_disp: str, src_dist: f64, src_label: str,
+    after_src: u64, lower: str, rates: RateTable, style: NumberStyle,
+) -> Option<ConvertAnswer> {
+    let dst_at = conv_parse_sep_spaced(lower, after_src) ?? return .None
+    if conv_parse_pace_unit(lower, dst_at, false) is .Some((dst_dist, dst_label, dst_end)) {
+        if skip_spaces(lower, dst_end) != lower.len() { return .None }
+        let out_s = total_s * (dst_dist / src_dist)
+        let pace = conv_format_pace(out_s) ?? return .None
+        return .Some(ConvertAnswer {
+            title: "$pace $dst_label",
+            subtitle: "$src_disp $src_label",
+            copy_text: pace,
+            category: "Convert",
+            note: "",
+        })
+    }
+    let (dst_unit, dst_end) = conv_parse_alpha_unit(lower, dst_at, rates) ?? return .None
+    if !(dst_unit.kind is ConvKind.Speed) { return .None }
+    if skip_spaces(lower, dst_end) != lower.len() { return .None }
+    let mps = src_dist / total_s
+    let out = mps / dst_unit.scale
+    if !is_finite_f64(out) || !(out > 0.0) { return .None }
+    let copy_text = conv_format(out)
+    .Some(ConvertAnswer {
+        title: "${conv_display_num(copy_text, style)} ${dst_unit.label}",
+        subtitle: "$src_disp $src_label",
+        copy_text,
+        category: "Convert",
+        note: "",
+    })
+}
+
+/// Convert running pace to speed, speed to running pace, or between `min/km` and `min/mi`.
+/// Bare `m:ss` clock inputs without an explicit distance denominator and target are left alone.
+priv fn conv_eval_pace(lower: str, rates: RateTable, style: NumberStyle) -> Option<ConvertAnswer> {
+    if conv_parse_pace_clock(lower, 0, style) is .Some((total_s, clk_end, disp)) {
+        let (src_dist, src_label, src_end) = conv_parse_pace_unit(lower, skip_spaces(lower, clk_end), true) ?? return .None
+        return conv_finish_pace_from(total_s, disp, src_dist, src_label, src_end, lower, rates, style)
+    }
+    let num = conv_parse_number_in(lower, 0, style) ?? return .None
+    let src_at = skip_spaces(lower, num.end)
+    if conv_parse_pace_unit(lower, src_at, false) is .Some((src_dist, src_label, src_end)) {
+        if !is_finite_f64(num.value) || !(num.value > 0.0) { return .None }
+        let total_s = num.value * 60.0
+        if !is_finite_f64(total_s) || !(total_s > 0.0) { return .None }
+        let disp = conv_display_num(conv_format(num.value), style)
+        return conv_finish_pace_from(total_s, disp, src_dist, src_label, src_end, lower, rates, style)
+    }
+    let (src_unit, src_end) = conv_parse_alpha_unit(lower, src_at, rates) ?? return .None
+    if !(src_unit.kind is ConvKind.Speed) { return .None }
+    let dst_at = conv_parse_sep_spaced(lower, src_end) ?? return .None
+    let (dst_dist, dst_label, dst_end) = conv_parse_pace_unit(lower, dst_at, false) ?? return .None
+    if skip_spaces(lower, dst_end) != lower.len() { return .None }
+    if !is_finite_f64(num.value) || !(num.value > 0.0) { return .None }
+    let mps = num.value * src_unit.scale
+    if !is_finite_f64(mps) || !(mps > 0.0) { return .None }
+    let pace = conv_format_pace(dst_dist / mps) ?? return .None
+    let subtitle = "${conv_display_num(conv_format(num.value), style)} ${src_unit.label}"
+    .Some(ConvertAnswer {
+        title: "$pace $dst_label",
+        subtitle,
+        copy_text: pace,
+        category: "Convert",
+        note: "",
+    })
+}
+
+/// Bridge physical `ConvKind.Length` and `px` only when an explicit `at <positive> ppi|dpi` suffix
+/// is present, leaving existing CSS `pt`/`rem`/`em` conversions untouched.
+priv fn conv_eval_ppi(lower: str, rates: RateTable, style: NumberStyle) -> Option<ConvertAnswer> {
+    let num = conv_parse_number_in(lower, 0, style) ?? return .None
+    let (src, src_end) = conv_parse_alpha_unit(lower, skip_spaces(lower, num.end), rates) ?? return .None
+    let dst_at = conv_parse_sep_spaced(lower, src_end) ?? return .None
+    let (dst, dst_end) = conv_parse_alpha_unit(lower, dst_at, rates) ?? return .None
+    let src_px = src.kind is ConvKind.Css && src.label == "px"
+    let dst_px = dst.kind is ConvKind.Css && dst.label == "px"
+    let len_to_px = src.kind is ConvKind.Length && dst_px
+    let px_to_len = src_px && dst.kind is ConvKind.Length
+    if !len_to_px && !px_to_len { return .None }
+    let kw_at = skip_spaces(lower, dst_end)
+    if kw_at == dst_end { return .None }
+    let kw = conv_parse_alpha_word(lower, kw_at) ?? return .None
+    if kw.text != "at" { return .None }
+    let ppi_at = skip_spaces(lower, kw.end)
+    if ppi_at == kw.end { return .None }
+    let ppi = conv_parse_number_in(lower, ppi_at, style) ?? return .None
+    let dens = conv_parse_alpha_word(lower, skip_spaces(lower, ppi.end)) ?? return .None
+    if dens.text != "ppi" && dens.text != "dpi" { return .None }
+    if skip_spaces(lower, dens.end) != lower.len() { return .None }
+    if !is_finite_f64(num.value) || !is_finite_f64(ppi.value) || !(ppi.value > 0.0) { return .None }
+    let out = if len_to_px {
+        let inches = if src.label == "in" { num.value } else { (num.value * src.scale) / CONV_METERS_PER_INCH }
+        inches * ppi.value
+    } else {
+        let inches = num.value / ppi.value
+        if dst.label == "in" { inches } else { (inches * CONV_METERS_PER_INCH) / dst.scale }
+    }
+    if !is_finite_f64(out) { return .None }
+    let copy_text = conv_format(out)
+    let val_disp = conv_display_num(conv_format(num.value), style)
+    let ppi_disp = conv_display_num(conv_format(ppi.value), style)
+    .Some(ConvertAnswer {
+        title: "${conv_display_num(copy_text, style)} ${dst.label}",
+        subtitle: "$val_disp ${src.label} at $ppi_disp ${dens.text}",
+        copy_text,
+        category: "Convert",
+        note: "",
+    })
+}
+
+/// Twelve-tone equal-temperament frequency in Hz for a signed semitone distance from A4 (440 Hz).
+@budget(max_heap_allocs: 0)
+priv fn conv_note_freq_hz(semitones_from_a4: i64) -> f64 {
+    440.0 * pow_f64(2.0, semitones_from_a4.to_f64() / 12.0)
+}
+
+/// Convert a scientific-pitch musical note (`C-1`..`B10`, optional `#`/`b`/`♯`/`♭`) with an
+/// explicit `Hz`/`hertz` target into frequency in Hz. Bare notes and identifiers stay unmatched.
+priv fn conv_eval_note_hz(raw: str, lower: str, style: NumberStyle) -> Option<ConvertAnswer> {
+    if lower.len() < 2 { return .None }
+    let (pc, letter): (i64, str) = match lower.byte(0) {
+        'c' => (0, "C")
+        'd' => (2, "D")
+        'e' => (4, "E")
+        'f' => (5, "F")
+        'g' => (7, "G")
+        'a' => (9, "A")
+        'b' => (11, "B")
+        _ => return .None
+    }
+    let i: u64 = 1
+    let acc: i64 = 0
+    let acc_s = ""
+    if lower.byte(i) == '#' {
+        acc = 1
+        acc_s = "#"
+        i = i + 1
+    } else if i < raw.len() && raw.byte(i) == 'b' {
+        acc = -1
+        acc_s = "b"
+        i = i + 1
+    } else if i + 2 < lower.len() && lower.byte(i) == 0xE2 && lower.byte(i + 1) == 0x99 {
+        if lower.byte(i + 2) == 0xAF {
+            acc = 1
+            acc_s = "#"
+            i = i + 3
+        } else if lower.byte(i + 2) == 0xAD {
+            acc = -1
+            acc_s = "b"
+            i = i + 3
+        }
+    }
+    let neg_oct = i < lower.len() && lower.byte(i) == '-'
+    let d_start = if neg_oct { i + 1 } else { i }
+    let d_end = std.text.skip_bytes(lower, d_start, std.text.is_ascii_digit)
+    let d_len = d_end - d_start
+    if d_len == 0 || d_len > 2 { return .None }
+    if d_len > 1 && lower.byte(d_start) == '0' { return .None }
+    let oct_u = parse_u64(lower[d_start..d_end]) ?? return .None
+    if neg_oct && oct_u == 0 { return .None }
+    let octave: i64 = if neg_oct { -(oct_u.to_i64()) } else { oct_u.to_i64() }
+    if octave < -1 || octave > 10 { return .None }
+    let dst_at = conv_parse_sep_spaced(lower, d_end) ?? return .None
+    let dst = conv_parse_alpha_word(lower, dst_at) ?? return .None
+    if dst.text != "hz" && dst.text != "hertz" { return .None }
+    if skip_spaces(lower, dst.end) != lower.len() { return .None }
+    let semitones = (octave - 4) * 12 + (pc + acc - 9)
+    let freq = conv_note_freq_hz(semitones)
+    if !is_finite_f64(freq) || !(freq > 0.0) { return .None }
+    let copy_text = fmt_decimal_trimmed(freq, 2)
+    .Some(ConvertAnswer {
+        title: "${conv_display_num(copy_text, style)} Hz",
+        subtitle: "$letter$acc_s$octave",
+        copy_text,
+        category: "Convert",
+        note: "A4 = 440 Hz",
+    })
+}

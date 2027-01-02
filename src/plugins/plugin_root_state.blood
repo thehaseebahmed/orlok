@@ -80,9 +80,24 @@ pub struct PluginHookEntry {
     pub trapped: bool = false
 }
 
+/// One detached `mode = "no-view"` WASM plugin command running alongside an open view plugin.
+pub struct PluginBgEntry {
+    pub slug: str = ""
+    pub title: str = ""
+    pub command: str = ""
+    pub grants: plugin.Grants = plugin.Grants {}
+    pub inst: Option<plugin.host.PluginInstance> = .None
+    pub instance_id: u64 = 0
+    /// `(router_req_id, plugin_req_id)` for in-flight HTTP requests owned by this command.
+    pub req_map: Vec<(u64, u64)> = []
+    pub yield_pending: bool = false
+    /// Cached earliest monotonic timer deadline (ms) for zero-alloc `app_wait_ms_for`.
+    pub next_timer_ms: Option<u64> = .None
+}
+
 /// Root-level WASM plugin state: debounced inline search providers, cached widget cards,
-/// opt-in panel lifecycle hook sessions, and the monotonic instance ID counter shared with
-/// `ViewMode.Plugin` for HTTP routing.
+/// opt-in panel lifecycle hook sessions, detached background `no-view` commands, and the
+/// monotonic instance ID counter shared with `ViewMode.Plugin` for HTTP routing.
 pub struct PluginRootState {
     pub inline_due_ns: u64 = 0
     pub inline_pending_query: str = ""
@@ -91,6 +106,7 @@ pub struct PluginRootState {
     pub inline_menu_actions: Vec<(str, str, str)> = []
     pub plugin_widgets: Vec<PluginWidgetEntry> = []
     pub hook_plugins: Vec<PluginHookEntry> = []
+    pub bg_plugins: Vec<PluginBgEntry> = []
     /// True after `on_show` has run for the current visible panel session.
     pub hooks_shown: bool = false
     pub next_instance_id: u64 = 1
@@ -118,7 +134,7 @@ priv fn plugin_has_enabled_inline(exts: ExtRegistry, overrides: OverrideStore) -
 
 /// True when `row` is a trailing Root fallback row (Search Files, Ask AI, web search quicklink, or dictionary fallback).
 priv fn plugin_row_is_fallback(row: DisplayRow) -> bool {
-    if row_is_cmd_fallback(row) {
+    if row_is_cmd_fallback(row) || (row_is_typed_url(row) && row.receipt.stratum == 1) {
         return true
     }
     if row.kind is DisplayRowKind.Quicklink && row.uri_key.len() == 0 {
@@ -398,7 +414,7 @@ priv fn plugin_inline_next_wait_ms(st: LauncherState, now_ns: u64) -> Option<u64
     if !st.visible || !(st.mode is ViewMode.Root) { return .None }
     let best: Option<u64> = .None
     let due = st.live.plugin_root.inline_due_ns
-    if due > 0 {
+    if due > 0 && st.scope is SearchScope.Root && st.input.active_arg is .None {
         if now_ns >= due { return .Some(1) }
         let rem_ms = (due - now_ns + 999_999) / 1_000_000
         best = .Some(if rem_ms == 0 { 1 } else { rem_ms })

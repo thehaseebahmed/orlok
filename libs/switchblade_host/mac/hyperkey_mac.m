@@ -28,6 +28,7 @@
 #include <unistd.h>
 
 #include "summon_keys_core.h"
+#include "hyperkey_watch_mac.h"
 
 extern char **environ;
 
@@ -68,7 +69,9 @@ static NSString *g_hk_marker;
 static NSString *g_hk_restore;
 static NSString *g_hk_apply;
 static uint64_t g_hk_key;
+static uint32_t g_hk_quick;
 static bool g_hk_has_key;
+static void hk_update_caps_lock(bool toggle);
 static uint64_t g_hk_failure;
 static pid_t g_hk_guard;
 static int g_hk_lease = -1;
@@ -207,10 +210,14 @@ static NSArray *hk_keyboards(IOHIDEventSystemClientRef client) {
 }
 
 #define HK_F18_USAGE 0x70000006DULL
+#define HK_KEY_COUNT 9u
 
 static NSNumber *hk_source(uint64_t key) {
-    static const uint64_t sources[] = { 0x700000039, 0x7000000E7, 0x7000000E6 };
-    return key < 3 ? @(sources[key]) : nil;
+    static const uint64_t sources[HK_KEY_COUNT] = {
+        0x700000039, 0x7000000E7, 0x7000000E6, 0x7000000E5,
+        0x7000000E0, 0x7000000E4, 0x7000000E3, 0x7000000E2, 0x7000000E1,
+    };
+    return key < HK_KEY_COUNT ? @(sources[key]) : nil;
 }
 
 static NSArray *hk_source_entries(NSArray *maps, NSNumber *source) {
@@ -303,7 +310,7 @@ static NSArray *hk_service_map(IOHIDServiceClientRef svc) {
 static bool hk_replaceable(NSArray *maps, NSArray *original) {
     if (!maps) return false;
     if (!maps.count || hk_maps_equal(maps, original)) return true;
-    for (uint64_t key = 0; key < 3; key++) {
+    for (uint64_t key = 0; key < HK_KEY_COUNT; key++) {
         if (hk_matches(maps, original, key)) return true;
     }
     return false;
@@ -317,7 +324,7 @@ static NSNumber *hk_owned_source(NSArray *before, NSArray *original, bool allow_
     // Crash recovery loads only the baseline marker, not which source key was active.
     if (!allow_infer || g_hk_apply || !original) return nil;
     NSNumber *found = nil;
-    for (uint64_t key = 0; key < 3; key++) {
+    for (uint64_t key = 0; key < HK_KEY_COUNT; key++) {
         NSNumber *src = hk_source(key);
         if (hk_maps_source_to_f18(before, src) && !hk_maps_source_to_f18(original, src)) {
             if (found) return nil;
@@ -470,6 +477,7 @@ static bool hk_marker_write(NSString *path, NSString *restore) {
 }
 
 static void hk_release(void) {
+    hk_watch_stop();
     if (g_hk_lease >= 0) close(g_hk_lease);
     g_hk_lease = -1;
     g_hk_marker = nil;
@@ -477,6 +485,7 @@ static void hk_release(void) {
 }
 
 static bool hk_restore(void) {
+    hk_watch_stop();
     g_hk_apply = nil;
     atomic_store(&g_hk_consuming, false);
     (void)switchblade_summon_keys_set_hyper(false, false, 0);
@@ -533,6 +542,23 @@ static bool hk_latest(uint64_t generation) {
     return latest;
 }
 
+// Re-applies the active mapping after a keyboard arrives or the Mac wakes.
+// Leaves failure teardown to the next poll so a transient attach race does not
+// disarm Hyperkey; clearing g_hk_next_check ensures that poll runs promptly.
+static void hk_repair_active(void) {
+    if (!g_hk_apply || !g_hk_restore || !g_hk_has_key || !atomic_load(&g_hk_consuming)) return;
+    os_unfair_lock_lock(&g_hk_lock);
+    uint64_t generation = g_hk_generation;
+    bool active = !g_hk_busy && g_hk_status == SWITCHBLADE_HYPERKEY_ACTIVE;
+    os_unfair_lock_unlock(&g_hk_lock);
+    if (!active) return;
+    bool ready = AXIsProcessTrusted() && switchblade_session_on_console() && hk_tap_live();
+    if (ready && hk_set_mapping(g_hk_apply, hk_source(g_hk_key))) return;
+    os_unfair_lock_lock(&g_hk_lock);
+    if (g_hk_generation == generation) g_hk_next_check = 0;
+    os_unfair_lock_unlock(&g_hk_lock);
+}
+
 static uint64_t hk_run(uint64_t generation, uint64_t config, NSString *marker, NSString *apply,
                        NSString *restore, bool preparing, NSData **baseline) {
     g_hk_failure = SWITCHBLADE_HYPERKEY_FAILED;
@@ -574,6 +600,7 @@ static uint64_t hk_run(uint64_t generation, uint64_t config, NSString *marker, N
         g_hk_restore = restore;
         hk_guard_start(restore, marker);
     }
+    bool was_caps_no_quick = g_hk_apply && g_hk_has_key && g_hk_key == 0 && g_hk_quick != SK_QUICK_CAPS_LOCK;
     if (!hk_latest(generation) || !switchblade_session_on_console() || !hk_tap_live() || !hk_set_mapping(apply, hk_source(key))) return g_hk_failure;
     g_hk_key = key;
     g_hk_has_key = true;
@@ -583,7 +610,11 @@ static uint64_t hk_run(uint64_t generation, uint64_t config, NSString *marker, N
     if (!hk_latest(generation) || !switchblade_session_on_console() || !hk_tap_live()) return SWITCHBLADE_HYPERKEY_FAILED;
     atomic_store(&g_hk_consuming, true);
     if (!switchblade_summon_keys_set_hyper(true, shift, quick)) return SWITCHBLADE_HYPERKEY_FAILED;
+    // Clear a Caps Lock latched before remap (e.g. during boot) when no quick-press toggle remains.
+    if (key == 0 && quick != SK_QUICK_CAPS_LOCK && !was_caps_no_quick) hk_update_caps_lock(false);
+    g_hk_quick = quick;
     g_hk_apply = apply;
+    hk_watch_start(hk_queue(), hk_repair_active);
     return SWITCHBLADE_HYPERKEY_ACTIVE;
 }
 
@@ -639,14 +670,14 @@ void switchblade_hyperkey_shutdown(void) {
     dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC));
 }
 
-static void hk_toggle_caps_lock(void) {
+static void hk_update_caps_lock(bool toggle) {
     io_service_t svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(kIOHIDSystemClass));
     if (!svc) return;
     io_connect_t conn = 0;
     if (IOServiceOpen(svc, mach_task_self(), kIOHIDParamConnectType, &conn) == KERN_SUCCESS) {
         bool on = false;
-        if (IOHIDGetModifierLockState(conn, kIOHIDCapsLockState, &on) == KERN_SUCCESS) {
-            (void)IOHIDSetModifierLockState(conn, kIOHIDCapsLockState, !on);
+        if (IOHIDGetModifierLockState(conn, kIOHIDCapsLockState, &on) == KERN_SUCCESS && (toggle || on)) {
+            (void)IOHIDSetModifierLockState(conn, kIOHIDCapsLockState, toggle ? !on : false);
         }
         IOServiceClose(conn);
     }
@@ -655,7 +686,7 @@ static void hk_toggle_caps_lock(void) {
 
 void switchblade_hyperkey_toggle_caps_lock(void) {
     dispatch_async(hk_queue(), ^{
-        if (switchblade_session_on_console()) hk_toggle_caps_lock();
+        if (switchblade_session_on_console()) hk_update_caps_lock(true);
     });
 }
 

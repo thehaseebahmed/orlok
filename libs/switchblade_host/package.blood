@@ -38,6 +38,7 @@ Package {
                 "mac/url_mac.m",
                 "mac/hot_mac.m",
                 "mac/dict_mac.m",
+                "mac/translate_mac.m",
                 "mac/notify_mac.m",
                 "mac/tabs_mac.m",
                 "mac/bookmarks_mac.m",
@@ -57,6 +58,7 @@ Package {
                 "mac/confetti_mac.m",
                 "mac/http_mac.m",
                 "mac/ai_commands_mac.m",
+                "mac/floating_timer_mac.m",
                 "mac/launcher_import.m",
                 "mac/secret_mac.m"
             ]
@@ -92,7 +94,8 @@ Package {
                 "CoreBluetooth",
                 "ServiceManagement"
             ]
-            libs: []
+            libs: ["sb_translate"]
+            lib_dirs: [".build/mac"]
         }
         // The shared Linux archive is linked once, by the ui dependency.
         windows: Link {
@@ -129,7 +132,7 @@ Package {
             ]
             include_dirs: ["win", "mac"]
             c_flags: ["-std=c23", "-O2", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DSB_APPS_OWNS_LAUNCHERS"]
-            libs: ["shell32", "user32", "ole32", "oleaut32", "advapi32", "winhttp", "wintrust", "crypt32", "dwmapi", "uuid", "windowscodecs", "dwrite", "windowsapp", "runtimeobject", "uiautomationcore", "gdi32", "shlwapi", "iphlpapi", "version", "ws2_32", "oleacc", "mfuuid"]
+            libs: ["shell32", "user32", "ole32", "oleaut32", "advapi32", "winhttp", "normaliz", "wintrust", "crypt32", "dwmapi", "uuid", "windowscodecs", "dwrite", "windowsapp", "runtimeobject", "uiautomationcore", "gdi32", "shlwapi", "iphlpapi", "version", "ws2_32", "oleacc", "mfuuid"]
         }
     } }
     batches: [

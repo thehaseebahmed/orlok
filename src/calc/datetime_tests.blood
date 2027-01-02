@@ -251,7 +251,26 @@ test "plain words, bare months, short numbers and near misses are not date answe
     assert dtt_rejects("25:00 utc to jst")
     assert dtt_rejects("13pm pst in est")
     assert dtt_rejects("3pm pst in mars")
-    assert dtt_rejects("3pm pst")
+    assert dtt_rejects("3pm mars")
+    assert dtt_rejects("5pm")
+    assert dtt_rejects("5 pst")
+    assert dtt_rejects("100 gbp")
+    assert dtt_rejects("5 ft")
+    assert dtt_rejects("2026 london")
+    assert dtt_rejects("5pm tomorrow")
+    assert dtt_rejects("5pm in")
+    assert dtt_rejects("5pm to")
+    assert dtt_rejects("5pm pst in")
+    assert dtt_rejects("5pm mumbai in")
+    assert dtt_rejects("5pm london to")
+    assert dtt_rejects("5pm in mars")
+    assert dtt_rejects("5pm -> mars")
+    assert dtt_rejects("13pm pst")
+    assert dtt_rejects("25:00 utc")
+    assert dtt_rejects("17:00z")
+    assert dtt_rejects("timer 5:30pm")
+    assert dtt_rejects("remind me 5pm pst")
+    assert dtt_rejects("create event 5pm london")
     assert dtt_rejects("nowhere")
     assert dtt_rejects("now + 5 parsecs")
     assert dtt_rejects("now + days")
@@ -565,6 +584,59 @@ test "implicit local time conversion uses the local DST offset at the requested 
     }
 }
 
+test "time followed by a zone or place converts to local time" {
+    let perth: i64 = 8 * 3600
+    let p_pst = dtt_at("5pm pst", DTT_NOW, perth)
+    assert p_pst.title == "9:00 AM Local +1d"
+    assert p_pst.subtitle == "5:00 PM PST  →  Local (+16h)"
+    assert p_pst.copy_text == "9:00 AM Local +1d"
+    assert p_pst.category == "Time Zone"
+
+    let p_lon_w = dtt_at("5pm london", DTT_NOW, perth)
+    assert p_lon_w.title == "1:00 AM Local +1d"
+    assert p_lon_w.subtitle == "5:00 PM London  →  Local (+8h)"
+
+    let p_lon_s = dtt_at("5pm london", DTT_SUMMER, perth)
+    assert p_lon_s.title == "12:00 AM Local +1d"
+    assert p_lon_s.subtitle == "5:00 PM London  →  Local (+7h)"
+
+    let checks = [
+        ("5:30pm est", "2:30 PM Local", "5:30 PM EST  →  Local (-3h)"),
+        ("17:00 utc", "9:00 AM Local", "5:00 PM UTC  →  Local (-8h)"),
+        ("9am tokyo", "4:00 PM Local -1d", "9:00 AM Tokyo  →  Local (-17h)"),
+        ("5pm new york", "2:00 PM Local", "5:00 PM New York  →  Local (-3h)"),
+        ("14:00 cet", "5:00 AM Local", "2:00 PM CET  →  Local (-9h)"),
+        ("3 pm est", "12:00 PM Local", "3:00 PM EST  →  Local (-3h)"),
+        ("3pm pst", "3:00 PM Local", "3:00 PM PST  →  Local (+0h)"),
+        ("5pm in london", "1:00 AM London +1d", "5:00 PM Local  →  London (+8h)"),
+        ("5pm pst in est", "8:00 PM EST", "5:00 PM PST  →  EST (+3h)"),
+    ]
+    for (q, want_title, want_sub) in checks {
+        let a = dtt(q)
+        assert a.title == want_title && a.subtitle == want_sub && a.copy_text == want_title
+    }
+}
+
+test "implicit local target conversion uses the local DST offset at the converted instant" {
+    provide { DttNewYorkClock } {
+        // 2026-03-08 00:30 EST (before spring forward) and 2026-11-01 00:30 EDT (before fall back).
+        let cases = [
+            (1772947800i64, "7pm utc", "3:00 PM Local", "7:00 PM UTC  →  Local (-4h)"),
+            (1772947800i64, "5:15am utc", "12:15 AM Local", "5:15 AM UTC  →  Local (-5h)"),
+            (1793507400i64, "8pm utc", "3:00 PM Local", "8:00 PM UTC  →  Local (-5h)"),
+            (1793507400i64, "4:15am utc", "12:15 AM Local", "4:15 AM UTC  →  Local (-4h)"),
+            // 2026-03-08 08:30 UTC: 00:30 PST (before PT spring forward), 04:30 EDT in New York.
+            (1772958600i64, "3pm pt", "6:00 PM Local", "3:00 PM Pacific Time  →  Local (+3h)"),
+        ]
+        for (now_s, q, want_title, want_sub) in cases {
+            let off = dt_local_offset_at(now_s, 0)
+            let tgt_off = dt_query_target_offset_s(q, now_s, off)
+            let got = eval_datetime_with_target(q, now_s, off, tgt_off)
+            assert got is .Some(a) && a.title == want_title && a.subtitle == want_sub && a.copy_text == want_title
+        }
+    }
+}
+
 test "tab after leading in or is matches space-separated datetime queries" {
     let w_sp = dtt_at("in 2 weeks", DTT_NOW, DTT_PST)
     let w_t1 = dtt_at("in\t2 weeks", DTT_NOW, DTT_PST)
@@ -643,5 +715,29 @@ test "date minus a span or date resolves across New Year like before and between
         let got = eval_datetime_in(q, dec21, -8 * 3600, .None, LocaleFormat {})
         assert got is .Some(_)
         if got is .Some(a) { assert a.copy_text == want }
+    }
+}
+
+test "weekday questions follow past and future tense across year boundaries (#1820)" {
+    let fmt = LocaleFormat {}
+    let late_dec = days_from_civil(2026, 12, 31) * DT_DAY_S + 12 * 3600
+    let early_jan = days_from_civil(2027, 1, 2) * DT_DAY_S + 12 * 3600
+    let checks: [(i64, str, str, str); 9] = [
+        // Past tense rolls backward when this year's date has not arrived yet.
+        (early_jan, "what day was christmas", "Friday", "December 25, 2026"),
+        (early_jan, "what day was dec 30", "Wednesday", "December 30, 2026"),
+        (late_dec, "what day was christmas", "Friday", "December 25, 2026"),
+        // Future tense rolls forward when this year's date already passed.
+        (late_dec, "what day will christmas be", "Saturday", "December 25, 2027"),
+        (late_dec, "what day will jan 3 be", "Sunday", "January 3, 2027"),
+        (early_jan, "what day will christmas be", "Saturday", "December 25, 2027"),
+        // Explicit years and neutral "is" queries stay anchored as before.
+        (early_jan, "what day was christmas 2027", "Saturday", "December 25, 2027"),
+        (late_dec, "what day will jan 3 2026 be", "Saturday", "January 3, 2026"),
+        (early_jan, "what day is july 4", "Sunday", "July 4, 2027"),
+    ]
+    for (now_s, q, want_day, want_date) in checks {
+        let ans = eval_datetime_in(q, now_s, 0, .None, fmt) ?? { assert false; return () }
+        assert ans.title == want_day && ans.subtitle.starts_with(want_date)
     }
 }

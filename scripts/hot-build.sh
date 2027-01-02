@@ -56,7 +56,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSCalendarsUsageDescription</key><string>$BRAND_NAME displays and creates calendar events and opens meeting links locally.</string>
   <key>NSContactsUsageDescription</key><string>$BRAND_NAME searches your contacts and shows upcoming birthdays locally in memory.</string>
   <key>NSCameraUsageDescription</key><string>$BRAND_NAME previews your camera locally.</string>
-  <key>NSAppleEventsUsageDescription</key><string>$BRAND_NAME uses Automation to list or switch your open browser tabs, save the current page, and run system or media commands you trigger.</string>
+  <key>NSAppleEventsUsageDescription</key><string>$BRAND_NAME uses Automation to show Now Playing info from music apps and browsers, list or switch your open browser tabs, save the current page, and run system or media commands you trigger.</string>
 </dict>
 </plist>
 PLIST
